@@ -369,6 +369,7 @@ wa1-config,tests/test_eval_recall_floor.py
 wx-shared,tests/test_eval_receipt_gate_from_base.py
 wx-shared,tests/test_exact_pin_parity.py
 wb14-intake,tests/test_example_adapter.py
+wb27-cli-ledgers,tests/test_example_export_adapters.py
 wb27-cli-ledgers,tests/test_exit_codes_doc_parity.py
 wa1-config,tests/test_extra_intake_roots_join.py
 wx-shared,tests/test_extract_release_notes.py

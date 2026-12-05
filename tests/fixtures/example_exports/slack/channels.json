@@ -1,0 +1,5 @@
+[
+  {"id": "C001", "name": "general", "created": 1700000000},
+  {"id": "C002", "name": "kiln-ops", "created": 1700000100},
+  {"id": "C003", "name": "quiet-room", "created": 1700000200}
+]

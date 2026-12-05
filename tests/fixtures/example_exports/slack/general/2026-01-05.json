@@ -1,0 +1,5 @@
+[
+  {"type": "message", "subtype": "channel_join", "user": "U002", "text": "<@U002> has joined the channel", "ts": "1767603600.000100"},
+  {"type": "message", "user": "U001", "text": "Morning team. The glaze trial starts today, ask <@U002> for the schedule.", "ts": "1767607200.000200"},
+  {"type": "message", "user": "U002", "text": "Schedule is pinned.\nKiln three is reserved.", "ts": "1767610800.000300"}
+]
