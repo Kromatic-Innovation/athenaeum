@@ -475,8 +475,12 @@ def _cmd_push_metrics_tail(args: argparse.Namespace) -> int:
         since=since,
         follow=getattr(args, "follow", False),
     )
+    reference_only = getattr(args, "reference_only", False)
     try:
         for rec in records:
+            # Without --last, --reference-only still filters the full drain.
+            if reference_only and rec.get("record_type") != "reference":
+                continue
             if args.json:
                 sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
             else:

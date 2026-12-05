@@ -114,6 +114,37 @@ def test_tail_last_requires_reference_only(tmp_path: Path, capsys) -> None:
     assert rc == 2
 
 
+def test_reference_only_without_last_filters_the_drain(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """--reference-only on its own still emits only reference records."""
+    from athenaeum.cli import main
+
+    monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
+    cache = tmp_path / "cache"
+    _write_refs(cache, [_ref("s1", 3, 1)])
+    push = push_metrics.PushRecord(
+        session_id="s1",
+        ts="2026-01-01T00:00:01Z",
+        query_hash="q",
+        backend="fts5",
+        items=[
+            push_metrics.PushedItem(id="abcd1234", tier="internal", scope="owner", token_cost=5)
+        ],
+        source="sidecar",
+    )
+    assert push_metrics.record_push(push, cache_dir=cache)
+    knowledge = tmp_path / "knowledge"
+    (knowledge / "wiki").mkdir(parents=True)
+    base = ["push-metrics", "tail", "--json", "--cache-dir", str(cache), "--path", str(knowledge)]
+    assert main(base) == 0
+    every = [json.loads(x)["record_type"] for x in capsys.readouterr().out.splitlines()]
+    assert sorted(every) == ["push", "reference"]
+    assert main([*base, "--reference-only"]) == 0
+    only = [json.loads(x)["record_type"] for x in capsys.readouterr().out.splitlines()]
+    assert only == ["reference"]
+
+
 def test_iter_reversed_crosses_block_boundaries(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     rows = [_ref(f"s{i}", 3, 1) for i in range(200)]
