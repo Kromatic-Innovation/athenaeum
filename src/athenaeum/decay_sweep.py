@@ -65,8 +65,9 @@ older install's file. :func:`apply_sweep` writes one
 :class:`SweepLedgerRecord` per kill-list page — which page, why (bucket +
 ``valid_until``), the sweep timestamp, and the RECOVERING commit SHA (on a
 git store the commit whose tree still holds the page's full content, i.e. ``HEAD``
-right after Commit A / its no-op; the empty string on a store with no repository) — via :func:`write_sweep_ledger`, and does so
-**before** the removal ever runs. A ledger-write failure is never swallowed: it
+right after Commit A / its no-op; the empty string on a store with no repository) — via
+:func:`write_sweep_ledger`, and does so **before** the removal ever runs. A
+ledger-write failure is never swallowed: it
 aborts the sweep before the removal, so a page can never be archived without a
 durable record of why (see :func:`write_sweep_ledger`'s docstring for why
 this, unlike :func:`athenaeum.push_metrics.record_push`, must not be
@@ -112,8 +113,7 @@ from athenaeum.storage import (
     facade_for,
     has_repository,
     local,
-    put_undo,
-    put_undo_file,
+    put_undo_for_path,
     read_file,
     repository,
 )
@@ -170,23 +170,15 @@ def _put_undo_copies(
     follow must be gated exactly as they were before an undo copy existed, not by a
     handle this function happened to leave open.
     """
-    from athenaeum.storage.facade import open_store
-    from athenaeum.storage.loading import load_config
+    from athenaeum.storage import load_config, open_facade
 
     base = os.path.abspath(knowledge_root)
     error: str | None = None
-    store = open_store(config if config is not None else load_config(Path(base)), Path(base))
+    store = open_facade(config if config is not None else load_config(Path(base)), Path(base))
     try:
         for rel in rel_paths:
-            path = os.path.join(base, rel)
             try:
-                try:
-                    ref = store.ref_for_path(path)
-                except ValueError:
-                    # In no namespace of any store (a store's own root): copied by path.
-                    put_undo_file(path, cache_dir=cache_dir)
-                else:
-                    put_undo(store, ref, cache_dir=cache_dir)
+                put_undo_for_path(store, os.path.join(base, rel), cache_dir=cache_dir)
             except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the page
                 error = (
                     f"{rel}: undo copy could not be written ({type(exc).__name__}): {exc} "

@@ -365,7 +365,15 @@ def restore_drop(
         raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger")
 
     source = raw_ref.split("/", 1)[0]
-    from athenaeum.storage import UndoError, dir_view, find_undo, read_undo
+    from athenaeum.storage import (
+        AccessDenied,
+        BackendKeyError,
+        UndoError,
+        dir_view,
+        find_undo,
+        local,
+        read_undo,
+    )
 
     name = quarantine_name(raw_ref)
     held = False
@@ -378,6 +386,8 @@ def restore_drop(
     for undo_id in ids:  # newest first
         try:
             content = read_undo(undo_id, cache_dir=cache_dir).decode("utf-8")
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
         except (UndoError, OSError, UnicodeDecodeError):
             continue
         break

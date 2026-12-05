@@ -698,7 +698,7 @@ class TestSweepUndoArea:
         def boom(*_a: object, **_k: object) -> str:
             raise OSError("undo area is read-only")
 
-        monkeypatch.setattr(ds, "put_undo", boom)
+        monkeypatch.setattr(ds, "put_undo_for_path", boom)
         root, config = self._store(tmp_path, kind)
         page = root / "wiki" / "status-monday.md"
         head = _git(root, "rev-parse", "HEAD").stdout.strip() if kind == "git" else None

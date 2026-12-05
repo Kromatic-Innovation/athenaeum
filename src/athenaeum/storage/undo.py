@@ -9,6 +9,8 @@ one window setting (``librarian.undo_window_days``, default 7 days).
 * :func:`put_undo` copies what is about to be lost (the bytes, the original reference and
   path, the file mode, the time) into the area and returns an id. It reads through the
   store facade, so the read is authorized and routed like any other.
+* :func:`put_undo_for_path` is the one call for a caller that has a path: the reference
+  when a namespace owns it, the path alone when none does.
 * :func:`put_undo_file` is the same for a file by its path alone, for one that lies in no
   namespace of any store (a store's own root); the entry records the path and no
   reference.
@@ -59,6 +61,7 @@ __all__ = [
     "purge_undo",
     "put_undo",
     "put_undo_file",
+    "put_undo_for_path",
     "read_undo",
     "restore_undo",
 ]
@@ -176,6 +179,26 @@ def put_undo_file(
     payload = json.dumps(header, sort_keys=True).encode("utf-8") + b"\n" + data
     _area(cache_dir).put(undo_id + _SUFFIX, payload, create_only=True)
     return undo_id
+
+
+def put_undo_for_path(
+    store: StorageFacade,
+    path: Path | str,
+    *,
+    cache_dir: Path | str | None = None,
+    now: float | None = None,
+) -> str:
+    """Copy the file at the absolute *path* into the undo area and return the entry id.
+
+    Through :func:`put_undo` when a namespace of *store* owns the path (the copy is read
+    through the facade and keeps its reference), through :func:`put_undo_file` when none
+    does (a store's own root).
+    """
+    try:
+        ref = store.ref_for_path(path)
+    except ValueError:
+        return put_undo_file(path, cache_dir=cache_dir, now=now)
+    return put_undo(store, ref, cache_dir=cache_dir, now=now)
 
 
 def _read_entry(undo_id: str, cache_dir: Path | str | None) -> tuple[dict[str, Any], bytes]:

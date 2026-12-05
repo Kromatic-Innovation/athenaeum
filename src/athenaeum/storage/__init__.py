@@ -230,6 +230,7 @@ __all__ = [
     "purge_undo",
     "put_undo",
     "put_undo_file",
+    "put_undo_for_path",
     "read_undo",
     "restore_undo",
 ]
@@ -325,6 +326,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
             "purge_undo",
             "put_undo",
             "put_undo_file",
+            "put_undo_for_path",
             "read_undo",
             "restore_undo",
         ),

@@ -13,10 +13,10 @@ runs the real :func:`athenaeum.page_recompile_apply.write_apply`. A model
 call only ever happens for a merge group's verify step, through the same
 stub-client pattern -- no network, no key.
 
-**Every wiki in this module is a REAL git repository with a REAL pre-apply
-commit**, because that is the only thing that makes a pre-image blob
-readable: undo restores pages by ``git cat-file blob <id>`` against the
-knowledge store's own object store.
+**Most wikis in this module are a REAL git repository with a REAL pre-apply
+commit**, which is what makes the git blob fallback readable once the undo-area copy
+(athenaeum#3618, the first source) has aged out. ``TestUndoAreaOnEveryStoreKind``
+covers a git store, a synced folder and a plain directory with the undo area alone.
 ``TestAC3ChangedPageQueuesADiff`` holds both controls for that -- the
 positive one (the blob IS readable after the apply's own later snapshot
 commit, which is what makes every direct-undo test here meaningful) and the
@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,7 @@ from athenaeum.page_recompile_undo import (
     write_undo,
 )
 from athenaeum.page_relations import read_relations
+from athenaeum.storage import purge_undo
 
 # ---------------------------------------------------------------------------
 # Stub client -- identical shape to tests/test_page_recompile_apply.py's.
@@ -216,6 +218,11 @@ def _commit_all(root: Path, message: str) -> str:
     _git(root, "add", "-A")
     _git(root, "commit", "-m", message)
     return _git(root, "rev-parse", "HEAD")
+
+
+def _age_out_undo_area() -> None:
+    """The undo window has passed: every undo-area entry is purged (athenaeum#3618)."""
+    assert purge_undo(None, window_days=1, now=time.time() + 8 * 86400)
 
 
 def _page_bytes(wiki: Path) -> dict[str, bytes]:
@@ -572,6 +579,7 @@ class TestAC3ChangedPageQueuesADiff:
         parent = wiki / "page0001.md"
         meta, body = parse_frontmatter(parent.read_text(encoding="utf-8"))
         parent.write_text(render_frontmatter(meta) + "\n" + body + "\nEdited.\n", encoding="utf-8")
+        _age_out_undo_area()  # no undo copy and no git blob: the pre-image is gone
 
         outcome = write_undo(wiki, plan_id=plan_id, config=None, dry_run=True)
 
@@ -647,16 +655,18 @@ class TestAC3ChangedPageQueuesADiff:
         assert "---" in diff and "+++" in diff
 
     def test_a_missing_pre_image_blob_queues_instead_of_writing(self, wiki: Path) -> None:
-        """The lane's reversible default: an unreadable pre-image is treated
+        """The lane's reversible default: a pre-image NO source can supply is treated
         exactly like a changed page -- nothing is written and a decision item
-        names the unreadable blob. Reproduced the way it really happens: the
-        page is created and recompiled with no pre-apply commit, so its
-        earlier bytes were never stored in any git object."""
+        names the unreadable blob. Reproduced the way it really happens once the undo
+        window has passed: the page was created and recompiled with no pre-apply
+        commit, so its earlier bytes were never stored in any git object, and the
+        undo-area copy has been purged."""
         knowledge = wiki.parent
         _init_git_repo(knowledge)
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         plan_id = _simple_plan(wiki)
         assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        _age_out_undo_area()
         after_apply = _page_bytes(wiki)
         pending = wiki / "_pending_questions.md"
 
@@ -672,6 +682,23 @@ class TestAC3ChangedPageQueuesADiff:
         blob_id = next(r["pre_blob_id"] for r in record["pages"] if r["uid"] == "page0001")
         assert blob_id in text
         assert "git revert" in text
+
+    def test_a_page_with_no_pre_apply_commit_undoes_directly_from_the_undo_area(
+        self, wiki: Path
+    ) -> None:
+        """The same scenario inside the window: the undo area holds the pre-image, so
+        the undo no longer depends on git history at all (athenaeum#3618)."""
+        knowledge = wiki.parent
+        _init_git_repo(knowledge)
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        before = page.read_bytes()
+        plan_id = _simple_plan(wiki)
+        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+
+        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+
+        assert outcome.action == UNDO_DIRECT
+        assert page.read_bytes() == before
 
     def test_a_non_utf8_pre_image_queues_instead_of_raising(self, wiki: Path) -> None:
         """A2: the restore path decoded the blob with a bare
@@ -1572,3 +1599,66 @@ class TestConcurrentChange:
 
         with pytest.raises(AccessDenied):
             read_git_blob(wiki.parent, blob_id)
+
+
+class TestUndoAreaOnEveryStoreKind:
+    """athenaeum#3618: the apply copies its pre-image into the shared undo area, records
+    the entry id, and ``recompile undo`` restores from it, on every storage medium."""
+
+    @pytest.mark.parametrize("kind", ["git", "synced-folder", "plain-directory"])
+    def test_undo_restores_from_the_undo_area(self, wiki: Path, kind: str) -> None:
+        knowledge = wiki.parent
+        config: dict[str, Any] | None = None
+        if kind == "git":
+            _init_git_repo(knowledge)
+        elif kind == "synced-folder":
+            config = {"storage": {"history": "none"}}
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        before = page.read_bytes()
+        plan_id = _simple_plan(wiki)
+
+        applied = write_apply(wiki, plan_id=plan_id, client=None, config=config)
+
+        assert applied.ok, (applied.reason, applied.issues)
+        record = find_apply_record(plan_id, wiki)
+        assert record is not None
+        rows = {r["uid"]: r for r in record["pages"]}
+        assert rows["page0001"]["undo_id"]
+        assert all("undo_id" not in rows[uid] for uid in record["created_uids"])
+        assert page.read_bytes() != before
+        # Only a git store has a pre-apply commit to read a blob from; this one has none.
+        assert read_git_blob(knowledge, rows["page0001"]["pre_blob_id"]) is None
+
+        undone = write_undo(wiki, plan_id=plan_id, config=config)
+
+        assert undone.action == UNDO_DIRECT, (undone.reason, undone.blocked)
+        assert page.read_bytes() == before
+        for uid in record["created_uids"]:
+            assert not (wiki / f"{uid}.md").exists()
+
+    @pytest.mark.parametrize("kind", ["git", "synced-folder", "plain-directory"])
+    def test_an_undo_copy_failure_refuses_the_apply_before_writing(
+        self, wiki: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_apply as apply_mod
+
+        knowledge = wiki.parent
+        config: dict[str, Any] | None = None
+        if kind == "git":
+            _init_git_repo(knowledge)
+        elif kind == "synced-folder":
+            config = {"storage": {"history": "none"}}
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        before = page.read_bytes()
+        plan_id = _simple_plan(wiki)
+
+        def _refuse(*_a: Any, **_k: Any) -> str:
+            raise OSError("undo area is read-only")
+
+        monkeypatch.setattr(apply_mod, "put_undo_for_path", _refuse)
+        applied = write_apply(wiki, plan_id=plan_id, client=None, config=config)
+
+        assert applied.ok is False
+        assert "undo copy could not be written" in applied.reason
+        assert page.read_bytes() == before
+        assert find_apply_record(plan_id, wiki) is None
