@@ -718,6 +718,18 @@ when `topics` is `null`) and `extractor` (string, `""` when not recorded).
 is older than the installed code) or `unknown` (liveness could not be read),
 with `running_version` (string) and `installed_version` (string or `null`).
 
+**Auto-memory ids**: a page id of the form `auto-memory/<scope>/<file>.md` (the
+shape the push ledger records for auto-memory pages) resolves to the raw memory
+file at `<knowledge root>/raw/auto-memory/<scope>/<file>.md`: `resolved` is
+`true`, `path` is that file, and `name` and `description` come from its
+frontmatter (`name` falls back to the file stem). The id must have exactly two
+separators, no `..`, and a `<scope>` made only of letters, digits, `.`, `_` and
+`-`. A scope folder (or `raw/auto-memory` itself) that is a symlink is followed
+only when `storage.intake_roots` declares it; a file that is a symlink leading
+outside its scope folder is refused. An id whose file is missing or refused
+stays `resolved: false` with empty `name`, `description` and `path`. No key is
+added, removed or retyped, so `schema_version` stays `1`.
+
 ## See also
 
 - [Intake](../modules/intake.md) — what may be written to `raw/`, and what is refused.

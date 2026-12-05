@@ -652,7 +652,8 @@ def enrich_payload(
     unknown_ids = set(payload.pop("unknown_ids", []))
     last_turn_record = payload.pop("last_turn_record", None)
 
-    info = {uid: load_page_info(uid, index) for uid in all_items}
+    knowledge_root = Path(wiki_root).parent  # athenaeum#3730: auto-memory ids
+    info = {uid: load_page_info(uid, index, knowledge_root=knowledge_root) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
     # page PUSHED in this session names it in `related:`. Transitive closure
@@ -725,7 +726,7 @@ def enrich_payload(
             if not uid:
                 continue
             row = dict(item)
-            page = info.get(uid) or load_page_info(uid, index)
+            page = info.get(uid) or load_page_info(uid, index, knowledge_root=knowledge_root)
             row.update(page.to_dict())
             row["classification"] = classify(
                 uid,
