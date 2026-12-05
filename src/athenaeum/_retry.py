@@ -44,10 +44,8 @@ scope, and never dependent on :func:`athenaeum.provider.build_llm_client`
 having run (a fresh process that only ever imports ``athenaeum._retry`` and
 calls :func:`with_retry` against a real ``anthropic.RateLimitError`` still
 retries it correctly; see the athenaeum#782 issue's "Trap B" for why
-construction-time registration is a footgun). :data:`TRANSIENT_ERRORS` stays
-importable as a name for backward compatibility, but is now a live view over
-the registry rather than a frozen tuple -- see its class for why that
-matters.
+construction-time registration is a footgun). :func:`_current_transient_types`
+resolves the full set from the registry on every call.
 
 Layering: L0 primitive (leaf). May import only stdlib -- no athenaeum-internal
 imports. The ``anthropic`` SDK is OPTIONAL: imported lazily, guarded by
@@ -120,7 +118,7 @@ class TransientAPIError(Exception):
 #: backend id -> the native exception classes THAT backend raises to signal a
 #: transient failure. Populated via :func:`register_transient_types`; never
 #: read directly outside this module -- go through :func:`with_retry` or
-#: :data:`TRANSIENT_ERRORS`.
+#: :func:`_current_transient_types`.
 _transient_registry: dict[str, tuple[type[Exception], ...]] = {}
 
 #: Set once :func:`_ensure_default_registrations` has attempted the
@@ -178,40 +176,6 @@ def _current_transient_types() -> tuple[type[Exception], ...]:
     for backend_types in _transient_registry.values():
         types.extend(backend_types)
     return tuple(types)
-
-
-class _TransientErrorsView:
-    """Read-only live view over the transient-type registry.
-
-    Kept as :data:`TRANSIENT_ERRORS` for backward compatibility with the
-    pre-athenaeum#782 ``TRANSIENT_ERRORS: tuple[type[Exception], ...]``
-    shape -- ``x in TRANSIENT_ERRORS`` and ``for t in TRANSIENT_ERRORS`` both
-    still work. Deliberately NOT a plain tuple: a plain tuple captured at
-    ``from athenaeum._retry import TRANSIENT_ERRORS`` time would freeze
-    whatever was registered at that exact import moment, silently going
-    stale the instant a later registration (e.g. the lazy ``api`` SDK
-    bootstrap, or a third backend's :func:`register_transient_types` call)
-    adds a new class. Every membership/iteration check here re-resolves the
-    registry, including re-running the lazy ``api`` bootstrap on first
-    access -- so it is correct regardless of import order.
-    """
-
-    def __contains__(self, item: object) -> bool:
-        return item in _current_transient_types()
-
-    def __iter__(self):
-        return iter(_current_transient_types())
-
-    def __len__(self) -> int:
-        return len(_current_transient_types())
-
-    def __repr__(self) -> str:
-        return f"TRANSIENT_ERRORS{_current_transient_types()!r}"
-
-
-#: Live view of every exception class ``with_retry`` currently treats as
-#: transient. See :class:`_TransientErrorsView`.
-TRANSIENT_ERRORS = _TransientErrorsView()
 
 
 def _retry_after_seconds(error: Exception) -> float | None:

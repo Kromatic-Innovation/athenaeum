@@ -20,7 +20,7 @@ import pytest
 from athenaeum import parse_frontmatter
 from athenaeum.cli import main as athenaeum_main
 from athenaeum.intake import RAW_FILE_RE as ENGINE_RAW_FILE_RE
-from athenaeum.librarian import RAW_FILE_RE, discover_raw_files
+from athenaeum.intake import discover_raw_files
 
 _ADAPTER_PATH = (
     Path(__file__).resolve().parent.parent
@@ -58,7 +58,7 @@ def test_write_raw_intake_lands_in_lane_a(tmp_path: Path) -> None:
     # Location convention: raw/<source>/<file>.
     assert written.parent == tmp_path / "raw" / "press-releases"
     # Canonical filename the librarian recognises.
-    assert RAW_FILE_RE.match(written.name), written.name
+    assert ENGINE_RAW_FILE_RE.match(written.name), written.name
 
     meta, body = parse_frontmatter(written.read_text(encoding="utf-8"))
     # Provenance is declared and cites the ultimate source, not the raw file.
@@ -132,7 +132,7 @@ def test_empty_source_name_is_rejected(tmp_path: Path) -> None:
 def test_example_raw_file_re_matches_the_engine(filename: str) -> None:
     """``adapter-contract.md``/athenaeum#2442: the example's documented
     filename pattern must never drift from ``athenaeum.intake.RAW_FILE_RE``
-    (re-exported as ``athenaeum.librarian.RAW_FILE_RE``) -- feed the SAME
+    -- feed the SAME
     filename, including the ``.jsonl`` raw shape, through both and assert
     they agree, so a future engine change that the example misses fails
     this test instead of silently documenting a stale contract.
@@ -153,7 +153,7 @@ def test_main_writes_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture) 
     assert "wrote raw intake file:" in out
     files = list((tmp_path / "raw" / "notes").glob("*.md"))
     assert len(files) == 1
-    assert RAW_FILE_RE.match(files[0].name)
+    assert ENGINE_RAW_FILE_RE.match(files[0].name)
 
 
 def test_example_imports_nothing_from_athenaeum() -> None:

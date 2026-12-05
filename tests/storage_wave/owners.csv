@@ -11,7 +11,7 @@ wb03-pii-attribution,tests/evals/test_attribution_eval_stub.py
 wb26-ops-health,tests/evals/test_audit_retirement_eval.py
 wb26-ops-health,tests/evals/test_audit_retirement_eval_stub.py
 wb27-cli-ledgers,tests/evals/test_calibration_token_ceiling.py
-wa2-models,tests/evals/test_classify_eval.py
+wa1-config,tests/evals/test_classify_eval.py
 wa2-models,tests/evals/test_classify_eval_stub.py
 wx-shared,tests/evals/test_cli_mode_fidelity_1819.py
 wb25-ops-host,tests/evals/test_cli_tool_passthrough_driver.py
@@ -156,7 +156,7 @@ wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py
-wa2-models,tests/test_address_entity_resolution_1126.py
+wa1-config,tests/test_address_entity_resolution_1126.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answers.py

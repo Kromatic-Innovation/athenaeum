@@ -1265,13 +1265,13 @@ class TestRunRemovedConfigKeys:
 
         monkeypatch.setattr(librarian_mod, "run", lambda **kw: 0)
         (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  name_collision_scan: false\n"
+            "librarian:\n  comparator_enabled: false\n"
         )
         rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
         assert rc == 0
         err = capsys.readouterr().err
         assert "WARNING:" in err
-        assert "librarian.name_collision_scan" in err
+        assert "librarian.comparator_enabled" in err
         assert "always on" in err
 
     def test_no_removed_key_prints_nothing(

@@ -50,7 +50,7 @@ _CURRENT_CATALOG_RATES: list[tuple[str, tuple[float, float]]] = [
 # Anthropic-API-priced model.
 _API_MODEL_DEFAULTS = [
     ("athenaeum.resolutions", "DEFAULT_RESOLVE_MODEL"),
-    ("athenaeum.tiers", "DEFAULT_CLASSIFY_MODEL"),
+    ("athenaeum.config", "DEFAULT_CLASSIFY_MODEL"),
     ("athenaeum.tiers", "DEFAULT_WRITE_MODEL"),
     ("athenaeum.query_topics", "DEFAULT_TOPIC_MODEL"),
     ("athenaeum.reasoning_tiers", "DEFAULT_T1_MODEL"),
