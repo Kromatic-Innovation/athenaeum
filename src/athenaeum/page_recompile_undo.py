@@ -54,6 +54,16 @@ reason, for no reason at all.
 ``TestAC1DirectUndoRestoresTheWiki::test_a_page_written_non_canonically_still_undoes_directly``
 is the regression test; it fails against the re-rendered pre-image.
 
+**The pre-image comes from the undo area first (athenaeum#3618).** The apply copies
+every page it replaces into the shared undo area before writing and records that
+entry's id (``undo_id``) on the page's ledger row, so on any storage medium
+(a git store, a synced folder, a plain directory) ``recompile undo`` restores from it
+while it is inside the undo window (``librarian.undo_window_days``); the bytes are
+used only when they still hash to the recorded blob id. After the window the entry
+is purged, and a row written before this existed has no ``undo_id``: both fall back
+to the git blob described below, which is the medium's own history and exists only on
+a git store.
+
 **Reversible default when a pre-image blob is NOT readable (athenaeum#2541
 lane decision).** The applier takes its snapshot AFTER the write, so a
 pre-image lives in that commit's PARENT -- but nothing guarantees a
@@ -190,12 +200,15 @@ from athenaeum.page_relations import (
 )
 from athenaeum.storage import (
     AccessDenied,
+    BackendKeyError,
     ConflictError,
     HistoryError,
+    UndoError,
     dir_view,
     local,
     open_store,
     read_file,
+    read_undo,
     repository,
     require_writable_paths,
     write_file,
@@ -308,6 +321,31 @@ def _created_uids(record: dict[str, Any]) -> list[str]:
     if not isinstance(raw, list):
         return []
     return [uid for uid in raw if isinstance(uid, str) and uid]
+
+
+def read_pre_image(knowledge_root: Path, row: dict[str, Any]) -> bytes | None:
+    """The bytes of the pre-image an apply recorded for the page *row*, or ``None``.
+
+    First the undo-area entry the apply wrote before it replaced the page
+    (``undo_id``, athenaeum#3618), which exists on every storage medium while the entry
+    is inside the undo window; it is used only when its bytes still hash to the recorded
+    ``pre_blob_id`` (when one was recorded), so a damaged or mismatched entry never
+    restores wrong bytes. Then the git blob (:func:`read_git_blob`), which is what an
+    apply recorded before the undo area existed, and what is left after the window on a
+    store with git history. ``None`` when neither source has it.
+    """
+    pre_blob = str(row.get("pre_blob_id") or "")
+    undo_id = str(row.get("undo_id") or "")
+    if undo_id:
+        try:
+            data = read_undo(undo_id)
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
+        except (UndoError, OSError):
+            data = None
+        if data is not None and (not pre_blob or _git_blob_id(data) == pre_blob):
+            return data
+    return read_git_blob(knowledge_root, pre_blob)
 
 
 def read_git_blob(knowledge_root: Path, blob_id: str) -> bytes | None:
@@ -528,13 +566,15 @@ _REASON_EXPLANATIONS: dict[str, str] = {
         "is truncated or was hand-edited."
     ),
     REASON_PRE_IMAGE_UNREADABLE: (
-        "The page itself is untouched, but its pre-image is not readable "
-        "from the knowledge store's git objects -- the apply records the "
-        "pre-image's blob id, and that blob is absent (most likely the page "
-        "was never committed before the apply, so its earlier bytes were "
-        "never stored) or does not hash back to the recorded id. There is "
-        "no pre-image to restore or to diff against: use `git revert` of "
-        "the apply's own snapshot commit instead. The same reason covers a "
+        "The page itself is untouched, but its pre-image is not readable: "
+        "the apply's undo-area copy is gone (the undo window has passed) or "
+        "does not match what the apply recorded, and the blob id the apply "
+        "also records is absent from the knowledge store's git objects (most "
+        "likely the store has no git history, or the page was never committed "
+        "before the apply) or does not hash back to the recorded id. There is "
+        "no pre-image to restore or to diff against: on a git store use `git "
+        "revert` of the apply's own snapshot commit, or recover the page "
+        "through the storage medium. The same reason covers a "
         "pre-image whose bytes are not valid UTF-8, which this module will "
         "not write back to a page it cannot read."
     ),
@@ -754,7 +794,7 @@ def compute_undo(
             pre_text = ""
             note = ""
             if not is_created:
-                blob = read_git_blob(knowledge_root, pre_blob)
+                blob = read_pre_image(knowledge_root, row)
                 if blob is None:
                     note = (
                         f"(the pre-image blob {pre_blob or '(none recorded)'} is NOT "
@@ -788,7 +828,7 @@ def compute_undo(
             )
             continue
 
-        blob = read_git_blob(knowledge_root, pre_blob)
+        blob = read_pre_image(knowledge_root, row)
         if blob is None:
             blocked.append(
                 BlockedPage(

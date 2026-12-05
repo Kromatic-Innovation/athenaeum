@@ -10,9 +10,11 @@ Acceptance:
   - ``build_sweep_report`` finds exactly the EXPIRED ``bucket: daily`` pages
     (AC6) and leaves ``weekly``/``durable``/unbucketed/not-yet-expired pages
     alone;
-  - ``apply_sweep`` archives ONLY the listed pages via a two-commit git
-    sequence and refuses without a ``.git`` (AC6/AC7);
-  - archived pages remain recoverable from git history (AC7);
+  - ``apply_sweep`` archives ONLY the listed pages, after an undo copy of each
+    (athenaeum#3618), via a two-commit git sequence on a git store and with
+    no commit on a store without one (AC6/AC7);
+  - archived pages remain recoverable from git history (AC7) and, within the
+    window, from the shared undo area on every medium;
   - the sweep makes zero LLM calls, structurally (no ``client``/model
     parameter anywhere in this module's public signatures);
   - every archived page gets exactly one durable sweep-ledger record, the
@@ -39,7 +41,8 @@ from athenaeum.decay_sweep import (
     read_sweep_ledger,
     write_sweep_ledger,
 )
-from athenaeum.storage import facade_for
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import facade_for, find_undo, restore_undo
 
 
 def _ledger(knowledge_root: Path) -> list[dict[str, object]]:
@@ -258,7 +261,7 @@ class TestApplySweep:
         head_after = _git(knowledge_root, "rev-parse", "HEAD").stdout.strip()
         assert head_before == head_after
 
-    def test_apply_without_git_refuses(self, tmp_path: Path) -> None:
+    def test_apply_without_git_no_longer_refuses(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
         wiki.mkdir(parents=True)
@@ -269,9 +272,9 @@ class TestApplySweep:
         report = build_sweep_report(wiki)
         report = apply_sweep(knowledge_root, report)
 
-        assert report.committed is False
-        assert report.errors  # refused: no git repo
-        assert (wiki / "status-monday.md").exists()  # nothing removed
+        assert report.errors == []
+        assert report.applied is True
+        assert not (wiki / "status-monday.md").exists()
 
     def test_uncommitted_page_is_snapshotted_before_removal(
         self, wiki_with_bucket_pages: Path
@@ -639,3 +642,71 @@ class TestNoLLMCalls:
         assert not any(
             name in ("client", "provider", "model", "llm") for name in params
         )
+
+
+class TestSweepUndoArea:
+    """athenaeum#3618: an undo copy before every removal, on every storage medium."""
+
+    @staticmethod
+    def _store(tmp_path: Path, kind: str) -> tuple[Path, dict[str, object] | None]:
+        """A knowledge root with one expired daily page, for the three store kinds."""
+        root = tmp_path / "knowledge"
+        wiki = root / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "status-monday.md").write_text(
+            _page(name="x", bucket="daily", valid_until="2020-01-01", body="UNDO-BODY"),
+            encoding="utf-8",
+        )
+        config: dict[str, object] | None = None
+        if kind == "git":
+            _git_init(root)
+        elif kind == "synced-folder":
+            config = {"storage": {"history": "none"}}
+        else:
+            assert kind == "plain-directory"
+        return root, config
+
+    @pytest.mark.parametrize("kind", ["git", "synced-folder", "plain-directory"])
+    def test_undo_copy_restores_the_swept_page(self, tmp_path: Path, kind: str) -> None:
+        root, config = self._store(tmp_path, kind)
+        page = root / "wiki" / "status-monday.md"
+        original = page.read_bytes()
+
+        report = apply_sweep(root, build_sweep_report(root / "wiki"), config=config)
+
+        assert report.errors == []
+        assert report.applied is True
+        assert not page.exists()
+        store = facade_for(root, config)
+        with acting_as(Caller.system("cli")):
+            ref = store.ref_for_path(str(page))
+            ids = find_undo(ref, cache_dir=resolve_cache_dir())
+            assert len(ids) == 1
+            restore_undo(store, ids[0], cache_dir=resolve_cache_dir())
+        assert page.read_bytes() == original
+        # The ledger row keeps its shape on every medium; only a git store has a commit.
+        (row,) = _ledger(root) if config is None else read_sweep_ledger(store)
+        assert set(row) == {"v", "page", "bucket", "valid_until", "swept_at", "recovering_commit"}
+        assert bool(row["recovering_commit"]) is (kind == "git")
+
+    @pytest.mark.parametrize("kind", ["git", "synced-folder", "plain-directory"])
+    def test_undo_copy_failure_keeps_the_page(
+        self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.decay_sweep as ds
+
+        def boom(*_a: object, **_k: object) -> str:
+            raise OSError("undo area is read-only")
+
+        monkeypatch.setattr(ds, "put_undo_for_path", boom)
+        root, config = self._store(tmp_path, kind)
+        page = root / "wiki" / "status-monday.md"
+        head = _git(root, "rev-parse", "HEAD").stdout.strip() if kind == "git" else None
+
+        report = apply_sweep(root, build_sweep_report(root / "wiki"), config=config)
+
+        assert report.applied is False
+        assert any("undo copy could not be written" in e for e in report.errors)
+        assert page.exists()
+        if head is not None:
+            assert _git(root, "rev-parse", "HEAD").stdout.strip() == head
