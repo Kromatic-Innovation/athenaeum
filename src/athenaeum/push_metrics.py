@@ -81,8 +81,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
+from athenaeum.clock import parse_ts as _parse_ts
 from athenaeum.config import resolve_cache_dir
-from athenaeum.measurement_docs import code_revision, rewrite_text
+from athenaeum.measurement_docs import get_git_sha as _get_git_sha
+from athenaeum.measurement_docs import get_version as _get_version
+from athenaeum.measurement_docs import rewrite_text
 from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
 from athenaeum.text_overlap import distinctive_ngram_overlap
 
@@ -2321,21 +2324,6 @@ class BaselineWindow:
         }
 
 
-def _parse_ts(raw: Any) -> datetime | None:
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def _get_version() -> str:
-    from athenaeum import __version__
-
-    return __version__
-
-
 def _installed_version_info() -> tuple[str | None, float | None]:
     """Fresh read of the INSTALLED athenaeum distribution's version and the
     dist-info directory's mtime — independent of whatever this already-
@@ -2365,11 +2353,6 @@ def _installed_version_info() -> tuple[str | None, float | None]:
     except importlib.metadata.PackageNotFoundError:
         return None, None
     return dist.version, local.package_mtime("athenaeum")
-
-
-def _get_git_sha(repo_root: Path | None = None) -> str:
-    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
-    return code_revision()
 
 
 def _resolve_exclude_sessions(

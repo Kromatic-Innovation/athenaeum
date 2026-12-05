@@ -411,3 +411,19 @@ def refresh_index_after_run(
             f"({type(exc).__name__}: {exc}); run `athenaeum reindex`.",
             file=sys.stderr,
         )
+
+
+def add_path_json_args(parser: argparse.ArgumentParser) -> None:
+    """The ``--path`` (knowledge directory) and ``--json`` flags shared by the
+    ``_cmd_*`` subcommand families (athenaeum#3385)."""
+    parser.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON instead of plain text.",
+    )

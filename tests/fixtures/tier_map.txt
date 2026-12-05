@@ -187,6 +187,7 @@ json_utils 0 foundation
 killswitch 1 settings
 layout_migrate 6 routines
 layout_migrate_step 0 foundation
+ledger_records 4 records
 librarian 7 orchestration
 live_session_guard 4 records
 llm_schemas 0 foundation

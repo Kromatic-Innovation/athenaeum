@@ -224,6 +224,7 @@ wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
+wx-shared,tests/test_clock.py
 wb10-merge-dedupe,tests/test_cluster_comparator.py
 wb10-merge-dedupe,tests/test_cluster_comparator_no_batching.py
 wb10-merge-dedupe,tests/test_cluster_comparator_t1_screen.py
@@ -487,6 +488,7 @@ wb14-intake,tests/test_native_memory_source_recovery.py
 wx-shared,tests/test_network_guard.py
 wb14-intake,tests/test_never_ingest.py
 wx-shared,tests/test_no_external_adapters_citation.py
+wx-shared,tests/test_no_triplicated_helpers.py
 wb08-corrections,tests/test_note_corrections.py
 wa1-config,tests/test_observation_filter.py
 wb16-search-index,tests/test_off_corpus.py

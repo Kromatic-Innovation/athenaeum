@@ -128,6 +128,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import run_overrides
 from athenaeum.clock import now_iso
+from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
     SPEND_SOURCE_ENV,
@@ -999,18 +1000,6 @@ def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
     # Absolute ISO date/datetime.
     iso = spec.strip().replace("Z", "+00:00")
     dt = datetime.fromisoformat(iso)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _parse_ts(raw: Any) -> datetime | None:
-    if not isinstance(raw, str):
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)

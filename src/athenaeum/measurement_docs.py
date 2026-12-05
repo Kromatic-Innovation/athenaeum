@@ -58,6 +58,20 @@ def code_revision() -> str:
         return "unknown"
 
 
+def get_version() -> str:
+    """The running process's ``athenaeum.__version__`` (athenaeum#3385: the one
+    definition behind each measurement module's ``_get_version``)."""
+    from athenaeum import __version__
+
+    return __version__
+
+
+def get_git_sha(repo_root: Path | None = None) -> str:
+    """The revision stamp for a report's ``git_sha`` line (*repo_root* is no longer
+    used; kept so every existing call site keeps its argument)."""
+    return code_revision()
+
+
 def rewrite_text(path: Path, plan: Callable[[str | None], str]) -> None:
     """Read the file at *path*, apply *plan* to its text (``None`` when absent), write it back.
 

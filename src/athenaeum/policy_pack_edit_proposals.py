@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
+from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
@@ -75,14 +76,6 @@ def read_policy_pack_edit_proposals_ledger(
         if isinstance(record, dict):
             records.append(record)
     return records
-
-
-def _kind_ids(records: list[dict[str, Any]], kind: str) -> set[str]:
-    return {str(r.get("id")) for r in records if r.get("kind") == kind}
-
-
-def _resolved_ids(records: list[dict[str, Any]]) -> set[str]:
-    return _kind_ids(records, APPROVE_KIND) | _kind_ids(records, REJECT_KIND)
 
 
 def list_pending_policy_pack_edit_proposals(

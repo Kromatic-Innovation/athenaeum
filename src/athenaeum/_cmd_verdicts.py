@@ -27,10 +27,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_wiki_root
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 
 
 def _format_entry(entry: dict) -> str:
@@ -124,26 +122,13 @@ def add_verdicts_subparser(subparsers: argparse._SubParsersAction) -> None:
     v_parser.set_defaults(func=cmd_verdicts)
     v_sub = v_parser.add_subparsers(dest="verdicts_target")
 
-    def _add_common(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--path",
-            type=Path,
-            default=DEFAULT_KNOWLEDGE_ROOT,
-            help="Knowledge directory (default: ~/knowledge)",
-        )
-        parser.add_argument(
-            "--json",
-            action="store_true",
-            help="Emit machine-readable JSON instead of plain text.",
-        )
-
     count_p = v_sub.add_parser("count", help="Print the live verdict count.")
-    _add_common(count_p)
+    add_path_json_args(count_p)
 
     list_p = v_sub.add_parser(
         "list-by-verdict", help="List all live verdicts, optionally filtered by --verdict."
     )
-    _add_common(list_p)
+    add_path_json_args(list_p)
     list_p.add_argument(
         "--verdict",
         default=None,
@@ -154,7 +139,7 @@ def add_verdicts_subparser(subparsers: argparse._SubParsersAction) -> None:
     show_p = v_sub.add_parser(
         "show-one-pair", help="Show the current live verdict for one pair."
     )
-    _add_common(show_p)
+    add_path_json_args(show_p)
     show_p.add_argument(
         "--pair",
         required=True,
@@ -164,4 +149,4 @@ def add_verdicts_subparser(subparsers: argparse._SubParsersAction) -> None:
     stale_p = v_sub.add_parser(
         "show-stale", help="List every live verdict currently flagged stale."
     )
-    _add_common(stale_p)
+    add_path_json_args(stale_p)

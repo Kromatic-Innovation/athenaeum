@@ -48,6 +48,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import resolve_cache_dir
 from athenaeum.decision_digest import queue_digest
 from athenaeum.storage import local
@@ -277,16 +278,6 @@ def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
             return
         return
     log.warning("decision notify: state file kept changing; not persisted this run")
-
-
-def _parse_ts(raw: Any) -> datetime | None:
-    if not isinstance(raw, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def run_command(argv: list[str], payload: dict[str, Any]) -> bool:

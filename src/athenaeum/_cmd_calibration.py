@@ -37,7 +37,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 from athenaeum.calibration import (
     DEFAULT_ACCEPTANCE_TIER,
     calibration_summary,
@@ -46,7 +46,6 @@ from athenaeum.calibration import (
     record_audit_review,
 )
 from athenaeum.config import (
-    DEFAULT_KNOWLEDGE_ROOT,
     resolve_reasoning_tier_any_screen_enabled,
     resolve_reasoning_tier_auditing_enabled,
     resolve_reasoning_tier_t2_auto_apply_enabled,
@@ -406,26 +405,13 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
     c_parser.set_defaults(func=cmd_calibration)
     c_sub = c_parser.add_subparsers(dest="calibration_target")
 
-    def _add_common(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--path",
-            type=Path,
-            default=DEFAULT_KNOWLEDGE_ROOT,
-            help="Knowledge directory (default: ~/knowledge)",
-        )
-        parser.add_argument(
-            "--json",
-            action="store_true",
-            help="Emit machine-readable JSON instead of plain text.",
-        )
-
     summary_p = c_sub.add_parser(
         "summary",
         help="Per-tier calibration counts (sampled / reviewed / overturned). "
         "The default_acceptance tier is retired: human answers are no longer "
         "sampled, so any default_acceptance rows are historical.",
     )
-    _add_common(summary_p)
+    add_path_json_args(summary_p)
 
     na_p = c_sub.add_parser(
         "close-not-applicable",
@@ -433,7 +419,7 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
         "(dry run unless --apply); they then count toward no rate "
         "(issue athenaeum#2079).",
     )
-    _add_common(na_p)
+    add_path_json_args(na_p)
     na_p.add_argument(
         "--id",
         action="append",
@@ -456,7 +442,7 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
         "review",
         help="Record a human confirm/overturn of a sampled audit item.",
     )
-    _add_common(review_p)
+    add_path_json_args(review_p)
     review_p.add_argument(
         "--id", required=True, help="The audit item id (from `decisions list`)."
     )
