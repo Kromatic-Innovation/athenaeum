@@ -109,6 +109,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Fixed
 
+- `athenaeum run` and `athenaeum storage migrate` with `ATHENAEUM_CACHE_DIR` inside the knowledge root now print one error line naming both paths (the cache dir must be outside the knowledge root) and exit `2`, instead of a raw `LocalRefusal` traceback; `run` still refuses to start (athenaeum#3680).
 - A store transaction (`put`, `delete`, `move`) now accepts the cheaper `stat:` version token a listing reports for a file older than a few seconds, as `Meta` promises; before, its pre-commit check compared tokens as strings and refused it with `TransactionConflict` although the object was unchanged (athenaeum#3666).
 
 ## [0.33.0] - 2026-12-03
