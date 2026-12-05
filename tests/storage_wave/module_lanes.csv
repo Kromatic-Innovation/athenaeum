@@ -126,6 +126,7 @@ memory_class_backfill,wb05-mcp-memory
 memory_discovery,wb05-mcp-memory
 merge,wb10-merge-dedupe
 merge_type_gate,wb10-merge-dedupe
+migrate_ledger_merge,wb21-storage-ops
 models,wa2-models
 name_collisions,wb11-fold-repair
 name_structure,wb11-fold-repair
