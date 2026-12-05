@@ -777,6 +777,9 @@ switch is on. `push-metrics tail --json` emits it as a
 `elapsed_ms`, `budget_ms`), the only skip reason the tail emits; the viewer reads
 it from there. The shell session-start hook does not write skip rows (it has no
 session id at that point); its budget skips remain in `athenaeum status` only.
+The budget alarm can fire after the turn's push row has already been written
+but before its text is rendered; that turn then has both a push row and a
+`budget` skip row, so the same turn can count as pushed and as skipped.
 
 ## See also
 
