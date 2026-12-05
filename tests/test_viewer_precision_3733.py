@@ -124,44 +124,26 @@ def test_iter_reversed_crosses_block_boundaries(tmp_path: Path) -> None:
 
 
 def test_recent_read_is_tail_bounded(tmp_path: Path, monkeypatch) -> None:
-    """The recent read touches only the end of a large ledger: bytes read are
-    bounded by a couple of blocks, not by the file size (a counter, not a timer)."""
+    """The recent read parses only the end of a large ledger: rows parsed are
+    bounded by a couple of read blocks, not by the ledger's length (a counter,
+    not a timer -- a whole-file read of 50k small rows is fast too)."""
     cache = tmp_path / "cache"
-    _write_refs(cache, [_ref(f"s{i}", 5, 2) for i in range(50_000)])
-    size = (cache / push_metrics.REFERENCE_RECORDS_FILENAME).stat().st_size
-    read_bytes = 0
-    real_open = Path.open
+    rows = 50_000
+    _write_refs(cache, [_ref(f"s{i}", 5, 2) for i in range(rows)])
+    parsed = 0
+    real_row = local._tolerant_row
 
-    class _Counting:
-        def __init__(self, fh):
-            self._fh = fh
+    def _counting_row(line: bytes):
+        nonlocal parsed
+        parsed += 1
+        return real_row(line)
 
-        def read(self, *a):
-            nonlocal read_bytes
-            data = self._fh.read(*a)
-            read_bytes += len(data)
-            return data
-
-        def __getattr__(self, name):
-            return getattr(self._fh, name)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return self._fh.__exit__(*exc)
-
-    def _open(self, *a, **kw):
-        fh = real_open(self, *a, **kw)
-        if self.name == push_metrics.REFERENCE_RECORDS_FILENAME:
-            return _Counting(fh)
-        return fh
-
-    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setattr(local, "_tolerant_row", _counting_row)
     recs = push_metrics.read_recent_reference_records(20, cache)
-    assert [r["session_id"] for r in recs][-1] == "s49999"
+    assert [r["session_id"] for r in recs][-1] == f"s{rows - 1}"
     assert len(recs) == 20
-    assert 0 < read_bytes <= 2 * 65536 < size
+    # One 64 KiB block holds a few hundred of these rows; the whole file holds 50k.
+    assert 20 <= parsed <= 2000
 
 
 def _write_raw(cache_dir: Path, data: bytes) -> None:
