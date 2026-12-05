@@ -276,8 +276,10 @@ happen so it can shape its writes sensibly:
 5. **Retire (expiry).** Raw intake is an *expiring queue*, not a permanent
    store: once a fact is folded into the compiled wiki (and is not
    contradiction-flagged or still referenced by an open question), the raw file
-   may be retired. Retirement is a `git rm` after a provenance-snapshot commit —
-   the file stays recoverable from git history, never hard-deleted.
+   may be retired. Retirement copies the file into the shared undo area, then
+   removes it (on a git store also a provenance-snapshot commit and `git rm`): the
+   file is recoverable within the undo window (`librarian.undo_window_days`), or
+   through your storage medium after it.
 
 The whole pipeline is idempotent: a second `athenaeum run` with no new intake is
 a no-op.

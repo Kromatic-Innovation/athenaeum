@@ -362,12 +362,16 @@ invalid declaration) is refused by name, refusing the whole run.
 
 What retirement covers, by store:
 
-- **Wiki pages** — archived, not erased: a provenance snapshot commit, then
-  `git rm`. The content stays in git history.
+- **Wiki pages** — archived, not erased: the page is first copied to the
+  shared undo area (section 2.9), then removed; on a git store that is a
+  provenance snapshot commit, then `git rm`. Recovery is within the undo
+  window (`librarian.undo_window_days`), or through the storage medium after
+  it; on a git store the content stays in git history.
 - **Contact records** on the excluded contacts surface — archived the same
-  way (snapshot commit, `git rm`), then dropped from the persisted
-  contact-record index (athenaeum#2182). Like a page, the record stays in git
-  history; retirement is for stale records, not for erasure. Retiring a page
+  way (undo copy, then snapshot commit and `git rm` on a git store), then
+  dropped from the persisted contact-record index (athenaeum#2182). Like a
+  page, the record is recoverable within the undo window and through the
+  storage medium after it; retirement is for stale records, not for erasure. Retiring a page
   settles its contact records (athenaeum#2217).
 - **Off-corpus records** — erased (above).
 
@@ -598,6 +602,37 @@ field as withheld with how many values are on file, as the ceiling does, so it
 opens the record to count them. Per-caller page audiences and write grants
 through the server are out of scope: `caller_audience`, the scopes and the
 owner-only tools cover those.
+
+### 2.9 The undo area: content kept for the undo window (athenaeum#3582)
+
+Policy: [`undo-window.md`](undo-window.md). Backup and long-term undo are the
+storage medium's job. Athenaeum keeps one short rolling undo, and that undo is a
+retained copy of content, so it belongs in this posture.
+
+**What it holds.** Every operation that removes or replaces content copies it into
+the shared undo area first, on every storage medium: a retired or dropped raw file
+(including one held out of commits by the raw-screening hold, and values a storage
+route discards from compiled output), a page before a recompile rewrites it, a
+decay-swept page, and a folded page's body. A fold leaves only the `folded_into`
+redirect stub in the tree, and archived merge blocks keep no draft body.
+
+**Where and for how long.** The area is the `undo/` directory under the cache
+directory, never inside a store: it is not staged, committed or synced with the
+knowledge directory. Entries are `0600` files in a `0700` directory. Each entry
+is purged once it is older than the one window setting,
+`librarian.undo_window_days` (environment `ATHENAEUM_UNDO_WINDOW_DAYS`, default 7
+days), at the end of every real `athenaeum run`.
+
+**What this means for recovery and erasure.** Every recovery statement in the docs
+reads the same way: within the undo window, from the undo area; after it, through
+the storage medium (git history, or a sync service's version history). A plain
+directory has no history, so after the window removed content is gone. The undo
+area is not an erasure path: an off-corpus erasure (section 2.5) takes no undo
+copy, and erasure hashes, the redaction ledger and the screening ledgers are
+metadata outside the window. A raw file that is retired rather than erased does
+get an undo copy, whatever it contains. To make removed content
+unrecoverable before the window ends, shorten `librarian.undo_window_days` and
+run, or delete the entries from the cache directory.
 
 ## 3. Dependency-upgrade policy
 

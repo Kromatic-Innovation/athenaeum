@@ -177,8 +177,9 @@ restore the old one automatically.
 
 ### Move-then-retire's live-session guard
 
-The move-then-retire pass deletes raw intake — recoverable from git history,
-but a delete all the same. Retiring a memory file while the Claude Code
+The move-then-retire pass deletes raw intake — recoverable within the undo window
+(`librarian.undo_window_days`), or through your storage medium after it, but a delete
+all the same. Retiring a memory file while the Claude Code
 session that owns it is still open races that session: an agent could still
 be amending, correcting, or contradicting the very fact this pass is about
 to move into the wiki and `git rm` from `raw/`. The guard closes that race by

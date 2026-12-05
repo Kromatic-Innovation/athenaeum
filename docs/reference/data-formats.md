@@ -485,7 +485,8 @@ shows up in the run log. The token is omitted when no file exists.
 > origin-traced footnote) and **`git rm`s the raw file** so it no longer
 > re-enters the nightly loop. This is on by default. If you upgrade and run
 > without reading this, your raw auto-memory files will start disappearing
-> from the working tree — recoverable, but only from git history.
+> from the working tree — recoverable within the undo window (`librarian.undo_window_days`), or
+through your storage medium after it.
 
 **What is moved vs. held.** Only non-contradictory clusters are retired.
 A cluster is **held** in the queue (never deleted) when the detector flags a

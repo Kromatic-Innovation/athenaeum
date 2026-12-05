@@ -1383,8 +1383,8 @@ def check_storage_history(config: dict, knowledge_root: Path) -> CheckResult:
         return CheckResult(
             "storage_history",
             "ok",
-            "history: none (plain files; no restore point, no undo, no "
-            f"history-based commands){suffix}",
+            "history: none (plain files; no history-based commands; undo is the undo area, "
+            f"within librarian.undo_window_days){suffix}",
         )
     if has_repository(knowledge_root):
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")

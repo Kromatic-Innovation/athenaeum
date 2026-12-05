@@ -197,7 +197,8 @@ underlying raw fact into the wiki entry (as an origin-traced footnote) and
 **`git rm`s the raw file** so it doesn't re-enter the nightly loop. This is
 on by default. If you upgrade an existing install and run without reading
 this section, raw auto-memory files will start disappearing from the
-working tree — recoverable, but only from git history.
+working tree — recoverable within the undo window (`librarian.undo_window_days`), or
+through your storage medium after it.
 
 ## I want to know about the removed stranded-ledger warnings
 

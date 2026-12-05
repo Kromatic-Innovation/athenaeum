@@ -171,13 +171,16 @@ memory tool, RAG, and the existing agent-memory libraries, is in
 **A single librarian writes the wiki.** Multiple agents writing the same store produce
 duplicate, drifting, and contradictory pages that nobody can arbitrate. One compiler is the
 only writer, so the schema stays consistent, duplicates merge, contradictions get caught —
-and every run is git-snapshotted, so a bad merge is one `revert` away.
+and everything a merge or a removal replaces is first copied to a local undo area, so a bad
+merge can be undone within the undo window (`librarian.undo_window_days`, 7 days by
+default), or through your storage medium after it (on a git store, one `revert`).
 → [modules/librarian](docs/modules/librarian.md)
 
 **Agents append; they never edit.** Once a bad write is in the store it is
-indistinguishable from a good one. Intake is append-only, so the raw record is always
-recoverable and safety is a property of the structure rather than of trusting every agent
-to be a careful writer. → [modules/intake](docs/modules/intake.md)
+indistinguishable from a good one. Intake is append-only, so the raw record survives the
+write, and safety is a property of the structure rather than of trusting every agent to be a
+careful writer. Once a raw record is compiled and retired, it is recoverable within the undo
+window, or through your storage medium after it. → [modules/intake](docs/modules/intake.md)
 
 **Sources rank; they don't race.** Last-write-wins lets a stale scraped fact quietly
 overwrite something the user said directly. Every claim carries a source and conflicts
@@ -289,6 +292,11 @@ Stated plainly, because you will hit these:
   wiki ships in-tree today.
 - **Reasoning-tier screening is off by default.** The T2 tier can auto-apply a merge with
   no human review, so it stays opt-in.
+- **Undo is short; the storage medium keeps the backup.** Athenaeum copies what a merge or
+  a removal replaces into a local undo area and purges it after the undo window
+  (`librarian.undo_window_days`, 7 days by default). After that, recovery is through your
+  storage medium: git history for a git store, the service's version history for a synced
+  folder. A plain directory has none. See [the undo window](docs/design/undo-window.md).
 
 Full list: [docs/index.md#limitations](docs/index.md#limitations).
 
