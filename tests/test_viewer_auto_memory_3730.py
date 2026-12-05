@@ -72,6 +72,8 @@ def test_missing_file_unresolved(tmp_path: Path) -> None:
         "/auto-memory/proj-a/note.md",
         "auto-memory/pro j/note.md",
         "auto-memory/proj-a/.note.md",
+        # `$` would match before a trailing newline; the pattern is `\Z`-anchored.
+        "auto-memory/proj-a/note.md\n",
     ],
 )
 def test_traversal_and_malformed_refused(tmp_path: Path, bad: str) -> None:
@@ -140,3 +142,19 @@ def _pages(out: dict) -> list[dict]:
     pages = out.get("pages")
     assert isinstance(pages, list)
     return pages
+
+
+def test_symlinked_raw_is_never_followed(tmp_path: Path) -> None:
+    """A symlinked ``raw/`` is refused even when the file it leads to exists."""
+    kr = _kr(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "auto-memory" / "proj-a" / "note.md", FM)
+    (kr / "raw").symlink_to(elsewhere)
+    assert resolve_path(RID, wiki_root=kr / "wiki") is None
+    assert not load_page_info(RID, {}, knowledge_root=kr).resolved
+
+
+def test_bare_ids_reject_trailing_newline() -> None:
+    assert not is_recorded_id("0123abcd\n")
+    assert not is_recorded_id("note.md\n")
+    assert is_recorded_id("0123abcd") and is_recorded_id("note.md")
