@@ -77,5 +77,5 @@ def test_planted_nonexistent_flag_fails() -> None:
     assert any("--no-such-flag" in p for p in problems)
 
 
-def test_bare_decisions_fails() -> None:
-    assert check_command(build_parser(), ["decisions"])
+def test_unknown_decisions_subcommand_fails() -> None:
+    assert check_command(build_parser(), ["decisions", "no-such-verb"])
