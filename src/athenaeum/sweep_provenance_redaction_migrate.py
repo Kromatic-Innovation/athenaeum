@@ -42,13 +42,13 @@ Layering: L4 routine. Reads and deletes the old files through the ``legacy_*`` k
 from __future__ import annotations
 
 import json
-from collections import Counter
 from typing import Any
 
 from athenaeum.adapter_provenance import PROVENANCE_LEDGER_FILENAME
 from athenaeum.decay_sweep import SWEEP_LEDGER_FILENAME
 from athenaeum.erasure import REDACTION_LEDGER_FILENAME, refuse_local_key_inside_a_store
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
+from athenaeum.migrate_ledger_merge import appended, lines, missing_lines, stored_ledger
 from athenaeum.storage import local
 from athenaeum.storage import resolve as route
 
@@ -62,43 +62,18 @@ _LEDGERS: dict[str, tuple[str, str]] = {
 }
 
 
-def _lines(data: bytes) -> list[bytes]:
-    """The non-blank lines of a ledger, without their line ends."""
-    return [ln.rstrip(b"\r") for ln in data.split(b"\n") if ln.strip()]
-
-
 def _legacy(ctx: MigrateContext, kind: str) -> list[bytes] | None:
     """The cache file's lines without a torn tail, or ``None`` when there is no file."""
     text = local.text(kind, cache_dir=ctx.cache_dir).read()
     if text is None:
         return None
-    lines = _lines(text.encode("utf-8"))
-    if lines and not text.endswith("\n"):
+    held = lines(text.encode("utf-8"))
+    if held and not text.endswith("\n"):
         try:
-            json.loads(lines[-1])
+            json.loads(held[-1])
         except ValueError:
-            lines.pop()
-    return lines
-
-
-def _stored(store: Any, name: str) -> tuple[bytes, str | None]:
-    """The store ledger's bytes and its version (``b""`` and ``None`` when absent)."""
-    meta = store.ledgers.meta(name)
-    if meta is None:
-        return b"", None
-    return store.ledgers.read(name), meta.version
-
-
-def _missing(legacy: list[bytes], stored: bytes) -> list[bytes]:
-    """The *legacy* lines *stored* does not hold, in order, counted line by line."""
-    have = Counter(_lines(stored))
-    out: list[bytes] = []
-    for line in legacy:
-        if have[line]:
-            have[line] -= 1
-        else:
-            out.append(line)
-    return out
+            held.pop()
+    return held
 
 
 def _detect(ctx: MigrateContext) -> list[PendingMove]:
@@ -120,18 +95,17 @@ def _move(ctx: MigrateContext, txn: Any, pending: PendingMove) -> None:
     legacy = _legacy(ctx, kind)
     if not legacy:
         return
-    stored, version = _stored(ctx.store, name)
-    missing = _missing(legacy, stored)
+    stored, version = stored_ledger(ctx.store, name)
+    missing = missing_lines(legacy, stored)
     if not missing:
         return
     if pending.location == REDACTION_LOCATION:
         refuse_local_key_inside_a_store(
             ctx.config, knowledge_root=ctx.knowledge_root, cache_dir=ctx.cache_dir
         )
-    head = stored if not stored or stored.endswith(b"\n") else stored + b"\n"
     # The location and key a ``store.ledgers`` call would use: the facade's own rule.
     ((location, key),) = route(ctx.store.ledgers.ref(name), config=ctx.config)
-    txn.put(location, key, head + b"".join(line + b"\n" for line in missing), expect=version)
+    txn.put(location, key, appended(stored, missing), expect=version)
 
 
 def _finish(ctx: MigrateContext, pending: PendingMove) -> None:
@@ -139,8 +113,8 @@ def _finish(ctx: MigrateContext, pending: PendingMove) -> None:
     legacy = _legacy(ctx, kind)
     if legacy is None:
         return
-    stored, _ = _stored(ctx.store, name)
-    left = _missing(legacy, stored)
+    stored, _ = stored_ledger(ctx.store, name)
+    left = missing_lines(legacy, stored)
     if left:
         raise RuntimeError(
             f"the store ledger {name} lacks {len(left)} line(s) of the cache-dir file after "

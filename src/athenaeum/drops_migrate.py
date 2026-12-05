@@ -52,6 +52,7 @@ from typing import Any
 
 from athenaeum.drops import DROP_LEDGER_FILENAME, DROP_QUARANTINE_DIRNAME, quarantine_name
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
+from athenaeum.migrate_ledger_merge import appended, stored_ledger
 from athenaeum.storage import ScreeningError, local
 from athenaeum.storage import resolve as route
 
@@ -97,14 +98,6 @@ def _rows(data: bytes) -> tuple[list[tuple[_Key, bytes]], int]:
 def _legacy_ledger(ctx: MigrateContext) -> bytes | None:
     text = local.text(_LEGACY_LEDGER_KIND, cache_dir=ctx.cache_dir).read()
     return None if text is None else text.encode("utf-8")
-
-
-def _stored_ledger(store: Any) -> tuple[bytes, str | None]:
-    """The store ledger's bytes and its version (``b""`` and ``None`` when absent)."""
-    meta = store.ledgers.meta(DROP_LEDGER_FILENAME)
-    if meta is None:
-        return b"", None
-    return store.ledgers.read(DROP_LEDGER_FILENAME), meta.version
 
 
 def _missing(legacy: list[tuple[_Key, bytes]], stored: bytes) -> list[bytes]:
@@ -158,14 +151,13 @@ def _move_ledger(ctx: MigrateContext, txn: Any) -> None:
     legacy = _legacy_ledger(ctx)
     if not legacy:
         return
-    stored, version = _stored_ledger(ctx.store)
+    stored, version = stored_ledger(ctx.store, DROP_LEDGER_FILENAME)
     missing = _missing(_rows(legacy)[0], stored)
     if not missing:
         return
-    head = stored if not stored or stored.endswith(b"\n") else stored + b"\n"
     # The location and key a ``store.ledgers`` call would use: the facade's own rule.
     ((location, key),) = route(ctx.store.ledgers.ref(DROP_LEDGER_FILENAME), config=ctx.config)
-    txn.put(location, key, head + b"".join(line + b"\n" for line in missing), expect=version)
+    txn.put(location, key, appended(stored, missing), expect=version)
 
 
 def _move_file(ctx: MigrateContext, txn: Any, name: str) -> None:
@@ -200,7 +192,7 @@ def _finish_ledger(ctx: MigrateContext) -> None:
     legacy = _legacy_ledger(ctx)
     if legacy is None:
         return
-    stored, _ = _stored_ledger(ctx.store)
+    stored, _ = stored_ledger(ctx.store, DROP_LEDGER_FILENAME)
     left = _missing(_rows(legacy)[0], stored)
     if left:
         raise RuntimeError(
