@@ -66,16 +66,22 @@ REMOTE_PROFILE_DISABLED_TOOLS: frozenset[str] = frozenset(
     {"resolve_question", "resolve_merge", "review_audit_item"}
 )
 
-#: The two mutators the ``remote`` preset deliberately leaves ON (decision
-#: D5). Both only ever ADD to the operator's queue — ``remember`` appends raw
-#: intake behind the screening pin, ``raise_decision`` files a new pending
-#: question — which is ``security-posture.md`` §2.1's "Intentionally open"
-#: row. A remote agent contributing memories and raising questions is the
-#: whole point of serving it. Named explicitly (rather than left implicit in
-#: "everything not disabled") because it is a DECISION, and because
-#: ``tests/test_mcp_remote_profile.py`` asserts it against the live set.
+#: The three mutators the ``remote`` preset deliberately leaves ON (decision
+#: D5, extended for ``set_capture_rule`` by the operator ruling recorded on
+#: athenaeum#3691). Each only ever ADDS to the operator's queue —
+#: ``remember`` appends raw intake behind the screening pin,
+#: ``raise_decision`` files a new pending question, and ``set_capture_rule``
+#: over HTTP only files a relevance-policy proposal into the decision queue
+#: (``relevance_policy_edit.file_rule_edit_proposal``) that the operator
+#: approves or rejects; it never edits the policy itself. That is
+#: ``security-posture.md`` §2.1's "Intentionally open" row. A remote agent
+#: contributing memories and raising questions is the whole point of serving
+#: it. Named explicitly (rather than left implicit in "everything not
+#: disabled") because it is a DECISION, and because
+#: ``tests/test_mcp_remote_profile.py`` asserts it against the live set and
+#: pins the full remote tool list, so a new tool is a deliberate decision.
 REMOTE_PROFILE_ENABLED_MUTATORS: frozenset[str] = frozenset(
-    {"remember", "raise_decision"}
+    {"remember", "raise_decision", "set_capture_rule"}
 )
 
 #: ``serve.sensitive_reads`` under the ``remote`` preset: withheld.
