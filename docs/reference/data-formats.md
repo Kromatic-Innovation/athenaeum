@@ -645,7 +645,7 @@ treat absence as zero or as "none withheld". The ledger `v` is unchanged.
 
 | Key | Where | Type | Meaning |
 |---|---|---|---|
-| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 decimals, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
+| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 significant figures, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
 | `rank` | `items[]` | integer | 1-based position of the page in this push. |
 | `matched_terms` | `items[]` | array of strings | The subset of the row's `query_terms` found as whole words in the page's name or description. Written only for pages answered by the `fts5` backend. A stemmed match is not attributed, so the list is a lower bound. Omitted for a `vector` hit, where nothing is attributable, and when no term matched. |
 | `withheld` | row | array | Up to 10 candidates the push did not carry, best-ranked first: those cut by the cap or the token budget in rank order, then those below the relevance floor. Each is `{id, score, reason}`; `id` is the same opaque id as a pushed item's, never a name or snippet. `reason` is `below_floor`, `cap` or `budget`. `[]` means the writer knew and nothing was withheld. |
@@ -757,8 +757,8 @@ file at `<knowledge root>/raw/auto-memory/<scope>/<file>.md`: `resolved` is
 frontmatter (`name` falls back to the file stem). The id must have exactly two
 separators, no `..`, and a `<scope>` made only of letters, digits, `.`, `_` and
 `-`. A scope folder (or `raw/auto-memory` itself) that is a symlink is followed
-only when `storage.intake_roots` declares it; a file that is a symlink leading
-outside its scope folder is refused. An id whose file is missing or refused
+only when `storage.intake_roots` declares it, and a symlinked `raw/` is never
+followed; a file that is a symlink leading outside its scope folder is refused. An id whose file is missing or refused
 stays `resolved: false` with empty `name`, `description` and `path`. No key is
 added, removed or retyped, so `schema_version` stays `1`.
 
@@ -777,6 +777,9 @@ switch is on. `push-metrics tail --json` emits it as a
 `elapsed_ms`, `budget_ms`), the only skip reason the tail emits; the viewer reads
 it from there. The shell session-start hook does not write skip rows (it has no
 session id at that point); its budget skips remain in `athenaeum status` only.
+The budget alarm can fire after the turn's push row has already been written
+but before its text is rendered; that turn then has both a push row and a
+`budget` skip row, so the same turn can count as pushed and as skipped.
 
 **Session precision (`precision`, `recent_precision`)**. Two additive keys
 built from the session-end reference determination records.
