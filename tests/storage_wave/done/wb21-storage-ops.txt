@@ -5,6 +5,7 @@ compile_routing
 contact_surface_lint
 drops_migrate
 layout_migrate
+migrate_ledger_merge
 raise_ledgers_migrate
 sensitivity_lint
 sensitivity_routing
