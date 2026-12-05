@@ -773,6 +773,21 @@ def enrich_payload(
     return payload
 
 
+# Issue athenaeum#3732: the session's hook budget skips, from the tail
+# contract's ``record_type: "skip"`` rows. Empty list when none.
+def _skips_from_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "ts": rec.get("ts", ""),
+            "step": rec.get("step", ""),
+            "elapsed_ms": rec.get("elapsed_ms"),
+            "budget_ms": rec.get("budget_ms"),
+        }
+        for rec in records
+        if rec.get("record_type") == "skip"
+    ]
+
+
 #: Version of the documented viewer payload (``/data.json`` and
 #: ``athenaeum viewer --json``). Additive keys keep the version; a removed or
 #: re-typed documented key bumps it.
@@ -790,6 +805,7 @@ def build_viewer_data(
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
     payload["server_state"] = _run_liveness_contract(path=path, cache_dir=cache_dir)
+    payload["skips"] = _skips_from_records(records)  # athenaeum#3732
     # issue athenaeum#3408: the payload is a documented public contract
     # (docs/reference/data-formats.md, "Viewer payload"). Bump on any
     # breaking change to a documented key.

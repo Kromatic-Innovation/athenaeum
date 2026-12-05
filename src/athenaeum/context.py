@@ -1730,6 +1730,64 @@ def record_declared_skip(
     )
 
 
+class HookStepTimer:
+    """Starts on construction; :meth:`elapsed_ms` is the wall time since.
+
+    Exists so a host adapter that forbids arithmetic in its own source
+    (``claude_code_adapter``) can still report elapsed time (issue
+    athenaeum#3732).
+    """
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+
+    def elapsed_ms(self) -> int:
+        return int((time.monotonic() - self._start) * 1000)
+
+
+def record_budget_skip(
+    session_id: str,
+    step: str,
+    timer: HookStepTimer | None,
+    budget_seconds: int | float,
+    *,
+    cache_dir: Path,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Record one ``budget`` skip row: hook step *step* ran out of its
+    foreground budget (issue athenaeum#3732).
+
+    The row carries the reason, session id, timestamp and
+    ``skipped: {step, elapsed_ms, budget_ms}`` only -- no prompt text, no
+    query hash. Nothing is written while the recall kill switch is on.
+    Best-effort: never raises.
+    """
+    try:
+        if _recall_disabled(cache_dir) or not session_id:
+            return False
+        from athenaeum import push_metrics
+
+        elapsed_ms = timer.elapsed_ms() if timer is not None else 0
+        record = push_metrics.PushRecord(
+            session_id=session_id,
+            ts=push_metrics.now_iso(),
+            query_hash="",
+            backend="",
+            items=[],
+            source="sidecar",
+            skip_reason=push_metrics.SKIP_REASON_BUDGET,
+            skipped={
+                "step": step,
+                "elapsed_ms": elapsed_ms,
+                "budget_ms": int(budget_seconds * 1000),
+            },
+        )
+        return push_metrics.record_push(record, cache_dir=cache_dir, config=config)
+    except Exception:  # must never break the turn
+        log.debug("context: budget-skip instrumentation failed", exc_info=True)
+        return False
+
+
 def _seen_file(cache_dir: Path, session_id: str) -> local.Text:
     """Session-dedup bookkeeping (issue athenaeum#1358 scope: "session dedup").
 

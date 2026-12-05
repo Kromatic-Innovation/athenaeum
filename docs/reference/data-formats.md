@@ -675,6 +675,7 @@ Top-level keys:
 | `pulled_deliberately` | array of ledger rows | Pages an explicit `recall` pulled, from records written once the `source` field existed. |
 | `overlap` | array of ledger rows | Pages in both of the two lists above. |
 | `unknown_provenance` | array of ledger rows | Pages whose only record predates the `source` field, so pushed versus pulled cannot be told. Never counted in the three lists above. |
+| `skips` | array of skip objects | Hook budget skips in the scope (see "Hook budget skips" below). `[]` when none. |
 
 The four ledger-row lists are kept for older readers. New readers should use
 `pages`.
@@ -717,6 +718,22 @@ when `topics` is `null`) and `extractor` (string, `""` when not recorded).
 **`server_state`**: `state` is `current`, `stale-server` (the running server
 is older than the installed code) or `unknown` (liveness could not be read),
 with `running_version` (string) and `installed_version` (string or `null`).
+
+**Hook budget skips (`skips`).** Each element is `{"ts", "step", "elapsed_ms",
+"budget_ms"}`, oldest first: `ts` is when the skip was recorded, `step` names
+the hook that ran out of its foreground budget (`"user-prompt"` for the
+per-turn recall hook), `elapsed_ms` is the wall time spent before the alarm
+fired and `budget_ms` the resolved foreground budget in milliseconds. The key
+is additive: `schema_version` stays `1`. The per-turn hook writes one skip row
+for each timed-out turn, into the same push ledger as a record with
+`pushed_count: 0`, `"skip_reason": "budget"` and
+`"skipped": {"step", "elapsed_ms", "budget_ms"}`. Like every skip row it holds
+no prompt text and no query hash, and nothing is written while the recall kill
+switch is on. `push-metrics tail --json` emits it as a
+`record_type: "skip"` object (`session_id`, `ts`, `skip_reason`, `step`,
+`elapsed_ms`, `budget_ms`), the only skip reason the tail emits; the viewer reads
+it from there. The shell session-start hook does not write skip rows (it has no
+session id at that point); its budget skips remain in `athenaeum status` only.
 
 ## See also
 
