@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1093,16 +1094,13 @@ class TestEmitDisposition:
         show = _git(tmp_path, "show", f"HEAD~1:{rel}")
         assert "bounced" in show.stdout
 
-    def test_retire_refuses_against_fake_declaring_no_recovery_capability(
+    def test_retire_undo_copy_is_taken_for_a_fake_declaring_no_recovery_capability(
         self, tmp_path: Path
     ) -> None:
-        """issue athenaeum#978 (S3, Tier B AC5): even with a REAL git repo
-        present, an injected store fake declaring neither ``versioned`` nor
-        ``purgeable`` (design note §4.4 R1) makes ``retire_compiled_raw_file``
-        refuse — proving the gate is driven by the declared capability, not
-        by probing ``knowledge_root / ".git"`` directly. The old silent
-        ``unlink`` fallback is also gone: refusal leaves the file in place
-        rather than discarding it unrecoverably."""
+        """issue athenaeum#3618 (was the athenaeum#978 refusal): an injected store fake
+        declaring neither ``versioned`` nor ``purgeable`` no longer makes
+        ``retire_compiled_raw_file`` refuse. The shared undo copy is the restore point
+        on every medium, so the file is copied into the undo area and then removed."""
         from athenaeum.rules import retire_compiled_raw_file
         from tests.store_fakes import NoRecoveryStore
 
@@ -1113,37 +1111,39 @@ class TestEmitDisposition:
         _git(tmp_path, "add", "-A")
         _git(tmp_path, "commit", "-m", "seed")
 
+        before = raw_path.read_bytes()
         ok = retire_compiled_raw_file(
             tmp_path, raw_path, rule_tag="test-rule@1", store=NoRecoveryStore()
         )
-        assert ok is False
-        assert raw_path.exists()
+        assert ok is True
+        assert not raw_path.exists()
+        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        assert len(entries) == 1 and entries[0].read_bytes().endswith(before)
 
 
-class TestEmitRetireRefused:
-    def test_a_refused_retirement_is_tallied_and_the_batch_is_not_rewritten(
+class TestEmitRetireUndo:
+    def test_a_store_with_no_history_still_retires_the_raw_and_keeps_an_undo_copy(
         self, tmp_path: Path
     ) -> None:
-        # No git repository: the store is not versioned, so the retirement is refused.
+        # No git repository: the store is not versioned. Retirement used to be refused
+        # here; the shared undo copy (athenaeum#3618) is now the restore point.
         _write_rule(tmp_path / "rules", "r1.yaml", _rule_dict(disposition="emit", mode="live"))
         raw_path = _write_raw_jsonl(
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
-        summaries = [
-            run_shape_rule_phase(
-                raw_root=tmp_path / "raw",
-                wiki_root=tmp_path / "wiki",
-                knowledge_root=tmp_path,
-                config=None,
-            )
-            for _ in range(2)
-        ]
+        before = raw_path.read_bytes()
+        summary = run_shape_rule_phase(
+            raw_root=tmp_path / "raw",
+            wiki_root=tmp_path / "wiki",
+            knowledge_root=tmp_path,
+            config=None,
+        )
 
-        assert raw_path.exists()
-        assert all(s["dispositions"].get("emit-retire-refused") == 1 for s in summaries)
-        assert "emit" not in summaries[0]["dispositions"]
-        batches = sorted((tmp_path / "raw" / "delivery-monitor").glob("*.jsonl"))
-        assert len(batches) == 2  # the raw record plus ONE correction batch
+        assert not raw_path.exists()
+        assert summary["dispositions"].get("emit") == 1
+        assert "emit-retire-refused" not in summary["dispositions"]
+        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        assert len(entries) == 1 and entries[0].read_bytes().endswith(before)
 
 
 # ---------------------------------------------------------------------------

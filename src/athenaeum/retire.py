@@ -4,9 +4,9 @@
 L4 domain/pipeline.
 
 Contract: decides, per merged cluster, whether its raw intake can be safely
-deleted (moved into the wiki entry + ``git rm``'d) or must be held pending
-a human contradiction call — and performs that git-backed retire safely.
-Factoring rule: this module owns RETIREMENT DECISIONS AND THE GIT RM/COMMIT
+deleted (moved into the wiki entry, then removed) or must be held pending
+a human contradiction call — and performs that retire safely.
+Factoring rule: this module owns RETIREMENT DECISIONS AND THE REMOVAL/COMMIT
 MECHANICS only; it does not decide what goes IN the wiki entry (that is
 ``merge.py``'s synthesis) and does not itself run any comparison (that is
 the comparator's job, upstream of this pass, recorded into the verdict
@@ -21,7 +21,8 @@ decides the fate of every cluster's raw intake:
 
 - **non-contradictory** → the fact is *moved* into the wiki entry (with an
   origin-traced footnote and a ``retired: true`` marker) and the raw files are
-  retired with ``git rm`` so they no longer re-enter the nightly loop.
+  retired (copied to the undo area, then removed) so they no longer re-enter the
+  nightly loop.
 - **contradictory** → the raw files are *held* in the queue for human
   confirmation. They are NEVER deleted while a contradiction is pending.
 
@@ -30,14 +31,19 @@ Hard rules (see issue athenaeum#261):
 - A delete must NEVER race a pending confirmation. A raw file is retired only
   when its cluster produced no contradiction AND its members resolved to live
   files that were merged into the wiki entry. If in doubt, keep it.
-- Recovery is git-only. We ``git rm`` (recoverable from history), never
-  hard-unlink. The pass refuses to act when ``knowledge_root`` is not a git
-  repo.
-- The provenance snapshot (commit A) commits the raw intake before deletion so
-  every retired file is recoverable; the wiki updates + raw deletions then land
-  TOGETHER in a single commit (commit B).
+- Recovery is within the shared undo window, or through the storage medium
+  after it. Every raw file is copied into the shared undo area
+  (:func:`athenaeum.storage.put_undo`) before it is removed, on every storage
+  medium; a file whose undo copy cannot be written is kept. Nothing here asks
+  whether the store is git: a store with no history is retired like any other.
+  A held raw file (athenaeum#3178) is copied to the undo area and removed, never
+  refused and never committed.
+- On a versioned store the provenance snapshot (commit A) still commits the
+  screened raw intake before deletion, and the wiki updates + raw deletions then
+  land TOGETHER in a single commit (commit B). That git history is the medium's
+  own backup; it is no longer the gate.
 - ``--dry-run`` computes the exact same plan, logs a structured report, and
-  writes NOTHING (no wiki edits, no ``git rm``, no commit).
+  writes NOTHING (no wiki edits, no removal, no undo copy, no commit).
 - Idempotent: a second run with no new intake finds no resolvable members for
   already-retired clusters → nothing to move → no commit.
 
@@ -101,15 +107,17 @@ from athenaeum.storage import (
     HistoryError,
     IntakeRoot,
     Repository,
+    StorageFacade,
     Store,
     dir_view,
+    facade_for,
     intake_root_containing,
     intake_root_leads_to,
     intake_roots_in_use,
     load_config,
     local,
-    note_no_restore_point,
     open_store,
+    put_undo,
     repository,
     require_writable_paths,
 )
@@ -804,14 +812,36 @@ def _delete_in_intake_root(
     dir_view(local.probe(root.target).resolved).files.delete(name)
 
 
-def _keep_after_failed_delete(
-    report: RetireReport, entry: MergedWikiEntry, member: Path, exc: Exception
+def _put_undo_copy(
+    store: Store,
+    knowledge_root: Path,
+    config: dict[str, object] | None,
+    member: Path,
+    cache_dir: Path,
 ) -> None:
-    """Report *member* as kept: its delete in a declared intake root failed (athenaeum#3544)."""
+    """Copy *member* into the shared undo area before it is removed (athenaeum#3618).
+
+    The same on every storage medium, and for a held raw file too: the copy is read
+    through the facade, which reads a held file, and goes to the cache directory, never
+    into the store, so it is never staged or committed. Raises when the copy cannot be
+    written; the caller then keeps the member.
+    """
+    facade = store if isinstance(store, StorageFacade) else facade_for(knowledge_root, config)
+    put_undo(facade, facade.ref_for_path(member), cache_dir=cache_dir)
+
+
+def _keep_after_failed_delete(
+    report: RetireReport,
+    entry: MergedWikiEntry,
+    member: Path,
+    exc: Exception,
+    *,
+    step: str = "the delete in its declared intake root",
+) -> None:
+    """Report *member* as kept: its undo copy or its delete failed (athenaeum#3618)."""
     path = str(member)
     reason = (
-        f"kept: the delete in its declared intake root failed ({type(exc).__name__}: {exc}); "
-        "the next pass merges it again"
+        f"kept: {step} failed ({type(exc).__name__}: {exc}); the next pass merges it again"
     )
     log.warning("retire: %s %s", path, reason)
     report.moved = [m for m in report.moved if m != path]
@@ -835,7 +865,7 @@ def run_retire_pass(
     live_session_guard_quiet_window_seconds: int | None = None,
     cache_dir: Path | None = None,
 ) -> RetireReport:
-    """Move non-contradictory raw into the wiki, hold contradictory, git rm moved.
+    """Move non-contradictory raw into the wiki, hold contradictory, retire moved.
 
     Args:
         entries: The :class:`MergedWikiEntry` list returned by
@@ -854,12 +884,11 @@ def run_retire_pass(
         projects_root: Transcript root for origin verification (injectable in
             tests). Defaults to ``~/.claude/projects`` inside
             :func:`verify_user_stated`.
-        store: The Tier-A recoverability gate (design note §4.4 R1; issue
-            athenaeum#978), injectable so a test can supply a fake declaring
-            ``capabilities.versioned=False`` without a real git repo. Defaults
-            to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
-            *knowledge_root* — same effective check as the ad-hoc
-            ``(knowledge_root / ".git").exists()`` this replaces.
+        store: The store the pass reads, removes through and (on a versioned
+            store) commits to, injectable for tests. Defaults to the store
+            opened over *knowledge_root*. Its history, or the lack of one, no
+            longer gates the pass: every raw file is copied to the shared undo
+            area under *cache_dir* before it is removed (athenaeum#3618).
         live_session_guard: Issue athenaeum#1728 opt-out for the live-session guard
             (see :mod:`athenaeum.live_session_guard`). ``None`` resolves via
             yaml ``librarian.live_session_guard`` (default on); an explicit
@@ -873,8 +902,9 @@ def run_retire_pass(
             ``librarian.live_session_guard_quiet_window_seconds`` (default
             1800s / 30 minutes).
         cache_dir: Root holding the live-session guard's session-end markers
-            (``<cache_dir>/live-session-markers/<scope>.json``), injectable
-            for tests. Defaults to :func:`athenaeum.config.resolve_cache_dir`.
+            (``<cache_dir>/live-session-markers/<scope>.json``) and the shared
+            undo area (``<cache_dir>/undo/``), injectable for tests. Defaults to
+            :func:`athenaeum.config.resolve_cache_dir`.
 
     Returns:
         A :class:`RetireReport` describing what was (or, on dry-run, would be)
@@ -1047,26 +1077,10 @@ def run_retire_pass(
         return report
 
     store = store if store is not None else open_store(resolved_config, knowledge_root)
-    no_history = store.capabilities.declares_no_history
-    if no_history:
-        note_no_restore_point(log, knowledge_root, "retire")
-    elif not store.capabilities.versioned:
-        # Recovery is git-only (design note §4.4 R1): refuse to retire
-        # against a store that cannot produce a restore point.
-        log.warning(
-            "retire: store at %s is not versioned — refusing to retire raw "
-            "(recovery is git-only); leaving %d candidate file(s) in place",
-            knowledge_root,
-            len(report.moved),
-        )
-        for disp in report.dispositions:
-            if disp.disposition == MOVE:
-                disp.disposition = SKIP
-                disp.reason = "no git repo — not retired (recovery is git-only)"
-        report.moved = []
-        report.wiki_updated = []
-        _log_report(report)  # Quine nit1: surface why nothing happened.
-        return report
+    # Git history is the medium's own backup where the store has it: the snapshot and
+    # commit below stay on a versioned store. It is not a gate: a store with no history
+    # is retired like any other, with the shared undo copy as its restore point.
+    use_git = store.capabilities.versioned and not store.capabilities.declares_no_history
 
     if not retiring:
         # Holds only (or empty) — nothing to commit. No-op run.
@@ -1111,20 +1125,14 @@ def run_retire_pass(
         for _e, members in _repo_members(retiring, outside)
         for m in members
     ]
-    if not no_history:
+    if use_git:
+        # A held raw file is left out of the snapshot (athenaeum#3178) and is not refused
+        # for it: its restore point is the undo copy taken before it is removed.
         _commit_paths_if_staged(
             knowledge_root,
             snapshot_rel + index_backup_rel,
             "librarian: auto-memory raw intake provenance snapshot",
         )
-        # All or nothing, as ``git rm`` was: a member the snapshot does not hold (a held raw
-        # file, an untracked one) is never deleted, because history could not bring it back.
-        unheld = _repository(knowledge_root).uncommitted([kr / rel for rel in snapshot_rel])
-        if unheld:
-            raise HistoryError(
-                "refusing to retire raw files the provenance snapshot does not hold: "
-                + ", ".join(sorted(unheld))
-            )
 
     # Move: enrich each retiring entry's wiki page (verified footnotes +
     # per-fact markers + retired flag) and overwrite it.
@@ -1149,10 +1157,23 @@ def run_retire_pass(
         wiki_rel.append(str(local.probe(page).resolved.relative_to(kr)))
     retiring = written
 
-    # Retire: git rm the moved raw files (staged deletion, recoverable). Issue
-    # athenaeum#682: this happens BEFORE the index sweep so the sweep's fail-closed
-    # absence check (below) observes the post-deletion disk state — a member
-    # whose file genuinely went away is pruned; one that survived is kept.
+    # Retire: remove the moved raw files. Issue athenaeum#682: this happens BEFORE the
+    # index sweep so the sweep's fail-closed absence check (below) observes the
+    # post-deletion disk state — a member whose file genuinely went away is pruned; one
+    # that survived is kept. Each member is first copied into the shared undo area
+    # (athenaeum#3618); one whose copy cannot be written is kept, never removed.
+    undone: list[tuple[MergedWikiEntry, list[Path]]] = []
+    for entry, members in retiring:
+        kept_members: list[Path] = []
+        for member in members:
+            try:
+                _put_undo_copy(store, knowledge_root, resolved_config, member, guard_cache_dir)
+            except Exception as exc:  # noqa: BLE001 - fail closed: no copy, no removal
+                _keep_after_failed_delete(report, entry, member, exc, step="its undo copy")
+                continue
+            kept_members.append(member)
+        undone.append((entry, kept_members))
+    retiring = undone
     del_rel = [
         str(local.probe(m).resolved.relative_to(kr))
         for _e, members in _repo_members(retiring, outside)
@@ -1160,7 +1181,7 @@ def run_retire_pass(
     ]
     # A delete never follows a symlink: a link is removed itself, and the view refuses a
     # member reached through a linked directory. Under history the removal is staged
-    # by the one commit below (``git rm`` and the commit were two calls before).
+    # by the one commit below.
     for rel in del_rel:
         dir_view(kr).files.delete(rel)
     # A member in a declared intake root is deleted in that root's own directory. Its
@@ -1176,7 +1197,7 @@ def run_retire_pass(
                 _delete_in_intake_root(kr, root, name)
             except Exception as exc:  # noqa: BLE001 - one failed delete must not abort the pass
                 _keep_after_failed_delete(report, entry, member, exc)
-    if not no_history:
+    if use_git:
         # ``git rm`` pruned every directory it left empty, and so does this.
         _prune_empty_dirs(kr, del_rel)
     # Issue athenaeum#2736: ``git rm`` prunes every directory it leaves empty --
@@ -1216,7 +1237,7 @@ def run_retire_pass(
     # Commit B — wiki updates + index rewrites + raw deletions TOGETHER (single
     # recoverable commit). Scoped staging (Quine C2): exactly the deleted members,
     # the wiki entries and the indexes we rewrote, not ``-A``.
-    if not no_history:
+    if use_git:
         made = _repository(knowledge_root).commit_paths(
             [kr / rel for rel in (*del_rel, *wiki_rel, *index_rel)],
             f"librarian: move-then-retire ({len(report.moved)} moved, "

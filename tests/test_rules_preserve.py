@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -399,6 +400,9 @@ class TestUnclaimedPreserve:
         dest = outside / "hestia-lanes" / "dump.txt"
         assert dest.is_file()
         assert dest.read_text(encoding="utf-8") == "plain log text\n"
+        # athenaeum#3618: the removed source has an undo copy, on a store with no history.
+        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        assert len(entries) == 1 and entries[0].read_bytes().endswith(b"plain log text\n")
 
 
 class TestPreserveLedger:
@@ -1224,7 +1228,9 @@ class TestRetireRefusals:
         assert outside.exists()
         assert _git(root, "rev-parse", "HEAD").stdout == head
 
-    def test_a_held_raw_file_is_kept_and_nothing_is_committed(self, tmp_path: Path) -> None:
+    def test_a_held_raw_file_is_removed_with_an_undo_copy_and_nothing_is_committed(
+        self, tmp_path: Path
+    ) -> None:
         from athenaeum.rules import retire_compiled_raw_file
         from athenaeum.storage import set_raw_hold
 
@@ -1234,9 +1240,14 @@ class TestRetireRefusals:
         try:
             # An explicit store: opening one from config re-registers the run's own hold.
             store = FilesystemStore(root, {})
-            assert retire_compiled_raw_file(root, raw, rule_tag="t@1", store=store) is False
+            before = raw.read_bytes()
+            assert retire_compiled_raw_file(root, raw, rule_tag="t@1", store=store) is True
         finally:
             set_raw_hold(root, None)
 
-        assert raw.exists()
+        # athenaeum#3618: the hold keeps the file out of history; it is not a refusal. The
+        # file is copied to the undo area, never committed, and then removed.
+        assert not raw.exists()
         assert _git(root, "rev-parse", "HEAD").stdout == head
+        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        assert len(entries) == 1 and entries[0].read_bytes().endswith(before)

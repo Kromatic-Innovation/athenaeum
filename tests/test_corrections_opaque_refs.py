@@ -9,6 +9,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from athenaeum import corrections
 from athenaeum.corrections import (
     default_corrections_ledger_path,
@@ -137,10 +139,18 @@ def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path, conten
     assert "audit ledger" not in corrections.REDACTED_VALUE_PLACEHOLDER
 
 
-def test_duplicate_handoff_guard_works_on_refs(tmp_path: Path, content_reader) -> None:
+def test_duplicate_handoff_guard_works_on_refs(
+    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
     wiki, raw = _seed(tmp_path)
+
+    def no_undo(*_a: object, **_k: object) -> str:
+        raise OSError("the undo area is not writable")
+
+    # The undo copy cannot be written (athenaeum#3618), so retirement keeps the batch and
+    # it is carried over to the next run.
+    monkeypatch.setattr(corrections, "put_undo", no_undo)
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
-    # Not a git repository: retirement is refused, so the batch is carried over.
     assert (raw / SUBMITTER / f"{BATCH_ID}.jsonl").exists()
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
     assert len(_notes(raw)) == 1

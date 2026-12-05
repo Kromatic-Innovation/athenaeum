@@ -163,6 +163,7 @@ from athenaeum.storage import (
     ConflictError,
     HistoryError,
     StorageConfigError,
+    StorageFacade,
     Store,
     UndeclaredVaultDataError,
     append_file,
@@ -180,8 +181,8 @@ from athenaeum.storage import (
     local,
     location_for_class,
     note_discard,
-    note_no_restore_point,
     open_store,
+    put_undo,
     read_file,
     remove_file,
     repository,
@@ -4009,11 +4010,30 @@ def retire_batch(
     batch_path: Path,
     *,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
     signature takes no run config, so the run's config travels through the private
     helper, which :func:`run_correction_phase` calls directly."""
-    return _retire_batch(knowledge_root, batch_path, store=store, config=None)
+    return _retire_batch(knowledge_root, batch_path, store=store, config=None, cache_dir=cache_dir)
+
+
+def _put_batch_undo_copy(
+    knowledge_root: Path,
+    batch_path: Path,
+    store: Store,
+    config: dict[str, Any] | None,
+    cache_dir: Path | None,
+) -> None:
+    """Copy *batch_path* into the shared undo area before it is removed (athenaeum#3618).
+
+    The same on every storage medium, and for a batch the raw hold keeps out of history
+    too: the copy is read through the facade and written under the cache directory, never
+    into the store. Raises when the copy cannot be written."""
+    facade = (
+        store if isinstance(store, StorageFacade) else facade_for(knowledge_root, config)
+    )
+    put_undo(facade, facade.ref_for_path(batch_path), cache_dir=cache_dir)
 
 
 def _retire_batch(
@@ -4022,26 +4042,26 @@ def _retire_batch(
     *,
     store: Store | None = None,
     config: dict[str, Any] | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
-    """§5.4: once every record in a batch is terminal, retire it — a
-    ``git rm`` after a provenance-snapshot commit, recoverable from git
-    history, never hard-deleted (mirrors ``adapter-contract.md`` §4.5 /
-    ``retire.py``'s exact two-commit pattern).
+    """§5.4: once every record in a batch is terminal, retire it.
 
-    Refuses (returns ``False``) against a store that is not versioned
-    (design note §4.4 R1; issue athenaeum#978): the plain-``unlink``
-    fallback this used to fall through to when *knowledge_root* was not a
-    git repository (documented as best-effort for "a bare filesystem test
-    fixture") is REMOVED — that was exactly the silent degradation to an
-    unrecoverable delete R1 prohibits. A ``git rm`` that itself fails
-    (rather than "no git repo" at all) also now refuses rather than falling
-    through to ``unlink`` — the old fallback covered both cases identically,
-    so removing it removes both.
+    The batch is first copied into the shared undo area (:func:`athenaeum.storage.put_undo`,
+    athenaeum#3618) and only then removed, on every storage medium: recovery is within
+    the undo window, or through the storage medium after it. If the copy cannot be
+    written the batch stays in place and this returns ``False``. Nothing here refuses
+    because the store has no history.
 
-    *store* is the Tier-B recoverability gate, injectable so a test can
-    supply a fake declaring ``capabilities.versioned=False`` without a real
-    git repo. Defaults to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
-    *knowledge_root*. Returns ``True`` on success.
+    On a versioned store the removal is still the two-commit pattern of
+    ``adapter-contract.md`` §4.5 / ``retire.py`` (a provenance-snapshot commit, then
+    ``git rm``): the medium's own backup, no longer the gate. A batch the raw hold keeps
+    out of history (athenaeum#3178) that screening cannot adopt is never committed: it
+    is removed after its undo copy. A ``git`` step that fails falls back to the plain
+    removal, the undo copy being in place.
+
+    *store* is injectable for tests. Defaults to the store opened over *knowledge_root*.
+    *cache_dir* holds the undo area; defaults to the configured cache directory.
+    Returns ``True`` on success.
     """
     if not _exists(batch_path):
         return True
@@ -4049,50 +4069,51 @@ def _retire_batch(
         store = open_store(
             config if config is not None else load_config(knowledge_root), knowledge_root
         )
-    if store.capabilities.declares_no_history:
-        note_no_restore_point(log, knowledge_root, "corrections")
-        try:
-            remove_file(batch_path)
-        except OSError as exc:
-            log.warning("corrections: could not remove batch %s: %s", batch_path, exc)
-            return False
-        return True
-    if not store.capabilities.versioned:
-        log.warning(
-            "corrections: store at %s is not versioned — refusing to "
-            "retire batch %s (recovery is git-only)",
-            knowledge_root,
-            batch_path,
-        )
-        return False
     try:
-        rel = str(
-            local.probe(batch_path).resolved.relative_to(local.probe(knowledge_root).resolved)
-        )
-    except ValueError:
-        rel = str(batch_path)
-    repo = repository(knowledge_root)
-    if repo is not None and not _adopt_held_batch(knowledge_root, rel, config):
+        _put_batch_undo_copy(knowledge_root, batch_path, store, config, cache_dir)
+    except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
         log.warning(
-            "corrections: batch %s is held by the raw screen and could not be adopted — "
+            "corrections: could not write the undo copy of batch %s (%s: %s) — "
             "leaving it in place (not retired)",
             batch_path,
-        )
-        return False
-    try:
-        if repo is None:
-            raise HistoryError(f"{knowledge_root} is not inside a git repository")
-        repo.commit_paths(
-            [batch_path], f"librarian: field-correction batch provenance snapshot ({rel})"
-        )
-        repo.remove_paths([batch_path], f"librarian: field-correction batch retired ({rel})")
-    except HistoryError as exc:
-        log.warning(
-            "corrections: git rm failed for %s — refusing to retire (no "
-            "unlink fallback): %s",
-            batch_path,
+            type(exc).__name__,
             exc,
         )
+        return False
+    if store.capabilities.versioned and not store.capabilities.declares_no_history:
+        try:
+            rel = str(
+                local.probe(batch_path).resolved.relative_to(local.probe(knowledge_root).resolved)
+            )
+        except ValueError:
+            rel = str(batch_path)
+        repo = repository(knowledge_root)
+        if repo is not None and _adopt_held_batch(knowledge_root, rel, config):
+            try:
+                repo.commit_paths(
+                    [batch_path], f"librarian: field-correction batch provenance snapshot ({rel})"
+                )
+                repo.remove_paths(
+                    [batch_path], f"librarian: field-correction batch retired ({rel})"
+                )
+                return True
+            except HistoryError as exc:
+                log.warning(
+                    "corrections: git rm failed for %s (%s) — removing it with its undo copy "
+                    "in place",
+                    batch_path,
+                    exc,
+                )
+        elif repo is not None:
+            log.info(
+                "corrections: batch %s is held by the raw screen and could not be adopted — "
+                "removing it with its undo copy, never committing it",
+                batch_path,
+            )
+    try:
+        remove_file(batch_path)
+    except OSError as exc:
+        log.warning("corrections: could not remove batch %s: %s", batch_path, exc)
         return False
     return True
 

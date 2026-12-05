@@ -865,3 +865,32 @@ def test_config_reference_documents_the_setting() -> None:
         assert message in text
     for fact in ("raw/_stores/", "raw/answers/", "storage.history: none", "sync client"):
         assert fact in text
+
+
+def test_a_held_correction_batch_is_removed_with_an_undo_copy_and_never_committed(
+    tmp_path: Path,
+) -> None:
+    """athenaeum#3618: a batch the hold keeps out of history that screening cannot adopt
+    is copied to the undo area and removed, not left on disk; it is never committed."""
+    import os
+
+    from athenaeum.corrections import retire_batch
+    from athenaeum.storage import facade_for, restore_undo
+
+    cfg = _cfg(tmp_path / "vault", extra_routes=[{"page_type": "secret_page", "to": ["vault"]}])
+    kb = _kb(tmp_path, cfg)
+    batch = _put_raw(kb, "no declared type here\n")
+    report = raw_screening.screen_raw_intake(kb, cfg)
+    assert report.needs_processing == [RAW_REL]
+    assert open_store(cfg, kb).snapshot("snap") is None  # held: not committable
+    head = _git(kb, "rev-parse", "HEAD")
+
+    assert retire_batch(kb, batch) is True
+
+    assert not batch.exists()
+    assert not _committed(kb, RAW_REL) and "no declared type here" not in _all_history(kb)
+    assert _git(kb, "rev-parse", "HEAD") == head
+    entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+    assert len(entries) == 1
+    restore_undo(facade_for(kb, cfg), entries[0].stem, cache_dir=entries[0].parent.parent)
+    assert batch.read_bytes() == b"no declared type here\n"
