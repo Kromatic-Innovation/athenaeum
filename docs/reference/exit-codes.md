@@ -329,6 +329,14 @@ unresolvable `--into`/`--merge` reference (`athenaeum decisions propose-fold`)
 — all reported the same way: a message to stderr, then `2`, before any work
 starts.
 
+The same `2` is the configuration-error code for a cache dir
+(`ATHENAEUM_CACHE_DIR`) that lies inside the knowledge root: `athenaeum run`
+(its migration check, athenaeum#3659) and `athenaeum storage migrate` print one
+`error:` line naming both paths, say the cache dir must be outside the
+knowledge root, and exit `2` before opening the store (athenaeum#3680;
+`EXIT_CONFIG_ERROR` in `src/athenaeum/layout_migrate.py`). `run` still refuses:
+it never starts. Only checked once this release registers a migrate step.
+
 Commands following this convention: `athenaeum authority`, `athenaeum axiom`,
 `athenaeum schema`, `athenaeum description`, `athenaeum dimensions`,
 `athenaeum memory-class`, `athenaeum triage`,
