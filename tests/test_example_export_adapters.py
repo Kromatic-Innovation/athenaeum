@@ -245,6 +245,24 @@ def test_slack_bad_message_in_a_later_channel_writes_nothing(tmp_path: Path) -> 
     assert _all_files(kb) == []
 
 
+@pytest.mark.parametrize("bad_ts", ["not-a-number", None, "nan", "inf", "1e300"])
+def test_slack_invalid_ts_names_it_and_writes_nothing(tmp_path: Path, bad_ts: object) -> None:
+    """A malformed ``ts`` is a clean export error, not a traceback."""
+    export = tmp_path / "export"
+    shutil.copytree(SLACK_EXPORT, export)
+    day = export / "kiln-ops" / "2026-01-12.json"
+    day.write_text(
+        json.dumps([{"type": "message", "user": "U001", "text": "x", "ts": bad_ts}]),
+        encoding="utf-8",
+    )
+    kb = _kb(tmp_path)
+    proc = _run(SLACK, export, kb, "--channel", "general", "--channel", "kiln-ops")
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    assert "'ts'" in proc.stderr
+    assert _all_files(kb) == []
+
+
 # --- AC5: stdout carries counts only ----------------------------------------------
 
 

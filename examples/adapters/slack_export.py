@@ -64,6 +64,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -202,6 +203,18 @@ def _is_dropped(message: dict[str, Any], users: Users) -> bool:
     return message.get("user") in users.bots
 
 
+def _parse_ts(value: Any, label: str) -> float:
+    """A message ``ts`` as seconds since the epoch, or an ExportError naming the key."""
+    try:
+        ts = float(value)
+        if not math.isfinite(ts):
+            raise ValueError("not finite")
+        datetime.fromtimestamp(ts, timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        raise ExportError(f"{label}: key 'ts' is not a valid timestamp") from exc
+    return ts
+
+
 def channel_months(
     archive: Archive, channel: dict[str, Any], users: Users
 ) -> dict[str, list[tuple[float, str, str]]]:
@@ -226,7 +239,7 @@ def channel_months(
             _require([message], ("text",), label)
             months.setdefault(match.group(1), []).append(
                 (
-                    float(message["ts"]),
+                    _parse_ts(message["ts"], label),
                     users.name(message.get("user", "")),
                     users.resolve_mentions(str(message["text"])),
                 )
