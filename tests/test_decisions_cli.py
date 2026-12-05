@@ -266,9 +266,46 @@ def test_list_text(knowledge_root: Path) -> None:
     assert "Is Acme still Series A?" in out
 
 
-def test_bad_subcommand_usage() -> None:
-    rc, _ = _run(["decisions"])
-    assert rc == 2
+@pytest.fixture
+def home_knowledge(
+    knowledge_root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Point ``~/knowledge`` (the default ``--path``) at the fixture root."""
+    home = tmp_path_factory.mktemp("home")
+    (home / "knowledge").symlink_to(knowledge_root, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    return knowledge_root
+
+
+def test_bare_decisions_equals_list(home_knowledge: Path) -> None:
+    """Issue athenaeum#3387: bare ``decisions`` is ``decisions list`` with defaults."""
+    rc_list, out_list = _run(["decisions", "list"])
+    rc_bare, out_bare = _run(["decisions"])
+    assert rc_list == 0
+    assert "Lean Startup" in out_list  # non-trivial: a pending decision exists
+    assert (rc_bare, out_bare) == (rc_list, out_list)
+
+
+def test_bare_decisions_empty_queue(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "wiki").mkdir()
+    home = tmp_path_factory.mktemp("home")
+    (home / "knowledge").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    rc, out = _run(["decisions"])
+    assert rc == 0
+    assert out.strip() == "0 decisions pending"
+
+
+def test_unknown_subcommand_still_errors() -> None:
+    with pytest.raises(SystemExit) as exc:
+        _run(["decisions", "no-such-verb"])
+    assert exc.value.code == 2
 
 
 def test_list_empty_text(tmp_path: Path) -> None:
