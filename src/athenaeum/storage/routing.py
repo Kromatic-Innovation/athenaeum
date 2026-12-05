@@ -60,6 +60,7 @@ corpus policy for a specific entity beyond what ``storage.mapping`` says.
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import sys
 import threading
@@ -438,6 +439,40 @@ def _validate_history(raw: Any, key: str) -> str:
     return raw.strip()
 
 
+_log = logging.getLogger(__name__)
+
+#: Adapter names already warned about a redundant ``backing_store`` key, so
+#: each warns once per process however often the config is resolved.
+_REDUNDANT_BACKING_STORE_WARNED: set[str] = set()
+
+
+def _warn_if_backing_store_redundant(name: str, raw: dict[str, Any]) -> None:
+    """Warn once per process when ``backing_store: markdown`` sits beside ``backend``.
+
+    With ``backend`` set, the reader below already defaults ``backing_store``
+    to ``markdown``, so an explicit ``markdown`` builds the same adapter and
+    the line can be deleted (athenaeum#3663). No other value warns:
+    ``wiki-markdown`` changes ``StorageAdapter.backing_store``, a registered
+    implementation has no ``backend`` equivalent, and with no ``backend`` the
+    store backend is chosen when the store is opened. athenaeum never edits
+    ``athenaeum.yaml``; this only reports.
+    """
+    if raw.get("backend") is None or "backing_store" not in raw:
+        return
+    value = raw["backing_store"]
+    if not isinstance(value, str) or value.strip() != "markdown":
+        return
+    if name in _REDUNDANT_BACKING_STORE_WARNED:
+        return
+    _REDUNDANT_BACKING_STORE_WARNED.add(name)
+    _log.warning(
+        "storage.adapters.%s sets both backend and backing_store: markdown. "
+        "backing_store is redundant here (it defaults to markdown when backend "
+        "is set) and the line can be deleted; athenaeum does not edit the file.",
+        name,
+    )
+
+
 def _adapter_from_config(name: str, raw: Any) -> StorageAdapter:
     """Build a :class:`StorageAdapter` from one ``storage.adapters`` entry."""
     if not isinstance(raw, dict):
@@ -451,6 +486,7 @@ def _adapter_from_config(name: str, raw: Any) -> StorageAdapter:
             f"got {backend!r}"
         )
     backing_store = raw.get("backing_store", "markdown" if backend is not None else None)
+    _warn_if_backing_store_redundant(name, raw)
     surface_root = raw.get("surface_root")
     if not isinstance(backing_store, str) or not backing_store.strip():
         raise StorageConfigError(
