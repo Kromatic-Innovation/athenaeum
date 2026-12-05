@@ -49,6 +49,17 @@ _PAGE_RE = re.compile(r"^([0-9a-f]{6,32})-.*\.md$")
 #: reaches :func:`resolve_path`, which is the editor-open security boundary.
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md$")
 
+#: The ledger's id for an auto-memory page: ``auto-memory/<scope>/<file>.md``
+#: (athenaeum#3730). Strict on purpose, because this too reaches
+#: :func:`resolve_path`: exactly two separators, a scope drawn from
+#: ``[A-Za-z0-9._-]`` (a leading ``-`` is legal: Claude Code scopes are
+#: path-derived), and a file part of the :data:`_FILENAME_RE` shape. ``..`` is
+#: refused in any position by :func:`_auto_memory_parts`. The regex runs before
+#: any filesystem access.
+_AUTO_MEMORY_RE = re.compile(
+    r"^auto-memory/([A-Za-z0-9_-][A-Za-z0-9._-]{0,200})/([A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md)$"
+)
+
 #: Cap on a rendered description. The frontmatter value is already clamped
 #: upstream, but a hand-edited page can carry anything and the viewer must not
 #: be the place a 40KB paragraph lands in a table cell.
@@ -201,9 +212,77 @@ def _related_uids(lines: list[str]) -> list[str]:
     return out
 
 
+def _auto_memory_parts(value: str) -> tuple[str, str] | None:
+    """``(scope, filename)`` for a well-formed auto-memory id, else ``None`` (athenaeum#3730)."""
+    match = _AUTO_MEMORY_RE.match(value or "")
+    if match is None or ".." in value:
+        return None
+    return match.group(1), match.group(2)
+
+
+def _declared_auto_memory_links(knowledge_root: Path) -> set[str]:
+    """Places under ``raw/`` that ``storage.intake_roots`` declares AND that still lead there.
+
+    Fails closed: a config that cannot be loaded declares nothing, so a symlinked
+    auto-memory folder stays unresolved rather than being trusted by default.
+    """
+    try:
+        from athenaeum.storage import intake_roots_in_use, load_config
+
+        roots = intake_roots_in_use(load_config(knowledge_root), knowledge_root)
+    except Exception:  # noqa: BLE001 - any config problem means "nothing declared"
+        return set()
+    return {r.link.rstrip("/") for r in roots if not r.extra}
+
+
+def _auto_memory_file(rid: str, knowledge_root: Path) -> Path | None:
+    """Resolved path of the auto-memory page *rid* names, or ``None`` (athenaeum#3730).
+
+    The id fully determines the path, so nothing is walked. Containment:
+
+    - ``raw/auto-memory`` and ``raw/auto-memory/<scope>`` may be symlinks only
+      when ``storage.intake_roots`` declares that exact place and it still
+      leads to its pinned directory (the layout ``docs/guides/claude-code.md``
+      describes); an undeclared link is refused;
+    - the file, after realpath, must be a regular file inside the realpath of
+      its scope directory, so a symlinked FILE pointing elsewhere is refused;
+    - without a symlink the scope directory must stay inside the knowledge
+      root's ``raw/auto-memory``.
+    """
+    parts = _auto_memory_parts(rid)
+    if parts is None:
+        return None
+    scope, filename = parts
+    base = knowledge_root / "raw" / "auto-memory"
+    scope_dir = base / scope
+    base_probe = local.probe(base)
+    scope_probe = local.probe(scope_dir)
+    if not (base_probe.exists and scope_probe.exists and scope_probe.is_dir):
+        return None
+    if base_probe.is_symlink or scope_probe.is_symlink:
+        declared = _declared_auto_memory_links(knowledge_root)
+        if base_probe.is_symlink and "raw/auto-memory" not in declared:
+            return None
+        if scope_probe.is_symlink and f"raw/auto-memory/{scope}" not in declared:
+            return None
+    if not base_probe.is_symlink and not scope_probe.is_symlink:
+        if not scope_probe.resolved.is_relative_to(base_probe.resolved):
+            return None
+    found = local.probe(scope_dir / filename)
+    if not (found.exists and found.is_file):
+        return None
+    if not found.resolved.is_relative_to(scope_probe.resolved):
+        return None
+    return found.resolved
+
+
 def is_recorded_id(value: str) -> bool:
-    """Whether *value* is one of the two id shapes the ledger records."""
-    return bool(UID_RE.match(value or "") or _FILENAME_RE.match(value or ""))
+    """Whether *value* is one of the id shapes the ledger records."""
+    return bool(
+        UID_RE.match(value or "")
+        or _FILENAME_RE.match(value or "")
+        or _auto_memory_parts(value) is not None
+    )
 
 
 def _first_heading(path: Path) -> str:
@@ -221,7 +300,31 @@ def _first_heading(path: Path) -> str:
     return ""
 
 
-def load_page_info(uid: str, index: dict[str, list[str]]) -> PageInfo:
+def _load_auto_memory_info(uid: str, knowledge_root: Path | None) -> PageInfo:
+    """:class:`PageInfo` for an ``auto-memory/<scope>/<file>.md`` id (athenaeum#3730).
+
+    Unresolved (never an error) when the root is unknown or the file is absent
+    or refused. ``name`` falls back to the file stem.
+    """
+    if knowledge_root is None:
+        return PageInfo(uid=uid)
+    path = _auto_memory_file(uid, Path(knowledge_root))
+    if path is None:
+        return PageInfo(uid=uid)
+    lines = _read_frontmatter_block(path)
+    return PageInfo(
+        uid=uid,
+        resolved=True,
+        name=_scalar(lines, "name") or path.stem,
+        description=_scalar(lines, "description"),
+        path=str(path),
+        related=_related_uids(lines),
+    )
+
+
+def load_page_info(
+    uid: str, index: dict[str, list[str]], *, knowledge_root: Path | None = None
+) -> PageInfo:
     """Resolve one recorded id to its name/description/related, via *index*.
 
     When several files carry the id, the one whose frontmatter actually names
@@ -232,6 +335,8 @@ def load_page_info(uid: str, index: dict[str, list[str]]) -> PageInfo:
     """
     if not is_recorded_id(uid):
         return PageInfo(uid=uid or "")
+    if _auto_memory_parts(uid) is not None:
+        return _load_auto_memory_info(uid, knowledge_root)
     candidates = index.get(uid) or []
     if not candidates:
         return PageInfo(uid=uid)
@@ -278,6 +383,9 @@ def resolve_path(
     """
     if not is_recorded_id(uid):
         return None
+    if _auto_memory_parts(uid) is not None:
+        # The id fully determines the path; no index, no walk (athenaeum#3730).
+        return _auto_memory_file(uid, Path(wiki_root).parent)
     lookup = build_uid_index(wiki_root) if index is None else index
     # Resolve through the same preference order the display uses, so clicking a
     # row opens the page whose name is on that row rather than a prefix-sharing

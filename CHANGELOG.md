@@ -115,6 +115,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 - `athenaeum run` and `athenaeum storage migrate` with `ATHENAEUM_CACHE_DIR` inside the knowledge root now print one error line naming both paths (the cache dir must be outside the knowledge root) and exit `2`, instead of a raw `LocalRefusal` traceback; `run` still refuses to start (athenaeum#3680).
 - A store transaction (`put`, `delete`, `move`) now accepts the cheaper `stat:` version token a listing reports for a file older than a few seconds, as `Meta` promises; before, its pre-commit check compared tokens as strings and refused it with `TransactionConflict` although the object was unchanged (athenaeum#3666).
+- `athenaeum viewer --json` now resolves auto-memory pages: an id of the form `auto-memory/<scope>/<file>.md` maps to `<knowledge root>/raw/auto-memory/<scope>/<file>.md` and returns `resolved: true`, the `path`, and the `name` (file stem when the frontmatter has none) and `description` from its frontmatter, and the `/open` route can open it. Before, the ledger's auto-memory ids always came back unresolved. The id shape is strict (exactly two separators, no `..`), a symlinked scope folder is followed only when `storage.intake_roots` declares it, and a symlinked file leading outside its scope folder is refused; a missing file still returns `resolved: false` (athenaeum#3730). `schema_version` stays 1.
 
 ## [0.33.0] - 2026-12-03
 
