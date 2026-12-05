@@ -352,6 +352,19 @@ it that is still retired, including a tombstone retired by an earlier,
 separate run. A retired page is never edited by later passes (a contested flag
 is not written to it), so the restore stays exact. Without `--apply` both commands are a dry run.
 
+**Fold tombstones are redirect stubs.** A page folded into another by a merge keeps
+only its frontmatter: `status: folded`, `folded_into: <canonical file stem>`,
+`embedded: false`, the page's own other keys, and `fold_body_undo: <id>`, the entry
+in the shared undo area (the `undo/` directory under the cache dir) that holds the
+page as it was before the fold. The body is empty. Entries older than the undo window
+(`librarian.undo_window_days`) are purged; `athenaeum decisions unfold` restores from the
+entry while it exists and otherwise refuses. A stub written by `athenaeum fold-migrate`
+also carries `fold_body_migrated: true`. Recall, the comparator, name-collision
+proposals, `fold-lint` and the entity index read only the frontmatter, so a stub and a
+tombstone that still holds a body behave the same. Archived merge blocks in
+`wiki/_pending_merges_archive.md` have no `**Draft**:` field; a block that
+`athenaeum fold-migrate` stripped has a `**Draft stripped**: undo <id>` line where it was.
+
 **Dismissing a short-name notice.** A parked short-name-collision notice
 (`short_name_escalated`) is normally answered with the uid of a page to attach
 the observation to. When the observation is simply out of scope, answer it with

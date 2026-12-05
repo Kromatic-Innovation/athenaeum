@@ -377,6 +377,7 @@ wb06-answers,tests/test_fingerprint_cache.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
 wa2-models,tests/test_fold_question_answers.py
+wb11-fold-repair,tests/test_fold_stub_3619.py
 wb04-pending-merges,tests/test_fold_stub_canonical_and_stale_widen_2514.py
 wa2-models,tests/test_fold_target_identity.py
 wb11-fold-repair,tests/test_fold_target_repair.py

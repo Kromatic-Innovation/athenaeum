@@ -179,14 +179,15 @@ class TestFoldIntoExisting:
         assert src_a.exists()
         assert src_b.exists()
         assert set(result["folded_sources"]) == {str(src_a), str(src_b)}
-        for src, body in ((src_a, "a\n"), (src_b, "b\n")):
+        for src in (src_a, src_b):
             meta, src_body = parse_frontmatter(src.read_text(encoding="utf-8"))
             assert is_tombstone(meta)
             assert tombstone_target(meta) == "canonical"
             assert meta["embedded"] is False
-            # The body is untouched — never destroyed, only the source page
-            # is excluded from recall/index/embedding going forward.
-            assert src_body == body
+            # athenaeum#3619: the tree keeps only the redirect stub. The body is in
+            # the shared undo area (named on the stub), never destroyed.
+            assert src_body == ""
+            assert meta["fold_body_undo"]
 
     def test_fold_does_not_tombstone_canonical_reappearing_in_own_sources(
         self, tmp_path: Path
