@@ -31,13 +31,6 @@ _spec.loader.exec_module(finder)
 KNOWN_TRIPLICATES: dict[frozenset[str], str] = {
     frozenset(
         {
-            "memory_class_backfill.py:counts_by_reason",
-            "page_description.py:counts_by_reason",
-            "schema_migrate.py:counts_by_reason",
-        }
-    ): "one copy lives in a *_migrate.py module that another refactor owns",
-    frozenset(
-        {
             "bounce_divergence.py:_read_probe",
             "corrections.py:_read_text",
             "do_not_email_divergence.py:_read_probe",
