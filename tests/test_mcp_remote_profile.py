@@ -87,6 +87,37 @@ PIN_PARAMETER_NAMES = frozenset(
     }
 )
 
+#: The exact tool list ``serve --profile remote`` serves (athenaeum#3691).
+#: Adding a name here is the decision that a new tool may reach a
+#: third-party host; do not regenerate it from whatever the server lists.
+REMOTE_PROFILE_SERVED_TOOLS: frozenset[str] = frozenset(
+    {
+        "calibration_summary",
+        "entity_schema",
+        "enumerate_entities",
+        "list_axiom_audit",
+        "list_pending_decisions",
+        "list_pending_merges",
+        "list_pending_questions",
+        "queue_digest",
+        "raise_decision",
+        "read_entity",
+        "recall",
+        "relevance_policy",
+        "remember",
+        "scan_retraction_cascade",
+        "set_capture_rule",
+    }
+)
+
+#: The served tools whose MCP annotation is not read-only: the three
+#: queue-adding mutators of ``REMOTE_PROFILE_ENABLED_MUTATORS`` plus
+#: ``scan_retraction_cascade``, which appends a ``retraction`` review item to
+#: the decision queue when it finds a merge resting on a retracted source.
+REMOTE_PROFILE_SERVED_WRITE_TOOLS: frozenset[str] = frozenset(
+    {"remember", "raise_decision", "set_capture_rule", "scan_retraction_cascade"}
+)
+
 #: Per-tool ``{name: {"properties": [...], "required": [...]}}`` read off a
 #: server built from the MERGE BASE (`origin/develop`) before this issue's
 #: change, and verified identical on this branch. This is AC1's "before" and
@@ -379,8 +410,45 @@ class TestRemoteProfileToolAllowlist:
             _server(corpus, remote_policy=build_remote_policy(profile=REMOTE_PROFILE))
         )
         assert served == expected
-        # D5: the two append-only mutators stay available.
+        # D5: the append-only mutators stay available.
         assert REMOTE_PROFILE_ENABLED_MUTATORS <= served
+
+    def test_remote_profile_serves_exactly_the_pinned_tool_list(
+        self, corpus: Path
+    ) -> None:
+        """athenaeum#3691: the remote tool list is pinned by name.
+
+        The test above derives the remote set as "everything minus the
+        disabled three", so a tool added to ``create_server`` reaches a
+        third-party host silently. This literal makes that a deliberate
+        edit: a new tool fails here naming itself until someone decides
+        it belongs on the remote profile.
+        """
+        served = _tool_names(
+            _server(corpus, remote_policy=build_remote_policy(profile=REMOTE_PROFILE))
+        )
+        assert served == REMOTE_PROFILE_SERVED_TOOLS, (
+            f"remote tool list changed: added {sorted(served - REMOTE_PROFILE_SERVED_TOOLS)}, "
+            f"removed {sorted(REMOTE_PROFILE_SERVED_TOOLS - served)}"
+        )
+
+    def test_remote_profile_write_tools_are_pinned(self, corpus: Path) -> None:
+        """Every served tool not annotated read-only is named here.
+
+        The class comes from each tool's own MCP ``readOnlyHint``, the same
+        annotation the OAuth scope guard reads, so a read tool that becomes
+        a write tool fails here even when its name is unchanged.
+        """
+        tools = _tools(
+            _server(corpus, remote_policy=build_remote_policy(profile=REMOTE_PROFILE))
+        )
+        write_tools = {
+            tool.name
+            for tool in tools
+            if not (tool.annotations is not None and tool.annotations.readOnlyHint)
+        }
+        assert write_tools == REMOTE_PROFILE_SERVED_WRITE_TOOLS
+        assert REMOTE_PROFILE_ENABLED_MUTATORS <= write_tools
 
     def test_an_explicit_allowlist_serves_exactly_the_named_tools(self, corpus: Path) -> None:
         allowed = frozenset({"recall", "read_entity"})

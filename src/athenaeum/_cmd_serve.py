@@ -77,8 +77,9 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "'remote' pins this server for exposure to a third-party host: the "
         "three owner-only decision-queue mutators (resolve_question, "
         "resolve_merge, review_audit_item) are not registered at all, while "
-        "remember and raise_decision stay available, and sensitive fields are "
-        "withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE "
+        "remember, raise_decision and set_capture_rule (which over HTTP only "
+        "files a proposal into the decision queue) stay available, and "
+        "sensitive fields are withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE "
         "and serve.profile in athenaeum.yaml. Unset = no preset = unchanged "
         "behaviour.",
     )
