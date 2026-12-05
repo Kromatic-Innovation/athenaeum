@@ -654,6 +654,70 @@ _RECORDED_TERMS_MAX = 12
 _RECORDED_TERM_CHARS = 64
 
 
+#: Issue athenaeum#3731: how many withheld candidates a push record lists
+#: (the full count rides in ``withheld_total``).
+_RECORDED_WITHHELD_MAX = 10
+
+
+def _candidate_score(c: Candidate) -> float | None:
+    """The score the ranking path judged *c* by, in its backend's native
+    scale: BM25 rank for ``fts5`` (more negative is better), cosine distance
+    for ``vector`` (lower is better)."""
+    return c.floor_score if c.floor_score is not None else c.relevance
+
+
+def _attributed_terms(c: Candidate, terms: Sequence[str]) -> list[str]:
+    """The *terms* that appear as whole words in the page's name or
+    description -- the two columns the FTS5 query is scoped to
+    (:func:`_query_fts5`). Empty for a vector hit: an embedding match has no
+    term to attribute, and a fabricated one is worse than none. A stemmed
+    FTS5 match (``run`` against ``running``) is not attributed either; the
+    list is a lower bound, never a guess."""
+    if c.floor_backend != "fts5":
+        return []
+    haystack = f"{c.name} {c.description}".lower()
+    words = set(re.findall(r"\w+", haystack))
+    return [t for t in terms if t.lower() in words]
+
+
+def _trace_push_detail(
+    trace: dict[str, Any],
+    terms: Sequence[str],
+    packed: list[Candidate],
+    capped: list[Candidate],
+    merged: list[Candidate],
+    pre_floor: list[Candidate],
+) -> None:
+    """Record per-item score/rank/matched terms and the withheld set into
+    *trace* for :func:`record_context_push` (issue athenaeum#3731). Keyed by
+    filename: the envelope's ``candidates`` carry neither the score nor the
+    terms, and are a versioned schema."""
+    pushed = {c.filename for c in packed}
+    trace["push_items"] = {
+        c.filename: {
+            "score": _candidate_score(c),
+            "rank": rank,
+            "matched_terms": _attributed_terms(c, terms),
+        }
+        for rank, c in enumerate(packed, 1)
+    }
+    kept = {c.filename for c in merged}
+    withheld: list[dict[str, Any]] = []
+    for c in merged:
+        if c.filename in pushed:
+            continue
+        # A candidate past the cap never reached the budget; one that made
+        # the cap and still missed the push was skipped for its token cost.
+        reason = "budget" if c in capped else "cap"
+        withheld.append({"filename": c.filename, "score": _candidate_score(c), "reason": reason})
+    for c in pre_floor:
+        if c.filename not in kept:
+            withheld.append(
+                {"filename": c.filename, "score": _candidate_score(c), "reason": "below_floor"}
+            )
+    trace["withheld"] = withheld
+
+
 def _extract_terms(
     prompt: str,
     *,
@@ -1355,6 +1419,13 @@ def build_context(
     # into the withheld tally below. Each leg is floored before the merge, so
     # a page found by both legs is kept when either leg's hit clears its own
     # backend's floor. Skipped outright when no floor is set.
+    # Issue athenaeum#3731: the pre-floor merge, kept only to name what the
+    # floor removed in the push record's `withheld` list.
+    pre_floor = (
+        _dedupe([*fts_candidates, *vector_candidates])
+        if trace is not None and relevance_floor is not None
+        else []
+    )
     if relevance_floor is not None:
         fts_candidates = _apply_relevance_floor(fts_candidates, relevance_floor)
         vector_candidates = _apply_relevance_floor(vector_candidates, relevance_floor)
@@ -1375,6 +1446,8 @@ def build_context(
     capped = _apply_cap(merged, n, withheld_by_type)
     packed = _apply_budget(capped, budget, PREAMBLE, withheld_by_type)
     overflow = render_overflow_line(withheld_by_type, at_least=len(merged) >= window)
+    if trace is not None:
+        _trace_push_detail(trace, terms, packed, capped, merged, pre_floor)
 
     # Issue athenaeum#3032: the top hit's excerpt, inside whatever the token
     # budget and the hook output cap leave after the preamble and bullets.
@@ -1563,6 +1636,7 @@ def record_context_push(
                 scope = "open"
             else:
                 scope = "owner"
+            detail = (trace or {}).get("push_items", {}).get(filename) or {}
             items.append(
                 push_metrics.PushedItem(
                     id=push_metrics.opaque_push_id_from_filename(filename),
@@ -1574,6 +1648,10 @@ def record_context_push(
                     tier="internal",
                     scope=scope,
                     token_cost=int(c.get("token_cost", 0) or 0),
+                    # Issue athenaeum#3731: why this page was pushed.
+                    score=detail.get("score"),
+                    rank=detail.get("rank"),
+                    matched_terms=detail.get("matched_terms") or None,
                 )
             )
 
@@ -1613,6 +1691,20 @@ def record_context_push(
         # without the key predates the field or did not ask.
         if trace and isinstance(trace.get("neighbour_lines"), int):
             record.neighbour_lines = int(trace["neighbour_lines"])
+        # Issue athenaeum#3731: the candidates this push did NOT carry, top N
+        # by rank (ids from the same opaque-id function as the pushed items),
+        # and the full count. Only written when the caller knew the set.
+        if trace and isinstance(trace.get("withheld"), list):
+            all_withheld = trace["withheld"]
+            record.withheld = [
+                push_metrics.WithheldItem(
+                    id=push_metrics.opaque_push_id_from_filename(str(w["filename"])),
+                    score=w.get("score"),
+                    reason=str(w["reason"]),
+                )
+                for w in all_withheld[:_RECORDED_WITHHELD_MAX]
+            ]
+            record.withheld_total = len(all_withheld)
         return push_metrics.record_push(
             record, cache_dir=cache_dir, wiki_root=wiki_root, config=config
         )

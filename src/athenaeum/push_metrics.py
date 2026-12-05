@@ -704,6 +704,38 @@ class PushedItem:
     tier: str
     scope: str
     token_cost: int
+    #: Issue athenaeum#3731: why this page was pushed. ``score`` is the
+    #: ranking path's own relevance score, in the backend's native scale
+    #: (``docs/reference/data-formats.md``); ``rank`` is its 1-based position
+    #: in the push; ``matched_terms`` is the subset of the row's
+    #: ``query_terms`` the backend can attribute to the page. Each is
+    #: ``None`` (key omitted from the row) when the writer has no value --
+    #: never a guess -- so a row written before the field existed, or by a
+    #: path that cannot attribute, simply lacks the key.
+    score: float | None = None
+    rank: int | None = None
+    matched_terms: list[str] | None = None
+
+
+@dataclass
+class WithheldItem:
+    """One candidate a push did NOT carry (issue athenaeum#3731).
+
+    ``id`` comes from the same opaque-id function as :class:`PushedItem`, so
+    the ledger stays content-free. ``reason`` is one of
+    :data:`WITHHELD_REASONS`.
+    """
+
+    id: str
+    score: float | None
+    reason: str
+
+
+#: Why a candidate was withheld from a push (issue athenaeum#3731).
+WITHHELD_BELOW_FLOOR = "below_floor"
+WITHHELD_CAP = "cap"
+WITHHELD_BUDGET = "budget"
+WITHHELD_REASONS = (WITHHELD_BELOW_FLOOR, WITHHELD_CAP, WITHHELD_BUDGET)
 
 
 @dataclass
@@ -768,6 +800,13 @@ class PushRecord:
     #: carried. ``None`` (key omitted) for every writer that does not render
     #: neighbours, and for every row written before the field existed.
     neighbour_lines: int | None = None
+    #: Issue athenaeum#3731: the top-N candidates this push did NOT carry
+    #: (``id``, ``score``, ``reason`` only), and the full count of them.
+    #: ``None`` (keys omitted) for every writer that does not know its
+    #: withheld set and for every row written before the field existed;
+    #: ``[]`` / ``0`` means "knew, and nothing was withheld".
+    withheld: list[WithheldItem] | None = None
+    withheld_total: int | None = None
 
     @property
     def total_token_cost(self) -> int:
@@ -788,12 +827,7 @@ class PushRecord:
             # "check for the specific value; an absent key means the writer
             # did not have one." Rows written before the removal keep theirs.
             "items": [
-                {
-                    "id": it.id,
-                    "tier": it.tier,
-                    "scope": it.scope,
-                    "token_cost": it.token_cost,
-                }
+                _item_to_dict(it)
                 for it in self.items
             ],
             "pushed_count": len(self.items),
@@ -818,7 +852,45 @@ class PushRecord:
         # Issue athenaeum#3070: optional on read, like `query_terms`.
         if self.neighbour_lines is not None:
             d["neighbour_lines"] = self.neighbour_lines
+        # Issue athenaeum#3731: optional on read, like `neighbour_lines`.
+        if self.withheld is not None:
+            d["withheld"] = [
+                _withheld_to_dict(w) for w in self.withheld
+            ]
+        if self.withheld_total is not None:
+            d["withheld_total"] = self.withheld_total
         return d
+
+
+def _round_score(score: float) -> float:
+    """Score as recorded in the ledger: 4 decimals bounds the row's bytes."""
+    return round(float(score), 4)
+
+
+def _item_to_dict(it: PushedItem) -> dict[str, Any]:
+    """One ``items[]`` entry. Issue athenaeum#3731 keys appear only when set."""
+    d: dict[str, Any] = {
+        "id": it.id,
+        "tier": it.tier,
+        "scope": it.scope,
+        "token_cost": it.token_cost,
+    }
+    if it.score is not None:
+        d["score"] = _round_score(it.score)
+    if it.rank is not None:
+        d["rank"] = it.rank
+    if it.matched_terms:
+        d["matched_terms"] = list(it.matched_terms)
+    return d
+
+
+def _withheld_to_dict(w: WithheldItem) -> dict[str, Any]:
+    """One ``withheld[]`` entry: id, score and reason, nothing else."""
+    d: dict[str, Any] = {"id": w.id}
+    if w.score is not None:
+        d["score"] = _round_score(w.score)
+    d["reason"] = w.reason
+    return d
 
 
 #: Issue athenaeum#3732: ``skip_reason`` of a turn whose hook step ran out of
@@ -1453,7 +1525,9 @@ _TAIL_PUSH_ITEM_FIELDS = ("id", "tier", "scope", "token_cost")
 #: post-retirement row from being shaped as ``"memory_tier": null``, which
 #: would break the documented string type for a field whose real answer is
 #: "this writer had no tier to record".
-_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier",)
+#: Issue athenaeum#3731: ``score`` / ``rank`` / ``matched_terms`` follow the
+#: same rule.
+_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier", "score", "rank", "matched_terms")
 
 
 def _shape_tail_push_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -1521,6 +1595,17 @@ def _shape_tail_push_record(raw: dict[str, Any]) -> dict[str, Any]:
     neighbour_lines = raw.get("neighbour_lines")
     if isinstance(neighbour_lines, int) and not isinstance(neighbour_lines, bool):
         shaped["neighbour_lines"] = neighbour_lines
+    # Issue athenaeum#3731: include-only-when-present, like ``neighbour_lines``.
+    withheld = raw.get("withheld")
+    if isinstance(withheld, list):
+        shaped["withheld"] = [
+            {name: w[name] for name in ("id", "score", "reason") if name in w}
+            for w in withheld
+            if isinstance(w, dict)
+        ]
+    withheld_total = raw.get("withheld_total")
+    if isinstance(withheld_total, int) and not isinstance(withheld_total, bool):
+        shaped["withheld_total"] = withheld_total
     return shaped
 
 
