@@ -34,7 +34,7 @@ from athenaeum.storage import BackendKeyError, dir_view, local
 #: carries. Anchored and length-bounded because this value reaches
 #: :func:`resolve_path`, which is a filesystem lookup — a permissive pattern
 #: here is how a traversal attempt would get a chance to matter.
-UID_RE = re.compile(r"^[0-9a-f]{6,32}$")
+UID_RE = re.compile(r"^[0-9a-f]{6,32}\Z")
 
 #: Filename shape the corpus compiles to: ``<uid>-<slug>.md``.
 _PAGE_RE = re.compile(r"^([0-9a-f]{6,32})-.*\.md$")
@@ -47,7 +47,7 @@ _PAGE_RE = re.compile(r"^([0-9a-f]{6,32})-.*\.md$")
 #:
 #: A BASENAME only — no directory separators, no ``..`` — because this value
 #: reaches :func:`resolve_path`, which is the editor-open security boundary.
-_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md$")
+_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md\Z")
 
 #: The ledger's id for an auto-memory page: ``auto-memory/<scope>/<file>.md``
 #: (athenaeum#3730). Strict on purpose, because this too reaches
@@ -57,7 +57,7 @@ _FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md$")
 #: refused in any position by :func:`_auto_memory_parts`. The regex runs before
 #: any filesystem access.
 _AUTO_MEMORY_RE = re.compile(
-    r"^auto-memory/([A-Za-z0-9_-][A-Za-z0-9._-]{0,200})/([A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md)$"
+    r"^auto-memory/([A-Za-z0-9_-][A-Za-z0-9._-]{0,200})/([A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md)\Z"
 )
 
 #: Cap on a rendered description. The frontmatter value is already clamped
@@ -253,6 +253,11 @@ def _auto_memory_file(rid: str, knowledge_root: Path) -> Path | None:
     if parts is None:
         return None
     scope, filename = parts
+    # A symlinked ``raw/`` is never followed: the store does not follow it
+    # either (:func:`athenaeum.storage.intake_roots.linked_folders`), so
+    # trusting it here would open a second door the store keeps shut.
+    if local.probe(knowledge_root / "raw").is_symlink:
+        return None
     base = knowledge_root / "raw" / "auto-memory"
     scope_dir = base / scope
     base_probe = local.probe(base)
