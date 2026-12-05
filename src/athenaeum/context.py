@@ -1627,6 +1627,9 @@ def record_context_push(
         from athenaeum.models import parse_audience_index_string
 
         items: list[Any] = []
+        from athenaeum.config import resolve_push_record_query_terms
+
+        record_terms = resolve_push_record_query_terms(config)
         for c in candidates:
             filename = str(c.get("filename", ""))
             roles, is_public = parse_audience_index_string(str(c.get("audience", "") or ""))
@@ -1637,6 +1640,9 @@ def record_context_push(
             else:
                 scope = "owner"
             detail = (trace or {}).get("push_items", {}).get(filename) or {}
+            # `matched_terms` are prompt terms, so the query-terms opt-out
+            # covers them exactly as it covers the row's `query_terms`.
+            matched = detail.get("matched_terms") if record_terms else None
             items.append(
                 push_metrics.PushedItem(
                     id=push_metrics.opaque_push_id_from_filename(filename),
@@ -1651,7 +1657,9 @@ def record_context_push(
                     # Issue athenaeum#3731: why this page was pushed.
                     score=detail.get("score"),
                     rank=detail.get("rank"),
-                    matched_terms=detail.get("matched_terms") or None,
+                    matched_terms=[str(t)[:_RECORDED_TERM_CHARS] for t in matched] or None
+                    if matched
+                    else None,
                 )
             )
 
@@ -1678,9 +1686,7 @@ def record_context_push(
             source="sidecar",
         )
         if trace and "terms" in trace:
-            from athenaeum.config import resolve_push_record_query_terms
-
-            if resolve_push_record_query_terms(config):
+            if record_terms:
                 record.query_terms = [
                     str(t)[:_RECORDED_TERM_CHARS] for t in trace["terms"][:_RECORDED_TERMS_MAX]
                 ]
