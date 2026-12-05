@@ -587,6 +587,10 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
         # Nothing this release can move: no store is opened and nothing is written.
         print("storage migrate: nothing to do (no migrate step in this release).")
         return 0
+    misplaced = layout_migrate.cache_dir_inside_store_message(knowledge_root)
+    if misplaced is not None:
+        print(misplaced, file=sys.stderr)
+        return layout_migrate.EXIT_CONFIG_ERROR
     try:
         plan = layout_migrate.plan(layout_migrate.open_context(knowledge_root))
         if not args.apply or not (plan.moves or plan.needs_stamp):
