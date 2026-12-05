@@ -1,0 +1,5 @@
+[
+  {"id": "U001", "name": "dana.example", "real_name": "Dana Fixture", "deleted": false, "is_bot": false, "profile": {"display_name": "Dana F"}},
+  {"id": "U002", "name": "eli.example", "real_name": "Eli Sample", "deleted": false, "is_bot": false, "profile": {"display_name": ""}},
+  {"id": "B001", "name": "buildbot", "real_name": "Build Bot", "deleted": false, "is_bot": true, "profile": {"display_name": "buildbot"}}
+]

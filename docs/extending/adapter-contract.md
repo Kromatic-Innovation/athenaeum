@@ -329,6 +329,9 @@ athenaeum intake check --path /tmp/kb /tmp/kb/raw/press-releases   # accepted?
 python -m athenaeum run --path /tmp/kb             # compile raw → wiki
 ```
 
+Two longer examples read an export you download yourself, a LinkedIn data export and
+a Slack workspace export; see [`examples/adapters/README.md`](../../examples/adapters/README.md).
+
 ### 6b. The MCP `remember` tool
 
 If your integration can speak the MCP protocol, the `remember` tool exposed by
