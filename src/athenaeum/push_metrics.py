@@ -81,8 +81,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
+from athenaeum.clock import parse_ts as _parse_ts
 from athenaeum.config import resolve_cache_dir
-from athenaeum.measurement_docs import code_revision, rewrite_text
+from athenaeum.measurement_docs import get_git_sha as _get_git_sha
+from athenaeum.measurement_docs import get_version as _get_version
+from athenaeum.measurement_docs import rewrite_text
 from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
 from athenaeum.text_overlap import distinctive_ngram_overlap
 
@@ -701,6 +704,37 @@ class PushedItem:
     tier: str
     scope: str
     token_cost: int
+    #: Issue athenaeum#3731: why this page was pushed. ``score`` is the
+    #: ranking path's own relevance score, in the backend's native scale
+    #: (``docs/reference/data-formats.md``); ``rank`` is its 1-based position
+    #: in the push; ``matched_terms`` is the subset of the row's
+    #: ``query_terms`` the backend can attribute to the page. Each is
+    #: ``None`` (key omitted from the row) when the writer has no value --
+    #: never a guess -- so a row written before the field existed, or by a
+    #: path that cannot attribute, simply lacks the key.
+    score: float | None = None
+    rank: int | None = None
+    matched_terms: list[str] | None = None
+
+
+@dataclass
+class WithheldItem:
+    """One candidate a push did NOT carry (issue athenaeum#3731).
+
+    ``id`` comes from the same opaque-id function as :class:`PushedItem`, so
+    the ledger stays content-free. ``reason`` is one of
+    :data:`WITHHELD_REASONS`.
+    """
+
+    id: str
+    score: float | None
+    reason: str
+
+
+#: Why a candidate was withheld from a push (issue athenaeum#3731).
+WITHHELD_BELOW_FLOOR = "below_floor"
+WITHHELD_CAP = "cap"
+WITHHELD_BUDGET = "budget"
 
 
 @dataclass
@@ -755,12 +789,23 @@ class PushRecord:
     source: str = ""
     session_attribution: str = ""
     skip_reason: str = ""
+    #: Issue athenaeum#3732: set only on a ``skip_reason == "budget"`` row --
+    #: ``{"step", "elapsed_ms", "budget_ms"}`` for the hook step that ran out
+    #: of its foreground budget. ``None`` (key omitted) everywhere else.
+    skipped: dict[str, Any] | None = None
     query_terms: list[str] | None = None
     extractor: str = ""
     #: Issue athenaeum#3070: how many linked-neighbour lines the per-turn push
     #: carried. ``None`` (key omitted) for every writer that does not render
     #: neighbours, and for every row written before the field existed.
     neighbour_lines: int | None = None
+    #: Issue athenaeum#3731: the top-N candidates this push did NOT carry
+    #: (``id``, ``score``, ``reason`` only), and the full count of them.
+    #: ``None`` (keys omitted) for every writer that does not know its
+    #: withheld set and for every row written before the field existed;
+    #: ``[]`` / ``0`` means "knew, and nothing was withheld".
+    withheld: list[WithheldItem] | None = None
+    withheld_total: int | None = None
 
     @property
     def total_token_cost(self) -> int:
@@ -781,12 +826,7 @@ class PushRecord:
             # "check for the specific value; an absent key means the writer
             # did not have one." Rows written before the removal keep theirs.
             "items": [
-                {
-                    "id": it.id,
-                    "tier": it.tier,
-                    "scope": it.scope,
-                    "token_cost": it.token_cost,
-                }
+                _item_to_dict(it)
                 for it in self.items
             ],
             "pushed_count": len(self.items),
@@ -799,6 +839,9 @@ class PushRecord:
             d["session_attribution"] = self.session_attribution
         if self.skip_reason:
             d["skip_reason"] = self.skip_reason
+        # Issue athenaeum#3732: optional on read, like ``skip_reason``.
+        if self.skipped is not None:
+            d["skipped"] = dict(self.skipped)
         # Issue athenaeum#2916: optional on read -- rows written before it
         # (and rows with the field switched off) carry neither key.
         if self.query_terms is not None:
@@ -808,7 +851,53 @@ class PushRecord:
         # Issue athenaeum#3070: optional on read, like `query_terms`.
         if self.neighbour_lines is not None:
             d["neighbour_lines"] = self.neighbour_lines
+        # Issue athenaeum#3731: optional on read, like `neighbour_lines`.
+        if self.withheld is not None:
+            d["withheld"] = [
+                _withheld_to_dict(w) for w in self.withheld
+            ]
+        if self.withheld_total is not None:
+            d["withheld_total"] = self.withheld_total
         return d
+
+
+def _round_score(score: float) -> float:
+    """Score as recorded in the ledger: 4 significant figures bounds the row's
+    bytes without erasing a tiny score. FTS5 clamps a common term's idf to about
+    1e-6, so fixed decimals would collapse every weak BM25 match to ``-0.0``."""
+    return float(f"{float(score):.4g}")
+
+
+def _item_to_dict(it: PushedItem) -> dict[str, Any]:
+    """One ``items[]`` entry. Issue athenaeum#3731 keys appear only when set."""
+    d: dict[str, Any] = {
+        "id": it.id,
+        "tier": it.tier,
+        "scope": it.scope,
+        "token_cost": it.token_cost,
+    }
+    if it.score is not None:
+        d["score"] = _round_score(it.score)
+    if it.rank is not None:
+        d["rank"] = it.rank
+    if it.matched_terms:
+        d["matched_terms"] = list(it.matched_terms)
+    return d
+
+
+def _withheld_to_dict(w: WithheldItem) -> dict[str, Any]:
+    """One ``withheld[]`` entry: id, score and reason, nothing else."""
+    d: dict[str, Any] = {"id": w.id}
+    if w.score is not None:
+        d["score"] = _round_score(w.score)
+    d["reason"] = w.reason
+    return d
+
+
+#: Issue athenaeum#3732: ``skip_reason`` of a turn whose hook step ran out of
+#: its foreground budget. Lives here (not in ``context``) so the tail shaping
+#: needs no ``context`` import.
+SKIP_REASON_BUDGET = "budget"
 
 
 def _query_hash(query: str) -> str:
@@ -1401,6 +1490,34 @@ def read_reference_records(cache_dir: Path | None = None) -> list[dict[str, Any]
     return _read_jsonl(reference_records_path(cache_dir))
 
 
+def read_recent_reference_records(
+    last: int, cache_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """The latest reference record of each of the last *last* distinct sessions,
+    oldest first (issue athenaeum#3733).
+
+    Reads the reference ledger from its END and stops as soon as *last* distinct
+    ``session_id`` values have been seen, so the cost is bounded by the tail, never by
+    the ledger's length. A session with several records contributes only its newest
+    (latest wins). A record with no ``session_id`` is skipped. ``last <= 0`` reads
+    nothing. Torn and malformed lines are skipped; never raises.
+    """
+    if last <= 0:
+        return []
+    picked: dict[str, dict[str, Any]] = {}
+    try:
+        for rec in _ledger_at(reference_records_path(cache_dir)).iter_reversed():
+            sid = rec.get("session_id")
+            if not isinstance(sid, str) or not sid or sid in picked:
+                continue
+            picked[sid] = rec
+            if len(picked) >= last:
+                break
+    except (OSError, local.LocalRefusal):
+        return []
+    return list(reversed(picked.values()))
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Every record of the ledger at *path*; a torn or stray line is skipped, never raised."""
     try:
@@ -1437,7 +1554,9 @@ _TAIL_PUSH_ITEM_FIELDS = ("id", "tier", "scope", "token_cost")
 #: post-retirement row from being shaped as ``"memory_tier": null``, which
 #: would break the documented string type for a field whose real answer is
 #: "this writer had no tier to record".
-_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier",)
+#: Issue athenaeum#3731: ``score`` / ``rank`` / ``matched_terms`` follow the
+#: same rule.
+_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier", "score", "rank", "matched_terms")
 
 
 def _shape_tail_push_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -1505,7 +1624,35 @@ def _shape_tail_push_record(raw: dict[str, Any]) -> dict[str, Any]:
     neighbour_lines = raw.get("neighbour_lines")
     if isinstance(neighbour_lines, int) and not isinstance(neighbour_lines, bool):
         shaped["neighbour_lines"] = neighbour_lines
+    # Issue athenaeum#3731: include-only-when-present, like ``neighbour_lines``.
+    withheld = raw.get("withheld")
+    if isinstance(withheld, list):
+        shaped["withheld"] = [
+            {name: w[name] for name in ("id", "score", "reason") if name in w}
+            for w in withheld
+            if isinstance(w, dict)
+        ]
+    withheld_total = raw.get("withheld_total")
+    if isinstance(withheld_total, int) and not isinstance(withheld_total, bool):
+        shaped["withheld_total"] = withheld_total
     return shaped
+
+
+def _shape_tail_skip_record(raw: dict[str, Any]) -> dict[str, Any]:
+    """Build one ``record_type: "skip"`` tail object from a budget-skip row
+    (issue athenaeum#3732). Content-free: session id, ts and the skip fields."""
+    skipped = raw.get("skipped")
+    skipped = skipped if isinstance(skipped, dict) else {}
+    return {
+        "record_type": "skip",
+        "v": raw.get("v", SCHEMA_VERSION),
+        "session_id": raw.get("session_id", ""),
+        "ts": raw.get("ts", ""),
+        "skip_reason": raw.get("skip_reason", ""),
+        "step": skipped.get("step", ""),
+        "elapsed_ms": skipped.get("elapsed_ms"),
+        "budget_ms": skipped.get("budget_ms"),
+    }
 
 
 def _shape_tail_reference_record(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1591,15 +1738,23 @@ def tail_records(
 
     def _drain() -> list[dict[str, Any]]:
         nonlocal seen_push, seen_ref
-        pushes = read_push_records(cache_dir, wiki_root=wiki_root)
+        # Issue athenaeum#3732: read with skips so a budget-skip row reaches
+        # the tail as ``record_type: "skip"``; every other skip row
+        # (``declared``, ``harness_injected``) is still dropped here, so the
+        # contract is unchanged for them.
+        all_rows = read_push_records(cache_dir, wiki_root=wiki_root, include_skips=True)
         refs = read_reference_records(cache_dir)
-        new_pushes = pushes[seen_push:]
+        new_rows = all_rows[seen_push:]
         new_refs = refs[seen_ref:]
-        seen_push = len(pushes)
+        seen_push = len(all_rows)
         seen_ref = len(refs)
-        batch = [_shape_tail_push_record(r) for r in new_pushes] + [
-            _shape_tail_reference_record(r) for r in new_refs
-        ]
+        batch = [
+            _shape_tail_skip_record(r)
+            if r.get("skip_reason") == SKIP_REASON_BUDGET
+            else _shape_tail_push_record(r)
+            for r in new_rows
+            if not r.get("skip_reason") or r.get("skip_reason") == SKIP_REASON_BUDGET
+        ] + [_shape_tail_reference_record(r) for r in new_refs]
         batch = [rec for rec in batch if _matches(rec)]
         batch.sort(key=_tail_sort_key)
         return batch
@@ -2321,21 +2476,6 @@ class BaselineWindow:
         }
 
 
-def _parse_ts(raw: Any) -> datetime | None:
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def _get_version() -> str:
-    from athenaeum import __version__
-
-    return __version__
-
-
 def _installed_version_info() -> tuple[str | None, float | None]:
     """Fresh read of the INSTALLED athenaeum distribution's version and the
     dist-info directory's mtime — independent of whatever this already-
@@ -2365,11 +2505,6 @@ def _installed_version_info() -> tuple[str | None, float | None]:
     except importlib.metadata.PackageNotFoundError:
         return None, None
     return dist.version, local.package_mtime("athenaeum")
-
-
-def _get_git_sha(repo_root: Path | None = None) -> str:
-    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
-    return code_revision()
 
 
 def _resolve_exclude_sessions(

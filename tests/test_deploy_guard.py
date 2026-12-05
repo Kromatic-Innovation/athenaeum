@@ -1129,7 +1129,7 @@ def _deploy_repo_with_real_src(tmp_path: Path) -> tuple[Path, str]:
     [
         ("librarian:\n  corrections:\n    sensitive_fields:\n      emails: pii\n", True),
         ("libarian:\n  retire: true\n", False),  # unknown key: warn only
-        ("contradiction:\n  resolved_similarity_threshold: 0.9\n", False),  # ignored key
+        ("librarian:\n  dimensions_registry_epoch: 2\n", False),  # ignored key
         ("search_backend: fts5\n", False),
     ],
 )

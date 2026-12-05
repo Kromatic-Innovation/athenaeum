@@ -387,6 +387,7 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     src.mkdir(parents=True)
     batch = src / "20260806T140211Z-9f3ac1d2.jsonl"
     batch.write_text(json.dumps(ENVELOPE) + "\n" + json.dumps(_record()) + "\n")
+    batch_bytes = batch.read_bytes()
     escalated: list[Any] = []
     caplog.set_level(logging.DEBUG)
     summary = run_correction_phase(
@@ -411,7 +412,12 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     )
     assert SENTINEL not in ledger and value_id not in ledger
     assert SENTINEL not in caplog.text and value_id not in caplog.text
-    handoffs = [p for p in root.rglob("*") if p.is_file() and p != batch]
+    # athenaeum#3618: the retired batch is copied to the shared undo area first. That entry
+    # is the raw the test wrote (same bytes), kept for the undo window, and not a handoff.
+    undo_entries = [p for p in root.rglob("*.undo") if p.is_file()]
+    assert len(undo_entries) == 1
+    assert undo_entries[0].read_bytes().endswith(batch_bytes)
+    handoffs = [p for p in root.rglob("*") if p.is_file() and p != batch and p not in undo_entries]
     for path in handoffs:
         text = path.read_text(encoding="utf-8", errors="replace")
         assert SENTINEL not in text and value_id not in text
@@ -712,6 +718,15 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     knowledge6 = _batch_compile(k6, cfg1, _FIELD_RAW, content_reader=content_reader)
     allowed.update((knowledge6 / "raw").rglob("*.md"))
 
+    # athenaeum#3618: each removed raw the test wrote has a byte-identical copy in the
+    # shared undo area for the undo window. That copy is the raw, not a new holder.
+    # Only an entry whose header records a ``raw`` reference is allowed: any other undo
+    # entry carrying the sentinel is a leak like any other file.
+    for base in (k1, k2, root, k4, k6, cache):
+        for entry in (p for p in base.rglob("*.undo") if p.is_file()):
+            header = json.loads(entry.read_bytes().partition(b"\n")[0])
+            assert header["ref"]["namespace"] == "raw", (entry, header["ref"])
+            allowed.add(entry)
     assert _leaks([k1, k2, root, k4, k6, cache], allowed) == []
     # Positive control: the scan does see the sentinel where it is kept.
     kept = tmp_path / "k5"

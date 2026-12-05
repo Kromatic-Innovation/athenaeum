@@ -705,7 +705,9 @@ def apply_plan(
         rules = dict(plan.forced_protected)
         forced = [(c, rules[c.uid]) for c in pages if c.uid in rules]
         page_report = apply_retirement(
-            knowledge_root, pages, reason=reason, config=config, forced_protected=forced or None
+            knowledge_root, pages, reason=reason, config=config,
+            forced_protected=forced or None,
+            cache_dir=cache_dir,
         )
         report.pages = page_report
         report.errors.extend(page_report.errors)
@@ -850,6 +852,8 @@ def _apply_contacts(
             f"chore(retire): retire {len(paths)} contact record(s) of uid(s) {uids}: "
             f"{reason} (athenaeum#3151)" + forced
         ),
+        config=config,
+        cache_dir=cache_dir,
     )
     report.errors.extend(result.errors)
     if not result.committed:

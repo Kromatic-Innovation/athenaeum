@@ -151,9 +151,10 @@ storage:
   retire pass deletes that file. The delete is addressed to the folder's own
   location at its real path, never through the symlink under `raw/`, and only while
   the symlink still leads to the listed folder. Without `--apply` it only reports.
-  The files in that folder are not in your knowledge directory's git history, so the
-  restore point is the folder's own medium (a backup, a snapshot, the sync service's
-  trash). The `MEMORY.md` beside a retired file is left as it is, so it can keep a
+  The files in that folder are not in your knowledge directory's git history. Each one
+  is copied to the undo area before it is deleted, so it can be restored within the undo
+  window (`librarian.undo_window_days`); after that the restore point is the folder's own
+  medium (a backup, a snapshot, the sync service's trash). The `MEMORY.md` beside a retired file is left as it is, so it can keep a
   pointer to a file that is gone.
 - **Never followed:** a symlinked folder that is not listed, any symlink stored
   inside a listed folder (it cannot be listed either: link that folder from

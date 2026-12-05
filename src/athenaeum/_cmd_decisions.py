@@ -431,6 +431,10 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+# The ``decisions list`` parser, kept so a bare ``decisions`` can borrow its defaults.
+_LIST_PARSER: argparse.ArgumentParser | None = None
+
+
 def cmd_decisions(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum decisions {list,next,count}``.
 
@@ -444,6 +448,14 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     and exit codes, now reached only through this surface.
     """
     sub = getattr(args, "decisions_target", None)
+    if sub is None and _LIST_PARSER is not None:
+        # Issue athenaeum#3387: bare ``athenaeum decisions`` is ``decisions list``.
+        # Re-parse an empty ``list`` argv so every ``list`` default (path, json,
+        # with_proposal, include_sensitive, limit) is applied exactly once.
+        for key, value in vars(_LIST_PARSER.parse_args([])).items():
+            if not hasattr(args, key):
+                setattr(args, key, value)
+        sub = args.decisions_target = "list"
     if sub not in (
         "list",
         "next",
@@ -1009,6 +1021,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     d_parser.set_defaults(func=cmd_decisions)
+    d_parser.description = (
+        "With no subcommand, behaves as `athenaeum decisions list` with default options."
+    )
     d_sub = d_parser.add_subparsers(dest="decisions_target")
 
     def _add_common(parser: argparse.ArgumentParser, *, with_proposal: bool) -> None:
@@ -1049,6 +1064,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=0,
         help="Truncate to first N (default: 0 = unlimited).",
     )
+    global _LIST_PARSER
+    _LIST_PARSER = list_p
 
     next_p = d_sub.add_parser(
         "next", help="Show the oldest pending decision (single block)."

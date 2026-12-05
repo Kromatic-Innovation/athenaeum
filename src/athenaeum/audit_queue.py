@@ -89,6 +89,7 @@ from athenaeum.audit import (
     discover_wiki_pages,
     render_audit_prompt,
 )
+from athenaeum.clock import parse_ts as _parse_ts
 from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.storage import BackendKeyError, dir_view, local
 
@@ -129,16 +130,6 @@ def _read(path: Path) -> str | None:
         BackendKeyError,
     ) as exc:  # pragma: no cover - defensive
         log.warning("audit-queue: unreadable page %s: %s", path, exc)
-        return None
-
-
-def _parse_ts(raw: Any) -> datetime | None:
-    """Mirrors :func:`athenaeum.usage_report._parse_ts`'s contract exactly."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
         return None
 
 

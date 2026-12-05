@@ -70,11 +70,11 @@ import logging
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
 from athenaeum import witness_attestation
+from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_transcript_receipts_enabled,
     resolve_witness_attestation_enabled,
@@ -130,10 +130,6 @@ def _require_lock(lock: RunLock) -> None:
             "athenaeum.storage.runlock.RunLock rather than inventing a second lock "
             "(issue athenaeum#753)."
         )
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +663,7 @@ def append_receipt(
     identical re-writes, not detect tampering.
     """
     _require_lock(lock)
-    month = entry.recorded_at[:7] if entry.recorded_at else _now_iso()[:7]
+    month = entry.recorded_at[:7] if entry.recorded_at else now_iso()[:7]
     path = partition_path(wiki_root, month)
 
     if run is None:
@@ -965,7 +961,7 @@ def write_receipt_for_origin(
         utterance_digest=utterance_digest,
         transcript_prefix_digest=hashlib.sha256(b"\n".join(snap.lines)).hexdigest(),
         transcript_line_count=len(snap.lines),
-        recorded_at=now if now is not None else _now_iso(),
+        recorded_at=now if now is not None else now_iso(),
         witness_tag=witness_outcome.witness_tag if witness_outcome is not None else None,
         witness_ref=witness_outcome.witness_ref if witness_outcome is not None else None,
         witness_strength=(

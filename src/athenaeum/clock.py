@@ -11,6 +11,7 @@ Layering: tier 0 foundation. Standard library only.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 
 def now_iso(when: datetime | None = None) -> str:
@@ -54,3 +55,30 @@ def now_epoch() -> float:
     precision: the clock for expiries that :func:`now_iso`'s second precision
     cannot express (athenaeum#3234)."""
     return datetime.now(timezone.utc).timestamp()
+
+
+def parse_ts(raw: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp string (``Z`` suffix accepted), else ``None``.
+
+    The lenient ledger-reading parser: a non-string or empty value, or one
+    ``datetime.fromisoformat`` rejects, is ``None``. A naive input stays
+    naive (the caller decides); use :func:`parse_ts_utc` for an always-aware
+    result (athenaeum#3385).
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def parse_ts_utc(raw: Any) -> datetime | None:
+    """Like :func:`parse_ts` but always timezone-aware UTC: a naive input is
+    assumed UTC, an aware one is converted (athenaeum#3385)."""
+    dt = parse_ts(raw)
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)

@@ -108,7 +108,7 @@ from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
-from athenaeum.storage import local
+from athenaeum.storage import AccessDenied, BackendKeyError, local
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
 #: Default TCP port. Arbitrary but fixed, purely a convenience default --
@@ -589,6 +589,7 @@ def shape_viewer_payload(
         "unknown_ids": sorted(unknown_only),
         "all_items": {**unknown, **deliberate, **unbidden},
         "last_turn_record": last_turn_record,
+        "push_turns": _collect_push_turns(records),
     }
 
 
@@ -651,8 +652,10 @@ def enrich_payload(
     referenced_ids = set(payload.pop("referenced_ids", []))
     unknown_ids = set(payload.pop("unknown_ids", []))
     last_turn_record = payload.pop("last_turn_record", None)
+    push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    info = {uid: load_page_info(uid, index) for uid in all_items}
+    knowledge_root = Path(wiki_root).parent  # athenaeum#3730: auto-memory ids
+    info = {uid: load_page_info(uid, index, knowledge_root=knowledge_root) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
     # page PUSHED in this session names it in `related:`. Transitive closure
@@ -679,6 +682,7 @@ def enrich_payload(
         page = info[uid]
         row.update(page.to_dict())
         row["id"] = uid
+        row["push_turns"] = push_turns.get(uid, [])
         row["classification"] = classify(
             uid,
             pushed_ids=pushed_ids,
@@ -725,7 +729,7 @@ def enrich_payload(
             if not uid:
                 continue
             row = dict(item)
-            page = info.get(uid) or load_page_info(uid, index)
+            page = info.get(uid) or load_page_info(uid, index, knowledge_root=knowledge_root)
             row.update(page.to_dict())
             row["classification"] = classify(
                 uid,
@@ -766,11 +770,155 @@ def enrich_payload(
             "topics": topics,
             "topics_status": "ok" if topics is not None else "not_instrumented",
             "extractor": last_turn_record.get("extractor", ""),
+            **_last_turn_withheld(last_turn_record),
         }
 
     payload["pages"] = pages
     payload["last_turn"] = last_turn
     return payload
+
+
+# Issue athenaeum#3731: why-pushed / why-not. Reads only the shaped tail
+# contract's push records (never the ledger), so a consumer needs no access to
+# the private file.
+def _collect_push_turns(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Per page id, one ``{ts, score, rank, matched_terms}`` entry per push
+    record in *records* that pushed it, oldest first. A record written before
+    the fields existed yields ``null`` for each of the three."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if rec.get("record_type") != "push":
+            continue
+        for item in rec.get("items") or []:
+            uid = item.get("id") if isinstance(item, dict) else None
+            if not uid:
+                continue
+            out.setdefault(uid, []).append(
+                {
+                    "ts": rec.get("ts", ""),
+                    "score": item.get("score"),
+                    "rank": item.get("rank"),
+                    "matched_terms": item.get("matched_terms"),
+                }
+            )
+    for turns in out.values():
+        turns.sort(key=lambda t: str(t["ts"]))
+    return out
+
+
+def _last_turn_withheld(record: dict[str, Any]) -> dict[str, Any]:
+    """The ``last_turn`` keys for the withheld set; absent on a legacy row."""
+    out: dict[str, Any] = {}
+    if isinstance(record.get("withheld"), list):
+        out["withheld"] = [w for w in record["withheld"] if isinstance(w, dict)]
+    if isinstance(record.get("withheld_total"), int):
+        out["withheld_total"] = record["withheld_total"]
+    return out
+
+
+# Issue athenaeum#3732: the session's hook budget skips, from the tail
+# contract's ``record_type: "skip"`` rows. Empty list when none.
+def _skips_from_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "ts": rec.get("ts", ""),
+            "step": rec.get("step", ""),
+            "elapsed_ms": rec.get("elapsed_ms"),
+            "budget_ms": rec.get("budget_ms"),
+        }
+        for rec in records
+        if rec.get("record_type") == "skip"
+    ]
+
+
+# issue athenaeum#3733: session precision + recent-session trend.
+#: Default number of ended sessions in ``recent_precision``.
+DEFAULT_RECENT_SESSIONS = 20
+
+
+def _precision_value(rec: dict[str, Any]) -> float | None:
+    """Recorded ``precision``, else referenced/pushed; ``None`` when nothing was pushed."""
+    pushed = rec.get("pushed_count")
+    referenced = rec.get("referenced_count")
+    if not isinstance(pushed, int) or isinstance(pushed, bool) or pushed <= 0:
+        return None
+    recorded = rec.get("precision")
+    if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
+        return float(recorded)
+    if isinstance(referenced, int) and not isinstance(referenced, bool):
+        return referenced / pushed
+    return None
+
+
+def session_precision(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """``{pushed, referenced, value}`` from the LATEST reference record, else ``None``."""
+    refs = [r for r in records if r.get("record_type") == "reference"]
+    if not refs:
+        return None
+    rec = refs[-1]
+    return {
+        "pushed": rec.get("pushed_count", 0),
+        "referenced": rec.get("referenced_count", 0),
+        "value": _precision_value(rec),
+    }
+
+
+def _recent_precision_argv(*, last: int, path: Path, cache_dir: Path | None) -> list[str]:
+    argv = [
+        sys.executable,
+        "-m",
+        "athenaeum.cli",
+        "push-metrics",
+        "tail",
+        "--json",
+        "--reference-only",
+        "--last",
+        str(last),
+        "--path",
+        str(path),
+    ]
+    if cache_dir is not None:
+        argv += ["--cache-dir", str(cache_dir)]
+    return argv
+
+
+def _run_recent_precision_contract(
+    *, last: int, path: Path, cache_dir: Path | None
+) -> list[dict[str, Any]]:
+    """Per-session precision for the last *last* ended sessions, oldest to newest.
+
+    Auxiliary like :func:`_run_liveness_contract`: any failure fails open to ``[]``.
+    The subprocess reads only the tail of the reference ledger.
+    """
+    if last <= 0:
+        return []
+    argv = _recent_precision_argv(last=last, path=path, cache_dir=cache_dir)
+    try:
+        result = local.run(argv, capture_output=True, text=True, check=False)
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
+    except OSError:
+        return []
+    if result.returncode != 0:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict) or rec.get("record_type") != "reference":
+            continue
+        rows.append(
+            {
+                "session_id": rec.get("session_id", ""),
+                "ts": rec.get("ts", ""),
+                "pushed": rec.get("pushed_count", 0),
+                "referenced": rec.get("referenced_count", 0),
+                "value": _precision_value(rec),
+            }
+        )
+    return rows
 
 
 #: Version of the documented viewer payload (``/data.json`` and
@@ -780,7 +928,11 @@ VIEWER_PAYLOAD_SCHEMA_VERSION = 1
 
 
 def build_viewer_data(
-    *, session_id: str | None, path: Path, cache_dir: Path | None = None
+    *,
+    session_id: str | None,
+    path: Path,
+    cache_dir: Path | None = None,
+    recent_sessions: int = DEFAULT_RECENT_SESSIONS,
 ) -> dict[str, Any]:
     """End-to-end: run the contract, shape the payload, join it to the corpus."""
     records = _run_tail_contract(session_id=session_id, path=path, cache_dir=cache_dir)
@@ -790,6 +942,9 @@ def build_viewer_data(
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
     payload["server_state"] = _run_liveness_contract(path=path, cache_dir=cache_dir)
+    payload["skips"] = _skips_from_records(records)  # athenaeum#3732
+    payload["precision"] = session_precision(records) if session_id else None
+    payload["recent_precision"] = _run_recent_precision_contract(last=recent_sessions, path=path, cache_dir=cache_dir)  # noqa: E501 -- athenaeum#3733
     # issue athenaeum#3408: the payload is a documented public contract
     # (docs/reference/data-formats.md, "Viewer payload"). Bump on any
     # breaking change to a documented key.
@@ -1041,7 +1196,10 @@ def _print_viewer_json(args: argparse.Namespace, path: Path) -> int:
     """
     try:
         payload = build_viewer_data(
-            session_id=args.session, path=path, cache_dir=args.cache_dir
+            session_id=args.session,
+            path=path,
+            cache_dir=args.cache_dir,
+            recent_sessions=getattr(args, "recent_sessions", DEFAULT_RECENT_SESSIONS),
         )
     except ViewerContractError as exc:
         print(f"athenaeum viewer --json: {exc}", file=sys.stderr)
@@ -1150,5 +1308,14 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
         "opening a browser. On a ledger failure exits 1 with the reason on "
         "stderr and nothing on stdout. Shape: docs/reference/data-formats.md "
         "('Viewer payload').",
+    )
+    viewer_p.add_argument(
+        "--recent-sessions",
+        type=int,
+        default=DEFAULT_RECENT_SESSIONS,
+        metavar="N",
+        help="How many of the most recent ended sessions the --json payload's "
+        f"`recent_precision` trend lists (default: {DEFAULT_RECENT_SESSIONS}; "
+        "0 gives an empty list). Only the end of the reference ledger is read.",
     )
     viewer_p.set_defaults(func=cmd_viewer)

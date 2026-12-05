@@ -50,15 +50,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _resolve_knowledge_root,
     _resolve_wiki_root,
+    add_path_json_args,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import load_config
 
 #: Exit code for `verify` when any seal failed or any range is unsealed. A
@@ -244,19 +243,6 @@ def _cmd_receipts_dispatch(args: argparse.Namespace) -> int:
     return 2
 
 
-def _add_common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--path",
-        type=Path,
-        default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory (default: ~/knowledge)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON instead of plain text.",
-    )
-
 
 def add_receipts_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum receipts`` and its subcommands on *subparsers*."""
@@ -285,7 +271,7 @@ def add_receipts_subparser(subparsers: argparse._SubParsersAction) -> None:
             "step rather than part of the nightly run."
         ),
     )
-    _add_common(seal_p)
+    add_path_json_args(seal_p)
     seal_p.set_defaults(func=_cmd_seal)
 
     verify_p = r_sub.add_parser(
@@ -295,7 +281,7 @@ def add_receipts_subparser(subparsers: argparse._SubParsersAction) -> None:
             "partition and line range. Needs only the public key."
         ),
     )
-    _add_common(verify_p)
+    add_path_json_args(verify_p)
     verify_p.set_defaults(func=_cmd_verify)
 
     anchor_p = r_sub.add_parser(
@@ -309,7 +295,7 @@ def add_receipts_subparser(subparsers: argparse._SubParsersAction) -> None:
             "key. The nightly run does this itself at the end of its run."
         ),
     )
-    _add_common(anchor_p)
+    add_path_json_args(anchor_p)
     _add_lock_args(anchor_p)
     anchor_p.set_defaults(func=_cmd_anchor)
 
@@ -325,7 +311,7 @@ def add_receipts_subparser(subparsers: argparse._SubParsersAction) -> None:
             "--since."
         ),
     )
-    _add_common(readout_p)
+    add_path_json_args(readout_p)
     readout_p.add_argument(
         "--since",
         type=_month,

@@ -42,6 +42,7 @@ import pytest
 
 from athenaeum import identity_resolution, pii
 from athenaeum.batch import process_batch_run
+from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import process_one
 from athenaeum.models import (
     ClassifiedEntity,
@@ -52,7 +53,7 @@ from athenaeum.models import (
     WikiEntity,
 )
 from athenaeum.storage import load_entity_index, loading
-from athenaeum.tiers import DEFAULT_CLASSIFY_MODEL, resolve_address_named_classifications
+from athenaeum.tiers import resolve_address_named_classifications
 from tests.conftest import FakeLLMClient
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}

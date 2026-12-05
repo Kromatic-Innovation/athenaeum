@@ -336,8 +336,10 @@ the authorizer first.
 
 History is declared by configuration (`storage.history: git | none`, with a
 per-location override), not probed. A location declared `none` has no repository
-by choice, and a pipeline run proceeds on it without a restore point and without
-a `git` process. No code outside the storage package may probe for a `.git`
+by choice, and a pipeline run proceeds on it without a `git` process. Its only restore
+point is the shared undo area: a removal or replacement copies the content there first,
+recoverable within the undo window (`librarian.undo_window_days`), and through the storage
+medium after it. No code outside the storage package may probe for a `.git`
 directory; ask the facade for the capability. A call to a capability a location
 does not have raises `CapabilityError`; a missing `git` raises `HistoryUnavailable`.
 

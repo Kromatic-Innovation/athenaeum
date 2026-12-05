@@ -70,7 +70,9 @@ from athenaeum.drain_advisor import (
     observed_tokens_per_file,
 )
 from athenaeum.intake import discover_raw_files
-from athenaeum.measurement_docs import append_measurement_section, code_revision
+from athenaeum.measurement_docs import append_measurement_section
+from athenaeum.measurement_docs import get_git_sha as _get_git_sha
+from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
 from athenaeum.storage import content_reader_for, load_config
@@ -109,17 +111,6 @@ _TRIAGE_VALVE_NOTE = (
     "matching a hot/warm recall hit or session reference from the trailing 6 "
     "months must compile or be individually human-waived."
 )
-
-
-def _get_version() -> str:
-    from athenaeum import __version__
-
-    return __version__
-
-
-def _get_git_sha(repo_root: Path | None = None) -> str:
-    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
-    return code_revision()
 
 
 @dataclass

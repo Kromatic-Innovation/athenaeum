@@ -42,6 +42,7 @@ _cmd_drops 8 surfaces
 _cmd_enumerate 8 surfaces
 _cmd_explain_routing 8 surfaces
 _cmd_fold_lint 8 surfaces
+_cmd_fold_migrate 8 surfaces
 _cmd_import_memory 8 surfaces
 _cmd_index 8 surfaces
 _cmd_intake 8 surfaces
@@ -163,7 +164,9 @@ erasure 4 records
 field_constraints 4 records
 filing_checks 6 routines
 fingerprint 4 records
+fold_bodies 4 records
 fold_graph_lint 7 orchestration
+fold_migrate 6 routines
 fold_target_repair 6 routines
 follow_through 7 orchestration
 footnote_markers 0 foundation
@@ -184,6 +187,7 @@ json_utils 0 foundation
 killswitch 1 settings
 layout_migrate 6 routines
 layout_migrate_step 0 foundation
+ledger_records 4 records
 librarian 7 orchestration
 live_session_guard 4 records
 llm_schemas 0 foundation
@@ -198,6 +202,7 @@ memory_index 4 records
 merge 6 routines
 merge_type_gate 2 policy
 metrics 0 foundation
+migrate_ledger_merge 6 routines
 models 0 foundation
 name_collisions 6 routines
 name_structure 6 routines

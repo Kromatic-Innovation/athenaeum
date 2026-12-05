@@ -153,7 +153,8 @@ athenaeum ingest-answers --path ~/knowledge
 
 `ingest-merges` moves every resolved block out of
 `wiki/_pending_merges.md` into `wiki/_pending_merges_archive.md`
-(newest-first, append-only). `ingest-answers` rewrites each answered
+(newest-first, append-only). The archive is a decision record: it keeps who decided
+what, when and why, and drops the proposed draft body. `ingest-answers` rewrites each answered
 question as a raw intake file under `raw/answers/`, then moves it into
 `wiki/_pending_questions_archive.md`; the next `athenaeum run` folds the
 answer into the wiki entity. See [Answering pending questions](decisions.md)
@@ -169,12 +170,17 @@ these commands existed.
 
 ```bash
 athenaeum decay-sweep              # dry-run: prints kill-list + retained-list
-athenaeum decay-sweep --apply      # git-archive the kill-list, rebuild the recall index
+athenaeum decay-sweep --apply      # archive the kill-list, rebuild the recall index
 ```
 
 Makes zero LLM calls — it's deterministic frontmatter/date comparison
-only. `--apply` writes a provenance-snapshot commit, then a `git rm`
-commit, mirroring the two-commit discipline elsewhere in this repo. See
+only. `--apply` first copies every page on the kill-list into the shared
+undo area (the same on a git store, a synced folder and a plain directory;
+the sweep removes nothing if a copy can't be written), then removes it. On a
+git store it also writes a provenance-snapshot commit and a removal commit.
+Recovery is within the undo window (`librarian.undo_window_days`, 7 days by
+default) from the undo area, and through your storage medium after it (git
+history, the synced folder's version history, a backup). See
 the `bucket:` / `valid_until:` frontmatter contract in
 [provenance shape](../design/provenance-shape.md) §8.8.
 
@@ -321,6 +327,12 @@ athenaeum recompile undo <plan-id>
 
 Both forms take the run lock, so an undo never races the nightly compile;
 they exit 75 while another process holds it.
+
+The apply copies each page it rewrites into the shared undo area first, on every
+storage medium, so the undo restores from that copy while it is inside the undo
+window (`librarian.undo_window_days`, 7 days by default). After the window it
+falls back to the page's git history when the store has one; on a store with no
+history a plan older than the window can no longer be undone this way.
 
 There are exactly three outcomes, and the dry run names the one you would
 get plus the reason for it:

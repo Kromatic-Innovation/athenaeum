@@ -360,7 +360,8 @@ class TestBuildPushRecordMemoryTier:
         import dataclasses
 
         names = {f.name for f in dataclasses.fields(push_metrics.PushedItem)}
-        assert names == {"id", "tier", "scope", "token_cost"}
+        # athenaeum#3731 added the optional score/rank/matched_terms.
+        assert names == {"id", "tier", "scope", "token_cost", "score", "rank", "matched_terms"}
 
     def test_schema_version_is_unchanged_by_the_removal(self) -> None:
         record = push_metrics.PushRecord(

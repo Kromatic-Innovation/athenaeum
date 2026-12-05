@@ -52,7 +52,11 @@ from athenaeum.batch import (
     process_batch_run,
 )
 from athenaeum.cli import main
-from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS, resolve_cache_dir
+from athenaeum.config import (
+    DEFAULT_CLASSIFY_MODEL,
+    DEFAULT_PAGE_SIZE_THRESHOLD_CHARS,
+    resolve_cache_dir,
+)
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import (
     EXIT_LIBRARIAN_REFUSAL,
@@ -64,10 +68,7 @@ from athenaeum.librarian import (
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import load_entity_index
-from athenaeum.tiers import (
-    DEFAULT_CLASSIFY_MODEL,
-    tier1_programmatic_match,
-)
+from athenaeum.tiers import tier1_programmatic_match
 
 # Issue athenaeum#964: ``librarian.FALLBACK_TYPES`` was consolidated into the
 # one ``schemas.KNOWN_TYPES`` definition (drift fix -- see librarian.py's

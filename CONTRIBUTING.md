@@ -434,6 +434,25 @@ breaks public surface, say so explicitly in a `### Removed` entry (or mark the
 decide whether the release is MINOR (see [What makes a release MINOR](#what-makes-a-release-minor)). Tracker citations follow the
 `athenaeum#NNN` rule above.
 
+### Removed-key notices expire
+
+When a release removes a configuration key, `_REMOVED_CONFIG_KEYS` in
+`src/athenaeum/config.py` gets a notice for it, and
+`_REMOVED_CONFIG_KEY_RELEASES` records the release that removed the key.
+Compatibility code has an end date: **delete the entry two MINOR releases
+after the one that removed its key** (a key removed in `0.31.x` goes in the
+`0.33.0` release). `test_removed_key_notice_is_deleted_two_minors_after_its_release`
+in `tests/test_config_unknown_keys.py` computes this from the package version
+and fails when an entry becomes due, so the release that makes it due is the
+one that deletes it. Deleting an entry also deletes its row in
+`_REMOVED_CONFIG_KEY_RELEASES` and any test that asserts its notice, and the
+`### Removed` entry in `CHANGELOG.md` names the keys that no longer get one.
+
+The exception is a key whose stale presence would silently change what a
+reader can see: it never expires, because ignoring it is worse than a
+permanent notice. List such a key in `_NEVER_EXPIRING_REMOVED_CONFIG_KEYS`
+instead of letting it lapse.
+
 ## Project continuity
 
 Athenaeum currently has a single primary maintainer, and it is worth saying so plainly: if the project goes quiet for a stretch, issues and PRs may sit unanswered. The mitigations are structural rather than aspirational. The code is Apache-2.0, so anyone can fork it and carry on without permission. The repository and its full history stay public on GitHub. And every release is reproducible from source — tags live on `main` and [`release.yml`](.github/workflows/release.yml) builds and publishes from the tag with provenance attestations — so you are never dependent on the maintainer to keep using or rebuilding what you already run. If you are betting on Athenaeum for something important and want to shrink that risk further, contributing reviews, tests, or docs is the most direct way to widen the bus factor.

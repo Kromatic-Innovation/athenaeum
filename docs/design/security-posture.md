@@ -85,7 +85,7 @@ The decided model (this is the "write it down" outcome athenaeum#538 asked for):
 | Owner-only writes | `resolve_question`, `resolve_merge`, `review_audit_item`, `set_capture_rule` | **Fail closed** — adjudicating the operator's contradiction/merge/calibration queue is an owner action. `set_capture_rule` (athenaeum#2649) changes what the deployment remembers, so it is owner-only too: a restricted caller gets `forbidden` for both a direct edit and a proposal. Under local stdio it edits the relevance policy file and appends an audit record; under `--transport http` a remote caller can only file a proposal that the owner approves in the decisions queue, so it never edits policy itself. `list_pending_decisions` likewise withholds the `retraction`/`audit` calibration items (no readable source-page path to authorize against). |
 | Intentionally open | `remember`, `raise_decision` | **Not** audience-scoped. Intake is write-only and compiles through the read-time screening path (athenaeum#320); a restricted secondary agent contributing raw memories is the intended use. It cannot read anything back it isn't authorized for. `raise_decision` (issue athenaeum#912) is open by the same logic, stated explicitly in its own docstring: unlike the three owner-only mutators above, it only ever ADDS a new item to `_pending_questions.md` — it never adjudicates an existing one — which puts it in the same category as `remember` rather than `resolve_question`/`resolve_merge`/`review_audit_item`. A restricted agent filing a question or confirmation into the human-decision queue is this tool's intended caller; gating it owner-only would defeat its purpose. |
 | Metadata reads | `list_axiom_audit`, `scan_retraction_cascade`, `calibration_summary`, `relevance_policy` | Not page-content bearing (governance history, provenance flags, tier counts; `relevance_policy` (athenaeum#2643) echoes only the operator's own rule table of verdict/type/tag/subject-uid, never a page). Left unscoped; revisit if any starts echoing page bodies. |
-| Remote profile (athenaeum#2383) | `remember`, `raise_decision`, `resolve_question`, `resolve_merge`, `review_audit_item` | A SEPARATE serve-time pin, independent of `caller_audience` and composable with it. `athenaeum serve --profile remote` (also `ATHENAEUM_SERVE_PROFILE` / `serve.profile`) does not REGISTER `resolve_question` / `resolve_merge` / `review_audit_item` at all, so they are absent from `tools/list` rather than served and refusing: the owner-only row above fails them closed for a restricted caller, this removes them from the surface a third-party host can see at all. `remember` and `raise_decision` stay registered (decision D5) — both only ever ADD to the operator's queue, per the "Intentionally open" row, and a remote agent contributing memories and raising questions is the point of serving it. `serve.tools` is the general form: an explicit ALLOWLIST of tool names that composes with the profile (a tool must clear both), validated at startup against what `create_server` actually registered — a name that is not a tool of this deployment fails startup rather than silently shrinking the served surface. The profile also presets `serve.sensitive_reads: off`, which withholds every excluded (off-corpus) VALUE on the process: `recall` coerces `include_sensitive` off before the search runs — closing BOTH the per-hit Layer-C join and `identity_resolution`'s handle-shaped reverse lookup, which a gate at the join alone would have left open — and appends a withheld notice; `read_entity` coerces `include_sensitive` off at the assembly argument, so no value is materialised and then edited back out; `enumerate_entities` refuses a PII-scoped predicate or requested output field outright. Residual disclosure, stated rather than implied: a withheld read still reports a field AS withheld together with how many values are on file (`pii.RedactionMarker`), exactly as it does for any caller that did not ask for excluded values — this pin removes values, not the existence of a record. Like `caller_audience` and `screening`, all three pins are `create_server` ARGUMENTS and never tool parameters, so no tool's input schema gains anything and a remote caller has nothing it could pass to turn them off. |
+| Remote profile (athenaeum#2383) | `remember`, `raise_decision`, `set_capture_rule`, `resolve_question`, `resolve_merge`, `review_audit_item` | A SEPARATE serve-time pin, independent of `caller_audience` and composable with it. `athenaeum serve --profile remote` (also `ATHENAEUM_SERVE_PROFILE` / `serve.profile`) does not REGISTER `resolve_question` / `resolve_merge` / `review_audit_item` at all, so they are absent from `tools/list` rather than served and refusing: the owner-only row above fails them closed for a restricted caller, this removes them from the surface a third-party host can see at all. `remember` and `raise_decision` stay registered (decision D5) — both only ever ADD to the operator's queue, per the "Intentionally open" row, and a remote agent contributing memories and raising questions is the point of serving it. `set_capture_rule` stays registered too (athenaeum#3691): over HTTP it only files a relevance-policy proposal into the decision queue for the owner to approve or reject (see the owner-only row above), so it adds to the queue the same way. A test pins the full remote tool list, so a new tool reaches a remote host only by a deliberate change. `serve.tools` is the general form: an explicit ALLOWLIST of tool names that composes with the profile (a tool must clear both), validated at startup against what `create_server` actually registered — a name that is not a tool of this deployment fails startup rather than silently shrinking the served surface. The profile also presets `serve.sensitive_reads: off`, which withholds every excluded (off-corpus) VALUE on the process: `recall` coerces `include_sensitive` off before the search runs — closing BOTH the per-hit Layer-C join and `identity_resolution`'s handle-shaped reverse lookup, which a gate at the join alone would have left open — and appends a withheld notice; `read_entity` coerces `include_sensitive` off at the assembly argument, so no value is materialised and then edited back out; `enumerate_entities` refuses a PII-scoped predicate or requested output field outright. Residual disclosure, stated rather than implied: a withheld read still reports a field AS withheld together with how many values are on file (`pii.RedactionMarker`), exactly as it does for any caller that did not ask for excluded values — this pin removes values, not the existence of a record. Like `caller_audience` and `screening`, all three pins are `create_server` ARGUMENTS and never tool parameters, so no tool's input schema gains anything and a remote caller has nothing it could pass to turn them off. |
 
 Rationale for the write split: the three decision-queue mutators change
 **human-decision** state the owner uses to adjudicate the knowledge base, so a
@@ -362,12 +362,16 @@ invalid declaration) is refused by name, refusing the whole run.
 
 What retirement covers, by store:
 
-- **Wiki pages** — archived, not erased: a provenance snapshot commit, then
-  `git rm`. The content stays in git history.
+- **Wiki pages** — archived, not erased: the page is first copied to the
+  shared undo area (section 2.9), then removed; on a git store that is a
+  provenance snapshot commit, then `git rm`. Recovery is within the undo
+  window (`librarian.undo_window_days`), or through the storage medium after
+  it; on a git store the content stays in git history.
 - **Contact records** on the excluded contacts surface — archived the same
-  way (snapshot commit, `git rm`), then dropped from the persisted
-  contact-record index (athenaeum#2182). Like a page, the record stays in git
-  history; retirement is for stale records, not for erasure. Retiring a page
+  way (undo copy, then snapshot commit and `git rm` on a git store), then
+  dropped from the persisted contact-record index (athenaeum#2182). Like a
+  page, the record is recoverable within the undo window and through the
+  storage medium after it; retirement is for stale records, not for erasure. Retiring a page
   settles its contact records (athenaeum#2217).
 - **Off-corpus records** — erased (above).
 
@@ -598,6 +602,37 @@ field as withheld with how many values are on file, as the ceiling does, so it
 opens the record to count them. Per-caller page audiences and write grants
 through the server are out of scope: `caller_audience`, the scopes and the
 owner-only tools cover those.
+
+### 2.9 The undo area: content kept for the undo window (athenaeum#3582)
+
+Policy: [`undo-window.md`](undo-window.md). Backup and long-term undo are the
+storage medium's job. Athenaeum keeps one short rolling undo, and that undo is a
+retained copy of content, so it belongs in this posture.
+
+**What it holds.** Every operation that removes or replaces content copies it into
+the shared undo area first, on every storage medium: a retired or dropped raw file
+(including one held out of commits by the raw-screening hold, and values a storage
+route discards from compiled output), a page before a recompile rewrites it, a
+decay-swept page, and a folded page's body. A fold leaves only the `folded_into`
+redirect stub in the tree, and archived merge blocks keep no draft body.
+
+**Where and for how long.** The area is the `undo/` directory under the cache
+directory, never inside a store: it is not staged, committed or synced with the
+knowledge directory. Entries are `0600` files in a `0700` directory. Each entry
+is purged once it is older than the one window setting,
+`librarian.undo_window_days` (environment `ATHENAEUM_UNDO_WINDOW_DAYS`, default 7
+days), at the end of every real `athenaeum run`.
+
+**What this means for recovery and erasure.** Every recovery statement in the docs
+reads the same way: within the undo window, from the undo area; after it, through
+the storage medium (git history, or a sync service's version history). A plain
+directory has no history, so after the window removed content is gone. The undo
+area is not an erasure path: an off-corpus erasure (section 2.5) takes no undo
+copy, and erasure hashes, the redaction ledger and the screening ledgers are
+metadata outside the window. A raw file that is retired rather than erased does
+get an undo copy, whatever it contains. To make removed content
+unrecoverable before the window ends, shorten `librarian.undo_window_days` and
+run, or delete the entries from the cache directory.
 
 ## 3. Dependency-upgrade policy
 

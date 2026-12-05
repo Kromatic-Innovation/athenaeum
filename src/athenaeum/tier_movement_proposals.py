@@ -69,6 +69,8 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.ledger_records import kind_ids as _kind_ids
+from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.storage import local as _local_storage
 from athenaeum.usage_report import ClaimUsage, compute_usage_report
 
@@ -97,10 +99,6 @@ _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refuse
 def default_tier_movement_proposals_ledger_path(wiki_root: Path) -> Path:
     """Default ledger path: ``<wiki_root>/_tier_movement_proposals.jsonl``."""
     return Path(wiki_root) / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
-
-
-def _now_iso(now: datetime | None = None) -> str:
-    return now_iso(now)
 
 
 def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
@@ -158,14 +156,6 @@ def read_tier_movement_proposals_ledger(
     return records
 
 
-def _kind_ids(records: list[dict[str, Any]], kind: str) -> set[str]:
-    return {str(r.get("id")) for r in records if r.get("kind") == kind}
-
-
-def _resolved_ids(records: list[dict[str, Any]]) -> set[str]:
-    return _kind_ids(records, APPROVE_KIND) | _kind_ids(records, REJECT_KIND)
-
-
 def list_pending_tier_movement_proposals(
     wiki_root: Path, *, ledger_path: Path | None = None
 ) -> list[dict[str, Any]]:
@@ -196,7 +186,7 @@ class TierMovementProposalDraft:
             "v": TIER_MOVEMENT_PROPOSALS_LEDGER_VERSION,
             "kind": PROPOSAL_KIND,
             "id": self.id,
-            "created_at": _now_iso(now),
+            "created_at": now_iso(now),
             "claim_id": self.claim_id,
             "pushed_count": self.pushed_count,
             "referenced_count": self.referenced_count,

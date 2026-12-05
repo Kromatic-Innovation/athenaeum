@@ -22,8 +22,10 @@ and rebuilding ``wiki/_index.md`` (:func:`athenaeum.librarian.rebuild_index`)
 retirement still lands in exactly two commits total: Commit A (provenance
 snapshot) and Commit B (git rm + index rebuild + pending-merge withdrawal).
 
-**Recovery is git-only.** Exactly like decay-sweep (issue athenaeum#904 AC7):
-a retired page's content lives in Commit A's tree — ``git show
+**Recovery is the undo area, then the medium.** Exactly like decay-sweep: every
+retired page is copied into the shared undo area before it is removed (within the undo
+window :func:`athenaeum.storage.restore_undo` brings it back); on a git store a retired
+page's content also lives in Commit A's tree — ``git show
 <sha>:<path>`` recovers it — and this module writes no second store, no
 tombstone, no ledger of its own. The recovery command is documented in the
 CLI ``--help`` text (:mod:`athenaeum._cmd_retire`), per this issue's Plan
@@ -235,6 +237,7 @@ def apply_retirement(
     config: dict[str, Any] | None = None,
     trailer: str | None = None,
     forced_protected: list[tuple[RetireCandidate, Any]] | None = None,
+    cache_dir: Path | str | None = None,
 ) -> RetireReport:
     """Retire *candidates* via the shared two-commit git-archive mechanics.
 
@@ -251,15 +254,16 @@ def apply_retirement(
     *trailer*, when given, is one extra line appended after a blank line to Commit
     B's message (the removal commit), for a caller that records which message
     caused the removal (``Athenaeum-Raise: <id> seq=<n> retract``, athenaeum#3003).
-    *forced_protected* (athenaeum#3152): the ``(candidate, rule)`` pairs of
+    *cache_dir* is the cache directory the undo area lives under (the default when
+    ``None``). *forced_protected* (athenaeum#3152): the ``(candidate, rule)`` pairs of
     :func:`find_policy_protected` the operator overrode with ``--force-retire``. Each
     is named in Commit B's message and in the relevance-policy audit ledger.
     A knowledge root with no ``wiki/`` directory (a store's own root) has no
     ``wiki/_index.md`` to rebuild, so none is created.
 
     A no-op (``report.committed is False``, no errors) when *candidates*
-    is empty. Refuses (never mutates) when *knowledge_root* is not a git
-    repository — see :func:`athenaeum.decay_sweep.archive_via_two_commit_git_rm`.
+    is empty. A store with no repository has no commits: the pages are removed once
+    their undo copies exist — see :func:`athenaeum.decay_sweep.archive_via_two_commit_git_rm`.
     """
     report = RetireReport(kill=list(candidates))
     if not candidates:
@@ -354,6 +358,8 @@ def apply_retirement(
             + (f"\n\n{trailer}\n" if trailer else "")
         ),
         after_remove=_after_remove,
+        config=config,
+        cache_dir=cache_dir,
     )
     report.errors.extend(archive_result.errors)
     if archive_result.committed:

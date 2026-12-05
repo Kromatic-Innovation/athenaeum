@@ -14,11 +14,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import DEFAULT_REASONING_T2_MODEL
+from athenaeum.config import DEFAULT_CLASSIFY_MODEL, DEFAULT_REASONING_T2_MODEL
 from athenaeum.relevance_classify import RELEVANCE_ESCALATE_SYSTEM
 from athenaeum.relevance_policy import load_relevance_policy
 from athenaeum.tiers import (
-    DEFAULT_CLASSIFY_MODEL,
     RELEVANCE_CATEGORY_HINT_PROMPT,
     Tier2ParseStats,
     _render_person_candidates_section,

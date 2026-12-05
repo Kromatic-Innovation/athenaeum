@@ -47,7 +47,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum._retry import with_retry
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+from athenaeum.claim_kind import _snippet
+from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     MEMORY_BUCKETS,
@@ -57,7 +58,7 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
-from athenaeum.prompt_safety import data_only_clause, defang_tag, fence_untrusted
+from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import (
     LLMBackend,
     resolve_max_tokens,
@@ -123,24 +124,6 @@ storage, while a daily memory that was actually durable can be swept away.
 Return STRICT JSON, no prose, no markdown fence:
 {"bucket": "daily" | "weekly" | "durable"}"""
 )
-
-
-def _get_classify_model(config: dict[str, Any] | None = None) -> str:
-    # Same knob as claim_kind / tier2_classify / the detector: env
-    # ATHENAEUM_CLASSIFY_MODEL > yaml models.classify > code default.
-    return resolve_model(
-        "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, config
-    )
-
-
-def _snippet(text: str) -> str:
-    """Return the body (frontmatter stripped), trimmed and memory-tag-defanged."""
-    _, body = parse_frontmatter(text)
-    body = (body or text).strip()
-    # Defang any literal memory tags so an untrusted body cannot forge the
-    # <memory> boundary in the prompt.
-    body = defang_tag(body, "memory")
-    return body[:_CLASSIFY_BODY_CHARS].strip()
 
 
 def classify_decay_bucket(

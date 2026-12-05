@@ -35,11 +35,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 from athenaeum.axiom_governance import list_axiom_audit, record_demotion, record_promotion
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
 def _format_audit_entry(entry: dict) -> str:
@@ -118,24 +116,11 @@ def add_axiom_subparser(subparsers: argparse._SubParsersAction) -> None:
     a_parser.set_defaults(func=cmd_axiom)
     a_sub = a_parser.add_subparsers(dest="axiom_target")
 
-    def _add_common(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--path",
-            type=Path,
-            default=DEFAULT_KNOWLEDGE_ROOT,
-            help="Knowledge directory (default: ~/knowledge)",
-        )
-        parser.add_argument(
-            "--json",
-            action="store_true",
-            help="Emit machine-readable JSON instead of plain text.",
-        )
-
     promote_p = a_sub.add_parser(
         "promote",
         help="Record a human-approved axiom promotion for a wiki page slug.",
     )
-    _add_common(promote_p)
+    add_path_json_args(promote_p)
     promote_p.add_argument("--slug", required=True, help="The wiki page slug being promoted.")
     promote_p.add_argument(
         "--reason", required=True, help="Why this page is being promoted to axiom."
@@ -153,7 +138,7 @@ def add_axiom_subparser(subparsers: argparse._SubParsersAction) -> None:
         "demote",
         help="Record a human-approved axiom demotion for a wiki page slug.",
     )
-    _add_common(demote_p)
+    add_path_json_args(demote_p)
     demote_p.add_argument("--slug", required=True, help="The wiki page slug being demoted.")
     demote_p.add_argument("--reason", required=True, help="Why this axiom is being demoted.")
     demote_p.add_argument("--by", required=True, help="Who is authorizing the demotion.")
@@ -163,4 +148,4 @@ def add_axiom_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Assignment audit: every slug's current status + full "
         "promote/demote history (when/why/by-whom).",
     )
-    _add_common(list_p)
+    add_path_json_args(list_p)

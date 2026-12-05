@@ -1463,10 +1463,11 @@ Resolve what happens to a dropped raw file's bytes on disk from ``librarian.drop
 
 One of `VALID_DROP_ACTIONS`: ``"delete"`` (today's behaviour, and
 the DEFAULT — unlinked exactly as before this issue) or ``"quarantine"``
-(moved into the store's quarantine, ``wiki/_quarantine/drop-quarantine/``,
-so the whole file — not just the drop ledger's capped excerpt, though as
-the store's privacy screening stored it — survives for
-``athenaeum drops restore`` to recover). This key does not
+(copied into the shared undo area before the raw file is removed, so the
+whole file — not just the drop ledger's capped excerpt — survives for
+``athenaeum drops restore`` to recover within the undo window,
+``librarian.undo_window_days``; after it, recovery is through the storage
+medium). This key does not
 change WHETHER a drop ledger row is written — only what happens to the
 file; see `resolve_drop_log` for the separate off switch.
 
@@ -6159,7 +6160,9 @@ repository: ``athenaeum init`` creates one, ``snapshot`` commits to it, and
 a destructive operation relies on it as the restore point. ``none`` declares
 plain files: ``athenaeum init --no-history`` writes it and creates no
 repository, and ``snapshot`` returns ``None`` without running git. Under
-``none`` there is no restore point, no undo, and no history-based command.
+``none`` there is no history-based restore point or command: a removal or
+replacement is recoverable only from the shared undo area, within the undo window
+(``librarian.undo_window_days``), and through the storage medium after it.
 Any other value raises `StorageConfigError`. A single location can
 override this with ``storage.adapters.<name>.history``; unset, it follows
 the installation. Not seeded in ``_DEFAULTS``.
@@ -6424,7 +6427,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLASSIFY_MAX_TOKENS` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
-| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/claim_kind.py`, `src/athenaeum/comparator.py`, `src/athenaeum/config.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decay_bucket.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py`, `src/athenaeum/tiers.py` |
+| `ATHENAEUM_CLASSIFY_MODEL` | `src/athenaeum/_cmd_audit.py`, `src/athenaeum/comparator.py`, `src/athenaeum/config.py`, `src/athenaeum/contradictions.py`, `src/athenaeum/decision_answers.py`, `src/athenaeum/librarian.py`, `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_CLASSIFY_RETRY_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_CLASSIFY_THINKING` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
 | `ATHENAEUM_CLAUDE_CLI_BIN` | `src/athenaeum/_cmd_import_memory.py`, `src/athenaeum/config.py`, `src/athenaeum/doctor.py`, `src/athenaeum/provider.py`, `src/athenaeum/schedule.py` |

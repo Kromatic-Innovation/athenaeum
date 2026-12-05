@@ -185,7 +185,7 @@ def auto_memory_root(tmp_path: Path) -> Path:
 
 class TestAutoMemoryFileRegex:
     def test_matches_all_five_prefixes(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         for name in (
             "feedback_x.md",
@@ -197,13 +197,13 @@ class TestAutoMemoryFileRegex:
             assert AUTO_MEMORY_FILE_RE.match(name), f"should match: {name}"
 
     def test_tolerant_to_typo_body(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         # Typo clone must still match — dedup is C2's job, not the regex.
         assert AUTO_MEMORY_FILE_RE.match("project_voltair_nanoclaw.md")
 
     def test_rejects_entity_schema_filenames(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE, RAW_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE, RAW_FILE_RE
 
         # Entity-schema files (<timestamp>-<uuid8>.md) must NOT be
         # picked up by the auto-memory regex, and vice versa. This is
@@ -213,7 +213,7 @@ class TestAutoMemoryFileRegex:
         assert AUTO_MEMORY_FILE_RE.match(entity_name) is None
 
     def test_rejects_memory_md(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         assert AUTO_MEMORY_FILE_RE.match("MEMORY.md") is None
 
@@ -1315,10 +1315,18 @@ class TestRetireOriginTracing:
         assert "sess-berlin#turn3" in text
 
 
-class TestRetireNoGitSafety:
-    def test_no_git_repo_means_no_retire(self, tmp_path: Path) -> None:
+def _assert_one_undo_copy(tmp_path: Path, expected: bytes) -> None:
+    """The one undo entry holds *expected* (the shared undo area, athenaeum#3618).
+
+    This module points the retire pass's cache directory at ``_no_such_cache_dir``."""
+    entries = sorted((tmp_path / "_no_such_cache_dir" / "undo").glob("*.undo"))
+    assert len(entries) == 1 and entries[0].read_bytes().endswith(expected)
+
+
+class TestRetireNoGitUndo:
+    def test_no_git_repo_still_retires_with_an_undo_copy(self, tmp_path: Path) -> None:
         from athenaeum.merge import merge_clusters_to_wiki
-        from athenaeum.retire import SKIP, run_retire_pass
+        from athenaeum.retire import run_retire_pass
 
         knowledge_root = tmp_path / "knowledge"
         scope = (
@@ -1347,36 +1355,37 @@ class TestRetireNoGitSafety:
         )
         _write_config(knowledge_root)
         (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
-        # NOTE: no _git_init — recovery is git-only, so retire must refuse.
+        # NOTE: no _git_init — athenaeum#3618: the shared undo copy is the restore point.
+        before = raw.read_bytes()
 
         entries = merge_clusters_to_wiki(knowledge_root)
         report = run_retire_pass(entries, knowledge_root)
 
-        assert raw.exists()  # nothing retired without git
-        assert report.moved == []
-        assert report.committed is False
-        assert any(d.disposition == SKIP for d in report.dispositions)
+        assert not raw.exists()
+        assert len(report.moved) == 1
+        assert report.committed is False  # no repository: nothing to commit
+        _assert_one_undo_copy(tmp_path, before)
 
-    def test_fake_declaring_no_recovery_capability_means_no_retire(
-        self, retire_root: Path
+    def test_fake_declaring_no_recovery_capability_still_retires_with_an_undo_copy(
+        self, retire_root: Path, tmp_path: Path
     ) -> None:
-        """issue athenaeum#978 (S3, Tier A AC5): even with a REAL git repo
-        present (``retire_root`` is git-init'd), an injected store fake
-        declaring neither ``versioned`` nor ``purgeable`` (design note §4.4
-        R1) makes the gate refuse — proving it is driven by the declared
-        capability, not by probing ``knowledge_root / ".git"`` directly."""
+        """issue athenaeum#3618 (was the athenaeum#978 refusal): an injected store fake
+        declaring neither ``versioned`` nor ``purgeable`` no longer makes the pass
+        refuse. The raw file is copied to the shared undo area and then retired, and
+        no git commit is made for a store that declares no history."""
         from athenaeum.merge import merge_clusters_to_wiki
-        from athenaeum.retire import SKIP, run_retire_pass
+        from athenaeum.retire import run_retire_pass
         from tests.store_fakes import NoRecoveryStore
 
         raw = _raw_file(retire_root)
+        before = raw.read_bytes()
         entries = merge_clusters_to_wiki(retire_root)
         report = run_retire_pass(entries, retire_root, store=NoRecoveryStore())
 
-        assert raw.exists()  # nothing retired despite a real git repo
-        assert report.moved == []
+        assert not raw.exists()
+        assert len(report.moved) == 1
         assert report.committed is False
-        assert any(d.disposition == SKIP for d in report.dispositions)
+        _assert_one_undo_copy(tmp_path, before)
 
 
 class TestRetireIntegrationViaRun:

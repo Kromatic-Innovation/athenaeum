@@ -53,15 +53,23 @@ route_sensitive_values`` has already run (every ``process_one`` caller runs
 it first, unconditionally, before any tier reads the body) — so a routed/
 redacted sensitive value is also never captured here.
 
-**Where it lives.** The ledger and the quarantined files are the install's own
-state in its store (athenaeum#3661): the ledger is ``_drops.jsonl`` in the
-``ledgers`` namespace (``wiki/_drops.jsonl``) and a quarantined file is
-``drop-quarantine/<source>/<filename>`` in the ``quarantine`` namespace
-(``wiki/_quarantine/drop-quarantine/...``). Every function takes that *store*
-(``storage.facade_for`` of the knowledge root). Both moved there from the cache
-dir; ``athenaeum storage migrate`` moves an older install's files
-(:mod:`athenaeum.drops_migrate`). The store screens what it is given, so a
-quarantined file holds what the store's privacy screening made of the raw bytes.
+**Where it lives.** The ledger is the install's own state in its store
+(athenaeum#3661): ``_drops.jsonl`` in the ``ledgers`` namespace
+(``wiki/_drops.jsonl``). Every function takes that *store* (``storage.facade_for`` of
+the knowledge root). ``athenaeum storage migrate`` moves an older install's ledger
+(:mod:`athenaeum.drops_migrate`).
+
+**Recovery is within the undo window, or through the storage medium after it.** Under
+``librarian.drop_action: quarantine`` a dropped raw file's bytes are copied into the
+shared rolling undo area (:func:`athenaeum.storage.put_undo`) before the raw file is
+removed, the same on a git store, a synced folder and a plain directory; a copy that
+cannot be written leaves the raw file where it is. ``athenaeum drops restore`` re-queues
+that copy while it is inside the window (``librarian.undo_window_days``). After the
+window the undo copy is purged; what is left is the ledger's capped excerpt, and the
+raw file only if the storage medium's own history or backup kept it. A quarantined file
+an earlier release left in the store's ``quarantine`` namespace
+(``wiki/_quarantine/drop-quarantine/...``) is still read by the restore, as a read-only
+fallback: nothing writes there any more, and an upgrade never deletes it.
 
 Layering: L3 (service). Imports :mod:`athenaeum.pii` (L3, the excerpt-masking
 detectors), at this module's own tier; every byte goes through the store facade
@@ -113,11 +121,11 @@ __all__ = [
 #: row is ``drop-ledger``). One JSONL row per drop, append-only.
 DROP_LEDGER_FILENAME = "_drops.jsonl"
 
-#: Issue athenaeum#2609: the ``librarian.drop_action: quarantine`` directory, the
-#: first segment of every name this module writes in the store's ``quarantine``
-#: namespace (registry row ``drop-quarantine``). It holds the dropped raw file's
-#: bytes (not the ledger's capped excerpt) so ``athenaeum drops restore`` can
-#: recover more than a truncated, PII-masked copy.
+#: Issue athenaeum#2609: the directory an earlier release's ``librarian.drop_action:
+#: quarantine`` wrote in the store's ``quarantine`` namespace (registry row
+#: ``drop-quarantine``), the first segment of every name there. Since athenaeum#3618 nothing
+#: writes it (the bytes go to the shared undo area); :func:`restore_drop` still reads it and
+#: ``athenaeum storage migrate`` still fills it from the old cache directory.
 DROP_QUARANTINE_DIRNAME = "drop-quarantine"
 
 #: Capped length (characters) of the content excerpt a drop row stores.
@@ -297,46 +305,73 @@ def count_for_run(store: Any, run_id: str) -> int:
     return sum(1 for rec in iter_drops(store) if rec.run_id == run_id)
 
 
-def quarantine_raw_file(store: Any, raw: Any) -> str:
-    """Move a dropped raw file's bytes into *store*'s quarantine, under
-    :func:`quarantine_name` of its ``source/filename`` so :func:`restore_drop`
-    can find it by ``raw.ref`` later (issue athenaeum#2609, ``librarian.drop_action:
-    quarantine``). Returns that name. The source file no longer exists
-    at ``raw.path`` after this call — this is a MOVE, not a copy, matching
-    ``librarian.drop_action: delete``'s own "the raw no longer lives under
-    raw/" contract; only the destination differs.
+def quarantine_raw_file(store: Any, raw: Any, *, cache_dir: Path | str | None = None) -> str:
+    """Copy a dropped raw file's bytes into the shared undo area, then remove the raw file
+    (issue athenaeum#2609, ``librarian.drop_action: quarantine``; athenaeum#3618). Returns
+    the undo entry id, which :func:`restore_drop` finds again by the raw file's reference.
 
-    The copy is written first and the raw file removed only after the store
-    accepted it. The caller (``librarian.py``'s entity loop) is responsible for
-    calling this BEFORE recording the drop-ledger row, not after — see that
-    call site's own comment — so that a failure here (a screening refusal, a
-    permission error, a full disk) never leaves the ledger claiming a
-    quarantine that did not happen.
+    The source file no longer exists at ``raw.path`` after this call — this is a MOVE, not
+    a copy, matching ``librarian.drop_action: delete``'s own "the raw no longer lives under
+    raw/" contract; only where the recoverable copy lives differs. It is the same on every
+    storage medium: nothing here asks whether the store keeps history.
+
+    The copy is written first and the raw file removed only after the undo area accepted
+    it: a copy that cannot be written (the area refused, a full disk, a raw file outside
+    the store) raises and leaves the raw file in place. The caller (``librarian.py``'s
+    entity loop) is responsible for calling this BEFORE recording the drop-ledger row, not
+    after — see that call site's own comment — so that a failure here never leaves the
+    ledger claiming a quarantine that did not happen.
     """
-    from athenaeum.storage import dir_view
+    from athenaeum.storage import dir_view, put_undo
 
     source = dir_view(raw.path.parent).files
-    name = quarantine_name(f"{raw.source}/{raw.path.name}")
-    data = source.read(raw.path.name)
-    if data is None:
-        raise FileNotFoundError(f"{raw.path}: no such raw file to quarantine")
-    store.quarantine.put(name, data)
+    undo_id = put_undo(store, store.ref_for_path(str(raw.path)), cache_dir=cache_dir)
     source.delete(raw.path.name)
-    return name
+    return undo_id
 
 
-def restore_drop(store: Any, raw_root: Path, raw_ref: str) -> Path:
+def _entries_not_after_drop(ids: list[str], ts: str) -> list[str]:
+    """Keep the undo entries written no later than the drop row *ts* (newest first).
+
+    The quarantine copy is written just before the ledger row, so an entry newer than the
+    row is an unrelated later removal of a file with the same reference (athenaeum#3618).
+    The row's time has second precision (truncated), so the whole second it names counts,
+    plus one more second of grace for the gap between the two writes.
+    An unparseable *ts* keeps every entry.
+    """
+    try:
+        row_time = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        cutoff_ms = int((row_time.timestamp() + 2.0) * 1000)
+    except ValueError:
+        return ids
+    kept: list[str] = []
+    for undo_id in ids:
+        try:
+            when_ms = int(undo_id.split("-", 1)[0])
+        except ValueError:
+            kept.append(undo_id)
+            continue
+        if when_ms < cutoff_ms:
+            kept.append(undo_id)
+    return kept
+
+
+def restore_drop(
+    store: Any, raw_root: Path, raw_ref: str, *, cache_dir: Path | str | None = None
+) -> Path:
     """Re-queue a dropped file's content as fresh raw intake (issue
     athenaeum#2609, ``athenaeum drops restore``).
 
     Recovery source, in preference order:
 
-    1. The store's quarantine (``librarian.drop_action: quarantine``) --
-       the file's untruncated bytes as the store screened them, if still there.
-    2. The drop ledger's own stored excerpt -- capped and PII-masked (see
+    1. The shared undo area (``librarian.drop_action: quarantine``, athenaeum#3618) --
+       the file's untruncated bytes, while the entry is inside the undo window.
+    2. The store's quarantine, read-only: a file an earlier release quarantined there
+       (athenaeum#3661), if still there. It is consumed on restore, as it always was.
+    3. The drop ledger's own stored excerpt -- capped and PII-masked (see
        :func:`safe_excerpt`), the only copy available when
        ``librarian.drop_action: delete`` (the default) was in effect, or the
-       quarantined copy has since been cleared. This is honestly a PARTIAL
+       undo copy has aged out of the window. This is honestly a PARTIAL
        recovery when the original content exceeded
        :data:`DROP_EXCERPT_MAX_CHARS` or contained a masked contact address
        — re-queuing it is still strictly better than the pre-athenaeum#2609
@@ -356,11 +391,36 @@ def restore_drop(store: Any, raw_root: Path, raw_ref: str) -> Path:
         raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger")
 
     source = raw_ref.split("/", 1)[0]
-    from athenaeum.storage import dir_view
+    from athenaeum.storage import (
+        AccessDenied,
+        BackendKeyError,
+        UndoError,
+        dir_view,
+        find_undo,
+        local,
+        read_undo,
+    )
 
     name = quarantine_name(raw_ref)
-    held = store.quarantine.meta(name) is not None
-    content = store.quarantine.read(name).decode("utf-8") if held else record.excerpt
+    held = False
+    content: str | None = None
+    try:
+        # The ref is the one the raw file had when it was dropped, by its text alone.
+        ids = find_undo(store.ref_for_path(str(Path(raw_root) / raw_ref)), cache_dir=cache_dir)
+    except ValueError:
+        ids = []
+    ids = _entries_not_after_drop(ids, record.ts)
+    for undo_id in ids:  # newest first
+        try:
+            content = read_undo(undo_id, cache_dir=cache_dir).decode("utf-8")
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
+        except (UndoError, OSError, UnicodeDecodeError):
+            continue
+        break
+    if content is None:
+        held = store.quarantine.meta(name) is not None
+        content = store.quarantine.read(name).decode("utf-8") if held else record.excerpt
     # ``Path.read_text`` / ``write_text`` translated line endings to ``\n``; keep that.
     content = content.replace("\r\n", "\n").replace("\r", "\n")
 

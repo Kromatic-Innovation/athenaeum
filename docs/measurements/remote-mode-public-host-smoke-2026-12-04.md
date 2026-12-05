@@ -154,6 +154,20 @@ not.
    trusts from `127.0.0.1` by default. Whether that address is the true caller's was not
    checked. Either way the guide's claim is wrong for this setup, and the presence of a
    caller address in a log is worth stating rather than denying.
+
+   *Follow-up, 2026-12-05 (athenaeum#3690).* The address is the real caller's: the one that
+   connected to Cloudflare's edge. A live quick-tunnel reproduction (cloudflared 2026.12.0,
+   uvicorn 0.55.0, default settings) showed the edge sending `X-Forwarded-For` and
+   `CF-Connecting-IP` with the client's egress address, and cloudflared passing them on
+   unchanged. uvicorn's `ProxyHeadersMiddleware` trusts loopback peers and takes the
+   rightmost untrusted `X-Forwarded-For` entry, so a client-supplied `X-Forwarded-For`
+   was ignored (the edge appends the real address last). Starting the server with
+   `FORWARDED_ALLOW_IPS=""` logged `127.0.0.1` instead. The uvicorn half was re-checked
+   without a tunnel against uvicorn 0.52.0 (CI's pin): a request from loopback carrying
+   `X-Forwarded-For: 6.6.6.6,198.51.100.7` logged `198.51.100.7`, and with
+   `FORWARDED_ALLOW_IPS=""` it logged `127.0.0.1` with scheme `http`. For a hosted
+   connector the logged address is presumably the host's egress, not the end user's; that
+   was not checked. The guide's tunnel section now says this.
 6. **The remote profile serves a third queue-adding tool, `set_capture_rule`.** The tool
    list had 15 entries, where the local run on 0.26.3 had 14. The code comment and the guide
    describe exactly two mutators left on (`remember`, `raise_decision`). Over HTTP

@@ -352,6 +352,19 @@ it that is still retired, including a tombstone retired by an earlier,
 separate run. A retired page is never edited by later passes (a contested flag
 is not written to it), so the restore stays exact. Without `--apply` both commands are a dry run.
 
+**Fold tombstones are redirect stubs.** A page folded into another by a merge keeps
+only its frontmatter: `status: folded`, `folded_into: <canonical file stem>`,
+`embedded: false`, the page's own other keys, and `fold_body_undo: <id>`, the entry
+in the shared undo area (the `undo/` directory under the cache dir) that holds the
+page as it was before the fold. The body is empty. Entries older than the undo window
+(`librarian.undo_window_days`) are purged; `athenaeum decisions unfold` restores from the
+entry while it exists and otherwise refuses. A stub written by `athenaeum fold-migrate`
+also carries `fold_body_migrated: true`. Recall, the comparator, name-collision
+proposals, `fold-lint` and the entity index read only the frontmatter, so a stub and a
+tombstone that still holds a body behave the same. Archived merge blocks in
+`wiki/_pending_merges_archive.md` have no `**Draft**:` field; a block that
+`athenaeum fold-migrate` stripped has a `**Draft stripped**: undo <id>` line where it was.
+
 **Dismissing a short-name notice.** A parked short-name-collision notice
 (`short_name_escalated`) is normally answered with the uid of a page to attach
 the observation to. When the observation is simply out of scope, answer it with
@@ -472,7 +485,8 @@ shows up in the run log. The token is omitted when no file exists.
 > origin-traced footnote) and **`git rm`s the raw file** so it no longer
 > re-enters the nightly loop. This is on by default. If you upgrade and run
 > without reading this, your raw auto-memory files will start disappearing
-> from the working tree — recoverable, but only from git history.
+> from the working tree — recoverable within the undo window (`librarian.undo_window_days`), or
+through your storage medium after it.
 
 **What is moved vs. held.** Only non-contradictory clusters are retired.
 A cluster is **held** in the queue (never deleted) when the detector flags a
@@ -481,9 +495,14 @@ response), or when a member is referenced by an open entry in
 `_pending_questions.md` / `_pending_merges.md`. When in doubt, the pass keeps
 the raw.
 
-**Recovery is git-only.** The pass refuses to run when `knowledge_root` is not
-a git repo, and it never hard-`unlink`s. Each retirement lands as two commits
-in your knowledge repo:
+**Recovery is within the undo window, or through the storage medium after it.**
+Before the pass removes a raw file it copies the file into the shared undo area
+(`<cache dir>/undo/`, never inside the knowledge directory) on every kind of
+store, for `librarian.undo_window_days` days (default 7); a file whose undo copy
+cannot be written is kept. A file the raw hold keeps out of commits is copied
+and removed the same way and is never committed. After the window, recovery is
+what the medium keeps. On a git repository each retirement also lands as two
+commits in your knowledge repo:
 
 - **Commit A — provenance snapshot.** The raw intake about to be retired is
   committed first (scoped `git add` of exactly those files) so every deleted
@@ -492,13 +511,14 @@ in your knowledge repo:
   `retired: true` marker) and the raw `git rm`s land in a single commit, so the
   fact is never simultaneously absent from both the raw file and the wiki.
 
-To recover a retired raw file, find commit B (or A) in your knowledge repo and
-`git show`/`git checkout` the path. **Warning:** because recovery depends
-entirely on git history, anything that rewrites or discards that history can
-lose retired raw permanently — `git gc` pruning unreachable objects, a
-squash/rebase that collapses the snapshot commits, or simply never committing
-(running on a dirty repo) / never pushing to a backup remote. If you rely on
-retired-raw recovery, keep the knowledge repo's history intact and pushed.
+To recover a retired raw file after the undo window, find commit B (or A) in
+your knowledge repo and `git show`/`git checkout` the path. **Warning:** after
+the window, recovery depends on the storage medium; on git, anything that
+rewrites or discards that history can lose retired raw permanently — `git gc`
+pruning unreachable objects, a squash/rebase that collapses the snapshot
+commits, or simply never committing (running on a dirty repo) / never pushing to
+a backup remote. If you rely on retired-raw recovery beyond the window, keep the
+medium's history intact and backed up.
 
 **Pushing after every run (opt-in, issue ).** A scheduled nightly run
 commits locally, but does not push by default — so origin silently drifts and
@@ -615,6 +635,27 @@ derives it from the key or credential. It must be 1 to 64 letters, digits,
 records its spend without a label. One label covers the whole installation.
 Existing records are not relabelled.
 
+## Push-record ledger: why a page was pushed (`_push_records.jsonl`)
+
+Each push is one JSON line. Beside `query_terms`, `backend` and `items[]`
+(`id`, `tier`, `scope`, `token_cost`), a row written by the per-turn push can
+say why each page was pushed and what nearly was. Every key below is optional
+on read: a row written before it existed lacks the key, and a reader must not
+treat absence as zero or as "none withheld". The ledger `v` is unchanged.
+
+| Key | Where | Type | Meaning |
+|---|---|---|---|
+| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 significant figures, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
+| `rank` | `items[]` | integer | 1-based position of the page in this push. |
+| `matched_terms` | `items[]` | array of strings | The subset of the row's `query_terms` found as whole words in the page's name or description. Written only for pages answered by the `fts5` backend. A stemmed match is not attributed, so the list is a lower bound. Omitted for a `vector` hit, where nothing is attributable, when no term matched, and when query-term recording is off (`ATHENAEUM_PUSH_RECORD_QUERY_TERMS=0` or `push_metrics.record_query_terms: false`), since these are prompt terms. |
+| `withheld` | row | array | Up to 10 candidates the push did not carry, best-ranked first: those cut by the cap or the token budget in rank order, then those below the relevance floor. Each is `{id, score, reason}`; `id` is the same opaque id as a pushed item's, never a name or snippet. `reason` is `below_floor`, `cap` or `budget`. `[]` means the writer knew and nothing was withheld. |
+| `withheld_total` | row | integer | How many candidates were withheld, including those past the 10 listed. It counts only the candidates the push fetched, so it is a lower bound when the candidate window was full. |
+
+Only the per-turn sidecar push (`athenaeum context`, the Claude Code adapter)
+writes these keys. The MCP `recall` path and rows reported through
+`push-metrics record` carry none of them. `athenaeum push-metrics tail --json`
+passes all of the keys through when present.
+
 ## Viewer payload (`athenaeum viewer --json`)
 
 The recall viewer's data, as one JSON object. `athenaeum viewer --json
@@ -655,6 +696,7 @@ Top-level keys:
 | `pulled_deliberately` | array of ledger rows | Pages an explicit `recall` pulled, from records written once the `source` field existed. |
 | `overlap` | array of ledger rows | Pages in both of the two lists above. |
 | `unknown_provenance` | array of ledger rows | Pages whose only record predates the `source` field, so pushed versus pulled cannot be told. Never counted in the three lists above. |
+| `skips` | array of skip objects | Hook budget skips in the scope (see "Hook budget skips" below). `[]` when none. |
 
 The four ledger-row lists are kept for older readers. New readers should use
 `pages`.
@@ -694,9 +736,64 @@ Otherwise `present` (true), `ts`, `backend`, `query_hash`, `token_cost`,
 `null`), `topics_status` (`"ok"` or `"not_instrumented"`, the latter exactly
 when `topics` is `null`) and `extractor` (string, `""` when not recorded).
 
+**Why pushed / why not.** Additive keys, so `schema_version` stays `1`. Each
+`last_turn.items[]` entry carries `score`, `rank` and `matched_terms` when the
+push record had them (see the push-record ledger section above for scales and
+for which backends attribute terms). `last_turn.withheld` (array of
+`{id, score, reason}`) and `last_turn.withheld_total` (integer) are present only
+when the push record carried them. Each `pages[]` entry carries `push_turns`:
+one `{ts, score, rank, matched_terms}` object per push record in scope that
+pushed the page, oldest first. A field the record lacked is `null`; a page
+that was only pulled has `push_turns: []`.
+
 **`server_state`**: `state` is `current`, `stale-server` (the running server
 is older than the installed code) or `unknown` (liveness could not be read),
 with `running_version` (string) and `installed_version` (string or `null`).
+
+**Auto-memory ids**: a page id of the form `auto-memory/<scope>/<file>.md` (the
+shape the push ledger records for auto-memory pages) resolves to the raw memory
+file at `<knowledge root>/raw/auto-memory/<scope>/<file>.md`: `resolved` is
+`true`, `path` is that file, and `name` and `description` come from its
+frontmatter (`name` falls back to the file stem). The id must have exactly two
+separators, no `..`, and a `<scope>` made only of letters, digits, `.`, `_` and
+`-`. A scope folder (or `raw/auto-memory` itself) that is a symlink is followed
+only when `storage.intake_roots` declares it, and a symlinked `raw/` is never
+followed; a file that is a symlink leading outside its scope folder is refused. An id whose file is missing or refused
+stays `resolved: false` with empty `name`, `description` and `path`. No key is
+added, removed or retyped, so `schema_version` stays `1`.
+
+**Hook budget skips (`skips`).** Each element is `{"ts", "step", "elapsed_ms",
+"budget_ms"}`, oldest first: `ts` is when the skip was recorded, `step` names
+the hook that ran out of its foreground budget (`"user-prompt"` for the
+per-turn recall hook), `elapsed_ms` is the wall time spent before the alarm
+fired and `budget_ms` the resolved foreground budget in milliseconds. The key
+is additive: `schema_version` stays `1`. The per-turn hook writes one skip row
+for each timed-out turn, into the same push ledger as a record with
+`pushed_count: 0`, `"skip_reason": "budget"` and
+`"skipped": {"step", "elapsed_ms", "budget_ms"}`. Like every skip row it holds
+no prompt text and no query hash, and nothing is written while the recall kill
+switch is on. `push-metrics tail --json` emits it as a
+`record_type: "skip"` object (`session_id`, `ts`, `skip_reason`, `step`,
+`elapsed_ms`, `budget_ms`), the only skip reason the tail emits; the viewer reads
+it from there. The shell session-start hook does not write skip rows (it has no
+session id at that point); its budget skips remain in `athenaeum status` only.
+The budget alarm can fire after the turn's push row has already been written
+but before its text is rendered; that turn then has both a push row and a
+`budget` skip row, so the same turn can count as pushed and as skipped.
+
+**Session precision (`precision`, `recent_precision`)**. Two additive keys
+built from the session-end reference determination records.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `precision` | object or `null` | `{"pushed": int, "referenced": int, "value": number or null}` for the `--session`, from its latest reference record. `null` until reference determination has run for that session, and always `null` when no `--session` was given. `value` is the recorded precision (referenced divided by pushed), or `null` when nothing was pushed. |
+| `recent_precision` | array | One object per recently ended session: `session_id`, `ts`, `pushed`, `referenced`, `value` (as above). An "ended" session is one with a reference record; a session with several keeps only its latest. **Ordered oldest to newest**, so it plots as a trend line. At most N entries; N is `--recent-sessions` (default 20, `0` gives `[]`). Independent of `--session`. |
+
+`recent_precision` reads only the end of the reference ledger through
+`athenaeum push-metrics tail --json --reference-only --last N` (the latest
+reference record of each of the last N distinct sessions, oldest first), so
+its cost does not grow with the ledger. It is auxiliary: if that call fails the
+list is `[]` and the rest of the payload is unaffected.
 
 ## See also
 

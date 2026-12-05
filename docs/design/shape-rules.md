@@ -381,8 +381,8 @@ Resolves the `correction:` block against the matched record into one
 correction batch into `raw/<source>/<timestamp>-<uuid8>.jsonl` — the SAME
 `raw/<source>/` directory the matched file itself came from, so a human
 scanning `raw/` sees the compiled correction alongside its origin — and, in
-`live` mode, retires the original raw file (`git rm` after a provenance
-commit, recoverable from history, never hard-deleted).
+`live` mode, retires the original raw file (copied into the shared undo area, then removed;
+on git also a provenance commit and `git rm`; never hard-deleted without a restore point).
 
 That batch is picked up by the field-correction machinery
 (`field-corrections.md`, `athenaeum.corrections`) **completely unchanged** —
@@ -406,8 +406,9 @@ contact-sync volume whose payload is a `skip_*` no-op, where the producer
 itself concluded nothing happened.
 
 `drop` carries no `correction:` block. The raw file is retired through the
-same two-commit convention `emit` uses: the content is **committed first**,
-then `git rm`'d, so the discard stays **recoverable from history**. This is
+same convention `emit` uses: the content is **copied to the shared undo area
+first** (on git also committed, then `git rm`'d), so the discard stays
+**recoverable within the undo window**. This is
 the difference between an audited discard and a deletion, and it is the
 whole reason `drop` is a disposition rather than an `unlink`. The ledger's
 per-rule counter says how many were discarded and by which rule.

@@ -47,6 +47,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum.clock import parse_ts as _parse_ts
+
 
 @dataclass(frozen=True)
 class ClaimUsage:
@@ -71,19 +73,6 @@ class ClaimUsage:
             "last_pushed": self.last_pushed,
             "last_referenced": self.last_referenced,
         }
-
-
-def _parse_ts(raw: Any) -> datetime | None:
-    """Mirrors :func:`athenaeum.push_metrics._parse_ts`'s contract exactly
-    (a small, stable helper duplicated rather than imported private — same
-    convention :mod:`athenaeum.never_ingest` follows for ``_append_line``).
-    """
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
 
 
 def compute_usage_report(

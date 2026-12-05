@@ -22,8 +22,8 @@ import pytest
 from anthropic._exceptions import OverloadedError
 
 from athenaeum._retry import (
-    TRANSIENT_ERRORS,
     TransientAPIError,
+    _current_transient_types,
     with_retry,
 )
 from athenaeum.models import RawFile
@@ -206,10 +206,11 @@ class TestWithRetry:
 
     def test_transient_errors_membership(self) -> None:
         """529/429/connection are transient; 400 is not."""
-        assert anthropic.RateLimitError in TRANSIENT_ERRORS
-        assert OverloadedError in TRANSIENT_ERRORS
-        assert anthropic.APIConnectionError in TRANSIENT_ERRORS
-        assert anthropic.BadRequestError not in TRANSIENT_ERRORS
+        transient = _current_transient_types()
+        assert anthropic.RateLimitError in transient
+        assert OverloadedError in transient
+        assert anthropic.APIConnectionError in transient
+        assert anthropic.BadRequestError not in transient
 
 
 # ---------------------------------------------------------------------------

@@ -60,7 +60,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root, exit_when_compile_disabled
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _resolve_wiki_root,
+    add_path_json_args,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.pending_merges import (
     _is_file,
@@ -1057,6 +1062,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     page is neither folded nor superseded.
     """
     from athenaeum import unfold
+    from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
     from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 
     wiki_root = _resolve_wiki_root(args)
@@ -1092,12 +1098,17 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             canonical_path = unfold._path_for_slug(wiki_root, canonical) if canonical else None
             direct, reason = unfold.can_unfold_directly(record, canonical_path)
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
+            if direct and is_body_stripped(meta, _body):
+                plan += " (the body comes back from the undo area, within the undo window)"
             return _emit(
                 {"ok": True, "kind": kind, "page": path.name, "applied": False, "plan": plan},
                 f"Dry-run -- would {plan}: {path.name} (folded into {canonical}). "
                 "Re-run with --apply to do it.",
             )
-        result = unfold.unfold_page(path, wiki_root=wiki_root)
+        try:
+            result = unfold.unfold_page(path, wiki_root=wiki_root)
+        except FoldBodyAgedOut as exc:
+            return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
         return _emit(
             {
                 "ok": True,
@@ -1127,21 +1138,6 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
 
 
-def _add_merges_common_args(parser: argparse.ArgumentParser) -> None:
-    """Shared ``--path``/``--json`` flags for every ``decisions`` merge verb."""
-    parser.add_argument(
-        "--path",
-        type=Path,
-        default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory (default: ~/knowledge)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON instead of plain text.",
-    )
-
-
 # Issue athenaeum#2456: each of the five functions below builds ONE verb's
 # subparser. They were shared by `add_merges_subparser` (under
 # `merges_target`) and `_cmd_decisions.add_decisions_subparser` (the
@@ -1161,7 +1157,7 @@ def _add_revalidate_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
             "Dry-run by default; pass --apply to write."
         ),
     )
-    _add_merges_common_args(revalidate_p)
+    add_path_json_args(revalidate_p)
     revalidate_p.add_argument(
         "--apply",
         action="store_true",
@@ -1186,7 +1182,7 @@ def _add_recompare_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
             "exits 75 if another process already holds it (issue athenaeum#2456)."
         ),
     )
-    _add_merges_common_args(recompare_p)
+    add_path_json_args(recompare_p)
     recompare_p.add_argument(
         "--apply",
         action="store_true",
@@ -1215,7 +1211,7 @@ def _add_scrub_pii_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
             "the merge. Dry-run by default; --apply writes."
         ),
     )
-    _add_merges_common_args(scrub_p)
+    add_path_json_args(scrub_p)
     scrub_p.add_argument(
         "--apply",
         action="store_true",
@@ -1248,7 +1244,7 @@ def _add_propose_fold_subparser(sub: argparse._SubParsersAction) -> argparse.Arg
             "hand-built proposal. Dry-run by default; --apply to queue."
         ),
     )
-    _add_merges_common_args(fold_p)
+    add_path_json_args(fold_p)
     fold_p.add_argument(
         "--into",
         required=True,
@@ -1311,7 +1307,7 @@ def _add_revoke_merge_rejection_subparser(
             "--apply to write."
         ),
     )
-    _add_merges_common_args(revoke_p)
+    add_path_json_args(revoke_p)
     revoke_p.add_argument(
         "--a",
         required=True,
@@ -1341,7 +1337,7 @@ def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentP
             "to write."
         ),
     )
-    _add_merges_common_args(unfold_p)
+    add_path_json_args(unfold_p)
     unfold_p.add_argument(
         "page",
         metavar="PAGE",
@@ -1363,7 +1359,7 @@ def _add_provenance_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
             "(issue athenaeum#425) — which source pages each merge relied on."
         ),
     )
-    _add_merges_common_args(provenance_p)
+    add_path_json_args(provenance_p)
     provenance_p.add_argument(
         "--canonical-slug",
         default=None,

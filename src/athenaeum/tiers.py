@@ -82,7 +82,9 @@ if TYPE_CHECKING:
 
 from athenaeum._retry import with_retry
 from athenaeum.config import (
-    DEFAULT_CLASSIFY_MODEL,
+    get_classify_model as _get_classify_model,
+)
+from athenaeum.config import (
     resolve_heartbeat_interval,
     resolve_model,
     resolve_page_size_threshold_chars,
@@ -284,15 +286,8 @@ def _read_page_text(path: Path) -> str | None:
 # Model defaults — override via env var or the yaml `models:` section
 # (env > yaml > default; issue athenaeum#232). ``DEFAULT_CLASSIFY_MODEL`` moved DOWN to
 # :mod:`athenaeum.config` (issue athenaeum#640) to break the ``contradictions`` -> ``tiers``
-# top-level back-edge; it is imported from there above and stays reachable as
-# ``athenaeum.tiers.DEFAULT_CLASSIFY_MODEL`` for backwards compatibility.
+# top-level back-edge; import it from there.
 DEFAULT_WRITE_MODEL = "claude-sonnet-5"
-
-
-def _get_classify_model(config: dict[str, Any] | None = None) -> str:
-    return resolve_model(
-        "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, config
-    )
 
 
 def _get_write_model(config: dict[str, Any] | None = None) -> str:

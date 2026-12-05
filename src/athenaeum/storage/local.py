@@ -1338,6 +1338,17 @@ def state(
 # ---------------------------------------------------------------------------
 
 
+def _tolerant_row(line: bytes) -> dict[str, Any] | None:
+    """One ledger line as a record, or ``None`` for a blank, torn or non-object line."""
+    if not line.strip():
+        return None
+    try:
+        row = json.loads(line.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 class Ledger:
     """An append-only JSON-lines file."""
 
@@ -1388,6 +1399,33 @@ class Ledger:
             if isinstance(row, dict):
                 rows.append(row)
         return rows
+
+    def iter_reversed(self, *, block_size: int = 65536) -> Iterator[dict[str, Any]]:
+        """Records newest first, reading the file from its END in blocks.
+
+        Lazy: a caller that stops after a few records reads only the tail of the file, never
+        the whole of it. Tolerant like ``read(tolerant=True)``: a torn or stray line is
+        skipped. ``[]``-equivalent (yields nothing) when the ledger does not exist.
+        """
+        try:
+            fh = self._path.open("rb")
+        except FileNotFoundError:
+            return
+        with fh:
+            pos = fh.seek(0, os.SEEK_END)
+            carry = b""
+            while pos > 0:
+                step = min(block_size, pos)
+                pos -= step
+                fh.seek(pos)
+                chunk = fh.read(step) + carry
+                lines = chunk.split(b"\n")
+                # lines[0] may be the tail of a line that starts in an earlier block.
+                carry = lines[0] if pos > 0 else b""
+                for line in reversed(lines[1:] if pos > 0 else lines):
+                    row = _tolerant_row(line)
+                    if row is not None:
+                        yield row
 
     def read_all(self) -> str:
         """The ledger's text, byte for byte (undecodable bytes replaced); ``""`` when absent."""

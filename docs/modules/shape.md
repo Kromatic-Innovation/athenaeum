@@ -57,8 +57,9 @@ the frontmatter/provenance gates above.
   correction record, applied through the exact same corrections machinery
   (`athenaeum.rules.build_correction_record`) a hand-authored adapter batch
   goes through — see [Field corrections](corrections.md).
-- A shape rule with `disposition: drop` deletes the source file (recoverable
-  from history only); `disposition: retain` and `disposition: preserve`
+- A shape rule with `disposition: drop` deletes the source file after copying it
+  to the shared undo area (recoverable within the undo window,
+  `librarian.undo_window_days`, or through your storage medium after it); `disposition: retain` and `disposition: preserve`
   leave or relocate the file without compiling it; `disposition:
   fallthrough` writes nothing and defers to the normal tiered pipeline.
 - `wiki/_shape_rule_dispositions.jsonl` — a per-record disposition row for

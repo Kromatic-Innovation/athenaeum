@@ -14,9 +14,11 @@ once it stops being current:
   deterministic, zero-LLM-call removal of expired `bucket: daily` wiki pages.
   A page joins the kill-list only when it carries `bucket: daily` AND its
   `valid_until` has passed; a daily-bucket page with no `valid_until` (or one
-  not yet passed) is retained. Removal is a two-commit `git rm` (a provenance
-  snapshot, then the removal), never a bare `unlink` — the module refuses
-  outright when `knowledge_root` is not a git repository.
+  not yet passed) is retained. Every page is copied into the shared undo area
+  before it is removed, on every storage medium, and the sweep removes nothing if a
+  copy can't be written. On a git store the removal is also a two-commit `git rm` (a
+  provenance snapshot, then the removal). Recovery is within the undo window
+  (`librarian.undo_window_days`), or through the storage medium after it.
 - **Ephemeral-intake classification** (`athenaeum.ephemeral.classify_ephemeral`)
   — identifies operational/throwaway auto-memory content (an explicit
   `ephemeral: true` flag, a scope matching a configured
@@ -175,8 +177,9 @@ restore the old one automatically.
 
 ### Move-then-retire's live-session guard
 
-The move-then-retire pass deletes raw intake — recoverable from git history,
-but a delete all the same. Retiring a memory file while the Claude Code
+The move-then-retire pass deletes raw intake — recoverable within the undo window
+(`librarian.undo_window_days`), or through your storage medium after it, but a delete
+all the same. Retiring a memory file while the Claude Code
 session that owns it is still open races that session: an agent could still
 be amending, correcting, or contradicting the very fact this pass is about
 to move into the wiki and `git rm` from `raw/`. The guard closes that race by

@@ -8,9 +8,12 @@ from pathlib import Path
 
 import yaml
 
+import athenaeum
 from athenaeum import config as config_mod
 from athenaeum.config import (
+    _NEVER_EXPIRING_REMOVED_CONFIG_KEYS,
     _REFUSING_REMOVED_CONFIG_KEYS,
+    _REMOVED_CONFIG_KEY_RELEASES,
     _REMOVED_CONFIG_KEYS,
     KNOWN_CONFIG_SECTIONS,
     find_refusing_removed_config_keys,
@@ -25,6 +28,44 @@ def test_refusing_keys_are_a_subset_of_removed_keys() -> None:
     assert set(_REFUSING_REMOVED_CONFIG_KEYS) <= set(_REMOVED_CONFIG_KEYS)
 
 
+def _minor(version: str) -> tuple[int, int]:
+    major, minor, *_ = version.split(".")
+    return int(major), int(minor)
+
+
+def test_every_removed_key_names_its_release() -> None:
+    assert set(_REMOVED_CONFIG_KEY_RELEASES) == set(_REMOVED_CONFIG_KEYS)
+    assert _NEVER_EXPIRING_REMOVED_CONFIG_KEYS <= set(_REMOVED_CONFIG_KEYS)
+
+
+def test_removed_key_notice_is_deleted_two_minors_after_its_release() -> None:
+    """athenaeum#3383: a removed-key notice has an end date.
+
+    An entry is deleted two MINOR releases after the one that removed its
+    key (CONTRIBUTING.md, "Removed-key notices expire"). This fails the
+    release an entry becomes due; delete it from ``_REMOVED_CONFIG_KEYS`` and
+    ``_REMOVED_CONFIG_KEY_RELEASES``, or, if a stale copy would silently
+    change what a reader can see, add it to
+    ``_NEVER_EXPIRING_REMOVED_CONFIG_KEYS``.
+    """
+    major, minor = _minor(athenaeum.__version__)
+    due = sorted(
+        key
+        for key, released in _REMOVED_CONFIG_KEY_RELEASES.items()
+        if key not in _NEVER_EXPIRING_REMOVED_CONFIG_KEYS
+        and (_minor(released)[0], _minor(released)[1] + 2) <= (major, minor)
+    )
+    assert not due, f"removed-key notices past their two-minor window: {due}"
+
+
+def test_never_expiring_keys_are_the_reader_visibility_ones() -> None:
+    assert _NEVER_EXPIRING_REMOVED_CONFIG_KEYS == {
+        "serve.excluded_fields",
+        "storage.excluded_fields",
+        "librarian.corrections.sensitive_fields",
+    }
+
+
 def test_the_four_stage_stopping_keys_are_classified_refusing() -> None:
     assert set(_REFUSING_REMOVED_CONFIG_KEYS) == {
         "librarian.corrections.sensitive_fields",
@@ -35,7 +76,7 @@ def test_the_four_stage_stopping_keys_are_classified_refusing() -> None:
 
 
 def test_ignored_only_key_is_not_refusing() -> None:
-    cfg = {"contradiction": {"resolved_similarity_threshold": 0.9}}
+    cfg = {"librarian": {"dimensions_registry_epoch": 2}}
     assert find_refusing_removed_config_keys(cfg) == []
 
 

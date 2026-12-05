@@ -1379,9 +1379,13 @@ class TestFoldRecoverability:
         assert is_tombstone(src_meta)
         assert tombstone_target(src_meta) == "canonical-topic"
         assert src_meta["embedded"] is False
-        # The original content is recoverable not via git archaeology but
-        # because it was never removed — the body is untouched by tombstoning.
-        assert "THE ORIGINAL SOURCE CONTENT" in src_body
+        # athenaeum#3619: the tree keeps only the redirect stub; the original
+        # content is in the shared undo area, under the id the stub records.
+        assert src_body == ""
+        from athenaeum.config import resolve_cache_dir
+
+        entry = resolve_cache_dir(None) / "undo" / f"{src_meta['fold_body_undo']}.undo"
+        assert b"THE ORIGINAL SOURCE CONTENT" in entry.read_bytes()
         assert target_path.exists()
         assert "MERGED PROSE" in target_path.read_text(encoding="utf-8")
 

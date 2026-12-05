@@ -829,7 +829,10 @@ the existing git-retire precedent exactly
 snapshot-then-`git rm` shape, issue athenaeum#947) — archival is git-rm removal
 (never an in-tree tombstone marker, which would need its own new filtering
 logic threaded through every recall backend), so an archived page stays
-fully recoverable from git history (`git log` / `git show`). Every archived
+recoverable: from the shared undo area within the undo window
+(`librarian.undo_window_days`, athenaeum#3618 replaced the refuse-without-`.git` gate with
+copy-then-remove), and through the storage medium after it (`git log` / `git show` on a git
+store). Every archived
 page also gets one durable ledger record — page, bucket + expiry, sweep
 timestamp, and the recovering commit SHA — written BEFORE the `git rm`, with
 the sweep refusing to archive at all if that write fails (issue athenaeum#969).

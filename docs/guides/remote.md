@@ -290,7 +290,7 @@ What each block buys you:
 | `serve.transport: http` | The only transport a remote host can reach. Binds a socket; `stdio` does not. |
 | `serve.host`, `serve.port` | Keep the bind on loopback and let the proxy be the only listener on a routable address. Configuring an issuer *permits* a routable bind — it does not make one a good idea. |
 | `--path-prefix` | The URL path the endpoint is mounted at, default `/mcp`. CLI-only: unlike the three above it has no environment variable and no yaml key. |
-| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an owner action. `remember` and `raise_decision` stay on, because a remote agent contributing memories is the point. |
+| `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an owner action. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. A remote agent contributing memories is the point. |
 | `serve.sensitive_reads: off` | Withholds every off-corpus excluded value. The `remote` profile already pins this; setting it explicitly documents the intent. |
 | `serve.audience` | Required under `--transport http --profile remote` (an unset audience is refused). A read filter pinned for the life of the process. Untagged, `confidential` and `personal` pages become invisible. The caller cannot widen it. The value `owner` serves every page. |
 | `serve.auth.issuer` | Whose signatures this server trusts. Setting it is also what lifts the non-loopback bind refusal — the same act that makes every request carry a verified token. |
@@ -389,6 +389,12 @@ Note that only the **path-scoped** metadata URL exists when the resource URL car
 path: `/.well-known/oauth-protected-resource` with nothing appended is a 404, by
 design, and is not a sign of a broken deployment.
 
+If your proxy sets `X-Forwarded-For` (Caddy's `reverse_proxy` does by default), the
+server's access log records each client's address rather than loopback, exactly as
+behind a tunnel. See
+[The origin's access log shows the caller's public address](#1-the-origins-access-log-shows-the-callers-public-address)
+for how to keep or drop it.
+
 ### Client certificates are defense in depth, not authorization
 
 Some hosts — OpenAI's connectors among them — can present a client certificate when
@@ -431,15 +437,35 @@ ingress:
   - service: http_status:404
 ```
 
-### 1. The origin sees no access log
+### 1. The origin's access log shows the caller's public address
 
-Traffic arrives from the local connector, not from clients, so the origin has no
-meaningful access log and no client address to attribute. Do not rely on a proxy log
-that does not exist. Use [the per-call audit log](#the-per-call-audit-log), which
-records every scope-gated call and every refusal that reached athenaeum's bearer-token
-check, with the caller's `sub` and client id. Anything the edge answers itself (a
-blocked path, a challenge page) never reaches the origin and shows up only in the
-edge provider's own logs.
+Traffic reaches athenaeum from the local connector on loopback, but the edge adds
+`X-Forwarded-For` (and `CF-Connecting-IP`) to every request, and the connector passes
+them on. The HTTP server underneath athenaeum (uvicorn) trusts forwarded headers from
+loopback by default, so each per-request access line in the service log
+(`journalctl -u athenaeum-serve`, or your launchd `StandardErrorPath`) records the
+address that connected to the edge. For a desktop or command-line client that is
+your own or your user's public IP. For a hosted connector it is the host's egress
+address, not the end user's. The edge appends that address last and uvicorn reads
+the list from the right, so a client cannot forge it by sending its own
+`X-Forwarded-For`. Treat the service log as holding client addresses and set its
+retention on that basis.
+
+- **To keep the address:** do nothing. That is the default.
+- **To drop it:** start the server with `FORWARDED_ALLOW_IPS=""` in its environment
+  (an `EnvironmentVariables` entry in the launchd plist, or an `Environment=` line in
+  the systemd unit). Access lines then show `127.0.0.1`. uvicorn then also ignores
+  `X-Forwarded-Proto`, so requests reach athenaeum as plain `http`. athenaeum takes
+  its public URL from `serve.auth.resource`, not from the request, so this should
+  change nothing. That has not been checked against an authenticated athenaeum
+  server behind a tunnel. Re-run the `curl` checks in this guide and one hosted
+  client connect after setting it.
+
+Either way, the access line carries no identity. Use
+[the per-call audit log](#the-per-call-audit-log), which records every scope-gated
+call and every refusal that reached athenaeum's bearer-token check, with the caller's
+`sub` and client id. Anything the edge answers itself (a blocked path, a challenge
+page) never reaches the origin and shows up only in the edge provider's own logs.
 
 ### 2. The edge has a proxy read timeout
 
@@ -749,6 +775,12 @@ There is no athenaeum STARTUP log file. Every startup line goes to
 stdout/stderr, so your service manager owns those — `journalctl -u
 athenaeum-serve` under the units above. Per-call forensics are different: see
 [The per-call audit log](#the-per-call-audit-log) below.
+
+The same stream also carries one access line per HTTP request, from the HTTP server
+underneath athenaeum. Behind a reverse proxy or a tunnel that sets
+`X-Forwarded-For`, each of those lines names the client's address, not loopback. See
+[The origin's access log shows the caller's public address](#1-the-origins-access-log-shows-the-callers-public-address)
+for how to keep or drop it.
 
 What you get from startup lines, and what you do not:
 

@@ -126,11 +126,12 @@ import logging
 import random
 import re
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from athenaeum import schema_migrations
+from athenaeum.clock import now_iso
 from athenaeum.models import TokenUsage, cache_usage_counts, parse_frontmatter, render_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
@@ -255,13 +256,6 @@ Body:
 #: statement or a source-vs-claim distinction can sit anywhere in the page,
 #: not only its opening paragraph.
 _BODY_CHARS = 4000
-
-
-def _now_iso(now: Callable[[], datetime] | None = None) -> str:
-    dt = now() if now is not None else datetime.now(timezone.utc)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _is_populated(value: object) -> bool:
@@ -554,7 +548,7 @@ def _verdict_from_response(
 ) -> AuditVerdict:
     from athenaeum.provider import response_text
 
-    audited_at = _now_iso(now)
+    audited_at = now_iso(now() if now is not None else None)
     input_tokens, output_tokens, _cache_w, _cache_r = cache_usage_counts(response)
     cost = _cost_usd(input_tokens, output_tokens, model=model, is_batch=is_batch)
     try:
@@ -630,7 +624,7 @@ def audit_page(
         return AuditVerdict(
             uid=uid,
             path=path,
-            audited_at=_now_iso(now),
+            audited_at=now_iso(now() if now is not None else None),
             audit_version=audit_version,
             error=f"{exc.__class__.__name__}: {exc}",
         )
@@ -756,7 +750,7 @@ def audit_pages_via_batch(
                 AuditVerdict(
                     uid=uid,
                     path=path,
-                    audited_at=_now_iso(now),
+                    audited_at=now_iso(now() if now is not None else None),
                     audit_version=audit_version,
                     error="batch request did not succeed (errored/canceled/expired)",
                 )

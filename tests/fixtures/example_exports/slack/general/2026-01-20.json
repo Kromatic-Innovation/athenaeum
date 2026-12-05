@@ -1,0 +1,5 @@
+[
+  {"type": "message", "user": "U001", "text": "Trial results are in: cone 6 held.", "ts": "1768903200.000100"},
+  {"type": "message", "subtype": "bot_message", "user": "B001", "text": "Build 42 passed", "ts": "1768906800.000200"},
+  {"type": "message", "subtype": "channel_leave", "user": "U002", "text": "<@U002> has left the channel", "ts": "1768910400.000300"}
+]

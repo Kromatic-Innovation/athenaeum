@@ -96,6 +96,10 @@ LAYOUT_STAMP_NAME = "_storage_layout.json"
 #: value as the other refusals made before the run takes its lock (undeclared vault data).
 EXIT_MIGRATION_PENDING = 2
 
+#: Exit status for a configuration the command cannot run under (the cache dir inside
+#: the knowledge root); the same ``2`` as the other pre-run refusals.
+EXIT_CONFIG_ERROR = 2
+
 MIGRATE_COMMAND = "athenaeum storage migrate"
 
 
@@ -163,6 +167,31 @@ def open_context(knowledge_root: Path, cache_dir: Path | None = None) -> Migrate
         knowledge_root=knowledge_root,
         config=config,
         cache_dir=resolve_cache_dir(cache_dir),
+    )
+
+
+def cache_dir_inside_store_message(knowledge_root: Path) -> str | None:
+    """The one-line error when the cache dir lies inside *knowledge_root*, else ``None``.
+
+    The machine-local ledgers a step reads live in the cache dir, and the storage
+    layer refuses a machine-local kind inside a store (a raw ``LocalRefusal``
+    traceback, athenaeum#3680). Both ``athenaeum run`` and ``athenaeum storage
+    migrate`` check this first and exit :data:`EXIT_CONFIG_ERROR` with the line.
+    """
+    from athenaeum.config import resolve_cache_dir
+    from athenaeum.storage import local
+
+    cache_dir = resolve_cache_dir()
+    try:
+        inside = local.is_within(cache_dir, knowledge_root)
+    except local.LocalRefusal:
+        inside = True  # not provably outside the store
+    if not inside:
+        return None
+    return (
+        f"error: the cache dir {cache_dir} is inside the knowledge root {knowledge_root}; "
+        "the cache dir must be outside the knowledge root "
+        "(set ATHENAEUM_CACHE_DIR to a directory elsewhere)."
     )
 
 
@@ -256,6 +285,10 @@ def refuse_if_migration_pending(knowledge_root: Path) -> int | None:
     """
     if not registered_steps():
         return None
+    misplaced = cache_dir_inside_store_message(knowledge_root)
+    if misplaced is not None:
+        print(misplaced, file=sys.stderr)
+        return EXIT_CONFIG_ERROR
     ctx = open_context(knowledge_root)
     try:
         stamped = read_stamp(ctx.store)

@@ -419,6 +419,12 @@ def _print_tail_row(rec: dict) -> None:
         )
         if "query_terms" in rec:
             print(f"      terms={rec['query_terms']} extractor={rec.get('extractor', '')}")
+    elif rec["record_type"] == "skip":
+        # Issue athenaeum#3732: a hook step that ran out of its budget.
+        print(
+            f"skip  session={rec['session_id']} ts={rec['ts']} step={rec['step']} "
+            f"elapsed_ms={rec['elapsed_ms']} budget_ms={rec['budget_ms']}"
+        )
     else:
         print(
             f"ref   session={rec['session_id']} ts={rec['ts']} "
@@ -443,6 +449,25 @@ def _cmd_push_metrics_tail(args: argparse.Namespace) -> int:
 
         since = parse_since(args.since)
 
+    last = getattr(args, "last", None)
+    if last is not None:
+        # Issue athenaeum#3733: bounded tail read of the reference ledger only.
+        if not getattr(args, "reference_only", False):
+            print("push-metrics tail: --last requires --reference-only", file=sys.stderr)
+            return 2
+        if getattr(args, "follow", False):
+            print("push-metrics tail: --last cannot be combined with --follow", file=sys.stderr)
+            return 2
+        recent = push_metrics.read_recent_reference_records(max(last, 0), args.cache_dir)
+        for raw in recent:
+            rec = push_metrics._shape_tail_reference_record(raw)
+            if args.json:
+                sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            else:
+                _print_tail_row(rec)
+        sys.stdout.flush()
+        return 0
+
     records = push_metrics.tail_records(
         cache_dir=args.cache_dir,
         wiki_root=_resolve_wiki_root(args),
@@ -450,8 +475,12 @@ def _cmd_push_metrics_tail(args: argparse.Namespace) -> int:
         since=since,
         follow=getattr(args, "follow", False),
     )
+    reference_only = getattr(args, "reference_only", False)
     try:
         for rec in records:
+            # Without --last, --reference-only still filters the full drain.
+            if reference_only and rec.get("record_type") != "reference":
+                continue
             if args.json:
                 sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
             else:
@@ -895,6 +924,21 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Only emit records timestamped at/after this bound: relative "
         "(7d/24h/30m/2w) or absolute ISO-8601. Default: the whole ledger.",
+    )
+    tail_p.add_argument(
+        "--reference-only",
+        action="store_true",
+        help="Emit only reference-determination records. Required by --last.",
+    )
+    tail_p.add_argument(
+        "--last",
+        type=int,
+        default=None,
+        metavar="N",
+        help="With --reference-only: emit the latest reference record of each "
+        "of the last N distinct sessions, oldest first, reading only the end "
+        "of the reference ledger (issue athenaeum#3733). 0 emits nothing. "
+        "Ignores --session/--since; cannot be combined with --follow.",
     )
 
     sample_p = p_sub.add_parser(

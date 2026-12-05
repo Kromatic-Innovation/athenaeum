@@ -654,6 +654,78 @@ _RECORDED_TERMS_MAX = 12
 _RECORDED_TERM_CHARS = 64
 
 
+#: Issue athenaeum#3731: how many withheld candidates a push record lists
+#: (the full count rides in ``withheld_total``).
+_RECORDED_WITHHELD_MAX = 10
+
+
+def _candidate_score(c: Candidate) -> float | None:
+    """The score the ranking path judged *c* by, in its backend's native
+    scale: BM25 rank for ``fts5`` (more negative is better), cosine distance
+    for ``vector`` (lower is better)."""
+    return c.floor_score if c.floor_score is not None else c.relevance
+
+
+def _attributed_terms(c: Candidate, terms: Sequence[str]) -> list[str]:
+    """The *terms* that appear as whole words in the page's name or
+    description -- the two columns the FTS5 query is scoped to
+    (:func:`_query_fts5`). Empty for a vector hit: an embedding match has no
+    term to attribute, and a fabricated one is worse than none. A stemmed
+    FTS5 match (``run`` against ``running``) is not attributed either; the
+    list is a lower bound, never a guess."""
+    if c.floor_backend != "fts5":
+        return []
+    haystack = f"{c.name} {c.description}".lower()
+    words = set(re.findall(r"\w+", haystack))
+    return [t for t in terms if t.lower() in words]
+
+
+def _trace_push_detail(
+    trace: dict[str, Any],
+    terms: Sequence[str],
+    packed: list[Candidate],
+    capped: list[Candidate],
+    merged: list[Candidate],
+    pre_floor: list[Candidate],
+) -> None:
+    """Record per-item score/rank/matched terms and the withheld set into
+    *trace* for :func:`record_context_push` (issue athenaeum#3731). Keyed by
+    filename: the envelope's ``candidates`` carry neither the score nor the
+    terms, and are a versioned schema."""
+    # Function-local, like this module's other push_metrics imports: the
+    # caller records the push right after, so the import is paid either way.
+    from athenaeum.push_metrics import WITHHELD_BELOW_FLOOR, WITHHELD_BUDGET, WITHHELD_CAP
+
+    pushed = {c.filename for c in packed}
+    trace["push_items"] = {
+        c.filename: {
+            "score": _candidate_score(c),
+            "rank": rank,
+            "matched_terms": _attributed_terms(c, terms),
+        }
+        for rank, c in enumerate(packed, 1)
+    }
+    kept = {c.filename for c in merged}
+    withheld: list[dict[str, Any]] = []
+    for c in merged:
+        if c.filename in pushed:
+            continue
+        # A candidate past the cap never reached the budget; one that made
+        # the cap and still missed the push was skipped for its token cost.
+        reason = WITHHELD_BUDGET if c in capped else WITHHELD_CAP
+        withheld.append({"filename": c.filename, "score": _candidate_score(c), "reason": reason})
+    for c in pre_floor:
+        if c.filename not in kept:
+            withheld.append(
+                {
+                    "filename": c.filename,
+                    "score": _candidate_score(c),
+                    "reason": WITHHELD_BELOW_FLOOR,
+                }
+            )
+    trace["withheld"] = withheld
+
+
 def _extract_terms(
     prompt: str,
     *,
@@ -1355,6 +1427,13 @@ def build_context(
     # into the withheld tally below. Each leg is floored before the merge, so
     # a page found by both legs is kept when either leg's hit clears its own
     # backend's floor. Skipped outright when no floor is set.
+    # Issue athenaeum#3731: the pre-floor merge, kept only to name what the
+    # floor removed in the push record's `withheld` list.
+    pre_floor = (
+        _dedupe([*fts_candidates, *vector_candidates])
+        if trace is not None and relevance_floor is not None
+        else []
+    )
     if relevance_floor is not None:
         fts_candidates = _apply_relevance_floor(fts_candidates, relevance_floor)
         vector_candidates = _apply_relevance_floor(vector_candidates, relevance_floor)
@@ -1375,6 +1454,8 @@ def build_context(
     capped = _apply_cap(merged, n, withheld_by_type)
     packed = _apply_budget(capped, budget, PREAMBLE, withheld_by_type)
     overflow = render_overflow_line(withheld_by_type, at_least=len(merged) >= window)
+    if trace is not None:
+        _trace_push_detail(trace, terms, packed, capped, merged, pre_floor)
 
     # Issue athenaeum#3032: the top hit's excerpt, inside whatever the token
     # budget and the hook output cap leave after the preamble and bullets.
@@ -1554,6 +1635,9 @@ def record_context_push(
         from athenaeum.models import parse_audience_index_string
 
         items: list[Any] = []
+        from athenaeum.config import resolve_push_record_query_terms
+
+        record_terms = resolve_push_record_query_terms(config)
         for c in candidates:
             filename = str(c.get("filename", ""))
             roles, is_public = parse_audience_index_string(str(c.get("audience", "") or ""))
@@ -1563,6 +1647,10 @@ def record_context_push(
                 scope = "open"
             else:
                 scope = "owner"
+            detail = (trace or {}).get("push_items", {}).get(filename) or {}
+            # `matched_terms` are prompt terms, so the query-terms opt-out
+            # covers them exactly as it covers the row's `query_terms`.
+            matched = detail.get("matched_terms") if record_terms else None
             items.append(
                 push_metrics.PushedItem(
                     id=push_metrics.opaque_push_id_from_filename(filename),
@@ -1574,6 +1662,12 @@ def record_context_push(
                     tier="internal",
                     scope=scope,
                     token_cost=int(c.get("token_cost", 0) or 0),
+                    # Issue athenaeum#3731: why this page was pushed.
+                    score=detail.get("score"),
+                    rank=detail.get("rank"),
+                    matched_terms=[str(t)[:_RECORDED_TERM_CHARS] for t in matched] or None
+                    if matched
+                    else None,
                 )
             )
 
@@ -1600,9 +1694,7 @@ def record_context_push(
             source="sidecar",
         )
         if trace and "terms" in trace:
-            from athenaeum.config import resolve_push_record_query_terms
-
-            if resolve_push_record_query_terms(config):
+            if record_terms:
                 record.query_terms = [
                     str(t)[:_RECORDED_TERM_CHARS] for t in trace["terms"][:_RECORDED_TERMS_MAX]
                 ]
@@ -1613,6 +1705,20 @@ def record_context_push(
         # without the key predates the field or did not ask.
         if trace and isinstance(trace.get("neighbour_lines"), int):
             record.neighbour_lines = int(trace["neighbour_lines"])
+        # Issue athenaeum#3731: the candidates this push did NOT carry, top N
+        # by rank (ids from the same opaque-id function as the pushed items),
+        # and the full count. Only written when the caller knew the set.
+        if trace and isinstance(trace.get("withheld"), list):
+            all_withheld = trace["withheld"]
+            record.withheld = [
+                push_metrics.WithheldItem(
+                    id=push_metrics.opaque_push_id_from_filename(str(w["filename"])),
+                    score=w.get("score"),
+                    reason=str(w["reason"]),
+                )
+                for w in all_withheld[:_RECORDED_WITHHELD_MAX]
+            ]
+            record.withheld_total = len(all_withheld)
         return push_metrics.record_push(
             record, cache_dir=cache_dir, wiki_root=wiki_root, config=config
         )
@@ -1728,6 +1834,64 @@ def record_declared_skip(
     return record_context_skip(
         "", session_id, SKIP_REASON_DECLARED, cache_dir=cache_dir, config=config
     )
+
+
+class HookStepTimer:
+    """Starts on construction; :meth:`elapsed_ms` is the wall time since.
+
+    Exists so a host adapter that forbids arithmetic in its own source
+    (``claude_code_adapter``) can still report elapsed time (issue
+    athenaeum#3732).
+    """
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+
+    def elapsed_ms(self) -> int:
+        return int((time.monotonic() - self._start) * 1000)
+
+
+def record_budget_skip(
+    session_id: str,
+    step: str,
+    timer: HookStepTimer | None,
+    budget_seconds: int | float,
+    *,
+    cache_dir: Path,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Record one ``budget`` skip row: hook step *step* ran out of its
+    foreground budget (issue athenaeum#3732).
+
+    The row carries the reason, session id, timestamp and
+    ``skipped: {step, elapsed_ms, budget_ms}`` only -- no prompt text, no
+    query hash. Nothing is written while the recall kill switch is on.
+    Best-effort: never raises.
+    """
+    try:
+        if _recall_disabled(cache_dir) or not session_id:
+            return False
+        from athenaeum import push_metrics
+
+        elapsed_ms = timer.elapsed_ms() if timer is not None else 0
+        record = push_metrics.PushRecord(
+            session_id=session_id,
+            ts=push_metrics.now_iso(),
+            query_hash="",
+            backend="",
+            items=[],
+            source="sidecar",
+            skip_reason=push_metrics.SKIP_REASON_BUDGET,
+            skipped={
+                "step": step,
+                "elapsed_ms": elapsed_ms,
+                "budget_ms": int(budget_seconds * 1000),
+            },
+        )
+        return push_metrics.record_push(record, cache_dir=cache_dir, config=config)
+    except Exception:  # must never break the turn
+        log.debug("context: budget-skip instrumentation failed", exc_info=True)
+        return False
 
 
 def _seen_file(cache_dir: Path, session_id: str) -> local.Text:

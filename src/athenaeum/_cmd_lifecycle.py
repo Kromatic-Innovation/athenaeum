@@ -50,8 +50,9 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Keep plain files: write `storage.history: none` into the new "
         "athenaeum.yaml and create no git repository (no git command runs). "
-        "Without a repository there is no restore point, no undo, and no "
-        "history-based commands.",
+        "Without a repository there are no history-based commands; removed content "
+        "is recoverable from the undo area within librarian.undo_window_days, then "
+        "through your storage medium.",
     )
     init_parser.add_argument(
         "--with-templates",

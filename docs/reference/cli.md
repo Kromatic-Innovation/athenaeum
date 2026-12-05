@@ -77,6 +77,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum enumerate`](#athenaeum-enumerate) (command) — Enumerate every entity of a declared type matching field predicates — no query text. The generalized form of the former `athenaeum people` (removed) — see docs/design/recall-architecture.md's capability-parity table.
 - [`athenaeum explain-routing`](#athenaeum-explain-routing) (command) — Read-only preview: resolved provider/model/batch/price per model knob. Prints what 'athenaeum run' would actually use for this athenaeum.yaml + environment -- no LLM call, no file processed, no routing behavior changed.
 - [`athenaeum fold-lint`](#athenaeum-fold-lint) (command) — Read-only check of the two fold-graph invariants: the folded_into graph is acyclic, and every fold set has exactly one live canonical page.
+- [`athenaeum fold-migrate`](#athenaeum-fold-migrate) (command) — One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
 - [`athenaeum import-memory`](#athenaeum-import-memory) (command) — Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
 - [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0.
 - [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md
@@ -935,6 +936,7 @@ Re-queue a dropped raw file's recorded content as fresh raw intake.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the shared undo area lives under (default: ~/.cache/athenaeum); use the one the run that dropped the file used. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
@@ -1018,6 +1020,19 @@ Read-only check of the two fold-graph invariants: the folded_into graph is acycl
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 
+## `athenaeum fold-migrate`
+
+One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Copy each body to the undo area, then strip it. Needs --fingerprint from a dry run of this store as it is now; refuses if the undo area cannot be written. |
+| `--dry-run` | off (flag absent) | — | List every tombstone and archive block that would change, with counts, and print the fingerprint --apply needs. Changes nothing (the default). |
+| `--fingerprint` | — | — | The fingerprint a dry run printed (required with --apply). |
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--restore` | off (flag absent) | — | Within the undo window, write every body the migration stripped back from the undo area. |
+
 ## `athenaeum import-memory`
 
 Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
@@ -1082,7 +1097,7 @@ Initialize a new knowledge directory
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--force` | off (flag absent) | — | Overwrite existing template files at the destination; no backup is created (only applies with --with-templates and/or --with-rules). |
-| `--no-history` | off (flag absent) | — | Keep plain files: write `storage.history: none` into the new athenaeum.yaml and create no git repository (no git command runs). Without a repository there is no restore point, no undo, and no history-based commands. |
+| `--no-history` | off (flag absent) | — | Keep plain files: write `storage.history: none` into the new athenaeum.yaml and create no git repository (no git command runs). Without a repository there are no history-based commands; removed content is recoverable from the undo area within librarian.undo_window_days, then through your storage medium. |
 | `--owner-name` | — | — | Also record the owner: create the owner's person page and write owner.uid into athenaeum.yaml -- the same code path as 'athenaeum owner set --name'. Omit to configure no owner. |
 | `--path` | `~/knowledge` | — | Target directory (default: ~/knowledge) |
 | `--rules-dest` | — | — | Override the shape-rules destination directory (default: <path>/rules). |
@@ -1438,7 +1453,9 @@ Stream NDJSON — one object per push record and per reference-determination rec
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--follow` | off (flag absent) | — | After draining the ledgers, keep polling and emit records appended afterward, like `tail -f`. Without it, drain and exit. Runs until interrupted (e.g. Ctrl-C). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--last` | — | — | With --reference-only: emit the latest reference record of each of the last N distinct sessions, oldest first, reading only the end of the reference ledger. 0 emits nothing. Ignores --session/--since; cannot be combined with --follow. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--reference-only` | off (flag absent) | — | Emit only reference-determination records. Required by --last. |
 | `--session` | — | — | Only emit records for this consuming session id (exact match). Without this, a viewer process that itself calls recall observes its own pushes mixed into the stream. |
 | `--since` | — | — | Only emit records timestamped at/after this bound: relative (7d/24h/30m/2w) or absolute ISO-8601. Default: the whole ledger. |
 
@@ -1922,7 +1939,7 @@ Start the MCP memory server
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). |
 | `--path-prefix` | `/mcp` | — | URL path the streamable HTTP endpoint is mounted at (default: /mcp). Ignored under stdio. CLI-only: unlike --transport, --host and --port this knob has no environment variable and no athenaeum.yaml key. |
 | `--port` | — | — | TCP port for --transport http (default: 8000, FastMCP's own default). Ignored under stdio. Overrides ATHENAEUM_SERVE_PORT and serve.port in athenaeum.yaml. |
-| `--profile` | — | — | Apply a serve-time profile preset. 'remote' pins this server for exposure to a third-party host: the three owner-only decision-queue mutators (resolve_question, resolve_merge, review_audit_item) are not registered at all, while remember and raise_decision stay available, and sensitive fields are withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE and serve.profile in athenaeum.yaml. Unset = no preset = unchanged behaviour. |
+| `--profile` | — | — | Apply a serve-time profile preset. 'remote' pins this server for exposure to a third-party host: the three owner-only decision-queue mutators (resolve_question, resolve_merge, review_audit_item) are not registered at all, while remember, raise_decision and set_capture_rule (which over HTTP only files a proposal into the decision queue) stay available, and sensitive fields are withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE and serve.profile in athenaeum.yaml. Unset = no preset = unchanged behaviour. |
 | `--sensitive-reads` | — | off, on | Whether this server may resolve sensitive (off-corpus) fields such as a person's contact data. 'on' is the historical behaviour -- recall(include_sensitive=True) and read_entity(include_sensitive=True) return the values. 'off' withholds them: recall returns a withheld notice instead, read_entity returns none, and enumerate_entities refuses a PII-scoped predicate or output field. Defaults to 'off' under --profile remote, otherwise 'on'. Overrides ATHENAEUM_SERVE_SENSITIVE_READS and serve.sensitive_reads in athenaeum.yaml. |
 | `--tools` | — | — | Pin this server to an ALLOWLIST of MCP tools. Comma-separated tool names (e.g. 'recall,read_entity'). A tool outside the list is never registered, so it is absent from tools/list rather than refusing when called; a name that is not a tool of this deployment fails startup. Composes with --profile (a tool must clear both). Overrides ATHENAEUM_SERVE_TOOLS and serve.tools in athenaeum.yaml. Unset = no allowlist. |
 | `--transport` | — | stdio, http | MCP transport (default: stdio). 'stdio' speaks MCP over this process's own stdin/stdout and binds no socket -- the historical, unchanged behaviour. 'http' serves FastMCP's streamable HTTP transport on --host/--port under --path-prefix. HTTP is opt-in because it binds a listening socket, and while no auth issuer is configured it refuses any non-loopback --host before binding. Overrides ATHENAEUM_SERVE_TRANSPORT and serve.transport in athenaeum.yaml. |
@@ -2270,4 +2287,5 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--poll-interval` | `3.0` | — | Seconds between the served page's automatic /data.json polls, so a live session updates without a manual reload (default: 3.0s). Each poll is a full ledger drain, so lower this with care. Pass 0 to disable polling (manual reload only, the pre- behaviour); an operator can also pause/resume live updates from the page itself. |
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
+| `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |

@@ -458,7 +458,9 @@ precedent would be an unforced error.
 
 **The rule:** a batch is retired once every record in it reaches a terminal disposition.
 Retirement follows the existing raw-intake convention (`adapter-contract.md` §4.5) — a
-`git rm` after a provenance-snapshot commit, recoverable from history, never hard-deleted.
+copy into the shared undo area, then removal: recoverable within the undo window (`librarian.undo_window_days`) on any
+storage medium, or through the storage medium after it (on git also by a provenance-snapshot commit and `git rm`), never
+hard-deleted without a restore point.
 
 - `applied`, `noop`, `routed-elsewhere`, `deferred-lower-precedence`, `recorded-as-prose`
   are terminal on the first pass.

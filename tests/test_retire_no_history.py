@@ -1,32 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Retirement under a declared ``storage.history`` (athenaeum#3164).
+"""Retirement on every storage medium: a shared undo copy first (athenaeum#3164, athenaeum#3618).
 
-Under ``none`` the three retirement paths remove the file with no git call and
-log once that no restore point exists; under ``git`` with no repository they
-refuse with the messages pinned here; under ``git`` with a repository nothing
-changes (the existing retirement tests cover the byte-identical commits).
+Every retirement site copies what it removes into the shared undo area before it removes
+it, whatever the store: a git repository, a synced folder (``storage.history: none``) or a
+plain directory (no repository, history not declared). No site refuses because the store
+has no history. A copy that cannot be written keeps the content in place. Under ``none``
+no git call is made; under ``git`` with a repository the existing snapshot commits stay.
 """
 
 from __future__ import annotations
 
-import logging
 import os
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.corrections import retire_batch
-from athenaeum.rules import retire_compiled_raw_file
-from athenaeum.storage import filestore as store_mod
+from athenaeum.rules import drop_raw_file, retire_compiled_raw_file
+from athenaeum.storage import facade_for, restore_undo
 
-_NO_RESTORE = "removing with no restore point"
-
-
-@pytest.fixture(autouse=True)
-def _reset_once_log() -> None:
-    store_mod._NO_RESTORE_POINT_NOTED.clear()
+KINDS = ["git", "synced", "plain"]
+HISTORY = {"git": "git", "synced": "none", "plain": "git"}
 
 
 @pytest.fixture
@@ -42,14 +39,22 @@ def git_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return log
 
 
-def _kb(tmp_path: Path, history: str) -> Path:
+def _kb(tmp_path: Path, history: str, kind: str | None = None) -> Path:
     root = tmp_path / "kb"
     root.mkdir()
     (root / "athenaeum.yaml").write_text(
         f"storage:\n  history: {history}\nrecall:\n  extra_intake_roots:\n    - raw/auto-memory\n",
         encoding="utf-8",
     )
+    if kind == "git":
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "seed"], check=True)
     return root
+
+
+def _kind_kb(tmp_path: Path, kind: str) -> Path:
+    return _kb(tmp_path, HISTORY[kind], kind)
 
 
 def _file(root: Path, name: str) -> Path:
@@ -59,18 +64,57 @@ def _file(root: Path, name: str) -> Path:
     return path
 
 
+def _undo_entries() -> list[Path]:
+    return sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+
+
+def _assert_undo_restores(root: Path, path: Path, expected: bytes) -> None:
+    """One undo entry holds *expected*, and ``restore_undo`` writes exactly those bytes back."""
+    entries = _undo_entries()
+    assert len(entries) == 1, entries
+    assert entries[0].read_bytes().endswith(expected)
+    assert not path.exists()
+    restore_undo(facade_for(root), entries[0].stem, cache_dir=entries[0].parent.parent)
+    assert path.read_bytes() == expected
+
+
+def _auto_memory_root(root: Path) -> tuple[Path, list[Any]]:
+    from athenaeum.merge import merge_clusters_to_wiki
+    from tests.test_librarian_auto_memory import _raw_file, _write_am, _write_clusters
+
+    scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code-home"
+    _write_am(
+        scope,
+        "user_tristan_berlin_address.md",
+        name="Tristan Berlin address",
+        session="sess-berlin",
+        turn=3,
+        body="Tristan lives in Berlin, Germany.",
+    )
+    _write_clusters(
+        root,
+        [
+            {
+                "cluster_id": "home-0001",
+                "member_paths": ["-Users-tristankromer-Code-home/user_tristan_berlin_address.md"],
+                "centroid_score": 1.0,
+                "rationale": "singleton",
+            }
+        ],
+    )
+    (root / "wiki").mkdir(parents=True, exist_ok=True)
+    return _raw_file(root), merge_clusters_to_wiki(root)
+
+
 class TestHistoryNone:
-    def test_batch_retired_without_git(
-        self, tmp_path: Path, git_calls: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_batch_retired_without_git(self, tmp_path: Path, git_calls: Path) -> None:
         root = _kb(tmp_path, "none")
         first, second = _file(root, "a.jsonl"), _file(root, "b.jsonl")
-        with caplog.at_level(logging.INFO):
-            assert retire_batch(root, first) is True
-            assert retire_batch(root, second) is True
+        assert retire_batch(root, first) is True
+        assert retire_batch(root, second) is True
         assert not first.exists() and not second.exists()
         assert not git_calls.exists()
-        assert sum(_NO_RESTORE in r.getMessage() for r in caplog.records) == 1
+        assert len(_undo_entries()) == 2
 
     def test_batch_retired_even_when_a_repository_exists(self, tmp_path: Path) -> None:
         """Branches on the declared value, not on whether `.git` exists."""
@@ -83,135 +127,154 @@ class TestHistoryNone:
             ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True
         )
         assert head.returncode != 0  # nothing was committed
+        assert len(_undo_entries()) == 1
 
-    def test_rules_retire_without_git(
-        self, tmp_path: Path, git_calls: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_rules_retire_without_git(self, tmp_path: Path, git_calls: Path) -> None:
         root = _kb(tmp_path, "none")
         first, second = _file(root, "a.jsonl"), _file(root, "b.jsonl")
-        with caplog.at_level(logging.INFO):
-            assert retire_compiled_raw_file(root, first, rule_tag="t@1") is True
-            assert retire_compiled_raw_file(root, second, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(root, first, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(root, second, rule_tag="t@1") is True
         assert not first.exists() and not second.exists()
         assert not git_calls.exists()
-        assert sum(_NO_RESTORE in r.getMessage() for r in caplog.records) == 1
+        assert len(_undo_entries()) == 2
 
-    def test_raw_retirement_without_git(
-        self, tmp_path: Path, git_calls: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        from athenaeum.merge import merge_clusters_to_wiki
+    def test_raw_retirement_without_git(self, tmp_path: Path, git_calls: Path) -> None:
         from athenaeum.retire import run_retire_pass
-        from tests.test_librarian_auto_memory import _raw_file, _write_am, _write_clusters
+        from tests.test_librarian_auto_memory import _raw_file
 
         root = _kb(tmp_path, "none")
-        scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code-home"
-        _write_am(
-            scope,
-            "user_tristan_berlin_address.md",
-            name="Tristan Berlin address",
-            session="sess-berlin",
-            turn=3,
-            body="Tristan lives in Berlin, Germany.",
-        )
-        _write_clusters(
-            root,
-            [
-                {
-                    "cluster_id": "home-0001",
-                    "member_paths": [
-                        "-Users-tristankromer-Code-home/user_tristan_berlin_address.md"
-                    ],
-                    "centroid_score": 1.0,
-                    "rationale": "singleton",
-                }
-            ],
-        )
-        (root / "wiki").mkdir(parents=True, exist_ok=True)
-        entries = merge_clusters_to_wiki(root)
-        with caplog.at_level(logging.INFO):
-            report = run_retire_pass(entries, root)
+        _raw, entries = _auto_memory_root(root)
+        report = run_retire_pass(entries, root)
         assert not _raw_file(root).exists()
         assert len(report.moved) == 1
         assert not git_calls.exists()
-        assert sum(_NO_RESTORE in r.getMessage() for r in caplog.records) == 1
+        assert len(_undo_entries()) == 1
 
 
-class TestHistoryGitWithoutRepository:
-    """Today's refusals, pinned so a predicate change cannot loosen them."""
+class TestPlainDirectoryNoLongerRefuses:
+    """History declared ``git`` but no repository: the three sites used to refuse."""
 
-    def test_batch_refuses(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def test_batch_retires(self, tmp_path: Path) -> None:
         root = _kb(tmp_path, "git")
         batch = _file(root, "a.jsonl")
-        with caplog.at_level(logging.WARNING):
-            assert retire_batch(root, batch) is False
-        assert batch.exists()
-        msgs = [r.getMessage() for r in caplog.records]
-        assert any(
-            m
-            == f"corrections: store at {root} is not versioned — refusing to retire "
-            f"batch {batch} (recovery is git-only)"
-            for m in msgs
-        ), msgs
+        assert retire_batch(root, batch) is True
+        assert not batch.exists()
 
-    def test_rules_refuses(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def test_rules_retires(self, tmp_path: Path) -> None:
         root = _kb(tmp_path, "git")
         raw = _file(root, "a.jsonl")
-        with caplog.at_level(logging.WARNING):
-            assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is False
-        assert raw.exists()
-        msgs = [r.getMessage() for r in caplog.records]
-        assert any(
-            m
-            == f"shape-rules: store at {root} is not versioned — refusing to retire "
-            f"{raw} (recovery is git-only)"
-            for m in msgs
-        ), msgs
+        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is True
+        assert not raw.exists()
 
-    def test_raw_retirement_refuses(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-        from athenaeum.merge import merge_clusters_to_wiki
-        from athenaeum.retire import SKIP, run_retire_pass
-        from tests.test_librarian_auto_memory import _raw_file, _write_am, _write_clusters
+    def test_raw_retirement_retires(self, tmp_path: Path) -> None:
+        from athenaeum.retire import run_retire_pass
 
         root = _kb(tmp_path, "git")
-        scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code-home"
-        _write_am(
-            scope,
-            "user_tristan_berlin_address.md",
-            name="Tristan Berlin address",
-            session="sess-berlin",
-            turn=3,
-            body="Tristan lives in Berlin, Germany.",
+        raw, entries = _auto_memory_root(root)
+        report = run_retire_pass(entries, root)
+        assert not raw.exists()
+        assert len(report.moved) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+class TestUndoCopyAtEverySite:
+    """One undo copy per site, on a git store, a synced folder and a plain directory."""
+
+    def test_retire_pass_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
+        from athenaeum.retire import run_retire_pass
+
+        root = _kind_kb(tmp_path, kind)
+        raw, entries = _auto_memory_root(root)
+        before = raw.read_bytes()
+        report = run_retire_pass(entries, root)
+        assert len(report.moved) == 1
+        # The medium's own backup stays where the store has history, and only there.
+        log = (
+            subprocess.run(
+                ["git", "-C", str(root), "log", "--format=%s"], capture_output=True, text=True
+            ).stdout
+            if kind == "git"
+            else ""
         )
-        _write_clusters(
-            root,
-            [
-                {
-                    "cluster_id": "home-0001",
-                    "member_paths": [
-                        "-Users-tristankromer-Code-home/user_tristan_berlin_address.md"
-                    ],
-                    "centroid_score": 1.0,
-                    "rationale": "singleton",
-                }
-            ],
-        )
-        (root / "wiki").mkdir(parents=True, exist_ok=True)
-        entries = merge_clusters_to_wiki(root)
-        with caplog.at_level(logging.WARNING):
-            report = run_retire_pass(entries, root)
-        assert _raw_file(root).exists()
+        assert ("move-then-retire" in log) is (kind == "git")
+        _assert_undo_restores(root, raw, before)
+
+    def test_correction_batch_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
+        root = _kind_kb(tmp_path, kind)
+        batch = _file(root, "a.jsonl")
+        assert retire_batch(root, batch) is True
+        _assert_undo_restores(root, batch, b"x\n")
+
+    def test_shape_rules_retire_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
+        root = _kind_kb(tmp_path, kind)
+        raw = _file(root, "a.jsonl")
+        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is True
+        _assert_undo_restores(root, raw, b"x\n")
+
+    def test_shape_rules_drop_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
+        root = _kind_kb(tmp_path, kind)
+        raw = _file(root, "a.jsonl")
+        assert drop_raw_file(root, raw, rule_tag="t@1") is True
+        _assert_undo_restores(root, raw, b"x\n")
+
+    def test_librarian_raw_removal_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
+        from athenaeum.librarian import _remove_raw_with_undo
+
+        root = _kind_kb(tmp_path, kind)
+        raw = _file(root, "a.jsonl")
+        facade = facade_for(root)
+        _remove_raw_with_undo(facade, raw, Path(os.environ["ATHENAEUM_CACHE_DIR"]))
+        _assert_undo_restores(root, raw, b"x\n")
+
+
+def _no_undo(*_args: object, **_kwargs: object) -> str:
+    raise OSError("the undo area is not writable")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+class TestUndoCopyFailureKeepsTheContent:
+    """Copy-then-remove: when the undo copy cannot be written nothing is removed."""
+
+    def test_correction_batch(
+        self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("athenaeum.corrections.put_undo", _no_undo)
+        root = _kind_kb(tmp_path, kind)
+        batch = _file(root, "a.jsonl")
+        assert retire_batch(root, batch) is False
+        assert batch.exists()
+
+    def test_shape_rules(self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("athenaeum.rules.put_undo", _no_undo)
+        root = _kind_kb(tmp_path, kind)
+        raw = _file(root, "a.jsonl")
+        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is False
+        assert raw.exists()
+
+    def test_retire_pass_keeps_the_member(
+        self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.retire import SKIP, run_retire_pass
+
+        monkeypatch.setattr("athenaeum.retire.put_undo", _no_undo)
+        root = _kind_kb(tmp_path, kind)
+        raw, entries = _auto_memory_root(root)
+        report = run_retire_pass(entries, root)
+        assert raw.exists()
         assert report.moved == []
         assert any(d.disposition == SKIP for d in report.dispositions)
-        assert any(
-            f"retire: store at {root} is not versioned — refusing to retire raw "
-            "(recovery is git-only); leaving 1 candidate file(s) in place"
-            == r.getMessage()
-            for r in caplog.records
-        ), [r.getMessage() for r in caplog.records]
-        assert any(
-            d.reason == "no git repo — not retired (recovery is git-only)"
-            for d in report.dispositions
-        )
+
+    def test_librarian_raw_removal(
+        self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.librarian import _remove_raw_with_undo
+
+        monkeypatch.setattr("athenaeum.storage.put_undo", _no_undo)
+        root = _kind_kb(tmp_path, kind)
+        raw = _file(root, "a.jsonl")
+        with pytest.raises(OSError, match="no undo copy"):
+            _remove_raw_with_undo(facade_for(root), raw, None)
+        assert raw.exists()
 
 
 class TestHistoryReadingCommands:
@@ -239,3 +302,61 @@ class TestHistoryReadingCommands:
 
         root = _kb(tmp_path, "git")
         assert main(["storage", "move-type", "--undo", "no-such-record", "--path", str(root)]) != 0
+
+
+def _hold_raw(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Register a raw hold (athenaeum#3178) that keeps every existing raw file out of commits."""
+    from athenaeum.storage.backends import git as git_backend
+
+    def hold(repo: Path, rels: list[str]) -> list[str]:
+        return [r for r in rels if r.startswith("raw/") and (Path(repo) / r).is_file()]
+
+    monkeypatch.setitem(git_backend._RAW_HOLDS, root.resolve(), hold)
+    # Opening a store with screening off clears the registry; keep this hold in place.
+    monkeypatch.setattr(git_backend, "set_raw_hold", lambda *_a, **_k: None)
+    monkeypatch.setattr("athenaeum.storage.facade.set_raw_hold", lambda *_a, **_k: None)
+    monkeypatch.setattr("athenaeum.raw_screening.set_raw_hold", lambda *_a, **_k: None)
+
+
+def test_retire_pass_with_a_held_raw_member_completes_and_never_commits_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3618: a held (never tracked) member is copied to the undo area and removed;
+    the pass commits the wiki change instead of aborting on ``git add`` of a deleted path."""
+    from athenaeum.retire import run_retire_pass
+
+    root = _kind_kb(tmp_path, "git")
+    raw, entries = _auto_memory_root(root)
+    before = raw.read_bytes()
+    _hold_raw(monkeypatch, root)
+    report = run_retire_pass(entries, root)
+    assert len(report.moved) == 1
+    assert report.committed is True
+    assert not raw.exists()
+    tracked = subprocess.run(
+        ["git", "-C", str(root), "log", "--all", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "raw/auto-memory" not in tracked
+    assert "wiki/" in tracked
+    _assert_undo_restores(root, raw, before)
+
+
+@pytest.mark.parametrize("site", ["compiled", "drop", "batch"])
+def test_a_non_default_cache_dir_holds_the_undo_copy(tmp_path: Path, site: str) -> None:
+    """athenaeum#3618: a caller's cache dir is where the undo copy lands, not the default."""
+    from athenaeum.rules import drop_raw_file
+
+    root = _kb(tmp_path, "none")
+    path = _file(root, "a.jsonl")
+    cache = tmp_path / "elsewhere"
+    if site == "compiled":
+        assert retire_compiled_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+    elif site == "drop":
+        assert drop_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+    else:
+        assert retire_batch(root, path, cache_dir=cache) is True
+    assert not path.exists()
+    assert len(list((cache / "undo").glob("*.undo"))) == 1
+    assert _undo_entries() == []

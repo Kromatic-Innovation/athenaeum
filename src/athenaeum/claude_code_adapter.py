@@ -833,6 +833,32 @@ def _record_declared_skip(cache_dir: Path, session_id: str) -> None:
         pass
 
 
+def _start_step_timer() -> Any:
+    """A :class:`athenaeum.context.HookStepTimer`, or ``None`` if unavailable
+    (issue athenaeum#3732). The elapsed-time arithmetic lives in that class
+    because this module's AC2 guard forbids arithmetic here."""
+    try:
+        from athenaeum.context import HookStepTimer
+
+        return HookStepTimer()
+    except Exception:  # noqa: BLE001 - telemetry must never block a prompt
+        return None
+
+
+def _record_budget_skip(
+    cache_dir: Path, session_id: str, step: str, timer: Any, limit_seconds: int
+) -> None:
+    """Write the ``budget`` skip row (issue athenaeum#3732) via
+    :func:`athenaeum.context.record_budget_skip`. Own ``try`` so a failure
+    can never block the prompt or the degradation record."""
+    try:
+        from athenaeum.context import record_budget_skip
+
+        record_budget_skip(session_id, step, timer, limit_seconds, cache_dir=cache_dir)
+    except Exception:  # noqa: BLE001 - telemetry must never block a prompt
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237)."""
     with acting_as(RequestContext.system("hook")):
@@ -923,6 +949,7 @@ def _run_hook(argv: list[str] | None = None) -> int:
         timeout_seconds = resolve_hook_budget_seconds(None)
         text = ""
         preamble = ""
+        step_timer = _start_step_timer()
         try:
             envelope = _run_within_timeout(
                 timeout_seconds,
@@ -948,6 +975,9 @@ def _run_hook(argv: list[str] | None = None) -> int:
                 text = envelope["render"]["text"]
                 preamble = envelope["render"]["preamble"]
         except _HookTimeoutExceeded:
+            # Issue athenaeum#3732: the per-session/turn record the viewer
+            # exposes; step name is the degradation `hook` identity.
+            _record_budget_skip(cache_dir, session_id, "user-prompt", step_timer, timeout_seconds)
             _safe_record_degradation(
                 cache_dir,
                 "user-prompt",

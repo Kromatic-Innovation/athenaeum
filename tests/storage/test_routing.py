@@ -174,3 +174,100 @@ def test_legacy_names_still_work_through_the_facade(tmp_path: Path) -> None:
     store = facade(tmp_path)
     assert store.legacy is store.legacy
     assert store.legacy.read_only_surfaces() == frozenset()
+
+
+# ---------------------------------------------------------------------------
+# A redundant legacy ``backing_store`` key warns, and nothing edits the file
+# (athenaeum#3663)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fresh_backing_store_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routing, "_REDUNDANT_BACKING_STORE_WARNED", set())
+
+
+def _storage_config(entry: dict[str, Any]) -> dict[str, Any]:
+    return {"storage": {"adapters": {"legacy": {"surface_root": "legacy", **entry}}}}
+
+
+def _redundant_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == routing.__name__ and "backing_store is redundant" in r.getMessage()
+    ]
+
+
+@pytest.mark.usefixtures("fresh_backing_store_warnings")
+def test_backend_with_backing_store_markdown_warns_once_per_process(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = _storage_config({"backend": "files", "backing_store": "markdown"})
+    with caplog.at_level("WARNING", logger=routing.__name__):
+        routing.available_adapters(config)
+        routing.available_adapters(config)
+    messages = _redundant_warnings(caplog)
+    assert len(messages) == 1
+    assert "storage.adapters.legacy" in messages[0]
+    assert "can be deleted" in messages[0]
+    # The warning reports only; the adapter is the one the default builds.
+    without_key = routing.available_adapters(_storage_config({"backend": "files"}))
+    assert routing.available_adapters(config)["legacy"] == without_key["legacy"]
+
+
+@pytest.mark.usefixtures("fresh_backing_store_warnings")
+def test_backend_with_a_registered_implementation_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    routing.register_store_backend("custom-3663", lambda *a, **k: None)  # type: ignore[arg-type,return-value]
+    try:
+        with caplog.at_level("WARNING", logger=routing.__name__):
+            routing.available_adapters(
+                _storage_config({"backend": "files", "backing_store": "custom-3663"})
+            )
+    finally:
+        routing.unregister_store_backend("custom-3663")
+    assert _redundant_warnings(caplog) == []
+
+
+@pytest.mark.usefixtures("fresh_backing_store_warnings")
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"backing_store": "markdown"},  # no backend: chosen when the store opens
+        {"backing_store": "wiki-markdown"},
+        {"backend": "git", "backing_store": "wiki-markdown"},  # changes the adapter
+        {"backend": "files"},  # no backing_store key at all
+    ],
+)
+def test_backing_store_without_a_fixed_backend_equivalent_does_not_warn(
+    caplog: pytest.LogCaptureFixture, entry: dict[str, Any]
+) -> None:
+    with caplog.at_level("WARNING", logger=routing.__name__):
+        routing.available_adapters(_storage_config(entry))
+    assert _redundant_warnings(caplog) == []
+
+
+@pytest.mark.usefixtures("fresh_backing_store_warnings")
+def test_loading_a_config_with_a_redundant_backing_store_leaves_the_file_unchanged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.storage.loading import load_config
+
+    config_file = tmp_path / "athenaeum.yaml"
+    config_file.write_text(
+        "storage:\n"
+        "  adapters:\n"
+        "    legacy:\n"
+        "      backend: files\n"
+        "      backing_store: markdown   # legacy key\n"
+        "      surface_root: legacy\n",
+        encoding="utf-8",
+    )
+    before = config_file.read_bytes()
+    with caplog.at_level("WARNING", logger=routing.__name__):
+        routing.available_adapters(load_config(tmp_path))
+    assert len(_redundant_warnings(caplog)) == 1
+    assert config_file.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["athenaeum.yaml"]

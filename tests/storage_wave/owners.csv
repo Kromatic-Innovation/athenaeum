@@ -11,7 +11,7 @@ wb03-pii-attribution,tests/evals/test_attribution_eval_stub.py
 wb26-ops-health,tests/evals/test_audit_retirement_eval.py
 wb26-ops-health,tests/evals/test_audit_retirement_eval_stub.py
 wb27-cli-ledgers,tests/evals/test_calibration_token_ceiling.py
-wa2-models,tests/evals/test_classify_eval.py
+wa1-config,tests/evals/test_classify_eval.py
 wa2-models,tests/evals/test_classify_eval_stub.py
 wx-shared,tests/evals/test_cli_mode_fidelity_1819.py
 wb25-ops-host,tests/evals/test_cli_tool_passthrough_driver.py
@@ -156,7 +156,7 @@ wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py
-wa2-models,tests/test_address_entity_resolution_1126.py
+wa1-config,tests/test_address_entity_resolution_1126.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answers.py
@@ -224,6 +224,7 @@ wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
+wx-shared,tests/test_clock.py
 wb10-merge-dedupe,tests/test_cluster_comparator.py
 wb10-merge-dedupe,tests/test_cluster_comparator_no_batching.py
 wb10-merge-dedupe,tests/test_cluster_comparator_t1_screen.py
@@ -369,6 +370,7 @@ wa1-config,tests/test_eval_recall_floor.py
 wx-shared,tests/test_eval_receipt_gate_from_base.py
 wx-shared,tests/test_exact_pin_parity.py
 wb14-intake,tests/test_example_adapter.py
+wb27-cli-ledgers,tests/test_example_export_adapters.py
 wb27-cli-ledgers,tests/test_exit_codes_doc_parity.py
 wa1-config,tests/test_extra_intake_roots_join.py
 wx-shared,tests/test_extract_release_notes.py
@@ -377,6 +379,7 @@ wb06-answers,tests/test_fingerprint_cache.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
 wa2-models,tests/test_fold_question_answers.py
+wb11-fold-repair,tests/test_fold_stub_3619.py
 wb04-pending-merges,tests/test_fold_stub_canonical_and_stale_widen_2514.py
 wa2-models,tests/test_fold_target_identity.py
 wb11-fold-repair,tests/test_fold_target_repair.py
@@ -485,6 +488,7 @@ wb14-intake,tests/test_native_memory_source_recovery.py
 wx-shared,tests/test_network_guard.py
 wb14-intake,tests/test_never_ingest.py
 wx-shared,tests/test_no_external_adapters_citation.py
+wx-shared,tests/test_no_triplicated_helpers.py
 wb08-corrections,tests/test_note_corrections.py
 wa1-config,tests/test_observation_filter.py
 wb16-search-index,tests/test_off_corpus.py
@@ -560,6 +564,7 @@ wb24-metrics,tests/test_push_metrics_cli.py
 wb17-recall-surfaces,tests/test_push_relevance_floor.py
 wb24-metrics,tests/test_push_used_scoring.py
 wb24-metrics,tests/test_push_used_scoring_cli.py
+wb17-recall-surfaces,tests/test_push_why_pushed_3731.py
 wb09-retire-erasure,tests/test_quarantine.py
 wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
@@ -790,8 +795,11 @@ wb07-decisions-verdicts,tests/test_verdict_effects_resolver_actions.py
 wb07-decisions-verdicts,tests/test_verdicts.py
 wb07-decisions-verdicts,tests/test_verdicts_run_wiring.py
 wx-shared,tests/test_versioning_docs.py
+wb17-recall-surfaces,tests/test_viewer_auto_memory_3730.py
+wb17-recall-surfaces,tests/test_viewer_budget_skips_3732.py
 wb17-recall-surfaces,tests/test_viewer_corpus.py
 wx-shared,tests/test_viewer_polling_js.py
+wb27-cli-ledgers,tests/test_viewer_precision_3733.py
 wx-shared,tests/test_viewer_used_legend.py
 wb10-merge-dedupe,tests/test_wiki_dedupe.py
 wb10-merge-dedupe,tests/test_wiki_dedupe_t1_wiring.py
