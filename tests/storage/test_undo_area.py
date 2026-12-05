@@ -118,6 +118,45 @@ def test_restore_of_an_unknown_or_malformed_id_is_refused(tmp_path: Path) -> Non
         undo.restore_undo(store, "000000000000001-00000000", cache_dir=cache)
 
 
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_find_undo_lists_the_entries_of_one_ref_newest_first(
+    tmp_path: Path, history: str
+) -> None:
+    store, _root, cache = _open(tmp_path, history)
+    other = Ref("raw", "auto-memory/proj/other.md")
+    store.put(PAGE, SECRET)
+    store.put(other, b"other")
+    first = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+    undo.put_undo(store, other, cache_dir=cache, now=NOW + 1)
+    second = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW + 2)
+    (_area_dir(cache) / "notes.txt").write_text("not an entry")
+    (_area_dir(cache) / "000000000000001-deadbeef.undo").write_bytes(b"no header")
+
+    assert undo.find_undo(PAGE, cache_dir=cache) == [second, first]
+    assert undo.find_undo(Ref("raw", "auto-memory/proj/none.md"), cache_dir=cache) == []
+    assert undo.find_undo(PAGE, cache_dir=tmp_path / "no-cache") == []
+
+
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_a_file_in_no_namespace_is_copied_by_path_and_restored_there(
+    tmp_path: Path, history: str
+) -> None:
+    _store, root, cache = _open(tmp_path, history)
+    loose = root / "loose-page.md"  # a store's own root: no namespace owns it
+    loose.write_bytes(SECRET)
+    os.chmod(loose, 0o640)
+
+    undo_id = undo.put_undo_file(loose, cache_dir=cache, now=NOW)
+    loose.unlink()
+
+    assert undo.restore_undo(_store, undo_id, cache_dir=cache) is None
+    assert loose.read_bytes() == SECRET
+    assert stat.S_IMODE(loose.stat().st_mode) == 0o640
+    assert len(_files_with(_area_dir(cache), SECRET)) == 1
+    with pytest.raises(undo.UndoError):
+        undo.put_undo_file(root / "absent.md", cache_dir=cache)
+
+
 # -- location, modes, and never in the store --------------------------------------------
 
 

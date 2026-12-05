@@ -154,7 +154,7 @@ class TestApply:
         assert "dud template page" in commit_subject
         assert "athenaeum#1625" in commit_subject
 
-    def test_apply_without_git_refuses(self, tmp_path: Path) -> None:
+    def test_apply_without_git_no_longer_refuses(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
         wiki.mkdir(parents=True)
@@ -164,9 +164,9 @@ class TestApply:
         candidates, errors = resolve_uids(wiki, ["aaaa1111"])
         assert errors == []
         report = apply_retirement(knowledge_root, candidates, reason="x")
-        assert report.committed is False
-        assert report.errors
-        assert (wiki / "aaaa1111-alpha.md").exists()
+        assert report.errors == []
+        assert report.committed is True
+        assert not (wiki / "aaaa1111-alpha.md").exists()
 
     def test_uncommitted_page_still_recoverable_via_provenance_snapshot(
         self, wiki_repo: Path
@@ -512,22 +512,30 @@ class TestContactRecordSettle:
         assert meta["emails"] == ["b@example.org", "a@example.org"]
 
 
-class TestApplyNeverRemovesAPageHistoryDoesNotHold:
-    def test_a_held_page_refuses_the_removal(self, wiki_repo: Path) -> None:
-        from athenaeum.storage import set_raw_hold
+class TestApplyRemovesAPageHistoryDoesNotHold:
+    """A page the git snapshot cannot hold is still removed: its undo copy holds it."""
+
+    def test_a_held_page_is_removed_with_an_undo_copy(self, wiki_repo: Path) -> None:
+        from athenaeum.config import resolve_cache_dir
+        from athenaeum.request_context import Caller, acting_as
+        from athenaeum.storage import facade_for, find_undo, restore_undo, set_raw_hold
 
         page = wiki_repo / "wiki" / "aaaa1111-alpha.md"
         page.write_text(_page(uid="aaaa1111", name="Alpha", body="edited"), encoding="utf-8")
+        edited = page.read_bytes()
         set_raw_hold(
             wiki_repo, lambda _repo, changed: [p for p in changed if p.endswith(page.name)]
         )
-        head = _git(wiki_repo, "rev-parse", "HEAD").stdout
         try:
             candidates, _ = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
             report = apply_retirement(wiki_repo, candidates, reason="held")
         finally:
             set_raw_hold(wiki_repo, None)
-        assert not report.committed
-        assert any("does not hold" in e for e in report.errors)
-        assert page.exists()
-        assert _git(wiki_repo, "rev-parse", "HEAD").stdout == head
+        assert report.errors == []
+        assert not page.exists()
+        store = facade_for(wiki_repo)
+        with acting_as(Caller.system("cli")):
+            ids = find_undo(store.ref_for_path(str(page)), cache_dir=resolve_cache_dir())
+            assert len(ids) == 1
+            restore_undo(store, ids[0], cache_dir=resolve_cache_dir())
+        assert page.read_bytes() == edited

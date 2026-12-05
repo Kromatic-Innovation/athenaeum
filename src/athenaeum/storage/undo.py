@@ -9,8 +9,13 @@ one window setting (``librarian.undo_window_days``, default 7 days).
 * :func:`put_undo` copies what is about to be lost (the bytes, the original reference and
   path, the file mode, the time) into the area and returns an id. It reads through the
   store facade, so the read is authorized and routed like any other.
-* :func:`restore_undo` writes an entry back through the store facade and re-applies the
-  recorded mode.
+* :func:`put_undo_file` is the same for a file by its path alone, for one that lies in no
+  namespace of any store (a store's own root); the entry records the path and no
+  reference.
+* :func:`restore_undo` writes an entry back through the store facade (an entry recorded
+  by path is written back to that path) and re-applies the recorded mode.
+* :func:`find_undo` lists the entry ids recorded for one reference, newest first, so a
+  restore command that knows only what was removed can find its copy.
 * :func:`purge_undo` removes entries older than the window and nothing newer. It is
   idempotent and takes no path: it acts on entry names inside the area only, and refuses
   anything that is not an entry name.
@@ -48,8 +53,10 @@ __all__ = [
     "UNDO_AREA_KIND",
     "UNDO_DIRNAME",
     "UndoError",
+    "find_undo",
     "purge_undo",
     "put_undo",
+    "put_undo_file",
     "restore_undo",
 ]
 
@@ -136,6 +143,38 @@ def put_undo(
     return undo_id
 
 
+def put_undo_file(
+    path: Path | str,
+    *,
+    cache_dir: Path | str | None = None,
+    now: float | None = None,
+) -> str:
+    """Copy the file at *path* into the undo area and return the entry id.
+
+    For a file that has no :class:`~athenaeum.storage.routing.Ref`, because it lies in no
+    namespace of any store. The entry records the absolute path, the file mode and the
+    time, and no reference; :func:`restore_undo` writes it back to that path.
+    """
+    from athenaeum.storage.wiki_dir import read_file
+
+    target = os.path.abspath(os.fspath(path))
+    data = read_file(target)
+    if data is None:
+        raise UndoError(f"{target} does not exist; there is nothing to copy")
+    when = now_epoch() if now is None else now
+    header = {
+        "ref": None,
+        "path": target,
+        "mode": _mode_of(target),
+        "time": when,
+        "size": len(data),
+    }
+    undo_id = f"{int(when * 1000):015d}-{secrets.token_hex(4)}"
+    payload = json.dumps(header, sort_keys=True).encode("utf-8") + b"\n" + data
+    _area(cache_dir).put(undo_id + _SUFFIX, payload, create_only=True)
+    return undo_id
+
+
 def _read_entry(undo_id: str, cache_dir: Path | str | None) -> tuple[dict[str, Any], bytes]:
     area = _area(cache_dir)
     name = _entry_id(undo_id) + _SUFFIX
@@ -148,11 +187,44 @@ def _read_entry(undo_id: str, cache_dir: Path | str | None) -> tuple[dict[str, A
     try:
         header = json.loads(head)
         recorded = header["ref"]
-        ref_fields = {k: recorded[k] for k in ("namespace", "name", "page_type", "location")}
+        ref_fields = (
+            None
+            if recorded is None
+            else {k: recorded[k] for k in ("namespace", "name", "page_type", "location")}
+        )
+        if recorded is None and not isinstance(header["path"], str):
+            raise TypeError("a path entry records its path")
     except (ValueError, KeyError, TypeError) as exc:
         raise UndoError(f"undo entry {undo_id!r} is damaged: bad header") from exc
     header["ref"] = ref_fields
     return header, body
+
+
+def find_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
+    """The ids of the entries recorded for *ref*, newest first; empty when there is none.
+
+    An entry matches when the original reference it recorded equals *ref*. A name in the
+    area that is not an entry, and an entry that cannot be read, are skipped: a lookup
+    never raises for a damaged neighbour. Purged entries are not listed.
+    """
+    area = _area(cache_dir)
+    found: list[str] = []
+    for name in sorted(area.list(), reverse=True):
+        if not name.endswith(_SUFFIX) or _ID.match(name[: -len(_SUFFIX)]) is None:
+            continue
+        undo_id = name[: -len(_SUFFIX)]
+        try:
+            header, _data = _read_entry(undo_id, cache_dir)
+        except (UndoError, OSError, local.LocalRefusal):
+            continue
+        if header["ref"] is not None and header["ref"] == {
+            "namespace": ref.namespace,
+            "name": ref.name,
+            "page_type": ref.page_type,
+            "location": ref.location,
+        }:
+            found.append(undo_id)
+    return found
 
 
 def restore_undo(
@@ -160,13 +232,26 @@ def restore_undo(
     undo_id: str,
     *,
     cache_dir: Path | str | None = None,
-) -> Ref:
+) -> Ref | None:
     """Write entry *undo_id* back to its original reference through *store*.
 
     Re-applies the recorded file mode. The entry is kept: it ages out with the window.
-    Returns the :class:`~athenaeum.storage.routing.Ref` written.
+    Returns the :class:`~athenaeum.storage.routing.Ref` written, or ``None`` for an entry
+    :func:`put_undo_file` recorded by path, which is written back to that path.
     """
     header, data = _read_entry(undo_id, cache_dir)
+    if header["ref"] is None:
+        from athenaeum.storage.wiki_dir import write_file
+
+        target = header["path"]
+        write_file(target, data)
+        mode = header.get("mode")
+        if isinstance(mode, int) and not isinstance(mode, bool):
+            try:
+                os.chmod(target, mode & 0o777)
+            except OSError:
+                pass
+        return None
     ref = Ref(**header["ref"])
     store.put(ref, data)
     mode = header.get("mode")
