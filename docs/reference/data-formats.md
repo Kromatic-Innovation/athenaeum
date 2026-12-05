@@ -645,7 +645,7 @@ treat absence as zero or as "none withheld". The ledger `v` is unchanged.
 
 | Key | Where | Type | Meaning |
 |---|---|---|---|
-| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 decimals, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
+| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 significant figures, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
 | `rank` | `items[]` | integer | 1-based position of the page in this push. |
 | `matched_terms` | `items[]` | array of strings | The subset of the row's `query_terms` found as whole words in the page's name or description. Written only for pages answered by the `fts5` backend. A stemmed match is not attributed, so the list is a lower bound. Omitted for a `vector` hit, where nothing is attributable, and when no term matched. |
 | `withheld` | row | array | Up to 10 candidates the push did not carry, best-ranked first: those cut by the cap or the token budget in rank order, then those below the relevance floor. Each is `{id, score, reason}`; `id` is the same opaque id as a pushed item's, never a name or snippet. `reason` is `below_floor`, `cap` or `budget`. `[]` means the writer knew and nothing was withheld. |

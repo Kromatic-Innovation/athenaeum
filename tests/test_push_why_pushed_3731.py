@@ -197,3 +197,12 @@ def test_ledger_bytes_delta_is_measured(capsys: pytest.CaptureFixture[str]) -> N
     with capsys.disabled():
         print(f"\n3731 ledger bytes: before={before} after={after} delta={after - before}")
     assert after > before
+
+
+def test_tiny_scores_survive_rounding() -> None:
+    """A weak BM25 match (about -1e-6) keeps its magnitude; distinct tiny scores stay distinct."""
+    from athenaeum.push_metrics import _round_score
+
+    assert _round_score(-2e-6) == -2e-6
+    assert _round_score(-1.23456e-6) != _round_score(-1.3e-6)
+    assert _round_score(-12.345678) == -12.35

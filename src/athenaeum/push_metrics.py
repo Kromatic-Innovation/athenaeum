@@ -856,8 +856,10 @@ class PushRecord:
 
 
 def _round_score(score: float) -> float:
-    """Score as recorded in the ledger: 4 decimals bounds the row's bytes."""
-    return round(float(score), 4)
+    """Score as recorded in the ledger: 4 significant figures bounds the row's
+    bytes without erasing a tiny score. FTS5 clamps a common term's idf to about
+    1e-6, so fixed decimals would collapse every weak BM25 match to ``-0.0``."""
+    return float(f"{float(score):.4g}")
 
 
 def _item_to_dict(it: PushedItem) -> dict[str, Any]:
