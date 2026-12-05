@@ -1404,6 +1404,34 @@ def read_reference_records(cache_dir: Path | None = None) -> list[dict[str, Any]
     return _read_jsonl(reference_records_path(cache_dir))
 
 
+def read_recent_reference_records(
+    last: int, cache_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """The latest reference record of each of the last *last* distinct sessions,
+    oldest first (issue athenaeum#3733).
+
+    Reads the reference ledger from its END and stops as soon as *last* distinct
+    ``session_id`` values have been seen, so the cost is bounded by the tail, never by
+    the ledger's length. A session with several records contributes only its newest
+    (latest wins). A record with no ``session_id`` is skipped. ``last <= 0`` reads
+    nothing. Torn and malformed lines are skipped; never raises.
+    """
+    if last <= 0:
+        return []
+    picked: dict[str, dict[str, Any]] = {}
+    try:
+        for rec in _ledger_at(reference_records_path(cache_dir)).iter_reversed():
+            sid = rec.get("session_id")
+            if not isinstance(sid, str) or not sid or sid in picked:
+                continue
+            picked[sid] = rec
+            if len(picked) >= last:
+                break
+    except (OSError, local.LocalRefusal):
+        return []
+    return list(reversed(picked.values()))
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Every record of the ledger at *path*; a torn or stray line is skipped, never raised."""
     try:

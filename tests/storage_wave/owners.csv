@@ -812,6 +812,7 @@ wb07-decisions-verdicts,tests/test_verdicts_run_wiring.py
 wx-shared,tests/test_versioning_docs.py
 wb17-recall-surfaces,tests/test_viewer_corpus.py
 wx-shared,tests/test_viewer_polling_js.py
+wb17-recall-surfaces,tests/test_viewer_precision_3733.py
 wx-shared,tests/test_viewer_used_legend.py
 wb10-merge-dedupe,tests/test_wiki_dedupe.py
 wb10-merge-dedupe,tests/test_wiki_dedupe_t1_wiring.py
