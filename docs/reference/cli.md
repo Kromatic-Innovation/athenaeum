@@ -1453,7 +1453,9 @@ Stream NDJSON — one object per push record and per reference-determination rec
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--follow` | off (flag absent) | — | After draining the ledgers, keep polling and emit records appended afterward, like `tail -f`. Without it, drain and exit. Runs until interrupted (e.g. Ctrl-C). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--last` | — | — | With --reference-only: emit the latest reference record of each of the last N distinct sessions, oldest first, reading only the end of the reference ledger. 0 emits nothing. Ignores --session/--since; cannot be combined with --follow. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--reference-only` | off (flag absent) | — | Emit only reference-determination records. Required by --last. |
 | `--session` | — | — | Only emit records for this consuming session id (exact match). Without this, a viewer process that itself calls recall observes its own pushes mixed into the stream. |
 | `--since` | — | — | Only emit records timestamped at/after this bound: relative (7d/24h/30m/2w) or absolute ISO-8601. Default: the whole ledger. |
 
@@ -2285,6 +2287,7 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--poll-interval` | `3.0` | — | Seconds between the served page's automatic /data.json polls, so a live session updates without a manual reload (default: 3.0s). Each poll is a full ledger drain, so lower this with care. Pass 0 to disable polling (manual reload only, the pre- behaviour); an operator can also pause/resume live updates from the page itself. |
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
+| `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |
 
 ## promptwitness

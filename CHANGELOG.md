@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 From 0.25.0 on, each release opens with a short `**Summary.**`
 paragraph and its `**Upgrading from ...**` steps, followed by sections headed with the Keep a Changelog names, in
 this order and only the ones that apply: `### Removed`, `### Changed`,
-`### Added`, `### Fixed`, `### Security`. Each heading appears once per
+`### Added`, `
+- `athenaeum viewer --json` now reports session precision: `precision` (`{pushed, referenced, value}` for the `--session`, `null` until reference determination has run for it or when no session is given) and `recent_precision` (the last N ended sessions, oldest to newest, N set by the new `--recent-sessions` flag, default 20, `0` for none) (athenaeum#3733). Both keys are additive, so `schema_version` stays 1. The trend comes from a new `push-metrics tail --json --reference-only --last N`, which reads only the end of the reference ledger.
+
+### Fixed`, `### Security`. Each heading appears once per
 release, so release-notes tooling can parse them. Release sections before
 0.25.0 are in [CHANGELOG-archive.md](CHANGELOG-archive.md), kept as they were
 written.

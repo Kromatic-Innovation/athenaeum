@@ -781,6 +781,20 @@ The budget alarm can fire after the turn's push row has already been written
 but before its text is rendered; that turn then has both a push row and a
 `budget` skip row, so the same turn can count as pushed and as skipped.
 
+**Session precision (`precision`, `recent_precision`)**. Two additive keys
+built from the session-end reference determination records.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `precision` | object or `null` | `{"pushed": int, "referenced": int, "value": number or null}` for the `--session`, from its latest reference record. `null` until reference determination has run for that session, and always `null` when no `--session` was given. `value` is the recorded precision (referenced divided by pushed), or `null` when nothing was pushed. |
+| `recent_precision` | array | One object per recently ended session: `session_id`, `ts`, `pushed`, `referenced`, `value` (as above). An "ended" session is one with a reference record; a session with several keeps only its latest. **Ordered oldest to newest**, so it plots as a trend line. At most N entries; N is `--recent-sessions` (default 20, `0` gives `[]`). Independent of `--session`. |
+
+`recent_precision` reads only the end of the reference ledger through
+`athenaeum push-metrics tail --json --reference-only --last N` (the latest
+reference record of each of the last N distinct sessions, oldest first), so
+its cost does not grow with the ledger. It is auxiliary: if that call fails the
+list is `[]` and the rest of the payload is unaffected.
+
 ## See also
 
 - [Intake](../modules/intake.md) — what may be written to `raw/`, and what is refused.
