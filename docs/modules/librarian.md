@@ -48,8 +48,10 @@ of `--apply` maintenance commands — acquires the same **run lock** before touc
   merge into.
 - A **git commit before processing starts** — `FilesystemStore.snapshot("librarian:
   pre-processing snapshot")` stages and commits the whole knowledge root immediately before
-  the entity-writing phase begins, so a run's starting state is always a clean, recoverable
-  checkpoint. Further snapshot commits land on a wall-clock-deadline stop, a signal
+  the entity-writing phase begins, so on a git store a run's starting state is a clean, recoverable
+  checkpoint (a store with `storage.history: none` takes no snapshot; what a run removes
+  or replaces there is recoverable from the undo area within the undo window,
+  `librarian.undo_window_days`, and through the storage medium after it). Further snapshot commits land on a wall-clock-deadline stop, a signal
   (`SIGTERM`/`SIGINT`) received mid-run, and normal completion — each labeled with what
   triggered it and how far the run got (files processed, created/updated/escalated counts).
   A commit that has nothing staged is a no-op (`snapshot` returns `None`), not an error.

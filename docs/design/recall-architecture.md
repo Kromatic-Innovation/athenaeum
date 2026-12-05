@@ -419,7 +419,9 @@ content.
 The wiki itself never grows an in-tree "archived" marker page for this —
 `athenaeum decay-sweep` (`athenaeum.decay_sweep`) periodically `git rm`s an
 expired `bucket: daily` page from the live tree (never `weekly`/`durable`/
-unbucketed), leaving it recoverable from git history. Dry-run by default. Every
+unbucketed), after copying it to the shared undo area: it is recoverable within the undo
+window (`librarian.undo_window_days`), or through the storage medium after it (on a git
+store, from git history). Dry-run by default. Every
 archived page also gets a
 durable sweep-ledger record (`wiki/_decay_sweep_records.jsonl`, a store ledger
 since athenaeum#3662, never a page of the corpus) — which page, why, when, and the recovering commit SHA —

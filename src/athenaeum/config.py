@@ -7297,7 +7297,9 @@ def resolve_storage_history(config: dict[str, Any] | None) -> str:
     a destructive operation relies on it as the restore point. ``none`` declares
     plain files: ``athenaeum init --no-history`` writes it and creates no
     repository, and ``snapshot`` returns ``None`` without running git. Under
-    ``none`` there is no restore point, no undo, and no history-based command.
+    ``none`` there is no history-based restore point or command: a removal or
+    replacement is recoverable only from the shared undo area, within the undo window
+    (``librarian.undo_window_days``), and through the storage medium after it.
     Any other value raises :class:`StorageConfigError`. A single location can
     override this with ``storage.adapters.<name>.history``; unset, it follows
     the installation. Not seeded in ``_DEFAULTS`` (issue athenaeum#187).
