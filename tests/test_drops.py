@@ -850,3 +850,39 @@ class TestEntityLoopIntegration:
             )
         raw_path = tmp_path / "knowledge" / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert raw_path.read_text(encoding="utf-8") == "Nothing worth keeping here.\n"
+
+
+class TestRestoreIgnoresLaterUnrelatedUndoEntries:
+    """athenaeum#3618: ``restore_drop`` must not re-queue a later removal's bytes."""
+
+    def test_a_later_entry_for_the_same_ref_is_not_restored(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
+        from datetime import datetime, timezone
+
+        from athenaeum.storage import put_undo
+
+        raw_root = tmp_path / "knowledge" / "raw"
+        (raw_root / "sessions").mkdir(parents=True)
+        path = raw_root / "sessions" / "20260101T000000Z-aaaaaaaa.md"
+        ref = store.ref_for_path(str(path))
+        cache = tmp_path / "cache"
+        dropped_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+        path.write_bytes(b"the dropped bytes")
+        put_undo(store, ref, cache_dir=cache, now=dropped_at.timestamp() - 0.5)
+        record_drop(
+            store,
+            raw_ref="sessions/" + path.name,
+            content="the dropped bytes",
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
+            now=dropped_at,
+        )
+        # A later raw with the same source and name is retired by another site.
+        path.write_bytes(b"a different, later file")
+        put_undo(store, ref, cache_dir=cache, now=dropped_at.timestamp() + 3600)
+
+        dest = restore_drop(store, raw_root, "sessions/" + path.name, cache_dir=cache)
+        assert dest.read_bytes() == b"the dropped bytes"

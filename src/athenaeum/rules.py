@@ -1032,6 +1032,7 @@ def retire_compiled_raw_file(
     *,
     rule_tag: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Retire a raw intake file the shape-rule engine has fully compiled
     into a correction batch (`emit`, live mode): copied into the shared undo
@@ -1052,6 +1053,7 @@ def retire_compiled_raw_file(
         snapshot_reason="before compile",
         retire_reason=f"compiled into a correction batch by {rule_tag}",
         store=store,
+        cache_dir=cache_dir,
     )
 
 
@@ -1061,6 +1063,7 @@ def drop_raw_file(
     *,
     rule_tag: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Retire a raw intake file a `drop` rule judged information-free
     (issue athenaeum#903) — the SAME copy-to-the-undo-area-then-remove
@@ -1082,6 +1085,7 @@ def drop_raw_file(
         snapshot_reason="before drop",
         retire_reason=f"dropped as information-free by {rule_tag}",
         store=store,
+        cache_dir=cache_dir,
     )
 
 
@@ -1281,6 +1285,7 @@ def preserve_raw_file_via_store(
     source: str,
     rule_tag: str,
     store: Store,
+    cache_dir: Path | None = None,
 ) -> PreserveViaStoreOutcome:
     """MOVE a log-shaped raw file into a configured storage adapter's surface
     (issue athenaeum#1132) — the ``librarian.preserved_log_adapter``-routed
@@ -1388,6 +1393,7 @@ def preserve_raw_file_via_store(
             f"preserved via storage adapter {adapter_name!r} by {rule_tag}"
         ),
         store=store,
+        cache_dir=cache_dir,
     )
     if not removed:
         log.warning(
@@ -1413,6 +1419,7 @@ def _retire_raw_file(
     snapshot_reason: str,
     retire_reason: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Shared retirement: copy the file into the shared undo area, then remove it.
 
@@ -1433,7 +1440,7 @@ def _retire_raw_file(
     store = store if store is not None else open_store(load_config(knowledge_root), knowledge_root)
     try:
         facade = facade_for(knowledge_root)
-        put_undo(facade, facade.ref_for_path(raw_path))
+        put_undo(facade, facade.ref_for_path(raw_path), cache_dir=cache_dir)
     except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
         log.warning(
             "shape-rules: could not write the undo copy of %s (%s: %s) — "
@@ -1876,6 +1883,7 @@ def run_shape_rule_phase(
     dry_run: bool = False,
     store: Store | None = None,
     unclaimed_candidates: list[RawFile] | None = None,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Load rules, evaluate every candidate raw file from
     `intake.discover_raw_files` PLUS `intake.discover_shape_rule_extra_intake_files`
@@ -2113,7 +2121,9 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-drop", raw=raw, record=record)
                 continue
-            if not drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+            if not drop_raw_file(
+                knowledge_root, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+            ):
                 _tally(
                     rule_tag, matched_rule.mode, "drop-retire-refused", raw=raw, record=record
                 )
@@ -2250,6 +2260,7 @@ def run_shape_rule_phase(
                         source=raw.source,
                         rule_tag=rule_tag,
                         store=resolved_store,
+                        cache_dir=cache_dir,
                     )
                 except (OSError, StoreConflictError) as exc:
                     # AC5 fail-closed: `put` refused or failed (a genuine,
@@ -2430,7 +2441,9 @@ def run_shape_rule_phase(
             submitter=f"shape-rule:{rule_tag}",
             records=[corr_record],
         )
-        if not retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+        if not retire_compiled_raw_file(
+            knowledge_root, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+        ):
             _tally(rule_tag, matched_rule.mode, "emit-retire-refused", raw=raw, record=record)
             continue
         _tally(rule_tag, matched_rule.mode, "emit", raw=raw, record=record)
@@ -2485,7 +2498,9 @@ def run_shape_rule_phase(
         )
         refused = 0
         for _rule, _rec, member_raw in members:
-            if not retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag):
+            if not retire_compiled_raw_file(
+                knowledge_root, member_raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+            ):
                 refused += 1
         if refused:
             summary["rollup_retire_refused"] = summary.get("rollup_retire_refused", 0) + refused

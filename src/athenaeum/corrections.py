@@ -4595,6 +4595,7 @@ def run_correction_phase(
     deadline_check: Callable[[], bool] | None = None,
     dry_run: bool = False,
     now: date | None = None,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """§10.1 orchestration: find candidate batches, process each respecting
     the §10.2 volume bounds and a BATCH-BOUNDARY-ONLY deadline check, then
@@ -4822,7 +4823,7 @@ def run_correction_phase(
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
-            _retire_batch(knowledge_root, path, config=config)
+            _retire_batch(knowledge_root, path, config=config, cache_dir=cache_dir)
         else:
             summary["batches_carried_over"] += 1
 

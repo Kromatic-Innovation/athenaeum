@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -698,6 +699,27 @@ class TestAC3ChangedPageQueuesADiff:
         outcome = write_undo(wiki, plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT
+        assert page.read_bytes() == before
+
+    def test_a_non_default_cache_dir_is_honoured_by_apply_and_undo(
+        self, wiki: Path, tmp_path: Path
+    ) -> None:
+        """The apply writes its pre-image under the caller's cache dir and the undo reads
+        it from the same place, not from the default area (athenaeum#3618)."""
+        knowledge = wiki.parent
+        _init_git_repo(knowledge)
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        before = page.read_bytes()
+        cache = tmp_path / "elsewhere"
+        plan_id = _simple_plan(wiki)
+        assert write_apply(wiki, plan_id=plan_id, client=None, config=None, cache_dir=cache).ok
+        assert list((cache / "undo").glob("*.undo"))
+        default_area = Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo"
+        assert not list(default_area.glob("*.undo"))
+
+        outcome = write_undo(wiki, plan_id=plan_id, config=None, cache_dir=cache)
+
+        assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert page.read_bytes() == before
 
     def test_a_non_utf8_pre_image_queues_instead_of_raising(self, wiki: Path) -> None:

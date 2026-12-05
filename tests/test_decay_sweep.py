@@ -710,3 +710,45 @@ class TestSweepUndoArea:
         assert page.exists()
         if head is not None:
             assert _git(root, "rev-parse", "HEAD").stdout.strip() == head
+
+
+def test_archive_with_a_held_untracked_page_completes_and_never_commits_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3618: a page git never tracked (held out of commits) is copied to the undo
+    area and removed; Commit B must not name it, or ``git add`` fails after the removal."""
+    from athenaeum.decay_sweep import archive_via_two_commit_git_rm
+    from athenaeum.storage.backends import git as git_backend
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = tmp_path / "kb"
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw").mkdir()
+    (root / "wiki" / "a.md").write_text("tracked page\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "seed"], check=True)
+    (root / "raw" / "held.md").write_text("held bytes\n", encoding="utf-8")
+
+    def hold(repo: Path, rels: list[str]) -> list[str]:
+        return [r for r in rels if r.startswith("raw/") and (Path(repo) / r).is_file()]
+
+    monkeypatch.setitem(git_backend._RAW_HOLDS, root.resolve(), hold)
+    result = archive_via_two_commit_git_rm(
+        root,
+        ["wiki/a.md", "raw/held.md"],
+        snapshot_message="snap",
+        archive_message="archive",
+        cache_dir=tmp_path / "cache",
+    )
+    assert result.errors == []
+    assert result.committed is True
+    assert not (root / "wiki" / "a.md").exists()
+    assert not (root / "raw" / "held.md").exists()
+    log = subprocess.run(
+        ["git", "-C", str(root), "log", "--all", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "raw/held.md" not in log
+    assert list((tmp_path / "cache" / "undo").glob("*.undo"))

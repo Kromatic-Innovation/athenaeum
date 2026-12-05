@@ -8202,6 +8202,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
         deadline_check=_deadline_check,
         dry_run=ctx.dry_run,
         unclaimed_candidates=unclaimed_candidates,
+        cache_dir=_resolve_cache_dir(ctx.cache_dir),
     )
     assert ctx.usage.api_calls == _shape_rules_calls_before, (
         "shape-rule phase must make zero LLM calls (issue athenaeum#901) -- "
@@ -9398,6 +9399,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         escalate_one=_escalate_one,
         deadline_check=_deadline_check,
         dry_run=ctx.dry_run,
+        cache_dir=_resolve_cache_dir(ctx.cache_dir),
     )
     assert ctx.usage.api_calls == _corrections_calls_before, (
         "field-correction phase must make zero LLM calls (issue athenaeum#797) — "

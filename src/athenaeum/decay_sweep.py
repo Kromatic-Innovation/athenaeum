@@ -566,6 +566,19 @@ def archive_via_two_commit_git_rm(
             result.errors.append(err)
             return result
 
+    # A page git never tracked (a held raw file, athenaeum#3178) has nothing to record
+    # once deleted; naming it in Commit B would make ``git add`` fail. Found BEFORE the
+    # delete, because the hold skips a path whose file is gone.
+    untracked: set[str] = set()
+    if repo is not None:
+        try:
+            untracked = {p for code, p in repo.status(rel_paths) if code == "??"}
+        except (HistoryError, AccessDenied) as exc:
+            msg = f"archive: could not read the tracked state of the pages: {exc}"
+            log.error("archive: %s", msg)
+            result.errors.append(msg)
+            return result
+
     # The pages go first; the hook rebuilds files from the state after the removal, and
     # on a git store its changes join the removal's one scoped commit. A page the
     # snapshot does not hold (a held raw file) is still removed: the undo copy above
@@ -585,7 +598,7 @@ def archive_via_two_commit_git_rm(
         result.errors.append(msg)
         return result
 
-    commit_paths = list(rel_paths)
+    commit_paths = [p for p in rel_paths if p not in untracked]
     if after_remove is not None:
         extra_paths, err = after_remove()
         if err is not None:
@@ -763,6 +776,7 @@ def apply_sweep(
     report: SweepReport,
     *,
     config: dict[str, Any] | None = None,
+    cache_dir: Path | str | None = None,
 ) -> SweepReport:
     """Archive the kill-list (issue athenaeum#904, AC6/AC7; athenaeum#3618).
 
@@ -867,6 +881,7 @@ def apply_sweep(
         ),
         before_remove=_write_ledger_before_remove,
         config=config,
+        cache_dir=cache_dir,
     )
     report.errors.extend(archive_result.errors)
     if archive_result.committed:

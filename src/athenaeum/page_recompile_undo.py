@@ -323,7 +323,9 @@ def _created_uids(record: dict[str, Any]) -> list[str]:
     return [uid for uid in raw if isinstance(uid, str) and uid]
 
 
-def read_pre_image(knowledge_root: Path, row: dict[str, Any]) -> bytes | None:
+def read_pre_image(
+    knowledge_root: Path, row: dict[str, Any], *, cache_dir: Path | str | None = None
+) -> bytes | None:
     """The bytes of the pre-image an apply recorded for the page *row*, or ``None``.
 
     First the undo-area entry the apply wrote before it replaced the page
@@ -338,7 +340,7 @@ def read_pre_image(knowledge_root: Path, row: dict[str, Any]) -> bytes | None:
     undo_id = str(row.get("undo_id") or "")
     if undo_id:
         try:
-            data = read_undo(undo_id)
+            data = read_undo(undo_id, cache_dir=cache_dir)
         except (AccessDenied, local.LocalRefusal, BackendKeyError):
             raise
         except (UndoError, OSError):
@@ -681,6 +683,7 @@ def compute_undo(
     plan_id: str,
     ledger_path: Path | None = None,
     config: dict[str, Any] | None = None,
+    cache_dir: Path | str | None = None,
 ) -> ComputedUndo:
     """Decide direct / queued / refused for *plan_id*, and read every
     pre-image needed -- writing nothing.
@@ -794,7 +797,7 @@ def compute_undo(
             pre_text = ""
             note = ""
             if not is_created:
-                blob = read_pre_image(knowledge_root, row)
+                blob = read_pre_image(knowledge_root, row, cache_dir=cache_dir)
                 if blob is None:
                     note = (
                         f"(the pre-image blob {pre_blob or '(none recorded)'} is NOT "
@@ -828,7 +831,7 @@ def compute_undo(
             )
             continue
 
-        blob = read_pre_image(knowledge_root, row)
+        blob = read_pre_image(knowledge_root, row, cache_dir=cache_dir)
         if blob is None:
             blocked.append(
                 BlockedPage(
@@ -1152,6 +1155,7 @@ def write_undo(
     ledger_path: Path | None = None,
     pending_path: Path | None = None,
     dry_run: bool = False,
+    cache_dir: Path | str | None = None,
 ) -> UndoOutcome:
     """Undo ONE applied recompile plan end to end (issue athenaeum#2541).
 
@@ -1173,7 +1177,11 @@ def write_undo(
     """
     for _attempt in range(_MAX_UNDO_ATTEMPTS):
         computed = compute_undo(
-            wiki_root, plan_id=plan_id, ledger_path=ledger_path, config=config
+            wiki_root,
+            plan_id=plan_id,
+            ledger_path=ledger_path,
+            config=config,
+            cache_dir=cache_dir,
         )
 
         if dry_run:

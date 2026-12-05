@@ -330,6 +330,32 @@ def quarantine_raw_file(store: Any, raw: Any, *, cache_dir: Path | str | None = 
     return undo_id
 
 
+def _entries_not_after_drop(ids: list[str], ts: str) -> list[str]:
+    """Keep the undo entries written no later than the drop row *ts* (newest first).
+
+    The quarantine copy is written just before the ledger row, so an entry newer than the
+    row is an unrelated later removal of a file with the same reference (athenaeum#3618).
+    The row's time has second precision (truncated), so the whole second it names counts,
+    plus one more second of grace for the gap between the two writes.
+    An unparseable *ts* keeps every entry.
+    """
+    try:
+        row_time = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        cutoff_ms = int((row_time.timestamp() + 2.0) * 1000)
+    except ValueError:
+        return ids
+    kept: list[str] = []
+    for undo_id in ids:
+        try:
+            when_ms = int(undo_id.split("-", 1)[0])
+        except ValueError:
+            kept.append(undo_id)
+            continue
+        if when_ms < cutoff_ms:
+            kept.append(undo_id)
+    return kept
+
+
 def restore_drop(
     store: Any, raw_root: Path, raw_ref: str, *, cache_dir: Path | str | None = None
 ) -> Path:
@@ -383,6 +409,7 @@ def restore_drop(
         ids = find_undo(store.ref_for_path(str(Path(raw_root) / raw_ref)), cache_dir=cache_dir)
     except ValueError:
         ids = []
+    ids = _entries_not_after_drop(ids, record.ts)
     for undo_id in ids:  # newest first
         try:
             content = read_undo(undo_id, cache_dir=cache_dir).decode("utf-8")

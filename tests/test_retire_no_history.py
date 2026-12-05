@@ -302,3 +302,61 @@ class TestHistoryReadingCommands:
 
         root = _kb(tmp_path, "git")
         assert main(["storage", "move-type", "--undo", "no-such-record", "--path", str(root)]) != 0
+
+
+def _hold_raw(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Register a raw hold (athenaeum#3178) that keeps every existing raw file out of commits."""
+    from athenaeum.storage.backends import git as git_backend
+
+    def hold(repo: Path, rels: list[str]) -> list[str]:
+        return [r for r in rels if r.startswith("raw/") and (Path(repo) / r).is_file()]
+
+    monkeypatch.setitem(git_backend._RAW_HOLDS, root.resolve(), hold)
+    # Opening a store with screening off clears the registry; keep this hold in place.
+    monkeypatch.setattr(git_backend, "set_raw_hold", lambda *_a, **_k: None)
+    monkeypatch.setattr("athenaeum.storage.facade.set_raw_hold", lambda *_a, **_k: None)
+    monkeypatch.setattr("athenaeum.raw_screening.set_raw_hold", lambda *_a, **_k: None)
+
+
+def test_retire_pass_with_a_held_raw_member_completes_and_never_commits_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3618: a held (never tracked) member is copied to the undo area and removed;
+    the pass commits the wiki change instead of aborting on ``git add`` of a deleted path."""
+    from athenaeum.retire import run_retire_pass
+
+    root = _kind_kb(tmp_path, "git")
+    raw, entries = _auto_memory_root(root)
+    before = raw.read_bytes()
+    _hold_raw(monkeypatch, root)
+    report = run_retire_pass(entries, root)
+    assert len(report.moved) == 1
+    assert report.committed is True
+    assert not raw.exists()
+    tracked = subprocess.run(
+        ["git", "-C", str(root), "log", "--all", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "raw/auto-memory" not in tracked
+    assert "wiki/" in tracked
+    _assert_undo_restores(root, raw, before)
+
+
+@pytest.mark.parametrize("site", ["compiled", "drop", "batch"])
+def test_a_non_default_cache_dir_holds_the_undo_copy(tmp_path: Path, site: str) -> None:
+    """athenaeum#3618: a caller's cache dir is where the undo copy lands, not the default."""
+    from athenaeum.rules import drop_raw_file
+
+    root = _kb(tmp_path, "none")
+    path = _file(root, "a.jsonl")
+    cache = tmp_path / "elsewhere"
+    if site == "compiled":
+        assert retire_compiled_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+    elif site == "drop":
+        assert drop_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+    else:
+        assert retire_batch(root, path, cache_dir=cache) is True
+    assert not path.exists()
+    assert len(list((cache / "undo").glob("*.undo"))) == 1
+    assert _undo_entries() == []

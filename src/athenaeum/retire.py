@@ -1179,6 +1179,17 @@ def run_retire_pass(
         for _e, members in _repo_members(retiring, outside)
         for m in members
     ]
+    # A member git never tracked (a raw file the raw-screening hold keeps out of commits,
+    # athenaeum#3178) has nothing to record once it is deleted, and naming it in the
+    # commit would make ``git add`` fail. Found BEFORE the delete: the hold skips a path
+    # whose file is gone.
+    untracked_rel: set[str] = set()
+    if use_git and del_rel:
+        untracked_rel = {
+            path
+            for code, path in _repository(knowledge_root).status(del_rel)
+            if code == "??"
+        }
     # A delete never follows a symlink: a link is removed itself, and the view refuses a
     # member reached through a linked directory. Under history the removal is staged
     # by the one commit below.
@@ -1239,7 +1250,11 @@ def run_retire_pass(
     # the wiki entries and the indexes we rewrote, not ``-A``.
     if use_git:
         made = _repository(knowledge_root).commit_paths(
-            [kr / rel for rel in (*del_rel, *wiki_rel, *index_rel)],
+            [
+                kr / rel
+                for rel in (*del_rel, *wiki_rel, *index_rel)
+                if rel not in untracked_rel
+            ],
             f"librarian: move-then-retire ({len(report.moved)} moved, "
             f"{len(report.held)} held)",
         )

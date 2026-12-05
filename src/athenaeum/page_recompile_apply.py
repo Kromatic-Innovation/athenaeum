@@ -318,13 +318,20 @@ def _reread_page(path: Path) -> str:
     return decode_page_text(raw)
 
 
-def _undo_copy(knowledge_root: Path, path: Path, config: dict[str, Any] | None) -> str:
+def _undo_copy(
+    knowledge_root: Path,
+    path: Path,
+    config: dict[str, Any] | None,
+    cache_dir: Path | str | None = None,
+) -> str:
     """Copy the page at *path* into the shared undo area; the entry id (athenaeum#3618).
 
     The same on every storage medium. Raises when the copy cannot be written, and the
     caller then replaces nothing.
     """
-    return put_undo_for_path(facade_for(knowledge_root, config), str(path))
+    return put_undo_for_path(
+        facade_for(knowledge_root, config), str(path), cache_dir=cache_dir
+    )
 
 
 def _put_page(path: Path, text: str, *, expect: str | None) -> str:
@@ -2512,6 +2519,7 @@ def write_apply(
     ledger_path: Path | None = None,
     now: date | None = None,
     verdict: str = "",
+    cache_dir: Path | str | None = None,
 ) -> ApplyOutcome:
     """Apply ONE recompile plan end to end (issues athenaeum#2540, athenaeum#2548).
 
@@ -2693,7 +2701,7 @@ def write_apply(
             for _uid, _path in [(t.uid, t.path) for t in computed.targets] + [
                 (plan.uid, computed.parent_path)
             ]:
-                pre_image_undo_ids[_uid] = _undo_copy(wiki_root.parent, _path, config)
+                pre_image_undo_ids[_uid] = _undo_copy(wiki_root.parent, _path, config, cache_dir)
         except Exception as exc:  # noqa: BLE001 — any failure to copy must keep every page
             return ApplyOutcome(
                 ok=False,
@@ -2825,7 +2833,7 @@ def write_apply(
         # other refused attach.
         try:
             for pair_uid, (pair_path, _pre) in pair_pre.items():
-                pair_undo[pair_uid] = _undo_copy(wiki_root.parent, pair_path, config)
+                pair_undo[pair_uid] = _undo_copy(wiki_root.parent, pair_path, config, cache_dir)
         except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the pages
             attach_issues.append(
                 PlanIssue(
