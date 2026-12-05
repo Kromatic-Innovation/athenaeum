@@ -156,6 +156,17 @@ liveness and usage reports count real pushes only), and
 `skips / (skips + pushes)` over a window. Ledgers written before this change
 have no `skip_reason` key and read as before.
 
+### A hook step out of budget is recorded as a skip
+
+When the per-turn hook runs out of its foreground budget, the turn gets no
+recall. The push ledger gets one row with an empty `items` list,
+`"pushed_count": 0`, `skip_reason` `budget` and
+`"skipped": {"step", "elapsed_ms", "budget_ms"}`; the viewer payload lists it
+under `skips` (see the viewer payload section of `docs/reference/data-formats.md`).
+`push-metrics baseline` counts it with the other skips (`skipped_turns`,
+`skipped_by_reason`), so a budget skip is a turn in the denominator that got no
+recall, the same as a `declared` one.
+
 ### Recording the extracted query terms
 
 The push ledger keeps a hash of the prompt, never the prompt. To tell "the

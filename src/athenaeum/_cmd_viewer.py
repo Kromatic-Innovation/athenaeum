@@ -589,6 +589,7 @@ def shape_viewer_payload(
         "unknown_ids": sorted(unknown_only),
         "all_items": {**unknown, **deliberate, **unbidden},
         "last_turn_record": last_turn_record,
+        "push_turns": _collect_push_turns(records),
     }
 
 
@@ -651,8 +652,10 @@ def enrich_payload(
     referenced_ids = set(payload.pop("referenced_ids", []))
     unknown_ids = set(payload.pop("unknown_ids", []))
     last_turn_record = payload.pop("last_turn_record", None)
+    push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    info = {uid: load_page_info(uid, index) for uid in all_items}
+    knowledge_root = Path(wiki_root).parent  # athenaeum#3730: auto-memory ids
+    info = {uid: load_page_info(uid, index, knowledge_root=knowledge_root) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
     # page PUSHED in this session names it in `related:`. Transitive closure
@@ -679,6 +682,7 @@ def enrich_payload(
         page = info[uid]
         row.update(page.to_dict())
         row["id"] = uid
+        row["push_turns"] = push_turns.get(uid, [])
         row["classification"] = classify(
             uid,
             pushed_ids=pushed_ids,
@@ -725,7 +729,7 @@ def enrich_payload(
             if not uid:
                 continue
             row = dict(item)
-            page = info.get(uid) or load_page_info(uid, index)
+            page = info.get(uid) or load_page_info(uid, index, knowledge_root=knowledge_root)
             row.update(page.to_dict())
             row["classification"] = classify(
                 uid,
@@ -766,11 +770,65 @@ def enrich_payload(
             "topics": topics,
             "topics_status": "ok" if topics is not None else "not_instrumented",
             "extractor": last_turn_record.get("extractor", ""),
+            **_last_turn_withheld(last_turn_record),
         }
 
     payload["pages"] = pages
     payload["last_turn"] = last_turn
     return payload
+
+
+# Issue athenaeum#3731: why-pushed / why-not. Reads only the shaped tail
+# contract's push records (never the ledger), so a consumer needs no access to
+# the private file.
+def _collect_push_turns(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Per page id, one ``{ts, score, rank, matched_terms}`` entry per push
+    record in *records* that pushed it, oldest first. A record written before
+    the fields existed yields ``null`` for each of the three."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if rec.get("record_type") != "push":
+            continue
+        for item in rec.get("items") or []:
+            uid = item.get("id") if isinstance(item, dict) else None
+            if not uid:
+                continue
+            out.setdefault(uid, []).append(
+                {
+                    "ts": rec.get("ts", ""),
+                    "score": item.get("score"),
+                    "rank": item.get("rank"),
+                    "matched_terms": item.get("matched_terms"),
+                }
+            )
+    for turns in out.values():
+        turns.sort(key=lambda t: str(t["ts"]))
+    return out
+
+
+def _last_turn_withheld(record: dict[str, Any]) -> dict[str, Any]:
+    """The ``last_turn`` keys for the withheld set; absent on a legacy row."""
+    out: dict[str, Any] = {}
+    if isinstance(record.get("withheld"), list):
+        out["withheld"] = [w for w in record["withheld"] if isinstance(w, dict)]
+    if isinstance(record.get("withheld_total"), int):
+        out["withheld_total"] = record["withheld_total"]
+    return out
+
+
+# Issue athenaeum#3732: the session's hook budget skips, from the tail
+# contract's ``record_type: "skip"`` rows. Empty list when none.
+def _skips_from_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "ts": rec.get("ts", ""),
+            "step": rec.get("step", ""),
+            "elapsed_ms": rec.get("elapsed_ms"),
+            "budget_ms": rec.get("budget_ms"),
+        }
+        for rec in records
+        if rec.get("record_type") == "skip"
+    ]
 
 
 # issue athenaeum#3733: session precision + recent-session trend.
@@ -884,6 +942,7 @@ def build_viewer_data(
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
     payload["server_state"] = _run_liveness_contract(path=path, cache_dir=cache_dir)
+    payload["skips"] = _skips_from_records(records)  # athenaeum#3732
     payload["precision"] = session_precision(records) if session_id else None
     payload["recent_precision"] = _run_recent_precision_contract(last=recent_sessions, path=path, cache_dir=cache_dir)  # noqa: E501 -- athenaeum#3733
     # issue athenaeum#3408: the payload is a documented public contract

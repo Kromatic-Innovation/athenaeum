@@ -419,6 +419,12 @@ def _print_tail_row(rec: dict) -> None:
         )
         if "query_terms" in rec:
             print(f"      terms={rec['query_terms']} extractor={rec.get('extractor', '')}")
+    elif rec["record_type"] == "skip":
+        # Issue athenaeum#3732: a hook step that ran out of its budget.
+        print(
+            f"skip  session={rec['session_id']} ts={rec['ts']} step={rec['step']} "
+            f"elapsed_ms={rec['elapsed_ms']} budget_ms={rec['budget_ms']}"
+        )
     else:
         print(
             f"ref   session={rec['session_id']} ts={rec['ts']} "

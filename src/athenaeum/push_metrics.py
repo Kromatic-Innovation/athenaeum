@@ -704,6 +704,38 @@ class PushedItem:
     tier: str
     scope: str
     token_cost: int
+    #: Issue athenaeum#3731: why this page was pushed. ``score`` is the
+    #: ranking path's own relevance score, in the backend's native scale
+    #: (``docs/reference/data-formats.md``); ``rank`` is its 1-based position
+    #: in the push; ``matched_terms`` is the subset of the row's
+    #: ``query_terms`` the backend can attribute to the page. Each is
+    #: ``None`` (key omitted from the row) when the writer has no value --
+    #: never a guess -- so a row written before the field existed, or by a
+    #: path that cannot attribute, simply lacks the key.
+    score: float | None = None
+    rank: int | None = None
+    matched_terms: list[str] | None = None
+
+
+@dataclass
+class WithheldItem:
+    """One candidate a push did NOT carry (issue athenaeum#3731).
+
+    ``id`` comes from the same opaque-id function as :class:`PushedItem`, so
+    the ledger stays content-free. ``reason`` is one of
+    :data:`WITHHELD_REASONS`.
+    """
+
+    id: str
+    score: float | None
+    reason: str
+
+
+#: Why a candidate was withheld from a push (issue athenaeum#3731).
+WITHHELD_BELOW_FLOOR = "below_floor"
+WITHHELD_CAP = "cap"
+WITHHELD_BUDGET = "budget"
+WITHHELD_REASONS = (WITHHELD_BELOW_FLOOR, WITHHELD_CAP, WITHHELD_BUDGET)
 
 
 @dataclass
@@ -758,12 +790,23 @@ class PushRecord:
     source: str = ""
     session_attribution: str = ""
     skip_reason: str = ""
+    #: Issue athenaeum#3732: set only on a ``skip_reason == "budget"`` row --
+    #: ``{"step", "elapsed_ms", "budget_ms"}`` for the hook step that ran out
+    #: of its foreground budget. ``None`` (key omitted) everywhere else.
+    skipped: dict[str, Any] | None = None
     query_terms: list[str] | None = None
     extractor: str = ""
     #: Issue athenaeum#3070: how many linked-neighbour lines the per-turn push
     #: carried. ``None`` (key omitted) for every writer that does not render
     #: neighbours, and for every row written before the field existed.
     neighbour_lines: int | None = None
+    #: Issue athenaeum#3731: the top-N candidates this push did NOT carry
+    #: (``id``, ``score``, ``reason`` only), and the full count of them.
+    #: ``None`` (keys omitted) for every writer that does not know its
+    #: withheld set and for every row written before the field existed;
+    #: ``[]`` / ``0`` means "knew, and nothing was withheld".
+    withheld: list[WithheldItem] | None = None
+    withheld_total: int | None = None
 
     @property
     def total_token_cost(self) -> int:
@@ -784,12 +827,7 @@ class PushRecord:
             # "check for the specific value; an absent key means the writer
             # did not have one." Rows written before the removal keep theirs.
             "items": [
-                {
-                    "id": it.id,
-                    "tier": it.tier,
-                    "scope": it.scope,
-                    "token_cost": it.token_cost,
-                }
+                _item_to_dict(it)
                 for it in self.items
             ],
             "pushed_count": len(self.items),
@@ -802,6 +840,9 @@ class PushRecord:
             d["session_attribution"] = self.session_attribution
         if self.skip_reason:
             d["skip_reason"] = self.skip_reason
+        # Issue athenaeum#3732: optional on read, like ``skip_reason``.
+        if self.skipped is not None:
+            d["skipped"] = dict(self.skipped)
         # Issue athenaeum#2916: optional on read -- rows written before it
         # (and rows with the field switched off) carry neither key.
         if self.query_terms is not None:
@@ -811,7 +852,51 @@ class PushRecord:
         # Issue athenaeum#3070: optional on read, like `query_terms`.
         if self.neighbour_lines is not None:
             d["neighbour_lines"] = self.neighbour_lines
+        # Issue athenaeum#3731: optional on read, like `neighbour_lines`.
+        if self.withheld is not None:
+            d["withheld"] = [
+                _withheld_to_dict(w) for w in self.withheld
+            ]
+        if self.withheld_total is not None:
+            d["withheld_total"] = self.withheld_total
         return d
+
+
+def _round_score(score: float) -> float:
+    """Score as recorded in the ledger: 4 decimals bounds the row's bytes."""
+    return round(float(score), 4)
+
+
+def _item_to_dict(it: PushedItem) -> dict[str, Any]:
+    """One ``items[]`` entry. Issue athenaeum#3731 keys appear only when set."""
+    d: dict[str, Any] = {
+        "id": it.id,
+        "tier": it.tier,
+        "scope": it.scope,
+        "token_cost": it.token_cost,
+    }
+    if it.score is not None:
+        d["score"] = _round_score(it.score)
+    if it.rank is not None:
+        d["rank"] = it.rank
+    if it.matched_terms:
+        d["matched_terms"] = list(it.matched_terms)
+    return d
+
+
+def _withheld_to_dict(w: WithheldItem) -> dict[str, Any]:
+    """One ``withheld[]`` entry: id, score and reason, nothing else."""
+    d: dict[str, Any] = {"id": w.id}
+    if w.score is not None:
+        d["score"] = _round_score(w.score)
+    d["reason"] = w.reason
+    return d
+
+
+#: Issue athenaeum#3732: ``skip_reason`` of a turn whose hook step ran out of
+#: its foreground budget. Lives here (not in ``context``) so the tail shaping
+#: needs no ``context`` import.
+SKIP_REASON_BUDGET = "budget"
 
 
 def _query_hash(query: str) -> str:
@@ -1468,7 +1553,9 @@ _TAIL_PUSH_ITEM_FIELDS = ("id", "tier", "scope", "token_cost")
 #: post-retirement row from being shaped as ``"memory_tier": null``, which
 #: would break the documented string type for a field whose real answer is
 #: "this writer had no tier to record".
-_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier",)
+#: Issue athenaeum#3731: ``score`` / ``rank`` / ``matched_terms`` follow the
+#: same rule.
+_TAIL_PUSH_ITEM_OPTIONAL_FIELDS = ("memory_tier", "score", "rank", "matched_terms")
 
 
 def _shape_tail_push_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -1536,7 +1623,35 @@ def _shape_tail_push_record(raw: dict[str, Any]) -> dict[str, Any]:
     neighbour_lines = raw.get("neighbour_lines")
     if isinstance(neighbour_lines, int) and not isinstance(neighbour_lines, bool):
         shaped["neighbour_lines"] = neighbour_lines
+    # Issue athenaeum#3731: include-only-when-present, like ``neighbour_lines``.
+    withheld = raw.get("withheld")
+    if isinstance(withheld, list):
+        shaped["withheld"] = [
+            {name: w[name] for name in ("id", "score", "reason") if name in w}
+            for w in withheld
+            if isinstance(w, dict)
+        ]
+    withheld_total = raw.get("withheld_total")
+    if isinstance(withheld_total, int) and not isinstance(withheld_total, bool):
+        shaped["withheld_total"] = withheld_total
     return shaped
+
+
+def _shape_tail_skip_record(raw: dict[str, Any]) -> dict[str, Any]:
+    """Build one ``record_type: "skip"`` tail object from a budget-skip row
+    (issue athenaeum#3732). Content-free: session id, ts and the skip fields."""
+    skipped = raw.get("skipped")
+    skipped = skipped if isinstance(skipped, dict) else {}
+    return {
+        "record_type": "skip",
+        "v": raw.get("v", SCHEMA_VERSION),
+        "session_id": raw.get("session_id", ""),
+        "ts": raw.get("ts", ""),
+        "skip_reason": raw.get("skip_reason", ""),
+        "step": skipped.get("step", ""),
+        "elapsed_ms": skipped.get("elapsed_ms"),
+        "budget_ms": skipped.get("budget_ms"),
+    }
 
 
 def _shape_tail_reference_record(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1622,15 +1737,23 @@ def tail_records(
 
     def _drain() -> list[dict[str, Any]]:
         nonlocal seen_push, seen_ref
-        pushes = read_push_records(cache_dir, wiki_root=wiki_root)
+        # Issue athenaeum#3732: read with skips so a budget-skip row reaches
+        # the tail as ``record_type: "skip"``; every other skip row
+        # (``declared``, ``harness_injected``) is still dropped here, so the
+        # contract is unchanged for them.
+        all_rows = read_push_records(cache_dir, wiki_root=wiki_root, include_skips=True)
         refs = read_reference_records(cache_dir)
-        new_pushes = pushes[seen_push:]
+        new_rows = all_rows[seen_push:]
         new_refs = refs[seen_ref:]
-        seen_push = len(pushes)
+        seen_push = len(all_rows)
         seen_ref = len(refs)
-        batch = [_shape_tail_push_record(r) for r in new_pushes] + [
-            _shape_tail_reference_record(r) for r in new_refs
-        ]
+        batch = [
+            _shape_tail_skip_record(r)
+            if r.get("skip_reason") == SKIP_REASON_BUDGET
+            else _shape_tail_push_record(r)
+            for r in new_rows
+            if not r.get("skip_reason") or r.get("skip_reason") == SKIP_REASON_BUDGET
+        ] + [_shape_tail_reference_record(r) for r in new_refs]
         batch = [rec for rec in batch if _matches(rec)]
         batch.sort(key=_tail_sort_key)
         return batch
