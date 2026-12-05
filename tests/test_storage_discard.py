@@ -720,8 +720,13 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
 
     # athenaeum#3618: each removed raw the test wrote has a byte-identical copy in the
     # shared undo area for the undo window. That copy is the raw, not a new holder.
+    # Only an entry whose header records a ``raw`` reference is allowed: any other undo
+    # entry carrying the sentinel is a leak like any other file.
     for base in (k1, k2, root, k4, k6, cache):
-        allowed.update(p for p in base.rglob("*.undo") if p.is_file())
+        for entry in (p for p in base.rglob("*.undo") if p.is_file()):
+            header = json.loads(entry.read_bytes().partition(b"\n")[0])
+            assert header["ref"]["namespace"] == "raw", (entry, header["ref"])
+            allowed.add(entry)
     assert _leaks([k1, k2, root, k4, k6, cache], allowed) == []
     # Positive control: the scan does see the sentinel where it is kept.
     kept = tmp_path / "k5"
