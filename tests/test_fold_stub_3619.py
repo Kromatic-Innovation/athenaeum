@@ -513,3 +513,70 @@ def test_entity_index_and_embed_predicate_ignore_the_body_of_a_tombstone(tmp_pat
         meta, _ = parse_frontmatter((wiki / "gone.md").read_text(encoding="utf-8"))
         assert is_tombstone(meta)
         assert page_is_embedded(meta, None, None) is False
+
+
+def test_restore_keeps_a_frontmatter_repair_made_after_the_migration(tmp_path: Path) -> None:
+    """Only the body comes back: a re-pointed ``folded_into`` is not reverted."""
+    root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    stub = wiki / "old-fold.md"
+    stub.write_text(
+        stub.read_text(encoding="utf-8").replace("folded_into: canonical", "folded_into: repaired"),
+        encoding="utf-8",
+    )
+
+    report = fold_migrate.restore_migration(wiki)
+
+    assert report.tombstones_restored == 1
+    meta, body = parse_frontmatter(stub.read_text(encoding="utf-8"))
+    assert meta["folded_into"] == "repaired" and meta["status"] == "folded"
+    assert "fold_body_undo" not in meta and "fold_body_migrated" not in meta
+    assert "LEGACY-TOMBSTONE-BODY" in body
+
+
+def test_an_interrupted_archive_restore_puts_back_what_the_archive_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after the snapshot is written never loses blocks archived since."""
+    root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    archive = wiki / "_pending_merges_archive.md"
+    archive.write_text(
+        archive.read_text(encoding="utf-8") + "\n\n---\n\nLATER-ARCHIVED-BLOCK\n", encoding="utf-8"
+    )
+    before = archive.read_bytes()
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(fold_migrate, "_merge_restored_archive", boom)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        fold_migrate.restore_migration(wiki)
+    assert archive.read_bytes() == before
+
+
+def test_fold_migrate_apply_and_restore_refuse_while_the_run_lock_is_held(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum._cli_shared import EXIT_LOCK_HELD
+    from athenaeum._cmd_fold_migrate import cmd_fold_migrate
+    from athenaeum.storage import RunLock
+
+    root, wiki = _legacy(tmp_path)
+    snapshot = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
+    fingerprint = fold_migrate.plan_migration(wiki).fingerprint
+    held = RunLock(root, wait=0)
+    held.acquire()
+    try:
+        for kw in ({"apply": True, "fingerprint": fingerprint}, {"restore": True}):
+            ns = argparse.Namespace(
+                path=root, json=True, apply=False, restore=False, fingerprint=None,
+                dry_run=False, wait=0,
+            )
+            for k, v in kw.items():
+                setattr(ns, k, v)
+            assert cmd_fold_migrate(ns) == EXIT_LOCK_HELD
+    finally:
+        held.release()
+    capsys.readouterr()
+    assert {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()} == snapshot

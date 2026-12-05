@@ -6,7 +6,8 @@ Thin dispatcher over :mod:`athenaeum.fold_migrate`. Dry run is the default and c
 nothing; ``--apply`` needs the fingerprint a dry run printed; ``--restore`` writes the
 stripped bodies back from the undo area within the undo window.
 
-Exit codes: ``0`` done (or a dry run); ``2`` a guard refused, nothing changed.
+Exit codes: ``0`` done (or a dry run); ``2`` a guard refused, nothing changed; ``75``
+the run lock is held (``--apply`` and ``--restore`` take it).
 """
 
 from __future__ import annotations
@@ -15,8 +16,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_migrate import (
     MigrationRefused,
@@ -39,6 +41,21 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
             print(text, file=sys.stderr if code else sys.stdout)
         return code
 
+    if args.restore or args.apply:
+        # Both modes rewrite pages and the archive: hold the run lock so a nightly run
+        # cannot write between this command's reads and its writes.
+        lock = _acquire_or_exit(wiki_root.parent, args)
+        if isinstance(lock, int):
+            return lock
+        try:
+            return _mutate(args, wiki_root, emit)
+        finally:
+            lock.release()
+
+    return _dry_run(wiki_root, emit)
+
+
+def _mutate(args: argparse.Namespace, wiki_root: Path, emit: Any) -> int:
     if args.restore:
         report = restore_migration(wiki_root)
         return emit(
@@ -82,6 +99,10 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
             ),
         )
 
+    raise AssertionError("unreachable: _mutate runs only for --apply or --restore")
+
+
+def _dry_run(wiki_root: Path, emit: Any) -> int:
     plan = plan_migration(wiki_root)
     lines = [
         f"dry run: {len(plan.tombstones)} tombstone(s) with a body, "

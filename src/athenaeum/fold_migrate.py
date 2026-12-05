@@ -64,7 +64,8 @@ ARCHIVE_NAME = ARCHIVE_FILENAME
 
 #: The line that takes the place of a stripped draft in an archived block.
 DRAFT_STRIPPED_PREFIX = "**Draft stripped**: undo "
-_MARKER_RE = re.compile(r"^\*\*Draft stripped\*\*: undo (\d{15}-[0-9a-f]{8})\s*$", re.M)
+# The id is checked by the undo area itself on restore; the marker only finds it.
+_MARKER_RE = re.compile(r"^\*\*Draft stripped\*\*: undo (\d{15}-[0-9a-f]+)\s*$", re.M)
 
 _READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
 
@@ -266,25 +267,45 @@ def _restore_archive(wiki_root: Path, cache_dir: Path | None, report: RestoreRep
         except FoldBodyAgedOut:
             report.aged_out.append(f"{ARCHIVE_NAME} (undo {undo_id})")
             continue
-        after = _read_archive(wiki_root)
-        pre_text = after[0] if after else ""
-        originals: dict[str, list[str]] = {}
-        for block in _split_blocks(pre_text):
-            if strip_draft_bodies(block)[1] > 0:
-                key, _ = strip_draft_bodies(block, marker=DRAFT_STRIPPED_PREFIX + undo_id)
-                originals.setdefault(key, []).append(block)
-        merged: list[str] = []
-        for block in _split_blocks(before):
-            queue = originals.get(block)
-            if queue:
-                merged.append(queue.pop(0))
-                report.archive_blocks_restored += 1
-            else:
-                if _MARKER_RE.search(block):
-                    report.unmatched_blocks += 1
-                merged.append(block)
-        rebuilt = "# Archived Merges\n\n" + "\n\n---\n\n".join(merged) + "\n"
-        dir_view(wiki_root).files.put(ARCHIVE_NAME, rebuilt.encode("utf-8"))
+        try:
+            _merge_restored_archive(wiki_root, before, undo_id, report)
+        except BaseException:
+            # The snapshot just overwrote the archive. Put back what it held, so blocks
+            # archived after the migration are never lost to an interrupted restore.
+            dir_view(wiki_root).files.put(ARCHIVE_NAME, before.encode("utf-8"))
+            raise
+
+
+def _merge_restored_archive(
+    wiki_root: Path, before: str, undo_id: str, report: RestoreReport
+) -> None:
+    """Rebuild the archive: *before*, with each block stripped under *undo_id* put back.
+
+    The archive file now holds the pre-migration snapshot. The rewrite is guarded by that
+    snapshot's version, so a concurrent writer is never overwritten silently.
+    """
+    after = _read_archive(wiki_root)
+    pre_text = after[0] if after else ""
+    after_version = after[1] if after else None
+    originals: dict[str, list[str]] = {}
+    for block in _split_blocks(pre_text):
+        if strip_draft_bodies(block)[1] > 0:
+            key, _ = strip_draft_bodies(block, marker=DRAFT_STRIPPED_PREFIX + undo_id)
+            originals.setdefault(key, []).append(block)
+    merged: list[str] = []
+    for block in _split_blocks(before):
+        queue = originals.get(block)
+        if queue:
+            merged.append(queue.pop(0))
+            report.archive_blocks_restored += 1
+        else:
+            if _MARKER_RE.search(block):
+                report.unmatched_blocks += 1
+            merged.append(block)
+    rebuilt = "# Archived Merges\n\n" + "\n\n---\n\n".join(merged) + "\n"
+    dir_view(wiki_root).files.put(
+        ARCHIVE_NAME, rebuilt.encode("utf-8"), expect=after_version
+    )
 
 
 def restore_migration(wiki_root: Path, *, cache_dir: Path | None = None) -> RestoreReport:
@@ -306,6 +327,21 @@ def restore_migration(wiki_root: Path, *, cache_dir: Path | None = None) -> Rest
         except FoldBodyAgedOut:
             report.aged_out.append(f"{name} (undo {undo_id})")
             continue
+        # Only the body comes back from the undo area. The stub's frontmatter as it is
+        # now wins, so a repair made after the migration (a re-pointed ``folded_into``)
+        # is kept rather than reverted to the pre-migration value.
+        restored = _read_page(wiki_root, name)
+        undo_fields = (FOLD_BODY_UNDO_FIELD, FOLD_BODY_MIGRATED_FIELD)
+        kept = {k: v for k, v in meta.items() if k not in undo_fields}
+        restored_meta, restored_body = (
+            parse_frontmatter(restored[0]) if restored is not None else ({}, "")
+        )
+        if restored is not None and restored_meta != kept:
+            dir_view(wiki_root).pages.put(
+                name,
+                (render_frontmatter(kept) + restored_body).encode("utf-8"),
+                expect=restored[1],
+            )
         report.tombstones_restored += 1
     _restore_archive(wiki_root, cache_dir, report)
     return report
