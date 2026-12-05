@@ -102,7 +102,7 @@ from athenaeum.transcript_receipts import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - annotation-only
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
 log = logging.getLogger(__name__)
 
@@ -1027,15 +1027,15 @@ def require_lock(lock: Any) -> None:
 class StoredAnchor:
     """One persisted anchor record: a partition month, the line range it
     covers, the subject/digest that was anchored, and every
-    :class:`~promptwitness.anchor.Attestation` obtained for it.
+    attestation obtained for it (:func:`attestation_to_record`).
 
     ``attestations`` is a LIST because one anchoring pass runs several
     adapters over the same digest (``local-clock`` always, plus whichever
     network adapters are configured), and all of them attest to the same
     subject. ``op`` records how the record was produced: ``"anchor"`` for a
     stamp this pass obtained, ``"import"`` for one lifted from an
-    attestation the in-session/SessionEnd path (issue athenaeum#2156) had
-    already obtained for the SAME digest.
+    attestation already obtained for the SAME digest (records written
+    before issue athenaeum#3307 carry it).
     """
 
     month: str
@@ -1098,10 +1098,7 @@ def append_stored_anchor(wiki_root: Path, record: StoredAnchor, *, lock: Any) ->
 
 def receipts_subject(month: str, line_count: int) -> str:
     """``receipts:<YYYY-MM>:<line_count>`` — the anchor subject for one
-    receipt partition, byte-identical to the one
-    :func:`athenaeum.witness_anchor.run_session_end_anchor` builds, so an
-    attestation either path obtained is findable by the other.
-    """
+    receipt partition."""
     return f"receipts:{month}:{line_count}"
 
 
@@ -1109,17 +1106,100 @@ def partition_digest(lines: list[str]) -> str:
     """``"sha256:<hex>"`` over *lines* — the digest an anchor commits to.
 
     :func:`lines_digest` returns the bare hex; every anchoring caller needs
-    the ``sha256:``-prefixed form :func:`promptwitness.anchor.digest_bytes`
-    parses, so the prefix is applied in exactly one place rather than at
+    the ``sha256:``-prefixed form the witness package's timestamping
+    takes, so the prefix is applied in exactly one place rather than at
     each call site (the same single-derivation rule
     :func:`seal_payload` documents).
     """
     return f"sha256:{lines_digest(lines)}"
 
 
-def select_anchorers(config: dict[str, Any] | None, ledger_dir: Path | None = None) -> list[Any]:
-    """The :class:`~promptwitness.anchor.Anchorer` list this configuration
-    asks for, in the order they should be submitted to.
+def attestation_to_record(attestation: Any) -> dict[str, Any]:
+    """The stored form of one witness-package ``Attestation``.
+
+    ``source``/``status``/``claimed_time``/``detail`` as the package reports
+    them, plus the OpenTimestamps proof itself, base64-encoded under
+    ``proof`` (issue athenaeum#3307). The proof travels inside the record
+    because :func:`athenaeum_witness.timestamp_digest` writes no file: a
+    record that only named a proof file would name nothing.
+    """
+    record: dict[str, Any] = {
+        "source": attestation.source,
+        "status": attestation.status,
+        "claimed_time": attestation.claimed_time,
+        "detail": dict(attestation.detail),
+    }
+    if attestation.proof is not None:
+        record["proof"] = base64.b64encode(attestation.proof).decode("ascii")
+    return record
+
+
+def _record_proof(raw: dict[str, Any]) -> bytes | None:
+    """The proof bytes a stored attestation carries, or ``None``."""
+    encoded = raw.get("proof")
+    if not isinstance(encoded, str) or not encoded:
+        return None
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
+
+
+@dataclass(frozen=True)
+class AnchorMethod:
+    """One timestamping method the nightly anchoring path submits to.
+
+    ``source`` is the witness package's method name (``"local-clock"`` or
+    ``"opentimestamps"``). :meth:`anchor` timestamps a digest through
+    :func:`athenaeum_witness.timestamp_digest` and returns the stored record
+    (:func:`attestation_to_record`); :meth:`verify` checks a stored record
+    through :func:`athenaeum_witness.verify_attestation`.
+    """
+
+    source: str
+    calendars: tuple[str, ...] = ()
+    block_source: str | None = None
+
+    def anchor(self, digest: str, subject: str, *, timeout: float) -> dict[str, Any]:
+        """Timestamp *digest* (``"sha256:<hex>"``). Never raises for a
+        network failure: that is a ``"failed"`` attestation."""
+        import athenaeum_witness
+
+        kwargs: dict[str, Any] = {"subject": subject, "timeout": timeout}
+        if self.calendars:
+            kwargs["calendars"] = self.calendars
+        attestations = athenaeum_witness.timestamp_digest(digest, [self.source], **kwargs)
+        return attestation_to_record(attestations[0])
+
+    def verify(self, raw: dict[str, Any], digest: str, *, subject: str) -> dict[str, Any]:
+        """Verify one stored attestation *raw* against *digest*; the
+        package's verify result as a dict (``status``, ``verify_source``,
+        ``detail``)."""
+        import athenaeum_witness
+
+        detail = raw.get("detail")
+        attestation = athenaeum_witness.Attestation(
+            source=str(raw.get("source", "")),
+            status=str(raw.get("status", "")),
+            claimed_time=str(raw.get("claimed_time", "")),
+            subject=subject,
+            digest=digest,
+            proof=_record_proof(raw),
+            detail=dict(detail) if isinstance(detail, dict) else {},
+        )
+        result = athenaeum_witness.verify_attestation(
+            attestation, digest, block_source=self.block_source
+        )
+        return {
+            "status": result.status,
+            "verify_source": result.verify_source,
+            "detail": dict(result.detail),
+        }
+
+
+def select_anchorers(config: dict[str, Any] | None) -> list[AnchorMethod]:
+    """The :class:`AnchorMethod` list this configuration asks for, in the
+    order they should be submitted to.
 
     Selection is a SEPARATE function from :func:`select_sealer`, which is
     unchanged: a sealer and an anchorer set are independent choices (an
@@ -1130,52 +1210,29 @@ def select_anchorers(config: dict[str, Any] | None, ledger_dir: Path | None = No
     ``librarian.receipt_anchor.adapters`` names them
     (:func:`athenaeum.config.resolve_receipt_anchor_adapters`, which
     already guarantees ``"local-clock"`` is present — the mandatory
-    fallback that always runs and never fails). ``rfc3161`` is dropped
-    silently when no TSA URL is configured, matching
-    ``promptwitness.anchor_rfc3161``'s own "no TSA is free to nominate on
-    an operator's behalf" stance; every other unknown value has already
-    raised in the resolver.
-
-    *ledger_dir* is where the network adapters persist their proof files
-    (``<ledger_dir>/anchors/<subject-safe>.ots``); it defaults to the
-    witness ledger directory, so ``select_anchorers(config)`` is the whole
-    call for the ordinary nightly path.
+    fallback that always runs and never fails). OpenTimestamps takes its
+    calendars and verification block source from
+    ``librarian.receipt_anchor.ots_calendars`` / ``ots_block_source``.
     """
     from athenaeum.config import (
         resolve_receipt_anchor_adapters,
         resolve_receipt_anchor_ots_block_source,
         resolve_receipt_anchor_ots_calendars,
-        resolve_receipt_anchor_rfc3161_url,
     )
-    from athenaeum.witness_attestation import resolve_default_witness_dir
-    from promptwitness import anchor as anchor_mod
-    from promptwitness import anchor_rfc3161
 
-    names = resolve_receipt_anchor_adapters(config)
-    proof_dir = ledger_dir if ledger_dir is not None else resolve_default_witness_dir()
-    rfc3161_url = resolve_receipt_anchor_rfc3161_url(config)
-
-    anchorers: list[Any] = []
-    for name in names:
-        if name == "local-clock":
-            anchorers.append(anchor_mod.LocalClockAnchorer())
-        elif name == "opentimestamps":
-            anchorers.append(
-                anchor_mod.OpenTimestampsAnchorer(
-                    proof_dir,
-                    calendars=resolve_receipt_anchor_ots_calendars(config),
+    methods: list[AnchorMethod] = []
+    for name in resolve_receipt_anchor_adapters(config):
+        if name == "opentimestamps":
+            methods.append(
+                AnchorMethod(
+                    source=name,
+                    calendars=tuple(resolve_receipt_anchor_ots_calendars(config)),
                     block_source=resolve_receipt_anchor_ots_block_source(config),
                 )
             )
-        elif name == "rfc3161" and rfc3161_url:
-            anchorers.append(
-                anchor_rfc3161.Rfc3161Anchorer(
-                    proof_dir,
-                    tsa_url=rfc3161_url,
-                    ca_bundle=anchor_rfc3161.resolve_rfc3161_ca_bundle(None),
-                )
-            )
-    return anchorers
+        else:
+            methods.append(AnchorMethod(source=name))
+    return methods
 
 
 @dataclass
@@ -1208,32 +1265,21 @@ class AnchoringSealer:
     (:func:`require_lock`, raising
     :class:`~athenaeum.transcript_receipts.LockNotHeld`).
 
-    **Network failure is not an error.** Every anchorer promptwitness
-    ships degrades to a ``status: "failed"`` attestation rather than
+    **Network failure is not an error.** The witness package's
+    timestamping degrades to a ``status: "failed"`` attestation rather than
     raising, and ``local-clock`` cannot fail at all, so ``seal`` always
     returns a record: an offline nightly records the local-clock stamp and
     the failed OpenTimestamps attempt, and the next pass retries because a
     ``pending``/``failed`` record is not a complete one.
     """
 
-    anchorers: list[Any]
+    anchorers: list[AnchorMethod]
     lock: Any
     wiki_root: Path
     timeout: float = 10.0
-    #: Optional sink for each attestation :meth:`seal` obtains, called as
-    #: ``record_attestation(subject, digest, attestation)``. The nightly
-    #: path passes the witness-ledger appender here, so one anchoring pass
-    #: lands in BOTH stores: the ``anchor`` line in the local witness
-    #: ledger (which is what the off-machine mirror then carries) and the
-    #: anchor record under ``_seals/anchors/`` (which is what makes a
-    #: re-run a no-op). A callback rather than a ``ledger_dir`` field
-    #: because appending a witness line is L4 work
-    #: (:mod:`athenaeum.witness_anchor`) and this module is L2 — the
-    #: dependency may only run the other way.
-    record_attestation: Callable[[str, str, Any], None] | None = None
     name: str = field(default=ANCHOR_SEALER_NAME, init=False)
-    #: Every :class:`~promptwitness.anchor.VerifyResult` the last
-    #: :meth:`verify` call produced, as dicts — each one carrying its own
+    #: Every verify result the last :meth:`verify` call produced, as dicts —
+    #: each one carrying its own
     #: ``verify_source``, which is the whole point of recording them: a
     #: bare ``True``/``False`` would discard *how* the check was made.
     last_verify_results: list[dict[str, Any]] = field(default_factory=list, init=False)
@@ -1257,12 +1303,10 @@ class AnchoringSealer:
     ) -> SealRecord | None:
         """:meth:`seal`, plus the IMPORT path.
 
-        With *attestations* given, no anchorer is called at all AND
-        :attr:`record_attestation` is not invoked: the record is written
-        from attestations some other pass already obtained for this exact
-        digest, whose ``anchor`` lines therefore already exist (issue
-        athenaeum#2040 — "an athenaeum#2156 attestation for the same
-        digest is imported, not re-stamped"). A re-stamp would spend a
+        With *attestations* given, no anchorer is called at all: the record
+        is written from attestations some other pass already obtained for
+        this exact digest (issue athenaeum#2040 — "an attestation for the
+        same digest is imported, not re-stamped"). A re-stamp would spend a
         calendar round trip to learn something already known, and would
         record a LATER claimed time for a digest that demonstrably existed
         earlier, which is strictly worse evidence.
@@ -1285,15 +1329,10 @@ class AnchoringSealer:
         digest = partition_digest(lines)
         subject = receipts_subject(partition_path.stem, end_line)
         if attestations is None:
-            from promptwitness import anchor as anchor_mod
-
-            digest_raw = anchor_mod.digest_bytes(digest)
-            obtained = []
-            for anchorer in self.anchorers:
-                att = anchorer.anchor(digest_raw, subject, timeout=self.timeout)
-                if self.record_attestation is not None:
-                    self.record_attestation(subject, digest, att)
-                obtained.append(att.to_dict())
+            obtained = [
+                anchorer.anchor(digest, subject, timeout=self.timeout)
+                for anchorer in self.anchorers
+            ]
         else:
             obtained = [dict(att) for att in attestations]
         record = StoredAnchor(
@@ -1315,9 +1354,9 @@ class AnchoringSealer:
 
         An absent seal is ``False``, not vacuously true — the same stance
         :meth:`SigningSealer.verify` takes. Every anchorer whose source
-        appears in the record re-runs its own ``verify``, and each
-        :class:`~promptwitness.anchor.VerifyResult` (``verify_source``
-        included) is recorded on :attr:`last_verify_results`.
+        appears in the record re-runs its own ``verify``, and each result
+        (``verify_source`` included) is recorded on
+        :attr:`last_verify_results`.
 
         A ``pending`` OpenTimestamps attestation does NOT fail
         verification: pending is the normal state for the hours between a
@@ -1328,7 +1367,7 @@ class AnchoringSealer:
 
         **The content check is the load-bearing one**, not the attestation
         re-check. ``local-clock`` always verifies and carries no
-        independent weight (``promptwitness.anchor.LocalClockAnchorer``),
+        independent weight,
         so on a local-clock-only record the thing that actually catches
         tampering is the recomputed :func:`partition_digest` compared
         against the recorded one — which runs first, before any anchorer
@@ -1347,16 +1386,16 @@ class AnchoringSealer:
         if partition_digest(lines) != detail.get("digest"):
             return False
 
-        from promptwitness import anchor as anchor_mod
-
-        digest_raw = anchor_mod.digest_bytes(partition_digest(lines))
+        digest = partition_digest(lines)
+        subject = str(detail.get("subject", ""))
         by_source = {getattr(a, "source", ""): a for a in self.anchorers}
         ok = False
         for raw in raw_atts:
             if not isinstance(raw, dict):
                 return False
-            att = anchor_mod.Attestation.from_dict(raw)
-            anchorer = by_source.get(att.source)
+            source = str(raw.get("source", ""))
+            status = str(raw.get("status", ""))
+            anchorer = by_source.get(source)
             if anchorer is None:
                 # No configured adapter can speak for this source any more
                 # (the operator dropped it from `adapters`). Recorded as
@@ -1366,18 +1405,34 @@ class AnchoringSealer:
                     {
                         "status": "failed",
                         "verify_source": "unconfigured",
-                        "detail": {"source": att.source},
+                        "detail": {"source": source},
                     }
                 )
                 continue
-            result = anchorer.verify(att, digest_raw)
-            self.last_verify_results.append(result.to_dict())
-            if att.status == "complete" and result.status not in (
+            proof_missing = source != "local-clock" and _record_proof(raw) is None
+            if status == "complete" and proof_missing:
+                # A record written before the proof travelled inside it
+                # (issue athenaeum#3307) names a proof file in the old
+                # ledger directory, which this version does not read. It
+                # cannot be checked, so it is reported and not counted —
+                # neither a pass nor evidence of tampering: the content
+                # check above already ran.
+                self.last_verify_results.append(
+                    {
+                        "status": "failed",
+                        "verify_source": "proof-not-stored",
+                        "detail": {"source": source},
+                    }
+                )
+                continue
+            result = anchorer.verify(raw, digest, subject=subject)
+            self.last_verify_results.append(result)
+            if status == "complete" and result["status"] not in (
                 "complete",
                 "complete-unverified-block",
             ):
                 return False
-            if result.status in ("complete", "complete-unverified-block"):
+            if result["status"] in ("complete", "complete-unverified-block"):
                 ok = True
         return ok
 
@@ -1390,6 +1445,7 @@ __all__ = [
     "OP_SERVICE_ACCOUNT_TOKEN_ENV",
     "SEALS_DIRNAME",
     "SIGNING_SEALER_NAME",
+    "AnchorMethod",
     "AnchoringSealer",
     "KeyUnavailable",
     "OnePasswordServiceAccountKeyProvider",
@@ -1404,6 +1460,7 @@ __all__ = [
     "anchors_partition_path",
     "append_stored_anchor",
     "append_stored_seal",
+    "attestation_to_record",
     "derive_key_id",
     "iter_months",
     "iter_stored_anchors",

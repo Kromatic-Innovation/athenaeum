@@ -70,7 +70,7 @@ Each claim below was read at `origin/develop` 0d63b08c.
   installed as the `athenaeum-claude-hook` console script. In order, it:
   1. reads stdin once;
   2. calls `_witness_turn(cache_dir, raw)` **before any gate**, which delegates
-     to `promptwitness.harness.claude_code.record_turn` when the witness ledger
+     to `athenaeum_witness.record_turn` when the witness ledger
      is enabled;
   3. parses the payload with `_read_hook_input`, which reads `prompt` and
      `session_id` and falls back to `"unknown"` when `session_id` is absent;

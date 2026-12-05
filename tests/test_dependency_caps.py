@@ -50,10 +50,12 @@ def test_every_runtime_dependency_has_an_upper_bound() -> None:
     )
 
 
-def test_witness_anchor_caps_opentimestamps() -> None:
-    reqs = {req.name: req for group, req in _runtime_requirements() if group == "witness-anchor"}
-    assert "opentimestamps" in reqs
-    assert _has_upper_bound(reqs["opentimestamps"])
+def test_witness_extra_caps_athenaeum_witness() -> None:
+    # athenaeum#3307: the witness extra is now the separate athenaeum-witness
+    # distribution, whose own `anchor` extra carries the opentimestamps cap.
+    reqs = {req.name: req for group, req in _runtime_requirements() if group == "witness"}
+    assert "athenaeum-witness" in reqs
+    assert _has_upper_bound(reqs["athenaeum-witness"])
 
 
 def test_the_check_is_not_vacuous() -> None:
@@ -61,5 +63,5 @@ def test_the_check_is_not_vacuous() -> None:
     # and at least one runtime extra.
     groups = {group for group, _ in _runtime_requirements()}
     assert "dependencies" in groups
-    assert "witness-anchor" in groups
+    assert "witness" in groups
     assert not _has_upper_bound(Requirement("opentimestamps>=0.4"))

@@ -43,6 +43,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import athenaeum_witness
 import pytest
 
 from athenaeum import witness_readout
@@ -56,6 +57,7 @@ from athenaeum.witness_readout import (
     build_readout,
     render_text,
 )
+from tests import witness_helpers
 
 MONTH = "2026-10"
 
@@ -170,61 +172,32 @@ def _witness_turn(
     ``key_provider: none`` unless an operator configured a signing key, and
     the unsigned-line COUNT is one of the numbers this readout reports.
     """
-    from promptwitness import ledger as pw_ledger
-
-    provider = _FakeKeyProvider() if sig else None
-    return pw_ledger.append_line(
-        ledger_dir,
-        kind="turn",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness test",
-        ts=f"{MONTH}-09T00:00:0{seq_hint % 10}.000Z",
-        key_provider=provider,
-        session=session,
-        turn=seq_hint,
-        prompt_id=f"p{seq_hint}-{prompt_kind}-{channel}",
-        prompt_kind=prompt_kind,
-        prompt_digest="sha256:" + _digest(seq_hint),
-        prompt_chars=12,
-        channel=channel,
-        signals={"entrypoint": "cli"},
+    kwargs: dict[str, Any] = {
+        "ts": f"{MONTH}-09T00:00:0{seq_hint % 10}.000Z",
+        "turn": seq_hint,
+        "prompt_id": f"p{seq_hint}-{prompt_kind}-{channel}",
+        "prompt_kind": prompt_kind,
+        "prompt_digest": "sha256:" + _digest(seq_hint),
+        "prompt_chars": 12,
+        "channel": channel,
+        "signals": {"entrypoint": "cli"},
+    }
+    if sig:
+        return witness_helpers.signed_turn(
+            ledger_dir, device=witness_helpers.device_key(), session=session, **kwargs
+        )
+    return witness_helpers.append_line(
+        ledger_dir, kind="turn", hook_version="athenaeum-witness test", session=session, **kwargs
     )
-
-
-class _FakeKeyProvider:
-    """Minimal :class:`promptwitness.ledger.KeyProviderLike` — enough for a
-    line to come out with a non-``None`` ``sig``, which is the only property
-    the unsigned-line count cares about."""
-
-    def key_id(self) -> str:
-        return "test-key"
-
-    def algorithm(self) -> str:
-        return "test-alg"
-
-    def strength(self) -> str:
-        return "software"
-
-    def presence_required(self) -> bool:
-        return False
-
-    def sign(self, payload: bytes) -> bytes:
-        del payload
-        return b"signature-bytes"
 
 
 def _witness_session_close(
     ledger_dir: Path, *, session: str, turns: int, turns_witnessed: int
 ) -> None:
-    from promptwitness import ledger as pw_ledger
-
-    pw_ledger.append_line(
+    witness_helpers.append_line(
         ledger_dir,
         kind="session-close",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness test",
+        hook_version="athenaeum-witness test",
         ts=f"{MONTH}-09T23:00:00.000Z",
         session=session,
         turns=turns,
@@ -259,20 +232,19 @@ def _ended_session_with_deficit(
 
 def _witness_line_probe(prompt_kind: str, channel: str = "interactive") -> Any:
     """An in-memory `WitnessLine` for predicate tests -- no ledger write."""
-    from promptwitness.ledger import WitnessLine
-
-    return WitnessLine(
-        v=1,
-        ledger_id="pw-0123456789abcdef",
-        seq=1,
-        kind="turn",
-        ts=f"{MONTH}-09T00:00:00.000Z",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness test",
-        prev="",
-        prompt_kind=prompt_kind,
-        channel=channel,
+    return athenaeum_witness.WitnessLine.from_dict(
+        {
+            "v": 2,
+            "ledger_id": "pw-0123456789abcdef",
+            "seq": 1,
+            "kind": "turn",
+            "ts": f"{MONTH}-09T00:00:00.000Z",
+            "host": {"app": "claude-code", "version": ""},
+            "hook_version": "athenaeum-witness test",
+            "prev": "",
+            "prompt_kind": prompt_kind,
+            "channel": channel,
+        }
     )
 
 
@@ -301,7 +273,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     wiki = knowledge / "wiki"
     witness = tmp_path / "witness"
     cache = tmp_path / "cache"
-    monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness))
+    monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     return {"knowledge": knowledge, "wiki": wiki, "witness": witness, "cache": cache}
 
@@ -355,7 +327,7 @@ class TestEveryMissReason:
 
         # Eleven provenance-miss incidents: every reason except `flag-off`
         # (not an incident) and `witness-strength-mismatch` (its own class).
-        # `witness-unavailable` IS one here: promptwitness imports in this
+        # `witness-unavailable` IS one here: athenaeum_witness imports in this
         # process (issue athenaeum#3306).
         # (not an incident) and `witness-strength-mismatch` (its own class).
         provenance = [i for i in summary.incidents if i.incident_class == INCIDENT_PROVENANCE_MISS]
@@ -534,9 +506,7 @@ class TestExitCode:
             witness_ref="pw-0123456789abcdef:1",
         )
         _receipt(world["wiki"], digest=_digest(2), witness_miss="flag-off")
-        _ended_session_with_deficit(
-            world["witness"], session="s-clean", unwitnessed=0, witnessed=4
-        )
+        _ended_session_with_deficit(world["witness"], session="s-clean", unwitnessed=0, witnessed=4)
         assert self._run(world, capsys) == 0
 
     def test_a_single_miss_exits_the_incident_code(
@@ -901,9 +871,7 @@ class TestWitnessSide:
             prompt_kind=prompt_kind,
             channel=channel,
         )
-        _witness_session_close(
-            world["witness"], session="s-healthy", turns=2, turns_witnessed=1
-        )
+        _witness_session_close(world["witness"], session="s-healthy", turns=2, turns_witnessed=1)
         summary = build_readout(
             world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
@@ -914,9 +882,7 @@ class TestWitnessSide:
         assert summary.session_close_deficits == {}
         assert summary.ok is True
 
-    def test_cumulative_close_snapshots_are_not_summed(
-        self, world: dict[str, Path]
-    ) -> None:
+    def test_cumulative_close_snapshots_are_not_summed(self, world: dict[str, Path]) -> None:
         """Review of PR athenaeum#2186, finding 1a. `session_close`
         recomputes `turns`/`turns_witnessed` by re-scanning the WHOLE ledger
         for the session, so each close line is a cumulative snapshot, not an
@@ -924,13 +890,9 @@ class TestWitnessSide:
         double-counts. Latest-wins by `seq`.
         """
         _witness_turn(world["witness"], seq_hint=1, session="s-resumed")
-        _witness_session_close(
-            world["witness"], session="s-resumed", turns=1, turns_witnessed=1
-        )
+        _witness_session_close(world["witness"], session="s-resumed", turns=1, turns_witnessed=1)
         _witness_turn(world["witness"], seq_hint=2, session="s-resumed")
-        _witness_session_close(
-            world["witness"], session="s-resumed", turns=2, turns_witnessed=2
-        )
+        _witness_session_close(world["witness"], session="s-resumed", turns=2, turns_witnessed=2)
         summary = build_readout(
             world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
@@ -940,23 +902,27 @@ class TestWitnessSide:
         assert summary.session_close_deficits == {}
         assert summary.ok is True
 
-    def test_session_close_recomputes_cumulatively(self) -> None:
+    def test_session_close_recomputes_cumulatively(
+        self, world: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The premise of the test above, read off the producer rather than
-        assumed: `session_close` counts from a full ledger scan."""
-        import inspect
-
-        from promptwitness.harness.claude_code import session_close
-
-        source = inspect.getsource(session_close)
-        assert "for line in ledger.iter_lines(ledger_dir)" in source
-        assert "turns = 0" in source and "turns_witnessed = 0" in source
+        assumed: ``close_session`` counts from a full ledger scan, so a
+        second close carries the cumulative total."""
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(world["witness"]))
+        env = {"CLAUDE_CODE_SESSION_ID": "s-cumulative"}
+        _witness_turn(world["witness"], seq_hint=1, session="s-cumulative")
+        first = athenaeum_witness.close_session(env)
+        _witness_turn(world["witness"], seq_hint=2, session="s-cumulative")
+        second = athenaeum_witness.close_session(env)
+        assert first is not None and second is not None
+        assert (first.turns, first.turns_witnessed) == (1, 1)
+        assert (second.turns, second.turns_witnessed) == (2, 2)
 
     def test_eligibility_is_wider_than_witnessability_by_exactly_unknown(self) -> None:
         """The eligible population is `is_witnessable_human` plus the one
         failure shape: an interactive turn the classifier could not
         classify."""
         from athenaeum.witness_readout import NEVER_WITNESSED_KINDS, _is_witness_eligible
-        from promptwitness.ledger import LedgerIndex
 
         assert "unknown" not in NEVER_WITNESSED_KINDS
         kinds = sorted({"human", "slash-command", "unknown"} | set(NEVER_WITNESSED_KINDS))
@@ -966,7 +932,7 @@ class TestWitnessSide:
             line = _witness_line_probe(kind)
             if _is_witness_eligible(line):
                 eligible.add(kind)
-            if LedgerIndex.is_witnessable_human(line):
+            if athenaeum_witness.Ledger.is_witnessable_human(line):
                 witnessable.add(kind)
         assert witnessable == {"human", "slash-command"}
         assert eligible - witnessable == {"unknown"}
@@ -1006,9 +972,7 @@ class TestWitnessSide:
         _hook_errors(world["cache"], "OSError")
         _ended_session_with_deficit(world["witness"], session="s-a", unwitnessed=2)
 
-        every = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
-        )
+        every = build_readout(world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"])
         assert every.user_stated_total == 2
         assert every.session_close_deficit == 2
         assert every.hook_error_counts == {"OSError": 1}
@@ -1035,9 +999,7 @@ class TestWitnessSide:
         assert future.ok is True
 
     @pytest.mark.parametrize("bad", ["2026", "2026-1", "2026-13", "not-a-month", "202X-01"])
-    def test_a_malformed_since_is_a_usage_error(
-        self, world: dict[str, Path], bad: str
-    ) -> None:
+    def test_a_malformed_since_is_a_usage_error(self, world: dict[str, Path], bad: str) -> None:
         from athenaeum.cli import main
 
         with pytest.raises(SystemExit) as excinfo:
@@ -1162,9 +1124,7 @@ class TestSupersededReceipts:
         assert summary.user_stated_total == 2
         assert sorted(i.reason for i in summary.incidents) == ["no-entry", "sidechain"]
 
-    def test_the_same_digest_in_two_sessions_is_two_memories(
-        self, world: dict[str, Path]
-    ) -> None:
+    def test_the_same_digest_in_two_sessions_is_two_memories(self, world: dict[str, Path]) -> None:
         """``lookup_receipt`` warns that a receipt minted for one session must
         never speak for another, so the collapse key carries the session —
         strictly finer than ``(origin_scope, memory_digest)``, which can only
@@ -1178,13 +1138,9 @@ class TestSupersededReceipts:
         assert summary.miss_counts == {"no-entry": 2}
         assert sorted(i.session for i in summary.incidents) == ["s-one", "s-two"]
 
-    def test_the_window_is_applied_before_the_collapse(
-        self, world: dict[str, Path]
-    ) -> None:
+    def test_the_window_is_applied_before_the_collapse(self, world: dict[str, Path]) -> None:
         """Otherwise the kept line could be one the window excluded."""
-        _receipt(
-            world["wiki"], digest=_digest(7), witness_miss="no-entry", month="2026-08", day=9
-        )
+        _receipt(world["wiki"], digest=_digest(7), witness_miss="no-entry", month="2026-08", day=9)
         _receipt(
             world["wiki"],
             digest=_digest(7),
@@ -1195,9 +1151,7 @@ class TestSupersededReceipts:
             day=9,
         )
         # Whole corpus: the witnessed line wins, nothing to report.
-        whole = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
-        )
+        whole = build_readout(world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"])
         assert whole.ok is True
         assert whole.witnessed_total == 1
 
@@ -1224,16 +1178,12 @@ class TestSupersededReceipts:
 
 def _append_anchor(ledger_dir: Path, *, ledger_id: str, seq: int) -> None:
     """One ``anchor`` witness line covering ``witness:<ledger_id>:<seq>`` —
-    the subject shape ``promptwitness.cli``'s ``anchor`` writes and
+    the subject shape the athenaeum-witness ``anchor`` command writes and
     ``AttestationIndex.load`` scans for."""
-    from promptwitness import ledger as pw_ledger
-
-    pw_ledger.append_line(
+    witness_helpers.append_line(
         ledger_dir,
         kind="anchor",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness test",
+        hook_version="athenaeum-witness test",
         ts=f"{MONTH}-09T12:00:00.000Z",
         extra={
             "subject": f"witness:{ledger_id}:{seq}",
@@ -1251,20 +1201,25 @@ def _append_anchor(ledger_dir: Path, *, ledger_id: str, seq: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# promptwitness absent (issue athenaeum#3306): the readout command reports
+# athenaeum-witness absent (issue athenaeum#3306): the readout command reports
 # "not installed" and exits 0 instead of raising.
 # ---------------------------------------------------------------------------
 
 
-class TestPromptwitnessAbsent:
-    def test_readout_command_exits_zero_with_not_installed_message(
-        self, tmp_path: Path
-    ) -> None:
-        from tests.test_witness_attestation import run_without_promptwitness
+def _resolve_run_without_witness() -> Any:
+    """The package-hiding subprocess runner from ``test_witness_attestation``."""
+    from tests.test_witness_attestation import run_without_witness
+
+    return run_without_witness
+
+
+class TestWitnessAbsent:
+    def test_readout_command_exits_zero_with_not_installed_message(self, tmp_path: Path) -> None:
+        _run_without_witness = _resolve_run_without_witness()
 
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
-        result = run_without_promptwitness(
+        result = _run_without_witness(
             f"""
 import contextlib, io, json
 from athenaeum.cli import main
@@ -1295,7 +1250,7 @@ print(json.dumps({{
         )
         assert result["text_rc"] == 0
         assert result["json_rc"] == 0
-        assert "promptwitness) is not installed" in result["text"]
+        assert "athenaeum-witness) is not installed" in result["text"]
         assert result["payload"]["witness_available"] is False
         assert result["payload"]["ok"] is True
         assert result["payload"]["witness_lines_total"] == 0
@@ -1308,10 +1263,10 @@ print(json.dumps({{
     ) -> None:
         """A NON-empty ledger: a ``witness-unavailable`` receipt read while
         the package is still missing does not fail the command (AC3)."""
-        from tests.test_witness_attestation import run_without_promptwitness
+        _run_without_witness = _resolve_run_without_witness()
 
         _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
-        result = run_without_promptwitness(
+        result = _run_without_witness(
             f"""
 import contextlib, io, json
 from athenaeum.cli import main
@@ -1358,5 +1313,10 @@ print(json.dumps({{"rc": rc, "payload": json.loads(out.getvalue())}}))
         kinds = witness_readout.NEVER_WITNESSED_KINDS
         assert isinstance(kinds, frozenset)
         assert {"launch-argument", "subagent"} <= kinds
+        assert kinds == frozenset(
+            kind
+            for kind, human in athenaeum_witness.PROMPT_KINDS.items()
+            if not human and kind != "unknown"
+        )
         with pytest.raises(AttributeError):
             getattr(witness_readout, "no_such_attribute")

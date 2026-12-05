@@ -166,8 +166,8 @@ does not answer.
   separate a non-contact token from a genuine personal address, the page-purpose rule, and
   the over-restoring-is-worse-than-under-restoring principle.
 - [Prompt witness ledger](design/witness-ledger.md) — the hash-chained, no-plaintext witness
-  ledger, the security boundary it does and does not prove, and the `promptwitness` package
-  boundary.
+  ledger, the security boundary it does and does not prove, and the boundary between
+  athenaeum and the `athenaeum-witness` package.
 - [Eval trigger surface](design/eval-trigger-surface.md) — when a change must carry a paid
   eval receipt: the symbol-level reasoning surface, the structural fingerprint, and the
   structured exemption line.

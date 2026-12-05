@@ -639,7 +639,7 @@ def backfill_sources(
     1a. **...and the witness ledger agrees → ``witnessed``** (issue
        athenaeum#2159, gated by ``librarian.witness_attestation_enabled``
        via *config*). When the matched utterance ALSO attests against the
-       hash-chained ``promptwitness`` ledger, the quartet
+       hash-chained ``athenaeum-witness`` ledger, the quartet
        ``witnessed:<session>#turn<N>`` / ``source_type: witnessed`` /
        ``source_ref`` / ``witness_ref`` replaces the ``user:`` trio. Still
        resolver tier 1 — ``witnessed`` SHARES that tier with ``user:``, it

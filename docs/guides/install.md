@@ -312,6 +312,17 @@ The `keychain` extra installs the `keyring` package that the `keychain` value of
 key source refuses to start rather than fall back to a file. Without the extra, a
 `keychain` key source is refused with this same `pip install` line.
 
+## I want transcript authorship attested (experimental)
+
+```bash
+pip install "athenaeum[witness]"
+```
+
+The `witness` extra installs the separate `athenaeum-witness` package, which keeps
+the hash-chained prompt witness ledger and provides the `athenaeum-witness`
+command. Without it, witness attestation reports itself unavailable and every
+claim stays unwitnessed. See the [witness ledger design](../design/witness-ledger.md).
+
 ## I want to work from a source checkout
 
 ```bash
@@ -468,7 +479,8 @@ to the one in `requirements-ci.txt` at the tag you install.
 - The Python floor and the dependency floors move up whenever that is
   convenient, with no advance notice.
 - Breaking changes ship without a deprecation period or a warn-first release.
-- The bundled `promptwitness` package is experimental: it is not part of the
+- The witness integration (the `witness` extra, which installs the separate
+  `athenaeum-witness` package) is experimental: it is not part of the
   athenaeum public API, is not covered by semver, and is subject to change
   without notice.
 - If you need a longer deprecation notice, or support for an older Python or

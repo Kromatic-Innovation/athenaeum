@@ -61,14 +61,14 @@ two sources :func:`compare_sources` already found :data:`EQUAL`, or
 demotes a claim whose witness chain no longer verifies. See
 :func:`attestation_for` and :func:`attestation_tiebreak` near the end of
 this module. The adapter is deliberately dumb: it takes already-joined
-plain fields (never a receipt, a ledger, or a ``promptwitness`` type) so
-this module's "no ``promptwitness`` import, no I/O" invariant below
+plain fields (never a receipt, a ledger, or a witness-package type) so
+this module's "no witness-package import, no I/O" invariant below
 extends to TG6 unchanged — the caller (`corrections._claim_attestation`)
 owns the join and the ledger read.
 
 Layering: L1 primitive. Imports only :mod:`athenaeum.precedence` and
 :mod:`athenaeum.provenance` (both L1). No config, no LLM client, no
-``promptwitness`` import, and no I/O of any kind — every function here is a
+``athenaeum_witness`` import, and no I/O of any kind — every function here is a
 pure function over already-parsed Python values.
 """
 
@@ -549,14 +549,15 @@ def compare_sources(
 # rank" is structural (a property of WHERE this is called), not a rule
 # enforced by anything checked in this section.
 #
-# **No `promptwitness` import anywhere in this module (issue athenaeum#2334
-# AC6).** `ATTESTATION_STRENGTHS` below is a deliberate, hand-maintained
-# duplicate of `promptwitness.signing.STRENGTHS` — never imported, because
-# this module's whole layering point (L1, no `promptwitness`) is that
-# trust code must never need to know a signing key exists. The two are
-# kept from silently drifting apart by a MEMBERSHIP test in athenaeum's
-# own suite (`tests/test_trust_graph.py::test_attestation_strengths_match_
-# promptwitness_vocabulary`), never by an import here.
+# **No `athenaeum_witness` import anywhere in this module (issue
+# athenaeum#2334 AC6).** `ATTESTATION_STRENGTHS` below is a deliberate,
+# hand-maintained copy of the witness package's device-key storage tiers
+# (`file` < `keychain` < `hardware`, issue athenaeum#3307), with `none`
+# below them -- never imported, because this module's whole layering point
+# (L1, no witness package) is that trust code must never need to know a
+# signing key exists. The two are kept from silently drifting apart by a
+# MEMBERSHIP test in athenaeum's own suite (`tests/test_trust_graph.py::
+# test_attestation_strengths_match_witness_tiers`), never by an import here.
 #
 # **Nothing here does I/O, and nothing here reads a receipt directly
 # (issue athenaeum#2334 AC4).** `attestation_for` is a pure function over
@@ -569,14 +570,13 @@ def compare_sources(
 # anywhere else.
 
 #: Decision-time attestation-strength vocabulary, weakest to strongest —
-#: see the section note above for why this is a duplicate, never an
-#: import, of `promptwitness.signing.STRENGTHS`.
+#: ``none``, then the witness package's storage tiers. See the section note
+#: above for why this is a copy, never an import.
 ATTESTATION_STRENGTHS: tuple[str, ...] = (
     "none",
-    "software-file",
-    "os-keystore",
-    "hardware-nonexportable",
-    "hardware-presence",
+    "file",
+    "keychain",
+    "hardware",
 )
 
 #: Anchor sources that do NOT count as "anchored" for the tie-break
@@ -627,7 +627,7 @@ def attestation_for(meta: Mapping[str, Any] | None) -> AttestedClaim:
       chain_intact_through` — never reused from whatever it was when the
       receipt was originally written (failure class F6).
 
-    This function is pure: no I/O, no ``promptwitness`` import, and
+    This function is pure: no I/O, no ``athenaeum_witness`` import, and
     nothing it reads is written anywhere. Every one of the demotion/
     inertness rules below collapses to the identical :data:`NO_ATTESTATION`
     value, which is what lets AC1 and AC2 share one code path:

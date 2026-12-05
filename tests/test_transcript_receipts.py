@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +48,7 @@ from athenaeum.transcript_receipts import (
     write_receipt_for_origin,
     write_receipts_for_files,
 )
-from promptwitness import canon, ledger
+from tests import witness_helpers as wh
 
 # ---------------------------------------------------------------------------
 # Fixture builders (mirrors tests/test_correct_authorship_gate.py's shapes)
@@ -434,30 +433,36 @@ class TestWriteReceiptForOrigin:
 
 # ---------------------------------------------------------------------------
 # Witness attestation integration (issue athenaeum#2158): write_receipt_for_
-# origin joins a "user-stated" claim against a fixture promptwitness ledger.
+# origin joins a "user-stated" claim against a fixture athenaeum-witness ledger.
 # ---------------------------------------------------------------------------
 
 
-def _append_witness_turn(d: Path, **kwargs: object) -> ledger.WitnessLine:
+def _append_witness_turn(d: Path, **kwargs: Any) -> Any:
     text = str(kwargs.pop("_text", "the user literally said: the winning claim, right here"))
-    defaults: dict[str, object] = {
+    device = kwargs.pop("device", None)
+    tier = kwargs.pop("tier", "file")
+    defaults: dict[str, Any] = {
         "kind": "turn",
         "harness": "claude-code",
         "harness_version": "2.1.308",
-        "hook_version": "promptwitness 0.1.0",
+        "hook_version": wh.HOOK_VERSION,
         "session": "sess1",
         "turn": 1,
         "prompt_id": "p1",
         "prompt_kind": "human",
-        "prompt_digest": canon.digest(canon.normalize(text)),
-        "raw_digest": canon.digest(text),
+        "prompt_digest": wh.canon.digest(wh.canon.normalize(text)),
+        "raw_digest": wh.canon.digest(text),
         "prompt_chars": len(text),
         "channel": "interactive",
         "resumed": False,
         "signals": {"entrypoint": "cli"},
     }
     defaults.update(kwargs)
-    return ledger.append_line(d, **defaults)  # type: ignore[arg-type]
+    if device is not None:
+        for k in ("kind", "session"):
+            defaults.pop(k, None)
+        return wh.signed_turn(d, device=device, tier=tier, session="sess1", **defaults)
+    return wh.append_line(d, **defaults)
 
 
 def _witnessable_human_record(
@@ -486,7 +491,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text)
 
@@ -521,7 +526,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text, channel="headless")
 
@@ -550,7 +555,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text)  # would hit if the flag were on
 
@@ -640,45 +645,6 @@ class TestWitnessAttestationIntegration:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class _StubSigningProvider:
-    """Minimal ``KeyProviderLike``-shaped stub, local to this file (issue
-    athenaeum#2333 tests only) — a real, in-memory-only Ed25519 keypair that
-    can claim any strength label. Never writes a PEM: ``public_key()`` uses
-    ``Encoding.Raw``/``PublicFormat.Raw``."""
-
-    signer: Any
-    claimed_strength: str
-
-    def key_id(self) -> str:
-        from promptwitness.signing import derive_key_id
-
-        return derive_key_id(self.public_key(), "ed25519")
-
-    def algorithm(self) -> str:
-        return "ed25519"
-
-    def strength(self) -> str:
-        return self.claimed_strength
-
-    def presence_required(self) -> bool:
-        return False
-
-    def sign(self, payload: bytes) -> bytes:
-        return bytes(self.signer.sign(payload))
-
-    def public_key(self) -> bytes:
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-        return self.signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-
-
-def _stub_signing_provider(claimed_strength: str) -> _StubSigningProvider:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    return _StubSigningProvider(Ed25519PrivateKey.generate(), claimed_strength)
-
-
 class TestWitnessSignatureVerificationIntegration:
     def test_unregistered_key_still_upgrades_channel_but_flags_an_incident(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -687,10 +653,10 @@ class TestWitnessSignatureVerificationIntegration:
         registered still attests (provenance succeeds, channel upgrades to
         ``witnessed``), but the receipt carries the incident."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
-        provider = _stub_signing_provider("os-keystore")
-        _append_witness_turn(witness_dir, _text=text, key_provider=provider)
+        device = wh.device_key()
+        _append_witness_turn(witness_dir, _text=text, device=device, tier="keychain")
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
@@ -711,40 +677,25 @@ class TestWitnessSignatureVerificationIntegration:
             )
         assert entry is not None
         assert entry.channel == "witnessed"
-        assert entry.witness_strength == "os-keystore"
+        assert entry.witness_strength == "keychain"
         assert entry.witness_strength_verified == "none"
-        assert entry.witness_miss == "witness-strength-mismatch:os-keystore"
+        assert entry.witness_miss == "witness-strength-mismatch:keychain"
 
     def test_registered_key_verifies_and_carries_no_incident(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
-        provider = _stub_signing_provider("os-keystore")
-        _append_witness_turn(witness_dir, _text=text, key_provider=provider)
+        device = wh.device_key()
+        _append_witness_turn(witness_dir, _text=text, device=device, tier="keychain")
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
         wiki = tmp_path / "wiki"
         lock = RunLock(tmp_path)
-        import base64
-
-        config = {
-            "librarian": {
-                "witness_attestation_enabled": True,
-                "witness": {
-                    "keys": {
-                        provider.key_id(): {
-                            "public_key": base64.b64encode(provider.public_key()).decode(
-                                "ascii"
-                            ),
-                            "strength": "os-keystore",
-                        }
-                    }
-                },
-            }
-        }
+        config = {"librarian": {"witness_attestation_enabled": True}}
+        config["librarian"]["witness"] = wh.key_registry(device, "keychain")["librarian"]["witness"]
         run = ReceiptRun(wiki, config=config)
         with lock:
             entry = write_receipt_for_origin(
@@ -759,7 +710,7 @@ class TestWitnessSignatureVerificationIntegration:
             )
         assert entry is not None
         assert entry.channel == "witnessed"
-        assert entry.witness_strength_verified == "os-keystore"
+        assert entry.witness_strength_verified == "keychain"
         assert entry.witness_miss is None
 
     def test_witness_anchored_preserved_with_local_clock_only_anchor_source(
@@ -769,15 +720,15 @@ class TestWitnessSignatureVerificationIntegration:
         local-clock-only anchor additionally yields
         ``witness_anchor_source == "local-clock"``."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         line = _append_witness_turn(witness_dir, _text=text)
-        ledger.append_line(
+        wh.append_line(
             witness_dir,
             kind="anchor",
             harness="claude-code",
             harness_version="",
-            hook_version="promptwitness 0.1.0",
+            hook_version=wh.HOOK_VERSION,
             extra={
                 "subject": f"witness:{line.ledger_id}:{line.seq}",
                 "digest": line.line_hash(),
@@ -840,8 +791,7 @@ class TestSharedHumanRecordGateAgreement:
                 "message": {
                     "role": "user",
                     "content": (
-                        "<task-notification>The deploy target is "
-                        "Fly.io.</task-notification>"
+                        "<task-notification>The deploy target is Fly.io.</task-notification>"
                     ),
                 },
             }
@@ -849,16 +799,12 @@ class TestSharedHumanRecordGateAgreement:
         _write_transcript(pr, scope, session, records)
 
         # 1. verify_user_stated: never user-stated for a task-notification match.
-        stype, _ = verify_user_stated(
-            scope, session, turn=turn, claim=claim, projects_root=pr
-        )
+        stype, _ = verify_user_stated(scope, session, turn=turn, claim=claim, projects_root=pr)
         assert stype != "user-stated"
 
         # 2. classify_backfill_claim (the write_receipt_for_origin path):
         #    no tool_result to fall back to, so it confirms inferred.
-        result = classify_backfill_claim(
-            scope, session, turn=turn, claim=claim, projects_root=pr
-        )
+        result = classify_backfill_claim(scope, session, turn=turn, claim=claim, projects_root=pr)
         assert result.channel != "user-stated"
 
         # 3. _matching_human_utterance: no human utterance found either.
@@ -879,15 +825,11 @@ class TestSharedHumanRecordGateAgreement:
         records = [_user_record("Kromatic was founded in 2013.")]
         _write_transcript(pr, scope, session, records)
 
-        stype, sref = verify_user_stated(
-            scope, session, turn=turn, claim=claim, projects_root=pr
-        )
+        stype, sref = verify_user_stated(scope, session, turn=turn, claim=claim, projects_root=pr)
         assert stype == "user-stated"
         assert sref == f"{session}#turn{turn}"
 
-        result = classify_backfill_claim(
-            scope, session, turn=turn, claim=claim, projects_root=pr
-        )
+        result = classify_backfill_claim(scope, session, turn=turn, claim=claim, projects_root=pr)
         assert result.channel == "user-stated"
 
         parsed_records = _iter_session_records(pr / scope, session)
@@ -1453,20 +1395,20 @@ class TestGateFlagOffByteIdentical:
         world with NO witness ledger configured at all, even when a witness
         ledger sitting on disk WOULD have produced a "witnessed" hit."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
-        ledger.append_line(
+        wh.append_line(
             witness_dir,
             kind="turn",
             harness="claude-code",
             harness_version="2.1.308",
-            hook_version="promptwitness 0.1.0",
+            hook_version=wh.HOOK_VERSION,
             session="sess1",
             turn=1,
             prompt_id="p1",
             prompt_kind="human",
-            prompt_digest=canon.digest(canon.normalize(text)),
-            raw_digest=canon.digest(text),
+            prompt_digest=wh.canon.digest(wh.canon.normalize(text)),
+            raw_digest=wh.canon.digest(text),
             prompt_chars=len(text),
             channel="interactive",
             resumed=False,
@@ -1476,8 +1418,8 @@ class TestGateFlagOffByteIdentical:
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
 
         no_ledger_dir = tmp_path / "definitely-absent"
-        monkeypatch.delenv("PROMPTWITNESS_DIR", raising=False)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(no_ledger_dir))
+        monkeypatch.delenv("ATHENAEUM_WITNESS_DIR", raising=False)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(no_ledger_dir))
         lock_a = RunLock(tmp_path / "a")
         with lock_a:
             without_ledger = write_receipt_for_origin(
@@ -1491,7 +1433,7 @@ class TestGateFlagOffByteIdentical:
                 now="2026-10-28T00:00:00Z",
             )
 
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))  # the matching ledger is back
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))  # the matching ledger is back
         lock_b = RunLock(tmp_path / "b")
         with lock_b:
             with_ledger_flag_off = write_receipt_for_origin(
@@ -1833,9 +1775,7 @@ class TestLibrarianReceiptsInstrumentation:
             tmp_path, "nosess", claim="claim nosess", session_id=None, content_reader=content_reader
         )
         lock = RunLock(tmp_path)
-        ctx = _receipts_ctx(
-            tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock
-        )
+        ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
         with lock, caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
             _write_transcript_receipts(ctx, [member])
 
@@ -1896,9 +1836,7 @@ class TestLibrarianReceiptsInstrumentation:
 
         monkeypatch.setattr(receipts_mod, "write_receipts_for_files", _boom)
         lock = RunLock(tmp_path)
-        ctx = _receipts_ctx(
-            tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock
-        )
+        ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
         with lock, caplog.at_level(logging.WARNING, logger="athenaeum.librarian"):
             _write_transcript_receipts(ctx, [])
 
@@ -1986,24 +1924,24 @@ class TestRunReadBudget:
         exists to catch for the receipt ledger."""
         n = 12
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         pr = tmp_path / "projects"
         wiki = tmp_path / "wiki"
         files = []
         for i in range(n):
             text = f"claim number {i}"
-            ledger.append_line(
+            wh.append_line(
                 witness_dir,
                 kind="turn",
                 harness="claude-code",
                 harness_version="2.1.308",
-                hook_version="promptwitness 0.1.0",
+                hook_version=wh.HOOK_VERSION,
                 session=f"sess{i}",
                 turn=1,
                 prompt_id=f"p{i}",
                 prompt_kind="human",
-                prompt_digest=canon.digest(canon.normalize(text)),
-                raw_digest=canon.digest(text),
+                prompt_digest=wh.canon.digest(wh.canon.normalize(text)),
+                raw_digest=wh.canon.digest(text),
                 prompt_chars=len(text),
                 channel="interactive",
                 resumed=False,
@@ -2025,7 +1963,7 @@ class TestRunReadBudget:
                     reader=content_reader,
                 )
             )
-        assert len(ledger.list_partitions(witness_dir)) == 1
+        assert len(wh.list_partitions(witness_dir)) == 1
 
         witness_opens = {"count": 0}
         real_read_bytes = Path.read_bytes
@@ -2199,14 +2137,14 @@ class TestWitnessPasteReceipt:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "see: <pasted_content id=1>the winning claim, pasted</pasted_content> ok"
         _append_witness_turn(
             witness_dir,
             _text=text,
             segments=[
-                ledger.Segment("typed", 0, 5, canon.digest("see: ")),
-                ledger.Segment("pasted", 5, 40, canon.digest("x"), paste_id="1"),
+                wh.Segment("typed", 0, 5, wh.canon.digest("see: ")),
+                wh.Segment("pasted", 5, 40, wh.canon.digest("x"), paste_id="1"),
             ],
         )
         pr = tmp_path / "projects"

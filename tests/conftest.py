@@ -317,6 +317,21 @@ def _isolated_git_config_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _witness_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write witness lines unsigned unless a test asks for signing (athenaeum#3307).
+
+    The ``athenaeum-witness`` hook signs by default, creating a device key in
+    the user's config directory. Whether that works depends on the host (a
+    read-only home cannot hold the key, so its lines come out unsigned), which
+    made the same test sign on one machine and not on another. A test that
+    wants signing deletes this variable and points ``XDG_CONFIG_HOME`` at a
+    temporary directory; one that wants a signed line in a chosen shape uses
+    ``tests/witness_helpers.signed_turn``.
+    """
+    monkeypatch.setenv("ATHENAEUM_WITNESS_KEY_PROVIDER", "none")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_git_config(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
@@ -961,7 +976,7 @@ def wiki_dir(tmp_path: Path) -> Path:
 # with the athenaeum#2183 guard, which a plugin registration does not do.
 pytest_plugins = [
     "tests.fixtures.default_root_guard",
-    "tests.fixtures.promptwitness_append_only_guard",
+    "tests.fixtures.witness_append_only_guard",
 ]
 
 
