@@ -426,13 +426,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           # The lock, minus the four packages whose floors are under test
-          # (`mcp-types` moves in lockstep with `mcp`).
-          grep -v -i -E '^(anthropic|fastmcp|fastmcp-slim|mcp|mcp-types)==' requirements-ci.txt > /tmp/floor-constraints.txt
+          # (`mcp-types` moves in lockstep with `mcp`), and minus
+          # `py-key-value-aio`, which moves in lockstep with `fastmcp`:
+          # fastmcp 4.0.0 caps it below 0.5.0 while a newer fastmcp in the
+          # lock may pin a newer one, so it resolves freely here
+          # (athenaeum#3624).
+          grep -v -i -E '^(anthropic|fastmcp|fastmcp-slim|mcp|mcp-types|py-key-value-aio)==' requirements-ci.txt > /tmp/floor-constraints.txt
           printf '%s\n' 'anthropic==0.50.0' 'fastmcp==4.0.0' 'fastmcp-slim==4.0.0' 'mcp==2.0.0' 'mcp-types==2.0.0' >> /tmp/floor-constraints.txt
           pip install -e ".[dev,mcp]" -c /tmp/floor-constraints.txt
 
       - name: Record the resolved dependency tree
-        run: pip freeze | grep -i -E '^(anthropic|fastmcp|fastmcp-slim|mcp|mcp-types)=='
+        run: pip freeze | grep -i -E '^(anthropic|fastmcp|fastmcp-slim|mcp|mcp-types|py-key-value-aio)=='
 
       - name: SDK- and MCP-touching tests at the floors
         run: |
