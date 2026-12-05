@@ -1057,6 +1057,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     page is neither folded nor superseded.
     """
     from athenaeum import unfold
+    from athenaeum.fold_bodies import FoldBodyAgedOut, is_body_stripped
     from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 
     wiki_root = _resolve_wiki_root(args)
@@ -1092,12 +1093,17 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             canonical_path = unfold._path_for_slug(wiki_root, canonical) if canonical else None
             direct, reason = unfold.can_unfold_directly(record, canonical_path)
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
+            if direct and is_body_stripped(meta, _body):
+                plan += " (the body comes back from the undo area, within the undo window)"
             return _emit(
                 {"ok": True, "kind": kind, "page": path.name, "applied": False, "plan": plan},
                 f"Dry-run -- would {plan}: {path.name} (folded into {canonical}). "
                 "Re-run with --apply to do it.",
             )
-        result = unfold.unfold_page(path, wiki_root=wiki_root)
+        try:
+            result = unfold.unfold_page(path, wiki_root=wiki_root)
+        except FoldBodyAgedOut as exc:
+            return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
         return _emit(
             {
                 "ok": True,

@@ -110,6 +110,12 @@ from typing import Any, TypedDict
 from athenaeum import provenance
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
+from athenaeum.fold_bodies import (
+    FOLD_BODY_MIGRATED_FIELD,
+    FOLD_BODY_UNDO_FIELD,
+    is_body_stripped,
+    restore_page,
+)
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -374,6 +380,8 @@ def _restore_live_meta(meta: dict[str, object]) -> dict[str, object]:
     """
     restored = dict(meta)
     restored.pop("folded_into", None)
+    restored.pop(FOLD_BODY_UNDO_FIELD, None)
+    restored.pop(FOLD_BODY_MIGRATED_FIELD, None)
     if restored.get("status") == "folded":
         restored.pop("status", None)
     if restored.get("embedded") is False:
@@ -714,6 +722,13 @@ def unfold_page(
 
     Raises :class:`ValueError` if *tombstone_path* is not stamped as a
     tombstone (``status: folded``) — there is nothing to unfold.
+
+    A tombstone keeps only the redirect stub: the folded page's body is in the shared
+    undo area (athenaeum#3619, :mod:`athenaeum.fold_bodies`). A direct unfold writes the
+    body back from there first, before anything else changes. When the entry has aged out
+    of the undo window it raises :class:`athenaeum.fold_bodies.FoldBodyAgedOut` and
+    touches nothing — never restoring an empty page; the message names the window and the
+    storage medium to recover from.
     """
     wiki_root = Path(wiki_root)
     tombstone_path = Path(tombstone_path)
@@ -752,8 +767,16 @@ def unfold_page(
     if ok:
         assert record is not None  # narrows for mypy; can_unfold_directly guarantees it
         links_rewritten = record.get("links_rewritten") or []
+        if is_body_stripped(meta, body):
+            # Restore the body first: an aged-out entry refuses here, with nothing changed.
+            restore_page(wiki_root, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
+            text, tombstone_version = _read_text_versioned(tombstone_path)
+            meta, body = parse_frontmatter(text)
         touched, skipped = _rewrite_links_back(wiki_root, links_rewritten, my_slug)
-        _write_restored_tombstone(tombstone_path, canonical_slug, meta, body, tombstone_version)
+        if is_tombstone(meta):
+            _write_restored_tombstone(
+                tombstone_path, canonical_slug, meta, body, tombstone_version
+            )
         details: dict[str, Any] = {
             "merge_id": record.get("merge_id"),
             "links_repointed": touched,
@@ -769,7 +792,11 @@ def unfold_page(
         )
 
     diff_text: str | None = None
-    if canonical_path is not None and local.probe(canonical_path).is_file:
+    if (
+        canonical_path is not None
+        and local.probe(canonical_path).is_file
+        and not is_body_stripped(meta, body)  # a stub has no body to diff
+    ):
         try:
             canonical_text: str | None = _read_text_versioned(canonical_path)[0]
         except (*_READ_ERRORS, UnicodeDecodeError):

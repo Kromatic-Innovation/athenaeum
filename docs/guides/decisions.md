@@ -184,6 +184,31 @@ unchanged since the fold, and otherwise queues a proposal for a human to
 decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
 is neither folded nor superseded.
 
+**What a fold leaves in the wiki.** Approving a merge into an existing page
+turns each folded-away page into a redirect stub: the frontmatter keeps
+`status: folded` and `folded_into` (and the page's own other keys), the body is
+empty, and `fold_body_undo` names an entry in the shared undo area. The body
+itself is not kept in the wiki; it ages out of the undo area with the undo
+window (`librarian.undo_window_days`, default 7 days). `athenaeum decisions
+unfold PAGE --apply` writes the body back from the undo area while the entry is
+still there. Once the window has passed it refuses, says so, and changes
+nothing, because an empty page is never restored: recover the body through your
+storage medium (`git log` and `git checkout` for a git store, the service's
+version history for a synced folder). A plain directory has no history, so after
+the window that body is gone. The merge archive
+(`wiki/_pending_merges_archive.md`) works the same way for proposals: it keeps
+who decided what, when and why, and drops the proposed draft body. The pending
+questions archive holds no draft bodies and is unchanged.
+
+**Migrating folds from before this change.** `athenaeum fold-migrate` (a dry run
+by default) lists every fold tombstone that still holds a body and every archived
+merge block that still holds a draft, with counts, and prints a fingerprint. Run
+`athenaeum fold-migrate --apply --fingerprint <fingerprint>` to copy each body to
+the undo area and then strip it; the fingerprint proves a dry run of the store as
+it is now came first, and the command refuses, changing nothing, if the undo area
+cannot be written. `athenaeum fold-migrate --restore` writes every body it
+stripped back from the undo area, within the window.
+
 **Never hand-parse `wiki/_pending_merges.md`.** It's a hand-rolled
 markdown sidecar with nested code fences and multi-line fields —
 grep/awk against it is fragile. `parse_pending_merges()` is the only

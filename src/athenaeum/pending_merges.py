@@ -121,6 +121,15 @@ from athenaeum.dimensions import (
     coordinate_value,
     parsed_coordinate,
 )
+from athenaeum.fold_bodies import (
+    FoldBodyUndoError,
+)
+from athenaeum.fold_bodies import (
+    stash_page as _stash_fold_source,
+)
+from athenaeum.fold_bodies import (
+    stub_meta as _fold_stub_meta,
+)
 from athenaeum.merge_type_gate import _merge_proposal_suppression_reason
 from athenaeum.models import (
     is_tombstone,
@@ -312,8 +321,67 @@ def _write_or_replan(
     return _cas_rewrite(path, lambda text: None if text is None else replan(text)) is not None
 
 
+def strip_draft_bodies(text: str, *, marker: str | None = None) -> tuple[str, int]:
+    """*text* with every ``**Draft**:`` field (its fenced body included) removed.
+
+    Returns ``(stripped, count)``. A *marker* line, when given, takes the place of each
+    removed field (``athenaeum fold-migrate`` records the undo entry id there).
+
+    The archives are a decision record (athenaeum#3619,
+    ``docs/design/undo-window.md``): who decided what, when and why stay, the proposed
+    draft body does not. Only a field whose fence opens right after the label and closes
+    again is removed; a field whose fence never closes is left whole, so a malformed
+    block never loses its trailer. Every other line of the block, the decision and
+    ``**Source digest**:`` lines included, is kept byte for byte.
+    """
+    lines = text.split("\n")
+    drop: list[tuple[int, int]] = []
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip().startswith("**Draft**:"):
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        fence_len = _scan_fence_state(lines[j], 0) if j < len(lines) else 0
+        end = None
+        if fence_len:
+            k = j + 1
+            while k < len(lines):
+                fence_len = _scan_fence_state(lines[k], fence_len)
+                if fence_len == 0:
+                    end = k + 1
+                    break
+                k += 1
+        if end is None:
+            i += 1
+            continue
+        drop.append((i, end))
+        i = end
+    if not drop:
+        return text, 0
+    kept: list[str] = []
+    cursor = 0
+    for start, end in drop:
+        kept.extend(lines[cursor:start])
+        if marker is not None:
+            kept.append(marker)
+        cursor = end
+    kept.extend(lines[cursor:])
+    return "\n".join(kept), len(drop)
+
+
 def _prepend_archived(archive_path: Path, section: str) -> None:
-    """Put *section* at the top of the ``# Archived Merges`` file at *archive_path*."""
+    """Put *section* at the top of the ``# Archived Merges`` file at *archive_path*.
+
+    The proposed draft body is dropped from every block on the way in
+    (:func:`strip_draft_bodies`): an archived block is a decision record, and a draft
+    is a proposal, not store content (athenaeum#3619). A draft has no store reference
+    to copy into the undo area: it was a field of the pending-merges queue file, and
+    the pages it proposed to merge keep their own undo copies (the fold's).
+    """
+    section, _dropped = strip_draft_bodies(section)
 
     def rewrite(existing: str | None) -> str:
         existing_archive = existing or ""
@@ -3042,6 +3110,30 @@ def _apply_fold_into_existing(
     # --quiet` returncode != 0) — the common case where the target/sources
     # are already fully committed from a prior run is a legitimate no-op,
     # not an error.
+    # --- Undo copies (athenaeum#3619): every folded-away source's page goes to the
+    # shared undo area BEFORE any write below, on every storage medium. Step 5 then
+    # leaves only the redirect stub in the tree. A copy that cannot be written refuses
+    # the whole fold here, with nothing touched (copy-then-remove, never remove-without-
+    # copy). A source that is not a regular file (it is never tombstoned) has nothing to
+    # copy.
+    fold_undo_ids: dict[str, str] = {}
+    for src in folded_sources:
+        src_file = Path(src)
+        if _same_file(src_file, target_path) or not _is_file(src_file):
+            continue
+        try:
+            fold_undo_ids[src] = _stash_fold_source(wiki_root, src_file, cache_dir)
+        except FoldBodyUndoError as exc:
+            return {
+                "ok": False,
+                "error_code": "fold_undo_unwritable",
+                "message": (
+                    f"{exc}. Refusing to fold: the page's body must reach the undo "
+                    "area before the tombstone replaces it. Nothing was written."
+                ),
+                "resolved_block": None,
+            }
+
     repo_root_resolved = _resolved(repo_root)
     snapshot_rel_paths: list[str] = []
     for p in (target_path, *[Path(s) for s in folded_sources]):
@@ -3215,8 +3307,17 @@ def _apply_fold_into_existing(
             # canonical the two are identical, so this is a no-op there.
             stamped_meta = stamp_tombstone(source_metas[src], target_path.stem)
             _, src_body = parse_frontmatter(source_texts[src])
+            # Athenaeum#3619: the tree keeps only the redirect stub; the body lives
+            # in the undo area under the id recorded on the stub. A source with no
+            # undo copy (none could be taken) keeps its body, as before.
+            stub_id = fold_undo_ids.get(src)
+            if stub_id is not None:
+                stamped_meta = _fold_stub_meta(stamped_meta, stub_id)
+                src_body = ""
 
-            def restamp(current: str) -> str | None:
+            def restamp(
+                current: str, _src: Path = src_path, _had_stub: bool = stub_id is not None
+            ) -> str | None:
                 # The source changed since the preflight read: stamp the tombstone
                 # onto the page as it is now (a page folded away meanwhile stays).
                 fresh_meta, fresh_body = parse_frontmatter(current)
@@ -3225,6 +3326,16 @@ def _apply_fold_into_existing(
                 if is_tombstone(fresh_meta):
                     return None
                 tombstone = stamp_tombstone(fresh_meta, target_path.stem)
+                if _had_stub:
+                    # The earlier copy predates the edit that raced this write, so
+                    # copy the page as it is now; if that fails, keep its body.
+                    try:
+                        tombstone = _fold_stub_meta(
+                            tombstone, _stash_fold_source(wiki_root, _src, cache_dir)
+                        )
+                        fresh_body = ""
+                    except FoldBodyUndoError as exc:
+                        log.warning("pending_merges: %s", exc)
                 return render_frontmatter(tombstone) + fresh_body
 
             _write_or_replan(

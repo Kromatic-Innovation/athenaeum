@@ -77,6 +77,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum enumerate`](#athenaeum-enumerate) (command) — Enumerate every entity of a declared type matching field predicates — no query text. The generalized form of the former `athenaeum people` (removed) — see docs/design/recall-architecture.md's capability-parity table.
 - [`athenaeum explain-routing`](#athenaeum-explain-routing) (command) — Read-only preview: resolved provider/model/batch/price per model knob. Prints what 'athenaeum run' would actually use for this athenaeum.yaml + environment -- no LLM call, no file processed, no routing behavior changed.
 - [`athenaeum fold-lint`](#athenaeum-fold-lint) (command) — Read-only check of the two fold-graph invariants: the folded_into graph is acyclic, and every fold set has exactly one live canonical page.
+- [`athenaeum fold-migrate`](#athenaeum-fold-migrate) (command) — One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
 - [`athenaeum import-memory`](#athenaeum-import-memory) (command) — Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
 - [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0.
 - [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md
@@ -1017,6 +1018,19 @@ Read-only check of the two fold-graph invariants: the folded_into graph is acycl
 |---|---|---|---|
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum fold-migrate`
+
+One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Copy each body to the undo area, then strip it. Needs --fingerprint from a dry run of this store as it is now; refuses if the undo area cannot be written. |
+| `--dry-run` | off (flag absent) | — | List every tombstone and archive block that would change, with counts, and print the fingerprint --apply needs. Changes nothing (the default). |
+| `--fingerprint` | — | — | The fingerprint a dry run printed (required with --apply). |
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--restore` | off (flag absent) | — | Within the undo window, write every body the migration stripped back from the undo area. |
 
 ## `athenaeum import-memory`
 

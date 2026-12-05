@@ -136,6 +136,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "repair": ("athenaeum._cmd_repair", "add_repair_subparser"),
     "schedule": ("athenaeum._cmd_schedule", "add_schedule_subparser"),
     "fold-lint": ("athenaeum._cmd_fold_lint", "add_fold_lint_subparser"),
+    "fold-migrate": ("athenaeum._cmd_fold_migrate", "add_fold_migrate_subparser"),
     "store-link-lint": (
         "athenaeum._cmd_store_link_lint",
         "add_store_link_lint_subparser",
@@ -242,7 +243,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "Maintenance and repair",
         ("dedupe", "claims", "decay-sweep", "retire", "recover-parked",
          "quarantine", "repair", "reconcile", "decompose-page", "recompile",
-         "relate", "correct-notes", "fold-lint", "store-link-lint",
+         "relate", "correct-notes", "fold-lint", "fold-migrate", "store-link-lint",
          "raised-from-lint", "uid-collision-lint", "machine-local-check",
          "pii-restore", "quiesce", "drain", "storage", "schema", "registry",
          "memory-class", "description", "subject-population"),
@@ -361,6 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
     from athenaeum._cmd_enumerate import add_enumerate_subparser
     from athenaeum._cmd_explain_routing import add_explain_routing_subparser
     from athenaeum._cmd_fold_lint import add_fold_lint_subparser
+    from athenaeum._cmd_fold_migrate import add_fold_migrate_subparser
     from athenaeum._cmd_import_memory import add_import_memory_subparser
     from athenaeum._cmd_index import add_index_subparsers
     from athenaeum._cmd_intake import add_intake_subparser
@@ -433,6 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_recovery_yield_subparser(subparsers)  # recovery-yield (issue athenaeum#1453)
     add_repair_subparser(subparsers)  # repair
     add_fold_lint_subparser(subparsers)  # fold-lint (issue athenaeum#716)
+    add_fold_migrate_subparser(subparsers)  # fold-migrate (athenaeum#3619)
     add_store_link_lint_subparser(subparsers)  # store-link-lint (athenaeum#2619)
     add_store_subparser(subparsers)  # store access check (athenaeum#2991)
     add_machine_local_check_subparser(subparsers)  # machine-local-check (athenaeum#2994)
