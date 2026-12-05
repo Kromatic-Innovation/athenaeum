@@ -595,9 +595,6 @@ def _now() -> float:
 # Default embedding model (issue athenaeum#315 slice). Kept as the documented default;
 # the one-time seed re-embed that incremental seeding requires is the natural
 # opportunity to evaluate a stronger model (see VectorBackend).
-# TODO(athenaeum#315): when seeding the hash-indexed collection from scratch, evaluate a
-# stronger embedding model here and record the eval result before changing the
-# default — the seed re-embed is paid once, so it is the cheap moment to swap.
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 

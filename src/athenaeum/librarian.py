@@ -199,10 +199,8 @@ from athenaeum.delta import (
     splice_cluster_report,
 )
 from athenaeum.field_constraints import guard_entity_field_constraints
-from athenaeum.intake import (  # noqa: F401 — AUTO_MEMORY_FILE_RE/RAW_FILE_RE re-exported for back-compat
+from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
-    AUTO_MEMORY_FILE_RE,
-    RAW_FILE_RE,
     check_raw_retention,
     discover_auto_memory_files,
     discover_raw_files,

@@ -227,55 +227,6 @@ _DEFAULTS: dict[str, Any] = {
 # any top-level section, since not every removed key lives under
 # ``librarian``.
 _REMOVED_CONFIG_KEYS: dict[str, str] = {
-    "librarian.merge_worthiness_gate_enabled": (
-        "removed in athenaeum#1582 per the athenaeum#1251 measurement decision "
-        "(the containment gate suppressed 0 of 28,951 candidate pairs); this "
-        "key is no longer read and has no effect on merge behavior"
-    ),
-    "librarian.deprecated_cli_surfaces_enabled": (
-        "removed in athenaeum#2457 together with the surfaces it announced "
-        "(`athenaeum merges` and `athenaeum questions`, deleted in 0.24.0 per "
-        "athenaeum#1992); it only ever toggled their stderr deprecation "
-        "warning, so with no deprecated surface left it is no longer read and "
-        "has no effect"
-    ),
-    "librarian.relatedness_writer": (
-        "removed in athenaeum#2461; the compile-time related: edge writer is "
-        "now always on and this key is no longer read"
-    ),
-    "librarian.delta.enabled": (
-        "removed in athenaeum#2461; delta compilation is now always on and "
-        "this key is no longer read. Run `athenaeum compile --full` for a "
-        "whole-corpus compile instead"
-    ),
-    "librarian.delta.live_client": (
-        "removed in athenaeum#2461; the delta live client is now always on "
-        "and this key is no longer read"
-    ),
-    "librarian.name_collision_scan": (
-        "removed in athenaeum#2461; the nightly name-collision scan is now "
-        "always on and this key is no longer read"
-    ),
-    "librarian.qualified_name_scan": (
-        "removed in athenaeum#2461; the qualified-name scan is now always "
-        "on and this key is no longer read"
-    ),
-    "librarian.retention": (
-        "removed in athenaeum#2462; the enforcement module it configured was "
-        "unwired (no caller ever read it) and has been deleted -- this key "
-        "never had any effect"
-    ),
-    "resolve.model": (
-        "removed in athenaeum#2463; `athenaeum.resolutions._get_model` reads "
-        "only `models.resolve` now -- set that key instead. This key is no "
-        "longer read and has no effect"
-    ),
-    "contradiction.resolved_similarity_threshold": (
-        "removed in athenaeum#2463; retire-on-move (athenaeum#261) and "
-        "footnote-targeted detection (athenaeum#262) made the knob moot, so "
-        "Tier-4 decision-log suppression always uses the code default (0.83) "
-        "now -- this key is no longer read and has no effect"
-    ),
     "librarian.corrections.sensitive_fields": (
         "removed in athenaeum#3162; a correction is now routed by the same "
         "storage settings as every other writer, so a field kept on a separate "
@@ -315,11 +266,6 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "removed in athenaeum#3371; the ingestion gate was built switched off "
         "and never switched on, so the key is no longer read and has no "
         "effect"
-    ),
-    "librarian.page_split_proposals.heterogeneity_threshold": (
-        "removed in athenaeum#2465; the page-split proposal decision type "
-        "and its drafter had no producer that ever called it, so the "
-        "key is no longer read and has no effect"
     ),
     "librarian.section_scoped_merge_enabled": (
         "removed in athenaeum#3377; section-scoped merging (fencing only the "
@@ -391,6 +337,44 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "read and has no effect"
     ),
 }
+
+# The release that removed each key of :data:`_REMOVED_CONFIG_KEYS`. A notice
+# is compatibility code with an end date: it is deleted two MINOR releases
+# after the one that removed its key (the rule is in CONTRIBUTING.md, enforced
+# by ``tests/test_config_unknown_keys.py``). Keys in
+# :data:`_NEVER_EXPIRING_REMOVED_CONFIG_KEYS` are exempt.
+_REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
+    "librarian.corrections.sensitive_fields": "0.31.0",
+    "storage.excluded_fields": "0.32.0",
+    "storage.excluded_read_mapping": "0.32.0",
+    "serve.excluded_fields": "0.31.0",
+    "librarian.comparator_enabled": "0.33.0",
+    "librarian.ingestion_gate_enabled": "0.33.0",
+    "librarian.section_scoped_merge_enabled": "0.33.0",
+    "librarian.page_recompile.merge_near_duplicates": "0.33.0",
+    "librarian.dimensions_registry_epoch": "0.33.0",
+    "librarian.dimensions_tree_epoch": "0.33.0",
+    "librarian.min_merge_mean_similarity": "0.33.0",
+    "librarian.receipt_anchor.anchor_interval_minutes": "0.33.0",
+    "librarian.verdict_epoch_batch_interval_days": "0.33.0",
+    "librarian.compatible_recheck_days": "0.33.0",
+    "librarian.compatible_recheck_writes": "0.33.0",
+    "librarian.sibling_widening_budget": "0.33.0",
+    "librarian.sibling_widening_min_similarity": "0.33.0",
+    "librarian.sibling_widening_classes": "0.33.0",
+    "librarian.policy_pack_edit_proposals_enabled": "0.33.0",
+}
+
+# Removed keys whose notice never expires: a stale copy of each one silently
+# changes who can see what, so a permanent notice (and, for the refusing
+# ones, a permanent refusal) is cheaper than ignoring it.
+_NEVER_EXPIRING_REMOVED_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "serve.excluded_fields",
+        "storage.excluded_fields",
+        "librarian.corrections.sensitive_fields",
+    }
+)
 
 # Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
 # path of the key that still IS read. ``(dotted_key, value)`` -> notice.

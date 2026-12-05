@@ -922,27 +922,6 @@ class TestLoadConfig:
         assert cfg["auto_recall"] is True  # default preserved
         assert cfg["search_backend"] == "vector"
 
-    def test_removed_merge_worthiness_gate_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#1582: ``librarian.merge_worthiness_gate_enabled`` (the
-        athenaeum#1172 pre-check) no longer resolves to anything — nothing
-        reads it — but a stale ``athenaeum.yaml`` left over from before its
-        removal must not silently look ignored. ``load_config`` still merges
-        the key through (it is not stripped), and logs a WARNING naming it,
-        so an operator relying on it discovers it is inert instead of
-        wondering why the gate never fires."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  merge_worthiness_gate_enabled: true\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["merge_worthiness_gate_enabled"] is True
-        assert any(
-            "merge_worthiness_gate_enabled" in r.message and "athenaeum#1582" in r.message
-            for r in caplog.records
-        ), caplog.text
-
     @pytest.mark.parametrize("value", ["true", "false"])
     def test_removed_comparator_enabled_key_notices_once(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
@@ -987,176 +966,21 @@ class TestLoadConfig:
             load_config(tmp_path)
         assert not [r for r in caplog.records if "ATHENAEUM_COMPARATOR_ENABLED" in r.message]
 
-    def test_removed_deprecated_cli_surfaces_key_warns_loudly(
+    def test_no_warning_for_live_receipt_anchor_sibling_key(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """athenaeum#2457: ``librarian.deprecated_cli_surfaces_enabled`` only
-        ever toggled the stderr deprecation warning on ``athenaeum merges`` /
-        ``athenaeum questions``. Both surfaces were removed in 0.24.0, so the
-        key is inert — but a stale ``athenaeum.yaml`` carrying it must get the
-        same loud, specific WARNING every other removed librarian key gets
-        instead of quietly doing nothing."""
+        """A ``librarian.receipt_anchor`` sibling key that was never removed
+        must not trip the nested-key warning just because it shares the
+        ``receipt_anchor`` section."""
         (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  deprecated_cli_surfaces_enabled: false\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["deprecated_cli_surfaces_enabled"] is False
-        assert any(
-            "deprecated_cli_surfaces_enabled" in r.message and "athenaeum#2457" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_relatedness_writer_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2461: ``librarian.relatedness_writer`` is removed; a
-        stale ``athenaeum.yaml`` carrying it loads fine and gets the same
-        loud, specific WARNING every other removed librarian key gets."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  relatedness_writer: false\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["relatedness_writer"] is False
-        assert any(
-            "relatedness_writer" in r.message and "athenaeum#2461" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_name_collision_scan_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2461: ``librarian.name_collision_scan`` is removed."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  name_collision_scan: false\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["name_collision_scan"] is False
-        assert any(
-            "name_collision_scan" in r.message and "athenaeum#2461" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_qualified_name_scan_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2461: ``librarian.qualified_name_scan`` is removed."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  qualified_name_scan: false\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["qualified_name_scan"] is False
-        assert any(
-            "qualified_name_scan" in r.message and "athenaeum#2461" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_nested_delta_enabled_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2461: ``librarian.delta.enabled`` is a NESTED removed
-        key (under ``librarian.delta``, which still carries live siblings
-        like ``max_affected_clusters``) — the warning must still fire, and
-        the warning message must name the full dotted path."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  delta:\n    enabled: false\n    max_affected_clusters: 3\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["delta"]["enabled"] is False
-        assert cfg["librarian"]["delta"]["max_affected_clusters"] == 3
-        assert any(
-            "delta.enabled" in r.message and "athenaeum#2461" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_nested_delta_live_client_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2461: ``librarian.delta.live_client`` is a NESTED
-        removed key, same shape as ``librarian.delta.enabled`` above."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  delta:\n    live_client: false\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["delta"]["live_client"] is False
-        assert any(
-            "delta.live_client" in r.message and "athenaeum#2461" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_nested_page_split_proposals_heterogeneity_threshold_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2465: ``librarian.page_split_proposals.
-        heterogeneity_threshold`` is a NESTED removed key, same shape as
-        ``librarian.delta.enabled`` above -- a stale yaml block setting it
-        must load without error and get the standard removed-key notice."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  page_split_proposals:\n    heterogeneity_threshold: 7\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["librarian"]["page_split_proposals"]["heterogeneity_threshold"] == 7
-        assert any(
-            "page_split_proposals.heterogeneity_threshold" in r.message
-            and "athenaeum#2465" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_resolve_model_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2463: ``resolve.model`` (the pre-athenaeum#232 legacy key) lives
-        under the top-level ``resolve:`` section, not ``librarian:`` -- this
-        is the generalized (non-librarian) removed-key case. A stale config
-        setting it loads fine and gets the same loud, specific WARNING."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "resolve:\n  model: claude-haiku-test\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["resolve"]["model"] == "claude-haiku-test"
-        assert any(
-            "resolve.model" in r.message and "athenaeum#2463" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_removed_contradiction_resolved_similarity_threshold_key_warns_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """athenaeum#2463: ``contradiction.resolved_similarity_threshold`` lives
-        under ``contradiction:``, the other non-librarian removed-key case."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "contradiction:\n  resolved_similarity_threshold: 0.9\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert cfg["contradiction"]["resolved_similarity_threshold"] == 0.9
-        assert any(
-            "resolved_similarity_threshold" in r.message and "athenaeum#2463" in r.message
-            for r in caplog.records
-        ), caplog.text
-
-    def test_no_warning_for_live_delta_sibling_key(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A ``librarian.delta`` sibling key that was never removed (for
-        example ``max_affected_clusters``) must not trip the nested-key
-        warning just because it shares the ``delta`` section."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  delta:\n    max_affected_clusters: 3\n"
+            "librarian:\n  receipt_anchor:\n    enabled: true\n"
         )
         with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
             load_config(tmp_path)
         assert not [
             r
             for r in caplog.records
-            if "delta.enabled" in r.message or "delta.live_client" in r.message
+            if "receipt_anchor.anchor_interval_minutes" in r.message
         ]
 
     def test_no_warning_when_removed_key_absent(
@@ -1166,7 +990,7 @@ class TestLoadConfig:
         with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
             load_config(tmp_path)
         assert not [
-            r for r in caplog.records if "merge_worthiness_gate_enabled" in r.message
+            r for r in caplog.records if "comparator_enabled" in r.message
         ]
 
     def test_oversize_page_action_split_prints_removed_value_notice(

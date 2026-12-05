@@ -222,10 +222,10 @@ spec.loader.exec_module(m)  # must not raise
 
 assert "anthropic" not in sys.modules or sys.modules["anthropic"] is None
 
-# TRANSIENT_ERRORS must still work (contains only the shared TransientError
+# _current_transient_types() must still work (contains only the shared TransientError
 # currency — the api backend's classes could not be registered since the
 # SDK is blocked).
-assert m.TransientError in m.TRANSIENT_ERRORS
+assert m.TransientError in m._current_transient_types()
 
 # with_retry must still work for a backend raising the shared currency, even
 # though the SDK is unavailable.

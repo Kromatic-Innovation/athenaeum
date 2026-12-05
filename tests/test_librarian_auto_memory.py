@@ -185,7 +185,7 @@ def auto_memory_root(tmp_path: Path) -> Path:
 
 class TestAutoMemoryFileRegex:
     def test_matches_all_five_prefixes(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         for name in (
             "feedback_x.md",
@@ -197,13 +197,13 @@ class TestAutoMemoryFileRegex:
             assert AUTO_MEMORY_FILE_RE.match(name), f"should match: {name}"
 
     def test_tolerant_to_typo_body(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         # Typo clone must still match — dedup is C2's job, not the regex.
         assert AUTO_MEMORY_FILE_RE.match("project_voltair_nanoclaw.md")
 
     def test_rejects_entity_schema_filenames(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE, RAW_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE, RAW_FILE_RE
 
         # Entity-schema files (<timestamp>-<uuid8>.md) must NOT be
         # picked up by the auto-memory regex, and vice versa. This is
@@ -213,7 +213,7 @@ class TestAutoMemoryFileRegex:
         assert AUTO_MEMORY_FILE_RE.match(entity_name) is None
 
     def test_rejects_memory_md(self) -> None:
-        from athenaeum.librarian import AUTO_MEMORY_FILE_RE
+        from athenaeum.intake import AUTO_MEMORY_FILE_RE
 
         assert AUTO_MEMORY_FILE_RE.match("MEMORY.md") is None
 

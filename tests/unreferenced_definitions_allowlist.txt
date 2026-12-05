@@ -21,7 +21,6 @@ retire_operator_dimension, open issue athenaeum#3343
 restore_operator_dimension, open issue athenaeum#3343
 retire_batch, open issue athenaeum#3582
 REMOTE_PROFILE_ENABLED_MUTATORS, open issue athenaeum#3691
-TRANSIENT_ERRORS, open issue athenaeum#3383
 
 # --- kept for planned federation work ---
 resolve_writer_registry_path, planned federation work (writer_registry)
@@ -38,6 +37,8 @@ READER_CONTRACT_FIELDS, drift guard (spend reader contract in docs/reference/dat
 SCHEMA_HISTORY, drift guard (sidecar envelope version snapshots)
 DIAGNOSTIC_FIELDS, drift guard (sidecar envelope contract)
 _LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS, drift guard (every prompt knob has an explicit routing decision)
+_REMOVED_CONFIG_KEY_RELEASES, drift guard (removed-key notices expire two minors after their release)
+_NEVER_EXPIRING_REMOVED_CONFIG_KEYS, drift guard (removed-key notices that never expire)
 
 # --- dead code whose tests need rewriting; removal queued past the 800-line cap ---
 resolve_uids, pending removal
