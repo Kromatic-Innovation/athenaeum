@@ -103,6 +103,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 ### Fixed
 
 - A store transaction (`put`, `delete`, `move`) now accepts the cheaper `stat:` version token a listing reports for a file older than a few seconds, as `Meta` promises; before, its pre-commit check compared tokens as strings and refused it with `TransactionConflict` although the object was unchanged (athenaeum#3666).
+- Docs: the remote guide no longer says that behind a tunnel the server logs no client address (athenaeum#3690). The edge adds `X-Forwarded-For`, and the HTTP server underneath athenaeum trusts it from loopback by default, so each access line in the service log records the address that connected to the edge, and a client cannot forge it. The tunnel section now says so and how to drop it (`FORWARDED_ALLOW_IPS=""`, not yet checked against an authenticated server), the reverse-proxy section notes the same for a proxy that sets the header, and the Logs section says access lines share the startup stream. The public-host smoke report's finding 5 records the evidence.
 
 ## [0.33.0] - 2026-12-03
 
