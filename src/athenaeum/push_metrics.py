@@ -806,6 +806,14 @@ class PushRecord:
     #: ``[]`` / ``0`` means "knew, and nothing was withheld".
     withheld: list[WithheldItem] | None = None
     withheld_total: int | None = None
+    #: Issue athenaeum#3739: whether the MCP ``recall`` caller passed a
+    #: non-empty ``claimed_scope`` -- a yes/no flag only; the scope value is
+    #: never written. Set only by the MCP ``recall`` path. ``None`` (key
+    #: omitted) for every other writer (hook, sidecar) and for every row
+    #: written before the field existed, which a reader must count as
+    #: "unknown", never as ``False`` -- the same per-row optional-key rule as
+    #: ``neighbour_lines``, so SCHEMA_VERSION is not bumped.
+    claimed_scope_passed: bool | None = None
 
     @property
     def total_token_cost(self) -> int:
@@ -858,6 +866,9 @@ class PushRecord:
             ]
         if self.withheld_total is not None:
             d["withheld_total"] = self.withheld_total
+        # Issue athenaeum#3739: optional on read; absent means "unknown".
+        if self.claimed_scope_passed is not None:
+            d["claimed_scope_passed"] = bool(self.claimed_scope_passed)
         return d
 
 
@@ -914,6 +925,7 @@ def build_push_record(
     backend: str,
     hits: list[tuple[str, dict[str, object], int]],
     session_attribution: str = "",
+    claimed_scope_passed: bool | None = None,
 ) -> PushRecord:
     """Build a :class:`PushRecord` from rendered recall hits.
 
@@ -943,6 +955,10 @@ def build_push_record(
             :meth:`ToolUseSessionResolver.resolve`. Default ``""`` omits the
             key entirely, which is what a caller that did not resolve
             attribution must write — never a guessed value.
+        claimed_scope_passed: issue athenaeum#3739 — whether the MCP
+            ``recall`` caller passed a non-empty ``claimed_scope`` (see
+            :func:`claimed_scope_was_passed`). Default ``None`` omits the key,
+            which is what every writer other than MCP ``recall`` must write.
     """
     items: list[PushedItem] = []
     for filename, fm, tokens in hits:
@@ -970,7 +986,18 @@ def build_push_record(
         backend=backend,
         items=items,
         session_attribution=session_attribution,
+        claimed_scope_passed=claimed_scope_passed,
     )
+
+
+def claimed_scope_was_passed(claimed_scope: object) -> bool:
+    """Issue athenaeum#3739: did a ``recall`` caller pass a claimed scope?
+
+    True only for a string with non-whitespace content. ``None``, ``""`` and a
+    whitespace-only string are all "no scope": none of them names a scope, so
+    counting them as passed would overstate how often callers scope a recall.
+    """
+    return isinstance(claimed_scope, str) and bool(claimed_scope.strip())
 
 
 def record_push(
@@ -1162,6 +1189,70 @@ def read_push_records(
     if include_skips:
         return rows
     return [r for r in rows if not r.get("skip_reason")]
+
+
+@dataclass
+class ClaimedScopeSummary:
+    """Issue athenaeum#3739: how often MCP ``recall`` calls passed a scope.
+
+    Counts only, never a scope value, query or session id. ``recall_rows``
+    are push rows with no ``source`` key (the documented reader rule for an
+    explicit MCP ``recall`` push); hook and sidecar rows are excluded.
+    ``unknown`` counts recall rows written before ``claimed_scope_passed``
+    existed: they are kept out of both ``passed`` and ``not_passed``, and out
+    of ``share_passed``'s denominator, rather than read as ``False``.
+    """
+
+    since: str | None
+    recall_rows: int = 0
+    passed: int = 0
+    not_passed: int = 0
+    unknown: int = 0
+
+    @property
+    def share_passed(self) -> float | None:
+        known = self.passed + self.not_passed
+        return self.passed / known if known else None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "since": self.since,
+            "recall_rows": self.recall_rows,
+            "claimed_scope_passed_true": self.passed,
+            "claimed_scope_passed_false": self.not_passed,
+            "claimed_scope_passed_unknown": self.unknown,
+            "share_passed": self.share_passed,
+        }
+
+
+def summarize_claimed_scope_passed(
+    rows: Iterable[dict[str, Any]], *, since: datetime | None = None
+) -> ClaimedScopeSummary:
+    """Count MCP ``recall`` rows by ``claimed_scope_passed`` (issue athenaeum#3739).
+
+    *rows* are raw push-ledger rows (:func:`read_push_records`). Skip rows and
+    rows carrying any ``source`` (hook, sidecar, or a future writer) are not
+    MCP ``recall`` rows and are ignored. With *since*, a row whose ``ts`` is
+    missing, unparsable or earlier is outside the window. A non-boolean
+    ``claimed_scope_passed`` value counts as unknown.
+    """
+    summary = ClaimedScopeSummary(since=since.isoformat() if since else None)
+    for row in rows:
+        if row.get("skip_reason") or row.get("source"):
+            continue
+        if since is not None:
+            ts = _parse_ts(row.get("ts"))
+            if ts is None or ts < since:
+                continue
+        summary.recall_rows += 1
+        flag = row.get("claimed_scope_passed")
+        if flag is True:
+            summary.passed += 1
+        elif flag is False:
+            summary.not_passed += 1
+        else:
+            summary.unknown += 1
+    return summary
 
 
 def read_skip_records(
@@ -1635,6 +1726,10 @@ def _shape_tail_push_record(raw: dict[str, Any]) -> dict[str, Any]:
     withheld_total = raw.get("withheld_total")
     if isinstance(withheld_total, int) and not isinstance(withheld_total, bool):
         shaped["withheld_total"] = withheld_total
+    # Issue athenaeum#3739: include-only-when-present; absent means unknown.
+    scope_passed = raw.get("claimed_scope_passed")
+    if isinstance(scope_passed, bool):
+        shaped["claimed_scope_passed"] = scope_passed
     return shaped
 
 
