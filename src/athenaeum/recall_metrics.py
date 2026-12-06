@@ -60,7 +60,9 @@ from a transcript.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.follow_through` (L4,
 sibling), :mod:`athenaeum.push_metrics` (L3), :mod:`athenaeum.push_used_scoring`
-(L4, sibling) and :mod:`athenaeum.transcript_verify` (L1). Nothing imports it.
+(L4, sibling) and :mod:`athenaeum.transcript_verify` (L1). Its gold-set
+parser and estimators are used by :mod:`athenaeum.push_floor_sweep`, which
+``athenaeum measure push-floor-sweep`` reaches (athenaeum#3738).
 """
 
 from __future__ import annotations
@@ -401,21 +403,41 @@ def _estimate(
     den = sum(p[1] for p in pairs)
     if den == 0:
         return Estimate(0, 0, len(pairs), None, None, None)
-    boot: tuple[float, float] | None = None
-    if len(pairs) >= 2 and resamples > 0:
-        rng = random.Random(seed)
-        draws: list[float] = []
-        for _ in range(resamples):
-            sample = [pairs[rng.randrange(len(pairs))] for _ in pairs]
-            d = sum(s[1] for s in sample)
-            if d:
-                draws.append(sum(s[0] for s in sample) / d)
-        if draws:
-            draws.sort()
-            alpha = (1 - confidence) / 2
-            boot = (_percentile(draws, alpha), _percentile(draws, 1 - alpha))
+    boot = cluster_bootstrap_interval(
+        pairs, confidence=confidence, resamples=resamples, seed=seed
+    )
     wilson = wilson_score_interval(num, den, confidence=confidence)
     return Estimate(num, den, len(pairs), num / den, wilson, boot)
+
+
+def cluster_bootstrap_interval(
+    pairs: Sequence[tuple[int, int]],
+    *,
+    confidence: float,
+    resamples: int,
+    seed: int,
+) -> tuple[float, float] | None:
+    """Percentile interval of ``sum(num) / sum(den)`` over resampled clusters.
+
+    *pairs* holds one ``(numerator, denominator)`` per cluster (a task here, a
+    session in :mod:`athenaeum.push_floor_sweep`). ``None`` with fewer than two
+    clusters or no resamples. Unlike the Wilson interval it does not need the
+    ratio to be a proportion, so a mean such as tokens per push can use it.
+    """
+    if len(pairs) < 2 or resamples <= 0:
+        return None
+    rng = random.Random(seed)
+    draws: list[float] = []
+    for _ in range(resamples):
+        sample = [pairs[rng.randrange(len(pairs))] for _ in pairs]
+        d = sum(s[1] for s in sample)
+        if d:
+            draws.append(sum(s[0] for s in sample) / d)
+    if not draws:
+        return None
+    draws.sort()
+    alpha = (1 - confidence) / 2
+    return (_percentile(draws, alpha), _percentile(draws, 1 - alpha))
 
 
 @dataclass

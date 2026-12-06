@@ -224,3 +224,31 @@ Depends on: S3, athenaeum#2916.
   opt-in and this is recorded.
 - Labels are marked as model labels, with the operator spot-check named as
   pending.
+
+The sweep is `athenaeum measure push-floor-sweep` (athenaeum#3738,
+`src/athenaeum/push_floor_sweep.py`):
+
+```
+athenaeum measure push-floor-sweep --gold-set GOLD.yaml \
+    --push-ledger _push_records.jsonl [--causes CAUSES.yaml] \
+    [--projects-root DIR] [--floor fts5=-9,-5 ...] [--json]
+```
+
+- Tasks join to ledger rows by `session_id`, as in `recall_metrics`. A task
+  with no session id or no push row is counted as unobserved.
+- Keep or drop uses `search.meets_relevance_floor`, the live floor's own
+  comparison, so a score exactly at the floor is kept.
+- Rows without per-item `score` (written before athenaeum#3731) are counted
+  and excluded, never read as zero.
+- Population comes from each session transcript's `entrypoint`
+  (`--projects-root`); a session without one is `unknown`.
+- The cause file is `version: 1` and `labels`, a map of page id to cause; an
+  irrelevant page it does not label is `unlabelled`.
+- The default grid is the deciles of each backend's observed scores; `--floor`
+  replaces it. The exact score of the weakest delivered required page is always
+  swept, so the strictest floor that loses none is exact.
+- The report names that floor, says when even it drops no pushed item (no
+  useful floor), or says none can be named because no required page was
+  delivered.
+- Intervals are session-cluster bootstrap intervals, plus Wilson for the two
+  proportions. Output is counts, rates and floor values only.

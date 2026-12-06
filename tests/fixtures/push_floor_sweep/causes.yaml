@@ -1,0 +1,7 @@
+# Invented cause labels for the push-floor sweep tests (athenaeum#3738).
+# Page ids match tests/fixtures/push_floor_sweep/push-ledger.jsonl.
+version: 1
+labels:
+  decoy-safe-note: e
+  filler-page: f
+  noise-page: e

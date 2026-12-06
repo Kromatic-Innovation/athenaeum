@@ -90,6 +90,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum measure backlog-price`](#athenaeum-measure-backlog-price) (command) — Backlog price sheet with a decision-inflow sensitivity table.
 - [`athenaeum measure coordinate-coverage`](#athenaeum-measure-coordinate-coverage) (command) — Read-only, zero-spend per-type dimension-coverage counts (subject/claimed_scope/valid_from/valid_until), plus an optional Gate 1 subject relation distribution over a subject-population report's pairs and/or a raw auto-memory clusters file's within-cluster pairs. Builds no LLM client.
 - [`athenaeum measure ordinary-night`](#athenaeum-measure-ordinary-night) (command) — Ordinary-night steady-state table: measured load + amortized comparator-regime assumptions vs the nightly call/wall-clock budgets.
+- [`athenaeum measure push-floor-sweep`](#athenaeum-measure-push-floor-sweep) (command) — Read-only, zero-spend offline sweep of candidate push relevance floors against a recall-metrics gold set and a push-ledger file. For each backend, population (interactive/headless, from the session transcript's entrypoint) and floor it reports required-page coverage, pushed-irrelevant share (by cause with --causes) and pushed tokens per push, each with a session-cluster interval, and names the strictest floor that loses no gold 'required' page the unfloored push delivered. Output is counts, rates and floor values only.
 - [`athenaeum measure shadow-linkage`](#athenaeum-measure-shadow-linkage) (command) — Shadow-mode complete-linkage cluster population over the live wiki store: embeddings only, zero LLM calls, read-only.
 - [`athenaeum measure shadow-parity`](#athenaeum-measure-shadow-parity) (command) — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier (; the live-corpus route is).
 - [`athenaeum memory-class`](#athenaeum-memory-class) (group) — Memory-taxonomy class maintenance: backfill the memory_class: frontmatter axis across the wiki.
@@ -1146,6 +1147,7 @@ Subcommands:
 - `athenaeum measure backlog-price` — Backlog price sheet with a decision-inflow sensitivity table.
 - `athenaeum measure coordinate-coverage` — Read-only, zero-spend per-type dimension-coverage counts (subject/claimed_scope/valid_from/valid_until), plus an optional Gate 1 subject relation distribution over a subject-population report's pairs and/or a raw auto-memory clusters file's within-cluster pairs. Builds no LLM client.
 - `athenaeum measure ordinary-night` — Ordinary-night steady-state table: measured load + amortized comparator-regime assumptions vs the nightly call/wall-clock budgets.
+- `athenaeum measure push-floor-sweep` — Read-only, zero-spend offline sweep of candidate push relevance floors against a recall-metrics gold set and a push-ledger file. For each backend, population (interactive/headless, from the session transcript's entrypoint) and floor it reports required-page coverage, pushed-irrelevant share (by cause with --causes) and pushed tokens per push, each with a session-cluster interval, and names the strictest floor that loses no gold 'required' page the unfloored push delivered. Output is counts, rates and floor values only.
 - `athenaeum measure shadow-linkage` — Shadow-mode complete-linkage cluster population over the live wiki store: embeddings only, zero LLM calls, read-only.
 - `athenaeum measure shadow-parity` — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier (; the live-corpus route is).
 
@@ -1208,6 +1210,21 @@ Ordinary-night steady-state table: measured load + amortized comparator-regime a
 | `--ttl-recheck-calls-per-night` | `0.0` | — | — |
 | `--ttl-recheck-seconds-per-night` | `0.0` | — | — |
 | `--wall-clock-per-file-seconds` | — | — | Operator-supplied override for wall-clock/file (AC5). Omit to re-derive it from --summary-log (default). When supplied, the snapshot records wall_clock_source=operator-supplied. |
+
+## `athenaeum measure push-floor-sweep`
+
+Read-only, zero-spend offline sweep of candidate push relevance floors against a recall-metrics gold set and a push-ledger file. For each backend, population (interactive/headless, from the session transcript's entrypoint) and floor it reports required-page coverage, pushed-irrelevant share (by cause with --causes) and pushed tokens per push, each with a session-cluster interval, and names the strictest floor that loses no gold 'required' page the unfloored push delivered. Output is counts, rates and floor values only.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--causes` | — | — | Optional cause-label YAML: 'version: 1' and 'labels', a mapping of page id to cause. Without it the pushed-irrelevant share is one bucket. |
+| `--floor` | — | — | Floors to try for one backend (fts5, keyword or vector). Repeatable. Default: deciles of that backend's observed scores. The exact score of the weakest delivered required page is always added. |
+| `--gold-set` | — | — | Recall-metrics gold-set YAML (docs/design/recall-metrics.md); tasks are joined to ledger rows by session_id. |
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of Markdown. |
+| `--projects-root` | — | — | Claude Code transcript root, read only for each gold session's entrypoint (default: CLAUDE_CONFIG_DIR env's `projects` dir, else ~/.claude/projects). A session without a transcript is 'unknown'. |
+| `--push-ledger` | — | — | Push-ledger JSONL file (_push_records.jsonl). Rows without per-item scores are counted and excluded. |
+| `--resamples` | `2000` | — | Bootstrap resamples for the session-cluster intervals (default: 2000). |
+| `--seed` | `2611` | — | Bootstrap seed, so a report is reproducible (default: 2611). |
 
 ## `athenaeum measure shadow-linkage`
 
