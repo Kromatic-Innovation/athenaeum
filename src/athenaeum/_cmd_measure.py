@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """``athenaeum measure {shadow-linkage,backlog-price,ordinary-night,
-shadow-parity,coordinate-coverage}`` — issues athenaeum#713, athenaeum#1333,
-athenaeum#1944.
+shadow-parity,coordinate-coverage,push-floor-sweep}`` — issues athenaeum#713,
+athenaeum#1333, athenaeum#1944, athenaeum#3738.
 
-Five read-only measurement-pack subcommands. The first three are one per
+Six read-only measurement-pack subcommands. The first three are one per
 artifact the v6 comparator slice (child of athenaeum#709) is gated on:
 
 - ``shadow-linkage``    :mod:`athenaeum.shadow_linkage` — shadow-mode
@@ -46,6 +46,16 @@ builds no LLM client:
                          auto-memory clusters file's within-cluster pairs
                          (``--clusters``). Output is counts only — no page
                          names or uids.
+
+The sixth (athenaeum#3738, slice S4 of the push design) also writes nothing
+and builds no LLM client:
+
+- ``push-floor-sweep``  :mod:`athenaeum.push_floor_sweep` — replays a
+                         push-ledger file under a grid of candidate relevance
+                         floors against a recall-metrics gold set and reports
+                         coverage, pushed-irrelevant share and pushed tokens
+                         per backend, population and floor. Counts, rates and
+                         floor values only.
 
 Factoring rule (L5 presentation): mirrors :mod:`athenaeum._cmd_push_metrics`'s
 shape exactly — one ``_cmd_measure.py`` for the whole small command family,
@@ -466,6 +476,39 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_push_floor_sweep(args: argparse.Namespace) -> int:
+    """``athenaeum measure push-floor-sweep`` (athenaeum#3738). Read-only."""
+    from athenaeum import push_floor_sweep, recall_metrics
+
+    try:
+        gold = recall_metrics.load_gold_set(args.gold_set)
+        rows = push_floor_sweep.read_ledger_file(args.push_ledger)
+        causes = (
+            push_floor_sweep.load_cause_labels(args.causes) if args.causes is not None else None
+        )
+        grids = push_floor_sweep.parse_floor_specs(args.floor or [])
+    except (OSError, ValueError) as exc:
+        print(f"athenaeum measure push-floor-sweep: {exc}", file=sys.stderr)
+        return 2
+    populations = push_floor_sweep.populations_from_transcripts(
+        gold, projects_root=args.projects_root
+    )
+    report = push_floor_sweep.sweep_push_floors(
+        gold,
+        rows,
+        causes=causes,
+        populations=populations,
+        grids=grids,
+        resamples=args.resamples,
+        seed=args.seed,
+    ).to_dict()
+    if args.json:
+        sys.stdout.write(json.dumps(report, separators=(",", ":")) + "\n")
+    else:
+        sys.stdout.write(push_floor_sweep.render_markdown(report))
+    return 0
+
+
 def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum measure`` and its five subcommands on ``subparsers``."""
     m_parser = subparsers.add_parser(
@@ -707,12 +750,85 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
     )
     coverage_p.set_defaults(func=cmd_coordinate_coverage)
 
+    sweep_p = m_sub.add_parser(
+        "push-floor-sweep",
+        help="Read-only, zero-spend offline sweep of candidate push relevance "
+        "floors against a recall-metrics gold set and a push-ledger file "
+        "(athenaeum#3738). For each backend, population (interactive/headless, "
+        "from the session transcript's entrypoint) and floor it reports "
+        "required-page coverage, pushed-irrelevant share (by cause with "
+        "--causes) and pushed tokens per push, each with a session-cluster "
+        "interval, and names the strictest floor that loses no gold "
+        "'required' page the unfloored push delivered. Output is counts, "
+        "rates and floor values only.",
+    )
+    sweep_p.add_argument(
+        "--gold-set",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="Recall-metrics gold-set YAML (docs/design/recall-metrics.md); "
+        "tasks are joined to ledger rows by session_id.",
+    )
+    sweep_p.add_argument(
+        "--push-ledger",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="Push-ledger JSONL file (_push_records.jsonl). Rows without "
+        "per-item scores are counted and excluded.",
+    )
+    sweep_p.add_argument(
+        "--causes",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Optional cause-label YAML: 'version: 1' and 'labels', a mapping "
+        "of page id to cause. Without it the pushed-irrelevant share is one "
+        "bucket.",
+    )
+    sweep_p.add_argument(
+        "--projects-root",
+        type=Path,
+        default=None,
+        help="Claude Code transcript root, read only for each gold session's "
+        "entrypoint (default: CLAUDE_CONFIG_DIR env's `projects` dir, else "
+        "~/.claude/projects). A session without a transcript is 'unknown'.",
+    )
+    sweep_p.add_argument(
+        "--floor",
+        action="append",
+        default=None,
+        metavar="BACKEND=V[,V...]",
+        help="Floors to try for one backend (fts5, keyword or vector). "
+        "Repeatable. Default: deciles of that backend's observed scores. "
+        "The exact score of the weakest delivered required page is always added.",
+    )
+    sweep_p.add_argument(
+        "--resamples",
+        type=int,
+        default=2000,
+        help="Bootstrap resamples for the session-cluster intervals (default: 2000).",
+    )
+    sweep_p.add_argument(
+        "--seed",
+        type=int,
+        default=2611,
+        help="Bootstrap seed, so a report is reproducible (default: 2611).",
+    )
+    sweep_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON instead of Markdown.",
+    )
+    sweep_p.set_defaults(func=cmd_push_floor_sweep)
+
 
 def _dispatch(args: argparse.Namespace) -> int:
     print(
         "usage: athenaeum measure "
         "{shadow-linkage,backlog-price,ordinary-night,shadow-parity,"
-        "coordinate-coverage} [...]",
+        "coordinate-coverage,push-floor-sweep} [...]",
         file=sys.stderr,
     )
     return 2

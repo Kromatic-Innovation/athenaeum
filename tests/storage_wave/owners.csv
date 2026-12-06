@@ -557,6 +557,7 @@ wx-shared,tests/test_public_safe_lint_gate.py
 wb05-mcp-memory,tests/test_public_surface_guard.py
 wb24-metrics,tests/test_pull_diagnosis.py
 wb05-mcp-memory,tests/test_push_declared_skip.py
+wb27-cli-ledgers,tests/test_push_floor_sweep.py
 wb05-mcp-memory,tests/test_push_harness_injected.py
 wb17-recall-surfaces,tests/test_push_ledger_query_terms.py
 wb24-metrics,tests/test_push_metrics.py
