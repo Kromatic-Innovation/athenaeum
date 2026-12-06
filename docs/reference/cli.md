@@ -109,6 +109,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum push-metrics pull-diagnosis`](#athenaeum-push-metrics-pull-diagnosis) (command) — Per turn window that received a proactive push: how often the agent pulled, from athenaeum (recall/read_entity calls) or from native auto-memory (a read of a topic file under projects/<scope>/memory/), and whether the recall tool was deferred behind tool search or its server failed. Counts and rates only (no session ids, page ids, paths or text); no model calls; read-only.
 - [`athenaeum push-metrics record`](#athenaeum-push-metrics-record) (command) — Record one hook-path push: the fire-and-forget entry point the per-turn UserPromptSubmit recall hook calls with the session id and the ids it actually injected. Writes a push record tagged source=hook, distinct from an explicit MCP `recall` push (no source key) and the [`athenaeum context`](#athenaeum-context) sidecar adapter (source=sidecar). Always exits 0 — see this subcommand's own docstring.
 - [`athenaeum push-metrics sample-for-labelling`](#athenaeum-push-metrics-sample-for-labelling) (command) — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
+- [`athenaeum push-metrics scope-passed`](#athenaeum-push-metrics-scope-passed) (command) — Count MCP recall rows in the push ledger by whether the caller passed a claimed_scope (true / false / unknown for rows written before the field existed) and report the share passed. Counts only: no scope values, query text or session ids.
 - [`athenaeum push-metrics score-used`](#athenaeum-push-metrics-score-used) (command) — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
 - [`athenaeum push-metrics tail`](#athenaeum-push-metrics-tail) (command) — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
 - [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
@@ -1350,6 +1351,7 @@ Subcommands:
 - `athenaeum push-metrics pull-diagnosis` — Per turn window that received a proactive push: how often the agent pulled, from athenaeum (recall/read_entity calls) or from native auto-memory (a read of a topic file under projects/<scope>/memory/), and whether the recall tool was deferred behind tool search or its server failed. Counts and rates only (no session ids, page ids, paths or text); no model calls; read-only.
 - `athenaeum push-metrics record` — Record one hook-path push: the fire-and-forget entry point the per-turn UserPromptSubmit recall hook calls with the session id and the ids it actually injected. Writes a push record tagged source=hook, distinct from an explicit MCP `recall` push (no source key) and the `athenaeum context` sidecar adapter (source=sidecar). Always exits 0 — see this subcommand's own docstring.
 - `athenaeum push-metrics sample-for-labelling` — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
+- `athenaeum push-metrics scope-passed` — Count MCP recall rows in the push ledger by whether the caller passed a claimed_scope (true / false / unknown for rows written before the field existed) and report the share passed. Counts only: no scope values, query text or session ids.
 - `athenaeum push-metrics score-used` — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
 - `athenaeum push-metrics tail` — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
 
@@ -1446,6 +1448,16 @@ Stratified sample of pushed pages, by session-length bucket and population, writ
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--seed` | — | — | Optional deterministic sample seed (test/repro seam). |
 | `--short-max` | `3` | — | Push-record count at/below which a session is bucketed 'short' (default: 3). |
+
+## `athenaeum push-metrics scope-passed`
+
+Count MCP recall rows in the push ledger by whether the caller passed a claimed_scope (true / false / unknown for rows written before the field existed) and report the share passed. Counts only: no scope values, query text or session ids.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory holding the push-metrics ledger (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum). |
+| `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--since` | — | — | Window lower bound: relative (7d/24h/30m/2w) or absolute ISO-8601. Default: the whole ledger. |
 
 ## `athenaeum push-metrics score-used`
 
