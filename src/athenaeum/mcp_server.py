@@ -3047,6 +3047,9 @@ def _recall_via_backend(
                 backend=backend_name,
                 hits=_pushed_hits,
                 session_attribution=attribution.attribution,
+                # Issue athenaeum#3739: yes/no only -- the scope value itself
+                # is never written to the ledger.
+                claimed_scope_passed=push_metrics.claimed_scope_was_passed(claimed_scope),
             )
             push_metrics.record_push(
                 record, cache_dir=cache_dir, config=config, wiki_root=wiki_root
