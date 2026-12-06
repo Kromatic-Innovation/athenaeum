@@ -294,17 +294,15 @@ def _render_command_sections(nodes: list[_Node]) -> list[str]:
 
 def generate() -> str:
     import athenaeum.cli as cli_mod
-    import promptwitness.cli as promptwitness_cli_mod
 
     athenaeum_nodes = _flat_nodes(cli_mod.build_parser(), prog="athenaeum")
-    promptwitness_nodes = _flat_nodes(promptwitness_cli_mod.build_parser(), prog="promptwitness")
 
     lines: list[str] = []
     lines.append("# CLI Reference")
     lines.append("")
     lines.append(
-        "This page is GENERATED from `athenaeum.cli.build_parser()`'s and "
-        "`promptwitness.cli.build_parser()`'s real `argparse` trees by "
+        "This page is GENERATED from `athenaeum.cli.build_parser()`'s real "
+        "`argparse` tree by "
         "`scripts/gen_cli_reference.py` — do not hand-edit it. CI "
         "(`tests/test_generated_docs_parity.py`) regenerates it and fails the "
         "build on any diff. To change an entry, change the subcommand's own "
@@ -325,9 +323,10 @@ def generate() -> str:
     athenaeum_groups = sorted(n.path[0] for n in athenaeum_nodes if n.children)
     group_list = ", ".join(f"`{name}`" for name in athenaeum_groups)
     lines.append(
-        "`athenaeum` and `promptwitness` (issue athenaeum#2147) are two SEPARATE "
-        "console scripts with two separate `argparse` trees, documented together "
-        "on this one page. Every `athenaeum` subcommand is registered top-level "
+        "The `athenaeum-witness` console script is not documented here: it "
+        "comes from the separate `athenaeum-witness` distribution (the "
+        "`witness` extra), which documents its own commands. Every "
+        "`athenaeum` subcommand is registered top-level "
         "on one `parser.add_subparsers()` in `cli.py` — there is no `query` "
         f"group. The following top-level commands ({group_list}) have their "
         "own nested sub-subcommands, listed under their own section below."
@@ -335,28 +334,6 @@ def generate() -> str:
     lines.append("")
     lines.extend(_render_command_index(athenaeum_nodes, heading="## Command index"))
     lines.extend(_render_command_sections(athenaeum_nodes))
-
-    lines.append("## promptwitness")
-    lines.append("")
-    lines.append(
-        "The `promptwitness` console script (a standalone package — see "
-        "`docs/design/witness-ledger.md`). Separate `argparse` tree from "
-        "`athenaeum` above, so its command index and sections are kept apart."
-    )
-    lines.append("")
-    lines.append(
-        "`promptwitness demo --synthetic` (issue athenaeum#2155) renders a "
-        "static, shareable HTML page with no real prompt text -- a side-by-side "
-        "verified transcript and tampered transcript, turn by turn. A render of "
-        "that synthetic page:"
-    )
-    lines.append("")
-    lines.append("![promptwitness demo: verified vs tampered transcript, synthetic data](../assets/promptwitness-demo.png)")
-    lines.append("")
-    lines.extend(
-        _render_command_index(promptwitness_nodes, heading="### promptwitness command index")
-    )
-    lines.extend(_render_command_sections(promptwitness_nodes))
 
     text = "\n".join(lines)
     text = re.sub(r"\n{3,}", "\n\n", text)

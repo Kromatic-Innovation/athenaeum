@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for nightly witness/receipt anchoring and the off-machine mirror
-(issue athenaeum#2040).
+(issue athenaeum#2040, ported to the published ``athenaeum-witness`` package
+in issue athenaeum#3307).
 
 One class per acceptance criterion:
 
@@ -9,10 +10,13 @@ One class per acceptance criterion:
   way only (``transcript_receipts`` imports nothing from the sealer modules),
   which is what makes "``transcript_receipts.py`` has no diff" a structural
   property rather than a promise about one commit.
+* :class:`TestStoredProof` — a stored OpenTimestamps receipt attestation
+  carries its proof inline, ``verify`` checks it through
+  ``athenaeum_witness.verify_attestation``, and a legacy record with no inline
+  proof is reported as ``proof-not-stored``.
 * :class:`TestAnchorsOnceThenNotAgain` — a changed partition is anchored
-  once; a re-run with no change makes NO new stamp; an attestation the
-  lock-free athenaeum#2156 path already obtained for the SAME digest is
-  imported, not re-stamped.
+  once; a re-run with no change makes NO new stamp; a failed stamp is retried.
+  Nothing is imported from the witness ledger any more.
 * :class:`TestLockIsRequired` — every ``wiki/`` write this issue adds refuses
   an unacquired lock with ``LockNotHeld``.
 * :class:`TestMirrorSchema` — mirror records carry exactly ``ledger_id``,
@@ -20,8 +24,7 @@ One class per acceptance criterion:
   other prompt-derived field) ever reaches the pushed knowledge repo. Proofs
   land under ``proofs/``.
 * :class:`TestSelectAnchorers` — the selection seam, including
-  ``local-clock`` always being present and ``rfc3161`` being dropped with no
-  TSA configured.
+  ``local-clock`` always being present and ``rfc3161`` being refused.
 * :class:`TestUpgradePending` — a pending OpenTimestamps attestation is
   upgraded by the nightly pass, and an already-complete one is not re-offered.
 * :class:`TestReceiptsAnchorCli` — ``athenaeum receipts anchor`` end to end
@@ -29,23 +32,31 @@ One class per acceptance criterion:
 * :class:`TestLibrarianCallSite` — the nightly wiring: gated off by default,
   reached when the flag is on, and never fatal.
 
-Every network adapter is a fake. The real ones are covered by
-``tests/test_promptwitness_anchor.py``; what is under test here is athenaeum's
-selection, idempotency, lock and mirror behaviour, none of which should need a
-calendar.
+No test reaches a real calendar. The OpenTimestamps anchorer inside
+``athenaeum_witness`` is replaced by :class:`_FakeOts` (through
+``tests/witness_helpers.py``), so the real ``timestamp_digest`` /
+``Ledger.anchor_head`` / ``verify_attestation`` paths run against it, and the
+unit tests of :class:`AnchoringSealer` use :class:`_FakeMethod`, which has
+the ``AnchorMethod`` interface. What is under test here is athenaeum's
+selection, idempotency, lock and mirror behaviour, none of which should need
+a calendar.
 """
 
 from __future__ import annotations
 
+import base64
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
+import athenaeum_witness
 import pytest
 
 from athenaeum import receipt_sealers, witness_anchor
 from athenaeum.receipt_sealers import (
     AnchoringSealer,
+    AnchorMethod,
     anchors_partition_path,
     iter_stored_anchors,
     partition_digest,
@@ -60,8 +71,13 @@ from athenaeum.transcript_receipts import (
     append_receipt,
     partition_path,
 )
+from tests import witness_helpers
 
 MONTH = "2026-10"
+
+#: ``librarian.receipt_anchor.adapters`` naming OpenTimestamps as well as the
+#: mandatory local clock.
+OTS_CONFIG: dict[str, Any] = {"librarian": {"receipt_anchor": {"adapters": ["opentimestamps"]}}}
 
 
 # ---------------------------------------------------------------------------
@@ -69,56 +85,130 @@ MONTH = "2026-10"
 # ---------------------------------------------------------------------------
 
 
-class _FakeAnchorer:
-    """A stand-in :class:`promptwitness.anchor.Anchorer`.
+class _FakeMethod:
+    """A stand-in :class:`athenaeum.receipt_sealers.AnchorMethod` (same
+    ``source`` / ``anchor`` / ``verify`` interface).
 
     Counts its own ``anchor`` calls — the "anchored once, re-run makes no new
     stamp" criterion is a statement about how many times a calendar is asked,
-    so counting is the only way to assert it.
+    so counting is the only way to assert it. A non-``local-clock`` source
+    stores a proof inline, as the real method does.
     """
 
     def __init__(self, source: str = "opentimestamps", status: str = "complete") -> None:
         self.source = source
         self.status = status
-        self.anchor_calls: list[tuple[bytes, str]] = []
-        self.upgrade_calls: list[str] = []
-        self.verify_calls: list[bytes] = []
+        self.anchor_calls: list[tuple[str, str]] = []
+        self.verify_calls: list[str] = []
 
-    def anchor(self, digest: bytes, subject: str, *, timeout: float = 10.0) -> Any:
-        from promptwitness.anchor import Attestation
-
+    def anchor(self, digest: str, subject: str, *, timeout: float = 10.0) -> dict[str, Any]:
+        del timeout
         self.anchor_calls.append((digest, subject))
-        return Attestation(
-            source=self.source,
-            status=self.status,
+        record: dict[str, Any] = {
+            "source": self.source,
+            "status": self.status,
+            "claimed_time": "2026-10-29T00:00:00.000Z",
+            "detail": {"calendars_tried": ["https://example.invalid"]},
+        }
+        if self.source != "local-clock":
+            record["proof"] = base64.b64encode(f"proof:{subject}".encode()).decode("ascii")
+        return record
+
+    def verify(self, raw: dict[str, Any], digest: str, *, subject: str) -> dict[str, Any]:
+        del subject
+        self.verify_calls.append(digest)
+        return {
+            "status": raw["status"],
+            "verify_source": f"block-explorer:example.invalid/{self.source}",
+            "detail": {},
+        }
+
+
+class _FakeOts:
+    """Replacement for ``athenaeum_witness.anchor._OpenTimestampsAnchorer``.
+
+    Install with :func:`fake_ots`; the instance of this class the fixture
+    returns carries the knobs and the call log. ``anchor`` writes a proof file
+    the way the real anchorer does, so everything downstream of it (proof
+    read-back, ``Attestation.proof``, the mirror's proof copy) is the real code.
+    """
+
+    #: Statuses handed out by successive ``anchor`` calls (the last repeats).
+    statuses: list[str] = ["complete"]
+    #: What ``upgrade`` of a pending attestation yields; ``None`` keeps it pending.
+    upgraded_status: str | None = "complete"
+    anchor_calls: list[tuple[str, bytes]] = []
+    upgrade_calls: list[str] = []
+    proof_bytes = b"ots-proof-bytes"
+
+    def __init__(self, ledger_dir: Any, **_kwargs: Any) -> None:
+        self._dir = Path(ledger_dir)
+
+    def _attestation(self, status: str, subject: str) -> Any:
+        proof_rel = f"anchors/{witness_helpers.anchor.subject_safe(subject)}.ots"
+        proof = self._dir / proof_rel
+        proof.parent.mkdir(parents=True, exist_ok=True)
+        proof.write_bytes(self.proof_bytes)
+        return witness_helpers.anchor.Attestation(
+            source="opentimestamps",
+            status=status,
             claimed_time="2026-10-29T00:00:00.000Z",
-            proof_path=f"anchors/{subject.replace(':', '_')}.ots",
+            proof_path=proof_rel,
             detail={"calendars_tried": ["https://example.invalid"]},
         )
 
-    def upgrade(self, att: Any) -> Any:
-        from promptwitness.anchor import Attestation
+    def anchor(self, digest: bytes, subject: str, *, timeout: float = 10.0) -> Any:
+        del timeout
+        type(self).anchor_calls.append((subject, digest))
+        status = (
+            type(self).statuses.pop(0) if len(type(self).statuses) > 1 else type(self).statuses[0]
+        )
+        if status == "failed":
+            return witness_helpers.anchor.Attestation(
+                source="opentimestamps",
+                status="failed",
+                claimed_time="2026-10-29T00:00:00.000Z",
+                proof_path=None,
+                detail={"reason": "all-calendars-failed"},
+            )
+        return self._attestation(status, subject)
 
-        self.upgrade_calls.append(att.status)
-        if att.status != "pending":
+    def upgrade(self, att: Any) -> Any:
+        type(self).upgrade_calls.append(att.status)
+        if att.status != "pending" or type(self).upgraded_status is None:
             return att
-        return Attestation(
-            source=self.source,
-            status="complete",
+        return witness_helpers.anchor.Attestation(
+            source="opentimestamps",
+            status=type(self).upgraded_status,
             claimed_time=att.claimed_time,
             proof_path=att.proof_path,
             detail={"upgraded": True},
         )
 
     def verify(self, att: Any, digest: bytes) -> Any:
-        from promptwitness.anchor import VerifyResult
-
-        self.verify_calls.append(digest)
-        return VerifyResult(
-            status=att.status,
-            verify_source=f"block-explorer:example.invalid/{self.source}",
-            detail={},
+        del digest
+        return witness_helpers.anchor.VerifyResult(
+            status=att.status, verify_source="block-explorer:example.invalid", detail={}
         )
+
+
+@pytest.fixture
+def fake_ots(monkeypatch: pytest.MonkeyPatch) -> type[_FakeOts]:
+    """A fresh :class:`_FakeOts` subclass (its own call log and knobs)
+    installed in place of the OpenTimestamps anchorer — no network."""
+
+    class _Ots(_FakeOts):
+        statuses = ["complete"]
+        upgraded_status: str | None = "complete"
+        anchor_calls: list[tuple[str, bytes]] = []
+        upgrade_calls: list[str] = []
+
+    monkeypatch.setattr(witness_helpers.anchor, "_OpenTimestampsAnchorer", _Ots)
+    return _Ots
+
+
+def _receipts_stamps(ots: type[_FakeOts]) -> list[str]:
+    return [subject for subject, _digest in ots.anchor_calls if subject.startswith("receipts:")]
 
 
 class _UnacquiredLock:
@@ -168,16 +258,12 @@ def _sealer(wiki: Path, anchorers: list[Any], lock: Any = None) -> AnchoringSeal
 def _append_witness_anchor(
     ledger_dir: Path, *, subject: str, digest: str, source: str, status: str
 ) -> None:
-    """Record an attestation in the witness ledger the way the lock-free
-    athenaeum#2156 paths do — an ``anchor`` line and nothing else."""
-    from promptwitness import ledger as pw_ledger
-
-    pw_ledger.append_line(
+    """Record an attestation in the witness ledger as an ``anchor`` line and
+    nothing else."""
+    witness_helpers.append_line(
         ledger_dir,
         kind="anchor",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness test",
+        hook_version="athenaeum-witness test",
         extra={
             "subject": subject,
             "digest": digest,
@@ -195,14 +281,11 @@ def _append_witness_anchor(
 
 def _append_witness_turn(ledger_dir: Path, *, prompt_digest: str) -> None:
     """A real ``turn`` line — the thing whose digest must NEVER be mirrored."""
-    from promptwitness import ledger as pw_ledger
-
-    pw_ledger.append_line(
+    witness_helpers.append_line(
         ledger_dir,
         kind="turn",
-        harness="claude-code",
-        harness_version="1.0",
-        hook_version="promptwitness test",
+        host_version="1.0",
+        hook_version="athenaeum-witness test",
         session="session-abc",
         turn=1,
         prompt_id="prompt-1",
@@ -221,7 +304,7 @@ def _append_witness_turn(ledger_dir: Path, *, prompt_digest: str) -> None:
 
 class TestAnchoringSealerIsASealer:
     def test_isinstance_of_the_protocol(self, tmp_path: Path) -> None:
-        sealer = _sealer(tmp_path, [_FakeAnchorer()])
+        sealer = _sealer(tmp_path, [_FakeMethod()])
         assert isinstance(sealer, Sealer)
 
     def test_transcript_receipts_imports_nothing_from_the_sealers(self) -> None:
@@ -244,21 +327,19 @@ class TestAnchoringSealerIsASealer:
         del knowledge_root
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        record = _sealer(wiki, [_FakeAnchorer()]).seal(partition, 1, len(lines), lines)
+        record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
         assert record is not None
         assert record.sealer == receipt_sealers.ANCHOR_SEALER_NAME == "anchor"
         assert record.detail["subject"] == receipts_subject(MONTH, len(lines))
         assert record.detail["digest"] == partition_digest(lines)
         assert [att["source"] for att in record.detail["attestations"]] == ["opentimestamps"]
 
-    def test_verify_accepts_the_live_range_and_records_verify_source(
-        self, tmp_path: Path
-    ) -> None:
+    def test_verify_accepts_the_live_range_and_records_verify_source(self, tmp_path: Path) -> None:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        anchorer = _FakeAnchorer()
+        anchorer = _FakeMethod()
         sealer = _sealer(wiki, [anchorer])
         record = sealer.seal(partition, 1, len(lines), lines)
         assert record is not None
@@ -272,7 +353,7 @@ class TestAnchoringSealerIsASealer:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeAnchorer()])
+        sealer = _sealer(wiki, [_FakeMethod()])
         record = sealer.seal(partition, 1, len(lines), lines)
         assert record is not None
 
@@ -281,19 +362,17 @@ class TestAnchoringSealerIsASealer:
         assert sealer.verify(partition, 1, len(grown), record) is False
 
     def test_verify_rejects_an_absent_seal(self, tmp_path: Path) -> None:
-        sealer = _sealer(tmp_path, [_FakeAnchorer()])
+        sealer = _sealer(tmp_path, [_FakeMethod()])
         assert sealer.verify(tmp_path / "nope.jsonl", 1, 1, None) is False
 
-    def test_verify_reports_an_unconfigured_source_as_unverified(
-        self, tmp_path: Path
-    ) -> None:
+    def test_verify_reports_an_unconfigured_source_as_unverified(self, tmp_path: Path) -> None:
         """An operator who drops an adapter from ``adapters`` must not thereby
         turn its old records into passes."""
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        record = _sealer(wiki, [_FakeAnchorer()]).seal(partition, 1, len(lines), lines)
+        record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
         assert record is not None
 
         dropped = _sealer(wiki, [])
@@ -308,27 +387,144 @@ class TestAnchoringSealerIsASealer:
 
 
 # ---------------------------------------------------------------------------
-# AC2 — anchored once, not re-stamped, and imported when already attested
+# Stored proofs: inline under "proof", checked through the witness package
+# ---------------------------------------------------------------------------
+
+
+class TestStoredProof:
+    def test_an_opentimestamps_receipt_attestation_carries_its_proof_inline(
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
+    ) -> None:
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+
+        (record,) = iter_stored_anchors(wiki, MONTH)
+        by_source = {att["source"]: att for att in record.attestations}
+        assert set(by_source) == {"opentimestamps", "local-clock"}
+        assert base64.b64decode(by_source["opentimestamps"]["proof"]) == fake_ots.proof_bytes
+        assert "proof" not in by_source["local-clock"]
+        # The proof is not a file reference: nothing in the record names one.
+        assert "proof_path" not in by_source["opentimestamps"]
+
+    def test_verify_checks_the_inline_proof_through_verify_attestation(
+        self, tmp_path: Path, fake_ots: type[_FakeOts], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        partition = partition_path(wiki, MONTH)
+        lines = partition.read_text(encoding="utf-8").splitlines()
+        (stored,) = iter_stored_anchors(wiki, MONTH)
+
+        seen: list[Any] = []
+
+        def _spy(attestation: Any, digest: str | None = None, **kwargs: Any) -> Any:
+            seen.append((attestation, digest, kwargs))
+            return SimpleNamespace(
+                status="complete", verify_source="block-explorer:example.invalid", detail={}
+            )
+
+        monkeypatch.setattr(athenaeum_witness, "verify_attestation", _spy)
+        sealer = _sealer(wiki, select_anchorers(OTS_CONFIG))
+
+        assert sealer.verify(partition, 1, len(lines), stored.as_seal_record()) is True
+
+        # Only the OpenTimestamps attestation goes to the package; the local
+        # clock has nothing to check.
+        ots_calls = [c for c in seen if c[0].source == "opentimestamps"]
+        assert len(ots_calls) == 1
+        attestation, digest, _kwargs = ots_calls[0]
+        assert attestation.proof == fake_ots.proof_bytes
+        assert attestation.subject == receipts_subject(MONTH, len(lines))
+        assert digest == partition_digest(lines)
+        assert {r["verify_source"] for r in sealer.last_verify_results} >= {
+            "block-explorer:example.invalid"
+        }
+
+    def _legacy_record(self, tmp_path: Path) -> tuple[Path, list[str], Any, AnchoringSealer]:
+        """A stored record in the pre-athenaeum#3307 shape: a complete
+        OpenTimestamps attestation naming a ``proof_path`` and carrying no
+        inline proof."""
+        _knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
+        partition = partition_path(wiki, MONTH)
+        lines = partition.read_text(encoding="utf-8").splitlines()
+        subject = receipts_subject(MONTH, len(lines))
+        legacy = {
+            "source": "opentimestamps",
+            "status": "complete",
+            "claimed_time": "2026-10-01T00:00:00.000Z",
+            "proof_path": "anchors/receipts_2026-10_2.ots",
+            "detail": {},
+        }
+        local = {
+            "source": "local-clock",
+            "status": "complete",
+            "claimed_time": "2026-10-01T00:00:00.000Z",
+            "detail": {},
+        }
+        record = receipt_sealers.StoredAnchor(
+            month=MONTH,
+            start_line=1,
+            end_line=len(lines),
+            subject=subject,
+            digest=partition_digest(lines),
+            op="anchor",
+            attestations=[legacy, local],
+        )
+        sealer = _sealer(wiki, select_anchorers(OTS_CONFIG))
+        return partition, lines, record, sealer
+
+    def test_a_legacy_record_without_an_inline_proof_is_reported_not_stored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        partition, lines, record, sealer = self._legacy_record(tmp_path)
+        checked: list[Any] = []
+        monkeypatch.setattr(
+            athenaeum_witness, "verify_attestation", lambda *a, **k: checked.append(a)
+        )
+        only_legacy = receipt_sealers.StoredAnchor.from_dict(
+            {**record.to_dict(), "attestations": [record.attestations[0]]}
+        )
+
+        # On its own it neither passes ...
+        assert sealer.verify(partition, 1, len(lines), only_legacy.as_seal_record()) is False
+        assert sealer.last_verify_results == [
+            {
+                "status": "failed",
+                "verify_source": "proof-not-stored",
+                "detail": {"source": "opentimestamps"},
+            }
+        ]
+        # ... nor is it sent to the package as if it could be checked.
+        assert checked == []
+
+    def test_a_legacy_record_is_not_evidence_of_tampering_beside_a_good_attestation(
+        self, tmp_path: Path
+    ) -> None:
+        """It does not FAIL the record either: the content check ran and the
+        local clock still verifies, so the record as a whole holds."""
+        partition, lines, record, sealer = self._legacy_record(tmp_path)
+
+        assert sealer.verify(partition, 1, len(lines), record.as_seal_record()) is True
+        assert [r["verify_source"] for r in sealer.last_verify_results] == [
+            "proof-not-stored",
+            "local-clock",
+        ]
+
+
+# ---------------------------------------------------------------------------
+# AC2 — anchored once, and not re-stamped
 # ---------------------------------------------------------------------------
 
 
 class TestAnchorsOnceThenNotAgain:
     def test_changed_partition_anchored_once_and_rerun_makes_no_new_stamp(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
 
-        first = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
         assert first.anchored == [MONTH]
-        receipts_stamps = [c for c in anchorer.anchor_calls if c[1].startswith("receipts:")]
-        assert len(receipts_stamps) == 1
+        assert _receipts_stamps(fake_ots) == [receipts_subject(MONTH, 2)]
 
         records = iter_stored_anchors(wiki, MONTH)
         assert len(records) == 1
@@ -336,117 +532,73 @@ class TestAnchorsOnceThenNotAgain:
         assert records[0].end_line == 2
 
         second = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
         assert second.anchored == []
         assert second.unchanged == [MONTH]
         assert len(iter_stored_anchors(wiki, MONTH)) == 1
         # The criterion, stated as a count: the calendar was asked ONCE for
         # this partition's digest, across two passes.
-        receipts_stamps = [c for c in anchorer.anchor_calls if c[1].startswith("receipts:")]
-        assert len(receipts_stamps) == 1
+        assert len(_receipts_stamps(fake_ots)) == 1
 
     def test_a_grown_partition_is_anchored_again(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         _receipt(wiki, knowledge_root, "one-more")
 
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert report.anchored == [MONTH]
         records = iter_stored_anchors(wiki, MONTH)
         assert [r.end_line for r in records] == [2, 3]
 
-    def test_an_existing_2156_attestation_is_imported_not_restamped(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_witness_ledger_attestation_for_the_digest_is_not_imported(
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        partition = partition_path(wiki, MONTH)
-        lines = partition.read_text(encoding="utf-8").splitlines()
-        digest = partition_digest(lines)
-        _append_witness_anchor(
-            ledger,
-            subject=receipts_subject(MONTH, len(lines)),
-            digest=digest,
-            source="opentimestamps",
-            status="pending",
-        )
-
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
-
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
-
-        assert report.imported == [MONTH]
-        assert report.anchored == []
-        records = iter_stored_anchors(wiki, MONTH)
-        assert len(records) == 1
-        assert records[0].op == "import"
-        assert records[0].digest == digest
-        assert records[0].attestations[0]["detail"] == {"from": "session-end"}
-        # The whole point: no calendar round trip was spent for this subject.
-        receipts_stamps = [
-            call for call in anchorer.anchor_calls if call[1].startswith("receipts:")
-        ]
-        assert receipts_stamps == []
-
-    def test_an_attestation_for_a_different_digest_is_not_imported(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Import is keyed on the DIGEST, not the subject — an attestation
-        for other content must never be lifted onto this partition."""
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        """Receipt partitions are no longer anchored at SessionEnd, so the
+        nightly has nothing to import: an ``anchor`` line already in the
+        witness ledger for the SAME digest changes nothing, and the partition
+        is stamped by this pass (``op`` ``anchor``, never ``import``)."""
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         _append_witness_anchor(
             ledger,
             subject=receipts_subject(MONTH, len(lines)),
-            digest="sha256:" + "0" * 64,
+            digest=partition_digest(lines),
             source="opentimestamps",
             status="complete",
         )
 
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
-        assert report.anchored == [MONTH]
-        assert iter_stored_anchors(wiki, MONTH)[0].op == "anchor"
 
-    def test_the_chain_head_is_anchored(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        assert report.anchored == [MONTH]
+        assert report.imported == []
+        (record,) = iter_stored_anchors(wiki, MONTH)
+        assert record.op == "anchor"
+        assert _receipts_stamps(fake_ots) == [receipts_subject(MONTH, len(lines))]
+
+    def test_the_chain_head_is_anchored(self, tmp_path: Path, fake_ots: type[_FakeOts]) -> None:
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
 
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
         assert report.head_subject is not None
         assert report.head_subject.startswith("witness:")
-        assert report.head_subject in [subject for _digest, subject in anchorer.anchor_calls]
+        assert report.head_subject in [subject for subject, _digest in fake_ots.anchor_calls]
+        sources = {
+            att.source
+            for att in athenaeum_witness.open_ledger(ledger).attestations()
+            if att.subject == report.head_subject
+        }
+        assert sources == {"opentimestamps", "local-clock"}
 
     def test_an_empty_witness_ledger_anchors_no_head(self, tmp_path: Path) -> None:
-        """Nothing to anchor, nothing anchored. The ledger must be empty
-        after step 1 too, so this fixture has no receipt partitions
-        either — step 1's own ``anchor`` lines are what give a run with
-        receipts a head to anchor even when the hook never wrote a turn.
-        """
+        """Nothing to anchor, nothing anchored. The ledger is empty and there
+        are no receipt partitions either."""
         wiki = tmp_path / "knowledge" / "wiki"
         report = witness_anchor.run_nightly_anchor(
             tmp_path / "witness", wiki, config=None, lock=_HeldLock()
@@ -456,22 +608,17 @@ class TestAnchorsOnceThenNotAgain:
         assert report.mirrored == 0
 
     def test_receipts_but_no_turns_anchors_no_head(self, tmp_path: Path) -> None:
-        """Step 1's own ``anchor`` lines are not witness CONTENT.
-
-        With receipts but no turns there is nothing a chain-head anchor
-        would bound, so the head is skipped even though step 1 moved it.
-        """
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        """Receipt anchors are no longer witness-ledger lines at all, so with
+        receipts but no turns there is no head to anchor and nothing to
+        mirror."""
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert report.anchored == [MONTH]
         assert report.head_subject is None
+        assert report.mirrored == 0
+        assert list(athenaeum_witness.open_ledger(ledger).lines()) == []
 
-    def test_a_quiet_night_stamps_nothing_and_mirrors_nothing(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_quiet_night_stamps_nothing_and_mirrors_nothing(self, tmp_path: Path) -> None:
         """The churn case (Seer review on PR athenaeum#2185, finding 1).
 
         A second pass with no new receipts and no new turns must produce no
@@ -479,17 +626,12 @@ class TestAnchorsOnceThenNotAgain:
         librarian only snapshots when something was anchored, imported or
         mirrored.
         """
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
-        first = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert first.head_subject is not None
 
-        second = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        second = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert second.to_dict() == {
             "anchored": [],
             "imported": [],
@@ -499,27 +641,40 @@ class TestAnchorsOnceThenNotAgain:
             "mirrored": 0,
         }
 
-    def test_a_turn_after_the_last_head_anchor_is_anchored_again(
-        self, tmp_path: Path
+    def test_a_quiet_night_stays_quiet_with_signing_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """athenaeum#3307: with signing on (the package's default), anchoring
+        appends a ``session-cert`` line for the anchoring session. That line
+        is not witness content, so it must not make the next night anchor
+        again. Uses a real device key in a temporary config directory."""
+        monkeypatch.delenv("ATHENAEUM_WITNESS_KEY_PROVIDER", raising=False)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
+        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        assert first.head_subject is not None
+        kinds = [line.kind for line in athenaeum_witness.open_ledger(ledger).lines()]
+        assert "session-cert" in kinds, kinds
+
+        second = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        assert second.head_subject is None
+        assert second.mirrored == 0
+
+    def test_a_turn_after_the_last_head_anchor_is_anchored_again(self, tmp_path: Path) -> None:
         """The gate is "content past the anchored head seq", not "newer than
-        the last anchor LINE": step 1 writes ``receipts:`` anchor lines,
-        which bound a receipt partition and say nothing about any witness
-        line, so a genuine day of turns must still get its head anchored.
-        """
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        the last anchor LINE": a genuine day of turns must still get its head
+        anchored."""
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
         witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         _append_witness_turn(ledger, prompt_digest="sha256:" + "f" * 64)
 
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert report.head_subject is not None
 
     def test_a_failed_attestation_is_retried_next_pass(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
         """Seer review on PR athenaeum#2185, finding 2.
 
@@ -529,70 +684,21 @@ class TestAnchorsOnceThenNotAgain:
         offered to a calendar again — contradicting this module's own "the
         next pass retries" contract.
         """
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        fake_ots.statuses = ["failed", "complete"]
 
-        class _Flaky(_FakeAnchorer):
-            def __init__(self) -> None:
-                super().__init__()
-                self.statuses = ["failed", "complete"]
-
-            def anchor(self, digest: bytes, subject: str, *, timeout: float = 10.0) -> Any:
-                self.status = self.statuses.pop(0) if self.statuses else "complete"
-                return super().anchor(digest, subject, timeout=timeout)
-
-        anchorer = _Flaky()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
-        first = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
         assert first.anchored == [MONTH]
 
         second = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
         assert second.anchored == [MONTH], "a failed stamp must be retried"
-        assert second.imported == [], "a failed attestation is not importable either"
+        assert second.imported == []
 
-        third = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        third = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
         assert third.anchored == []
         assert third.unchanged == [MONTH], "once every source landed, leave it alone"
-
-    def test_a_partial_import_anchors_instead(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Held attestations must cover EVERY configured source to import.
-
-        A partial import (local-clock held, OpenTimestamps not) would
-        record the digest as handled and the missing source would never be
-        attempted.
-        """
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        partition = partition_path(wiki, MONTH)
-        lines = partition.read_text(encoding="utf-8").splitlines()
-        _append_witness_anchor(
-            ledger,
-            subject=receipts_subject(MONTH, len(lines)),
-            digest=partition_digest(lines),
-            source="local-clock",
-            status="complete",
-        )
-
-        anchorer = _FakeAnchorer()  # source "opentimestamps"
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
-        assert report.imported == []
-        assert report.anchored == [MONTH]
-        assert [c[1] for c in anchorer.anchor_calls] == [receipts_subject(MONTH, len(lines))]
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +712,7 @@ class TestLockIsRequired:
         del knowledge_root
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeAnchorer()], lock=_UnacquiredLock())
+        sealer = _sealer(wiki, [_FakeMethod()], lock=_UnacquiredLock())
         with pytest.raises(LockNotHeld):
             sealer.seal(partition, 1, len(lines), lines)
         assert iter_stored_anchors(wiki, MONTH) == []
@@ -623,7 +729,10 @@ class TestLockIsRequired:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_anchor(
-            ledger, subject="witness:x:0", digest="sha256:aa", source="local-clock",
+            ledger,
+            subject="witness:x:0",
+            digest="sha256:aa",
+            source="local-clock",
             status="complete",
         )
         with pytest.raises(LockNotHeld):
@@ -634,9 +743,7 @@ class TestLockIsRequired:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         with pytest.raises(LockNotHeld):
-            witness_anchor.run_nightly_anchor(
-                ledger, wiki, config=None, lock=_UnacquiredLock()
-            )
+            witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_UnacquiredLock())
         assert iter_stored_anchors(wiki, MONTH) == []
         assert not witness_anchor.witness_anchors_dir(wiki).exists()
 
@@ -704,18 +811,15 @@ class TestMirrorSchema:
             for forbidden in (b"prompt_digest", b"raw_digest", b"prompt_chars", b"segments"):
                 assert forbidden not in raw
 
-    def test_the_line_hash_mirrored_is_the_chain_authoritative_one(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_line_hash_mirrored_is_the_chain_authoritative_one(self, tmp_path: Path) -> None:
         """A mirror whose hashes do not match the chain proves nothing.
 
         The authoritative value for a line is what the NEXT line records as
         its ``prev``, so that is what this compares against.
         """
-        from promptwitness import ledger as pw_ledger
-
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
         witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         _append_witness_turn(ledger, prompt_digest="sha256:" + "b" * 64)
 
@@ -723,7 +827,7 @@ class TestMirrorSchema:
         for path in sorted(ledger.glob("*.jsonl")):
             raws.extend(json.loads(raw) for raw in path.read_text().splitlines() if raw.strip())
         prev_by_seq = {raws[i]["seq"]: raws[i + 1]["prev"] for i in range(len(raws) - 1)}
-        assert pw_ledger.verify_chain(ledger).ok
+        assert athenaeum_witness.open_ledger(ledger).verify().ok
 
         mirrored = {r["seq"]: r["line_hash"] for r in _mirror_records(wiki)}
         assert mirrored
@@ -734,6 +838,7 @@ class TestMirrorSchema:
     def test_rerunning_the_mirror_writes_nothing_new(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "d" * 64)
         witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         before = _mirror_records(wiki)
         assert before
@@ -742,44 +847,30 @@ class TestMirrorSchema:
         assert again == 0
         assert _mirror_records(wiki) == before
 
-    def test_proofs_are_copied_under_proofs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_proofs_are_copied_under_proofs(self, tmp_path: Path, fake_ots: type[_FakeOts]) -> None:
+        """The mirror copies each attestation's proof bytes (read back from
+        the ledger through ``Attestation.proof``) under ``proofs/``, by the
+        basename of the attestation's own ``proof_path``."""
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
+        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
 
-        # The fake names a proof path the way the real adapter does; write the
-        # bytes it claims to have written so the copy has something to find.
-        proof_rel = anchorer.anchor_calls[0][1].replace(":", "_")
-        src = ledger / "anchors" / f"{proof_rel}.ots"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(b"ots-proof-bytes")
-
-        witness_anchor.mirror_witness_anchors(ledger, wiki, lock=_HeldLock())
-        # Re-anchor so a NEW line (and so a new mirror record) carries the
-        # proof path now that the file exists.
-        witness_anchor._anchor_subject_with(
-            ledger, [anchorer], subject="witness:test:99", digest="sha256:" + "c" * 64,
-            timeout=1.0,
-        )
-        src2 = ledger / "anchors" / "witness_test_99.ots"
-        src2.write_bytes(b"ots-proof-bytes")
-        witness_anchor.mirror_witness_anchors(ledger, wiki, lock=_HeldLock())
-
-        copied = witness_anchor.witness_anchor_proofs_dir(wiki) / "witness_test_99.ots"
+        (ots,) = [
+            att
+            for att in athenaeum_witness.open_ledger(ledger).attestations()
+            if att.source == "opentimestamps"
+        ]
+        assert ots.proof_path
+        proofs = witness_anchor.witness_anchor_proofs_dir(wiki)
+        copied = proofs / PurePosixPath(ots.proof_path).name
         assert copied.is_file()
-        assert copied.read_bytes() == b"ots-proof-bytes"
+        assert copied.read_bytes() == fake_ots.proof_bytes
 
-    def test_a_local_clock_attestation_with_no_proof_still_mirrors(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_local_clock_attestation_with_no_proof_still_mirrors(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
         witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         records = _mirror_records(wiki)
         assert records
@@ -793,40 +884,43 @@ class TestMirrorSchema:
 
 
 class TestSelectAnchorers:
-    def test_default_is_local_clock_only(self, tmp_path: Path) -> None:
-        anchorers = select_anchorers(None, tmp_path)
+    def test_default_is_local_clock_only(self) -> None:
+        anchorers = select_anchorers(None)
         assert [a.source for a in anchorers] == ["local-clock"]
+        assert all(isinstance(a, AnchorMethod) for a in anchorers)
 
-    def test_local_clock_is_always_present(self, tmp_path: Path) -> None:
-        config = {"librarian": {"receipt_anchor": {"adapters": ["opentimestamps"]}}}
-        anchorers = select_anchorers(config, tmp_path)
+    def test_local_clock_is_always_present(self) -> None:
+        anchorers = select_anchorers(OTS_CONFIG)
         assert [a.source for a in anchorers] == ["opentimestamps", "local-clock"]
 
-    def test_rfc3161_is_dropped_with_no_tsa_configured(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("PROMPTWITNESS_RFC3161_URL", raising=False)
-        config = {"librarian": {"receipt_anchor": {"adapters": ["rfc3161", "local-clock"]}}}
-        assert [a.source for a in select_anchorers(config, tmp_path)] == ["local-clock"]
-
-    def test_rfc3161_is_offered_once_a_tsa_is_configured(self, tmp_path: Path) -> None:
+    def test_opentimestamps_carries_its_calendars_and_block_source(self) -> None:
         config = {
             "librarian": {
                 "receipt_anchor": {
-                    "adapters": ["rfc3161"],
-                    "rfc3161_url": "https://tsa.example.invalid/tsr",
+                    "adapters": ["opentimestamps"],
+                    "ots_calendars": ["https://calendar.example.invalid"],
+                    "ots_block_source": "offline",
                 }
             }
         }
-        sources = [a.source for a in select_anchorers(config, tmp_path)]
-        assert sources == ["rfc3161:tsa.example.invalid", "local-clock"]
+        ots, local = select_anchorers(config)
+        assert ots.calendars == ("https://calendar.example.invalid",)
+        assert ots.block_source == "offline"
+        assert local.calendars == ()
 
-    def test_an_unknown_adapter_raises(self, tmp_path: Path) -> None:
+    def test_rfc3161_is_no_longer_an_adapter(self) -> None:
+        from athenaeum.config import ReceiptAnchorConfigError
+
+        config = {"librarian": {"receipt_anchor": {"adapters": ["rfc3161", "local-clock"]}}}
+        with pytest.raises(ReceiptAnchorConfigError):
+            select_anchorers(config)
+
+    def test_an_unknown_adapter_raises(self) -> None:
         from athenaeum.config import ReceiptAnchorConfigError
 
         config = {"librarian": {"receipt_anchor": {"adapters": ["carrier-pigeon"]}}}
         with pytest.raises(ReceiptAnchorConfigError):
-            select_anchorers(config, tmp_path)
+            select_anchorers(config)
 
     def test_select_sealer_is_unchanged_by_anchoring(self) -> None:
         """The two seams are independent: anchoring must not have changed
@@ -841,58 +935,58 @@ class TestSelectAnchorers:
 # ---------------------------------------------------------------------------
 
 
+def _ledger_with_a_pending_head(ledger: Path, fake_ots: type[_FakeOts], status: str) -> str:
+    """Seed a witness ledger with one turn whose head carries an
+    OpenTimestamps attestation in *status*, through the real
+    ``Ledger.anchor_head`` (the fake calendar), and return its subject."""
+    _append_witness_turn(ledger, prompt_digest="sha256:" + "d" * 64)
+    fake_ots.statuses = [status]
+    (att,) = athenaeum_witness.open_ledger(ledger).anchor_head(["opentimestamps"])
+    fake_ots.anchor_calls.clear()
+    return att.subject
+
+
 class TestUpgradePending:
     def test_a_pending_attestation_is_upgraded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        _append_witness_anchor(
-            ledger, subject="witness:pw-x:7", digest="sha256:" + "d" * 64,
-            source="opentimestamps", status="pending",
-        )
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        subject = _ledger_with_a_pending_head(ledger, fake_ots, "pending")
+
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
-        assert "witness:pw-x:7" in report.upgraded
-        assert anchorer.upgrade_calls == ["pending"]
+
+        assert report.upgraded == [subject]
+        assert fake_ots.upgrade_calls == ["pending"]
+        latest = [
+            att
+            for att in athenaeum_witness.open_ledger(ledger).attestations()
+            if att.source == "opentimestamps" and att.subject == subject
+        ][-1]
+        assert (latest.op, latest.status) == ("upgrade", "complete")
 
     def test_an_already_complete_attestation_is_not_upgraded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        _append_witness_anchor(
-            ledger, subject="witness:pw-x:7", digest="sha256:" + "d" * 64,
-            source="opentimestamps", status="complete",
-        )
-        anchorer = _FakeAnchorer()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        _ledger_with_a_pending_head(ledger, fake_ots, "complete")
+
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
         assert report.upgraded == []
-        assert anchorer.upgrade_calls == []
+        assert fake_ots.upgrade_calls == []
 
     def test_a_pending_attestation_with_no_configured_adapter_is_left_alone(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        _append_witness_anchor(
-            ledger, subject="witness:pw-x:7", digest="sha256:" + "d" * 64,
-            source="opentimestamps", status="pending",
-        )
-        report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
-        )
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        _ledger_with_a_pending_head(ledger, fake_ots, "pending")
+
+        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
         assert report.upgraded == []
+        assert fake_ots.upgrade_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -908,7 +1002,8 @@ class TestReceiptsAnchorCli:
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del wiki
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
 
         rc = main(["receipts", "anchor", "--path", str(knowledge_root), "--json"])
         assert rc == 0
@@ -928,7 +1023,7 @@ class TestReceiptsAnchorCli:
         from athenaeum.cli import main
 
         knowledge_root, _wiki, ledger = _ledger_with_receipts(tmp_path)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         assert main(["receipts", "anchor", "--path", str(knowledge_root), "--json"]) == 0
 
         # A second acquisition must succeed: a command that leaked the lock
@@ -944,7 +1039,7 @@ class TestReceiptsAnchorCli:
         from athenaeum.cli import main
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         assert main(["receipts", "anchor", "--path", str(knowledge_root)]) == 0
         out = capsys.readouterr().out
         assert f"anchored:  {MONTH}" in out
@@ -980,21 +1075,15 @@ class TestLibrarianCallSite:
 
         monkeypatch.delenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", raising=False)
         calls: list[Any] = []
-        monkeypatch.setattr(
-            witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a)
-        )
+        monkeypatch.setattr(witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a))
         librarian._maybe_run_nightly_anchor(self._ctx(tmp_path, config=None, lock=_HeldLock()))
         assert calls == []
 
-    def test_dry_run_does_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_dry_run_does_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from athenaeum import librarian
 
         calls: list[Any] = []
-        monkeypatch.setattr(
-            witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a)
-        )
+        monkeypatch.setattr(witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a))
         ctx = self._ctx(
             tmp_path,
             config={"librarian": {"witness_ledger_enabled": True}},
@@ -1004,15 +1093,11 @@ class TestLibrarianCallSite:
         librarian._maybe_run_nightly_anchor(ctx)
         assert calls == []
 
-    def test_no_lock_does_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_lock_does_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from athenaeum import librarian
 
         calls: list[Any] = []
-        monkeypatch.setattr(
-            witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a)
-        )
+        monkeypatch.setattr(witness_anchor, "run_nightly_anchor", lambda *a, **k: calls.append(a))
         librarian._maybe_run_nightly_anchor(
             self._ctx(
                 tmp_path,
@@ -1029,7 +1114,7 @@ class TestLibrarianCallSite:
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del wiki
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         snapshots: list[str] = []
         monkeypatch.setattr(
             librarian.FilesystemStore,
@@ -1043,15 +1128,14 @@ class TestLibrarianCallSite:
         )
         ctx.knowledge_root = knowledge_root
         ctx.wiki_root = knowledge_root / "wiki"
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
         librarian._maybe_run_nightly_anchor(ctx)
 
         assert iter_stored_anchors(knowledge_root / "wiki", MONTH)
         assert _mirror_records(knowledge_root / "wiki")
         assert len(snapshots) == 1
 
-    def test_a_failure_is_non_fatal(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_failure_is_non_fatal(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from athenaeum import librarian
 
         def _boom(*_a: Any, **_k: Any) -> None:
@@ -1077,44 +1161,30 @@ class TestLibrarianCallSite:
         between = source[anchor_at + len("    _maybe_run_nightly_anchor(ctx)") : push_at]
         assert between.strip() == ""
 
-    def test_a_still_pending_upgrade_appends_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_still_pending_upgrade_still_appends_its_attempt(
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        """A calendar can stay pending for hours. A line per nightly per
-        unconfirmed stamp would grow the ledger — and the off-machine
-        mirror — while recording nothing new."""
-        from promptwitness import ledger as pw_ledger
+        """An upgrade attempt is recorded by ``Ledger.anchor_head`` even when
+        the calendar still reports ``pending`` (a change from the in-tree
+        package, which wrote nothing); the pass reports no upgrade."""
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        subject = _ledger_with_a_pending_head(ledger, fake_ots, "pending")
+        fake_ots.upgraded_status = None  # the calendar still says pending
+        before = len(list(witness_helpers.iter_lines(ledger)))
 
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
-        _append_witness_anchor(
-            ledger, subject="witness:pw-x:7", digest="sha256:" + "d" * 64,
-            source="opentimestamps", status="pending",
-        )
-
-        class _StillPending(_FakeAnchorer):
-            def upgrade(self, att: Any) -> Any:
-                self.upgrade_calls.append(att.status)
-                return att
-
-        anchorer = _StillPending()
-        monkeypatch.setattr(
-            receipt_sealers, "select_anchorers", lambda config, ledger_dir=None: [anchorer]
-        )
-        before = len(list(pw_ledger.iter_lines(ledger)))
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=None, lock=_HeldLock()
+            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
         )
+
         assert report.upgraded == []
-        assert anchorer.upgrade_calls == ["pending"]
-        # Only the head anchor and the receipts anchor were appended — no
-        # upgrade line.
+        assert fake_ots.upgrade_calls == ["pending"]
         appended = [
             line
-            for line in list(pw_ledger.iter_lines(ledger))[before:]
+            for line in list(witness_helpers.iter_lines(ledger))[before:]
             if line.extra.get("op") == "upgrade"
         ]
-        assert appended == []
+        assert [line.extra["subject"] for line in appended] == [subject]
+        assert appended[0].extra["attestation"]["status"] == "pending"
 
 
 class TestWholePartitionOnly:
@@ -1126,7 +1196,7 @@ class TestWholePartitionOnly:
         del knowledge_root
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeAnchorer()])
+        sealer = _sealer(wiki, [_FakeMethod()])
         with pytest.raises(ValueError, match="whole partitions only"):
             sealer.seal(partition, 2, 3, lines[1:])
         assert iter_stored_anchors(wiki, MONTH) == []
@@ -1155,25 +1225,26 @@ class TestSessionEndIsUnchanged:
     """
 
     def test_session_end_anchors_the_head_with_no_new_content(
-        self, tmp_path: Path
+        self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
-        from promptwitness import ledger as pw_ledger
-
-        knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        del knowledge_root
+        _knowledge_root, _wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_anchor(
-            ledger, subject="witness:pw-x:1", digest="sha256:" + "a" * 64,
-            source="local-clock", status="complete",
+            ledger,
+            subject="witness:pw-x:1",
+            digest="sha256:" + "a" * 64,
+            source="local-clock",
+            status="complete",
         )
-        before = len(list(pw_ledger.iter_lines(ledger)))
+        before = len(list(witness_helpers.iter_lines(ledger)))
 
-        witness_anchor.run_session_end_anchor(ledger, wiki, budget_seconds=5.0)
+        witness_anchor.run_session_end_anchor(ledger, budget_seconds=5.0)
 
-        after = list(pw_ledger.iter_lines(ledger))
+        after = list(witness_helpers.iter_lines(ledger))
         head_anchors = [
             line
             for line in after[before:]
-            if line.kind == "anchor"
-            and str(line.extra.get("subject", "")).startswith("witness:")
+            if line.kind == "anchor" and str(line.extra.get("subject", "")).startswith("witness:")
         ]
         assert head_anchors, "SessionEnd anchors the head unconditionally"
+        # Head only: no receipt partition was stamped.
+        assert _receipts_stamps(fake_ots) == []

@@ -57,7 +57,7 @@ Each claim below was read at `origin/develop` 0d63b08c.
   `src/athenaeum/claude_code_adapter.py:main` is the `UserPromptSubmit`
   hook. It reads stdin once, appends a witness line
   (`_witness_turn`, which delegates to
-  `promptwitness.harness.claude_code.record_turn`), parses `prompt` and
+  `athenaeum_witness.record_turn`), parses `prompt` and
   `session_id` (`_read_hook_input`), and calls
   `athenaeum.context.build_context_for_turn`. That call records push
   telemetry through `record_context_push` and appends to a per-session
@@ -199,7 +199,7 @@ then happens follows from the code:
 
 1. `claude_code_adapter.main` calls `_witness_turn(cache_dir, raw)`
    **before** any gate. If the witness ledger is enabled, a Grok turn is
-   recorded through `promptwitness.harness.claude_code.record_turn`, under
+   recorded through `athenaeum_witness.record_turn`, under
    the `claude-code` harness ledger. Whether `record_turn` accepts the
    camelCase payload is unverified.
 2. `_read_hook_input` reads `prompt` and `session_id`. Grok's documented

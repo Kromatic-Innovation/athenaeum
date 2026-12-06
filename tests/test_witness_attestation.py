@@ -19,13 +19,11 @@ import base64
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import athenaeum_witness
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from athenaeum.witness_attestation import (
     MISS_REASONS,
@@ -33,9 +31,8 @@ from athenaeum.witness_attestation import (
     AttestationOutcome,
     attest,
 )
-from promptwitness import canon, ledger
-from promptwitness.harness import claude_code
-from promptwitness.signing import derive_key_id
+from tests import witness_helpers
+from tests.witness_helpers import canon
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -48,12 +45,12 @@ _UTTERANCE_TEXT = "the user literally said: the winning claim, right here"
 _UTTERANCE_DIGEST = hashlib.sha256(canon.normalize(_UTTERANCE_TEXT).encode("utf-8")).hexdigest()
 
 
-def _append_turn(d: Path, **kwargs: object) -> ledger.WitnessLine:
+def _append_turn(d: Path, **kwargs: object) -> athenaeum_witness.WitnessLine:
     defaults: dict[str, object] = {
         "kind": "turn",
         "harness": "claude-code",
         "harness_version": "2.1.308",
-        "hook_version": "promptwitness 0.1.0",
+        "hook_version": witness_helpers.HOOK_VERSION,
         "session": "s1",
         "turn": 1,
         "prompt_id": "p1",
@@ -66,7 +63,7 @@ def _append_turn(d: Path, **kwargs: object) -> ledger.WitnessLine:
         "signals": {"entrypoint": "cli"},
     }
     defaults.update(kwargs)
-    return ledger.append_line(d, **defaults)  # type: ignore[arg-type]
+    return witness_helpers.append_line(d, **defaults)  # type: ignore[arg-type]
 
 
 def _good_attest_kwargs(**overrides: object) -> dict[str, object]:
@@ -89,9 +86,7 @@ def _no_append_only_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tamper tests below rewrite a partition in place. On macOS the
     ledger marks new partitions ``uappnd``, which makes that rewrite fail
     with PermissionError; skip the flag so the tests run on every host."""
-    monkeypatch.setattr(
-        ledger, "_apply_append_only_protection", lambda _p: {"protection": "unsupported"}
-    )
+    witness_helpers.unprotected(monkeypatch)
 
 
 def _read_partition_lines(path: Path) -> list[bytes]:
@@ -99,66 +94,30 @@ def _read_partition_lines(path: Path) -> list[bytes]:
 
 
 def _single_partition(d: Path) -> Path:
-    names = ledger.list_partitions(d)
+    names = witness_helpers.list_partitions(d)
     assert len(names) == 1
     return d / names[0]
 
 
-@dataclass
-class _StubKeyProvider:
-    """A ``promptwitness.ledger.KeyProviderLike``-shaped stub (issue
-    athenaeum#2333 tests only): a REAL, in-memory-only Ed25519 keypair that
-    can CLAIM any strength label — the shipped adapters only ever claim
-    ``"software-file"``/``"os-keystore"``/``"none"``, but these tests
-    exercise the claimed-vs-registered COMPARISON, not which adapter
-    produced the claim, so a stub lets a fixture match the issue's own
-    ``os-keystore``/``hardware-presence`` wording exactly. Never writes a
-    PEM anywhere — ``public_key()`` uses ``Encoding.Raw``/``PublicFormat.
-    Raw``, never ``private_bytes``, so no key material (public or private)
-    ever takes PEM shape in this process."""
-
-    signer: Ed25519PrivateKey
-    claimed_strength: str
-
-    def key_id(self) -> str:
-        return derive_key_id(self.public_key(), "ed25519")
-
-    def algorithm(self) -> str:
-        return "ed25519"
-
-    def strength(self) -> str:
-        return self.claimed_strength
-
-    def presence_required(self) -> bool:
-        return False
-
-    def sign(self, payload: bytes) -> bytes:
-        return bytes(self.signer.sign(payload))
-
-    def public_key(self) -> bytes:
-        return self.signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-
-
-def _stub_provider(claimed_strength: str) -> _StubKeyProvider:
-    return _StubKeyProvider(Ed25519PrivateKey.generate(), claimed_strength)
-
-
-def _registry_config(provider: _StubKeyProvider, *, registered_strength: str) -> dict[str, Any]:
-    """A ``librarian.witness.keys`` config dict registering *provider*'s
-    public key at *registered_strength* — the exact shape
-    ``athenaeum.config.resolve_witness_keys`` reads."""
-    return {
-        "librarian": {
-            "witness": {
-                "keys": {
-                    provider.key_id(): {
-                        "public_key": base64.b64encode(provider.public_key()).decode("ascii"),
-                        "strength": registered_strength,
-                    }
-                }
-            }
-        }
+def _signed_turn(
+    d: Path, device: Any, tier: str, **kwargs: object
+) -> athenaeum_witness.WitnessLine:
+    """A signed ``turn`` line (record format v2: a session key under a
+    certificate *device* signed, claiming storage *tier*), with the same
+    defaults as :func:`_append_turn`."""
+    defaults: dict[str, object] = {
+        "turn": 1,
+        "prompt_id": "p1",
+        "prompt_kind": "human",
+        "prompt_digest": canon.digest(canon.normalize(_UTTERANCE_TEXT)),
+        "raw_digest": canon.digest(_UTTERANCE_TEXT),
+        "prompt_chars": len(_UTTERANCE_TEXT),
+        "channel": "interactive",
+        "resumed": False,
+        "signals": {"entrypoint": "cli"},
     }
+    defaults.update(kwargs)
+    return witness_helpers.signed_turn(d, device=device, tier=tier, **defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -187,12 +146,12 @@ class TestHit:
 
     def test_hit_is_anchored_when_an_anchor_line_covers_its_seq(self, tmp_path: Path) -> None:
         line = _append_turn(tmp_path)
-        ledger.append_line(
+        witness_helpers.append_line(
             tmp_path,
             kind="anchor",
             harness="claude-code",
             harness_version="",
-            hook_version="promptwitness 0.1.0",
+            hook_version=witness_helpers.HOOK_VERSION,
             extra={
                 "subject": f"witness:{line.ledger_id}:{line.seq}",
                 "digest": line.line_hash(),
@@ -212,7 +171,7 @@ class TestSlashCommandHit:
     (outside the args span) does not.
 
     The witness line is built through the REAL producer
-    (`claude_code.record_turn`, which calls `slash_args_segment`
+    (`athenaeum_witness.record_turn`, which calls `slash_args_segment`
     internally) rather than a hand-built `Segment` -- `slash_args_segment`
     hashes the RAW `<command-args>` span, not a normalized one (see
     `witness_attestation`'s "Known deviation" docstring note), so a
@@ -231,12 +190,12 @@ class TestSlashCommandHit:
 
     def _record_via_real_producer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> ledger.WitnessLine:
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path))
-        monkeypatch.setattr(claude_code, "_probe_has_tty", lambda pid: True)
+    ) -> athenaeum_witness.WitnessLine:
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path))
+        monkeypatch.setattr(witness_helpers.claude_code, "_probe_has_tty", lambda pid: True)
         raw = json.dumps({"prompt": self._PROMPT, "session_id": "s1", "prompt_id": "p1"})
         env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
-        return claude_code.record_turn(raw, env)
+        return athenaeum_witness.record_turn(raw, env)
 
     def test_claim_inside_command_args_attests_as_slash_args(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -587,7 +546,7 @@ class TestForgeryPins:
             "transcript-promptsource:x",
             "sidechain",
             "flag-off",
-            "witness-strength-mismatch:os-keystore",
+            "witness-strength-mismatch:keychain",
             "witness-unavailable",
         ):
             prefix = reason.split(":", 1)[0]
@@ -702,7 +661,7 @@ class TestChainOkField:
 # ---------------------------------------------------------------------------
 
 
-def _four_turn_ledger(d: Path) -> list[ledger.WitnessLine]:
+def _four_turn_ledger(d: Path) -> list[athenaeum_witness.WitnessLine]:
     """Turns p0..p3 (seq 1..4); only p1 carries the attested digest."""
     out = []
     for i in range(4):
@@ -767,7 +726,7 @@ class TestChainIntactThroughBoundary:
         """The last TURN line, followed by another line (as a SessionEnd
         anchor line follows it once athenaeum#2156 lands)."""
         lines = _four_turn_ledger(tmp_path)
-        ledger.append_line(
+        witness_helpers.append_line(
             tmp_path,
             kind="anchor",
             harness="claude-code",
@@ -825,6 +784,10 @@ class TestChainIntactThroughBoundary:
 
 
 class TestWitnessStrengthVerification:
+    """A line CLAIMS the storage tier on its session certificate
+    (``key.cert.storage.tier``); the claim verifies only when the DEVICE key
+    that signed the certificate is registered at a tier >= the claim."""
+
     def test_unsigned_line_verifies_as_none_with_no_incident(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -844,14 +807,14 @@ class TestWitnessStrengthVerification:
     def test_out_of_vocabulary_claimed_strength_is_unverifiable(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Defensive branch: a claimed strength that is not even in
+        """Defensive branch: a claimed tier that is not even in
         :data:`~athenaeum.config.WITNESS_KEY_STRENGTHS` (corrupt/foreign
         ledger data) is treated as unverifiable, same as "no key" -- never
         an ``IndexError``/``ValueError`` from the strength-ordering
         lookup."""
-        provider = _stub_provider("quantum-teleportation")  # not a real tier
-        _append_turn(tmp_path, key_provider=provider)
-        config = _registry_config(provider, registered_strength="os-keystore")
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "quantum-teleportation")  # not a real tier
+        config = witness_helpers.key_registry(device, "keychain")
         index = AttestationIndex.load(tmp_path, config=config)
         with caplog.at_level(logging.WARNING, logger="athenaeum.witness_attestation"):
             outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
@@ -862,93 +825,107 @@ class TestWitnessStrengthVerification:
     def test_claimed_nonnone_strength_with_no_signature_is_unverifiable(
         self, tmp_path: Path
     ) -> None:
-        """Defensive branch: a line whose ``key.strength`` claims something
-        other than ``"none"`` but carries no ``sig`` at all (malformed/
-        tampered raw ledger data -- the real writer never produces this
-        combination, per :class:`~promptwitness.ledger.KeyInfo`'s own
-        docstring) is still treated as unverifiable rather than raising."""
-        provider = _stub_provider("os-keystore")
-        _append_turn(tmp_path, key_provider=provider)
+        """Defensive branch: a line whose certificate claims a tier other
+        than ``"none"`` but carries no ``sig`` at all (malformed/tampered
+        raw ledger data -- the real writer never produces this combination)
+        is still treated as unverifiable rather than raising."""
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "keychain")
         partition = _single_partition(tmp_path)
         lines = _read_partition_lines(partition)
         obj = json.loads(lines[0])
-        del obj["sig"]  # strength still claims "os-keystore"
+        del obj["sig"]  # the certificate still claims "keychain"
         lines[0] = canon.canonical_json(obj)
         partition.write_bytes(b"\n".join(lines) + b"\n")
 
-        config = _registry_config(provider, registered_strength="os-keystore")
+        config = witness_helpers.key_registry(device, "keychain")
         index = AttestationIndex.load(tmp_path, config=config)
         outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
         assert outcome.witness_strength_verified == "none"
-        assert outcome.miss_reason == "witness-strength-mismatch:os-keystore"
+        assert outcome.miss_reason == "witness-strength-mismatch:keychain"
 
     def test_unregistered_key_downgrades_to_none_with_incident(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """AC: a line claiming ``os-keystore`` strength, signed by a key
-        no operator ever registered, yields verified strength ``"none"``
+        """AC: a line claiming ``keychain`` strength, certified by a device
+        key no operator ever registered, yields verified strength ``"none"``
         and an incident -- while the attestation itself is STILL a hit
         (provenance is unaffected)."""
-        provider = _stub_provider("os-keystore")
-        _append_turn(tmp_path, key_provider=provider)
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "keychain")
         index = AttestationIndex.load(tmp_path)  # no config => empty registry
         with caplog.at_level(logging.WARNING, logger="athenaeum.witness_attestation"):
             outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
-        assert outcome.witness_strength == "os-keystore"  # self-asserted field: unchanged
+        assert outcome.witness_strength == "keychain"  # self-asserted field: unchanged
         assert outcome.witness_strength_verified == "none"
-        assert outcome.miss_reason == "witness-strength-mismatch:os-keystore"
+        assert outcome.miss_reason == "witness-strength-mismatch:keychain"
         records = [r for r in caplog.records if r.name == "athenaeum.witness_attestation"]
         assert len(records) == 1
-        assert "witness-strength-mismatch:os-keystore" in records[0].getMessage()
+        assert "witness-strength-mismatch:keychain" in records[0].getMessage()
 
-    def test_registered_key_at_or_above_claimed_strength_keeps_the_claim(
+    def test_a_different_registered_device_key_does_not_vouch(self, tmp_path: Path) -> None:
+        """Registering SOME other device key does not substantiate a claim
+        certified by an unregistered one."""
+        device = witness_helpers.device_key()
+        other = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "keychain")
+        index = AttestationIndex.load(
+            tmp_path, config=witness_helpers.key_registry(other, "hardware")
+        )
+        outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
+        assert outcome.hit
+        assert outcome.witness_strength_verified == "none"
+        assert outcome.miss_reason == "witness-strength-mismatch:keychain"
+
+    def test_registered_key_at_claimed_strength_keeps_the_claim(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """AC: a line whose signature verifies under a registered key
-        whose registered strength is AT LEAST the claimed strength keeps
-        its strength -- no incident."""
-        provider = _stub_provider("os-keystore")
-        _append_turn(tmp_path, key_provider=provider)
-        config = _registry_config(provider, registered_strength="os-keystore")
+        """AC: a line whose certificate verifies under a registered device
+        key whose registered tier EQUALS the claimed tier keeps its
+        strength -- no incident."""
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "keychain")
+        config = witness_helpers.key_registry(device, "keychain")
         index = AttestationIndex.load(tmp_path, config=config)
         with caplog.at_level(logging.WARNING, logger="athenaeum.witness_attestation"):
             outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
-        assert outcome.witness_strength_verified == "os-keystore"
+        assert outcome.witness_strength_verified == "keychain"
         assert outcome.miss_reason is None
         assert caplog.records == []
 
     def test_registered_key_strictly_above_claimed_strength_keeps_the_claim(
         self, tmp_path: Path
     ) -> None:
-        """"At least" means a registered key can be STRONGER than what a
-        line claims, too -- still no mismatch."""
-        provider = _stub_provider("software-file")
-        _append_turn(tmp_path, key_provider=provider)
-        config = _registry_config(provider, registered_strength="hardware-presence")
+        """ "At least" means a registered key can be STRONGER than what a
+        line claims, too -- still no mismatch; the claim (not the
+        registered tier) is what is reported."""
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "file")
+        config = witness_helpers.key_registry(device, "hardware")
         index = AttestationIndex.load(tmp_path, config=config)
         outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
-        assert outcome.witness_strength_verified == "software-file"
+        assert outcome.witness_strength_verified == "file"
         assert outcome.miss_reason is None
 
     def test_claimed_strength_above_registered_downgrades_with_incident(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """AC: a claimed strength ABOVE the registered strength yields
-        ``"none"`` and an incident, even though the key IS registered and
-        the signature itself verifies fine."""
-        provider = _stub_provider("hardware-presence")
-        _append_turn(tmp_path, key_provider=provider)
-        config = _registry_config(provider, registered_strength="os-keystore")
+        """AC: a claimed tier ABOVE the registered tier yields ``"none"``
+        and an incident, even though the key IS registered and the
+        signature itself verifies fine."""
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "hardware")
+        config = witness_helpers.key_registry(device, "keychain")
         index = AttestationIndex.load(tmp_path, config=config)
         with caplog.at_level(logging.WARNING, logger="athenaeum.witness_attestation"):
             outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
         assert outcome.witness_strength_verified == "none"
-        assert outcome.miss_reason == "witness-strength-mismatch:hardware-presence"
+        assert outcome.miss_reason == "witness-strength-mismatch:hardware"
         records = [r for r in caplog.records if r.name == "athenaeum.witness_attestation"]
         assert len(records) == 1
 
@@ -958,8 +935,8 @@ class TestWitnessStrengthVerification:
         """A registered key whose signature does NOT verify (tampered
         ``sig``) is treated exactly like an unregistered key -- never as a
         chain break (the hash chain itself is untouched)."""
-        provider = _stub_provider("os-keystore")
-        _append_turn(tmp_path, key_provider=provider)
+        device = witness_helpers.device_key()
+        _signed_turn(tmp_path, device, "keychain")
         partition = _single_partition(tmp_path)
         lines = _read_partition_lines(partition)
         obj = json.loads(lines[0])
@@ -970,13 +947,13 @@ class TestWitnessStrengthVerification:
         lines[0] = canon.canonical_json(obj)
         partition.write_bytes(b"\n".join(lines) + b"\n")
 
-        config = _registry_config(provider, registered_strength="os-keystore")
+        config = witness_helpers.key_registry(device, "keychain")
         index = AttestationIndex.load(tmp_path, config=config)
         assert index.chain_ok is True
         outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
         assert outcome.hit
         assert outcome.witness_strength_verified == "none"
-        assert outcome.miss_reason == "witness-strength-mismatch:os-keystore"
+        assert outcome.miss_reason == "witness-strength-mismatch:keychain"
 
 
 # ---------------------------------------------------------------------------
@@ -984,13 +961,15 @@ class TestWitnessStrengthVerification:
 # ---------------------------------------------------------------------------
 
 
-def _anchor(tmp_path: Path, line: ledger.WitnessLine, *, source: str, status: str) -> None:
-    ledger.append_line(
+def _anchor(
+    tmp_path: Path, line: athenaeum_witness.WitnessLine, *, source: str, status: str
+) -> None:
+    witness_helpers.append_line(
         tmp_path,
         kind="anchor",
         harness="claude-code",
         harness_version="",
-        hook_version="promptwitness 0.1.0",
+        hook_version=witness_helpers.HOOK_VERSION,
         extra={
             "subject": f"witness:{line.ledger_id}:{line.seq}",
             "digest": line.line_hash(),
@@ -1080,12 +1059,12 @@ class TestWitnessAnchorSource:
         plain ``source`` label -- never shipped today, but defensively
         honoured."""
         line = _append_turn(tmp_path)
-        ledger.append_line(
+        witness_helpers.append_line(
             tmp_path,
             kind="anchor",
             harness="claude-code",
             harness_version="",
-            hook_version="promptwitness 0.1.0",
+            hook_version=witness_helpers.HOOK_VERSION,
             extra={
                 "subject": f"witness:{line.ledger_id}:{line.seq}",
                 "digest": line.line_hash(),
@@ -1105,12 +1084,12 @@ class TestWitnessAnchorSource:
 
     def test_malformed_anchor_line_falls_back_to_local_clock(self, tmp_path: Path) -> None:
         line = _append_turn(tmp_path)
-        ledger.append_line(
+        witness_helpers.append_line(
             tmp_path,
             kind="anchor",
             harness="claude-code",
             harness_version="",
-            hook_version="promptwitness 0.1.0",
+            hook_version=witness_helpers.HOOK_VERSION,
             extra={"subject": f"witness:{line.ledger_id}:{line.seq}"},  # no "attestation" at all
         )
         index = AttestationIndex.load(tmp_path)
@@ -1198,7 +1177,7 @@ class TestSharedPromptId:
                 calls.append(args)
                 return "sentinel"
 
-        index._ledger_index = _Spy()  # type: ignore[assignment]
+        index._turn_index = _Spy()  # type: ignore[assignment]
         assert index.lookup("p-100", "s-demo", "d") == "sentinel"
         assert calls == [("p-100", "s-demo", "d")]
 
@@ -1214,12 +1193,12 @@ class TestWitnessPaste:
 
     def _record(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str
-    ) -> ledger.WitnessLine:
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path))
-        monkeypatch.setattr(claude_code, "_probe_has_tty", lambda pid: True)
+    ) -> athenaeum_witness.WitnessLine:
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path))
+        monkeypatch.setattr(witness_helpers.claude_code, "_probe_has_tty", lambda pid: True)
         raw = json.dumps({"prompt": prompt, "session_id": "s1", "prompt_id": "p1"})
         env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
-        return claude_code.record_turn(raw, env)
+        return athenaeum_witness.record_turn(raw, env)
 
     def _attest(self, tmp_path: Path, prompt: str, claim: str):  # type: ignore[no-untyped-def]
         digest = hashlib.sha256(canon.normalize(prompt).encode("utf-8")).hexdigest()
@@ -1332,35 +1311,35 @@ class TestWitnessPaste:
         outcome = self._attest(tmp_path, self._WRAPPED, "draft an answer")
         assert outcome.witness_paste == "detected"
         assert part.read_bytes() == before
-        assert ledger.verify_chain(tmp_path).first_break_seq is None
+        assert athenaeum_witness.open_ledger(tmp_path).verify().first_break_seq is None
 
     def test_no_miss_reason_was_added_for_paste(self) -> None:
         assert not [r for r in MISS_REASONS if "paste" in r]
 
 
 # ---------------------------------------------------------------------------
-# promptwitness absent (issue athenaeum#3306): core modules load, nothing is
+# athenaeum_witness absent (issue athenaeum#3306): core modules load, nothing is
 # ever witnessed, one warning per process.
 # ---------------------------------------------------------------------------
 
 #: Prepended to every absence script: a meta-path finder that refuses every
-#: ``promptwitness`` import. Run in a fresh interpreter, so no module is
+#: ``athenaeum_witness`` import. Run in a fresh interpreter, so no module is
 #: already cached and every module-scope import really re-executes.
-PROMPTWITNESS_BLOCKER = """
+ATHENAEUM_WITNESS_BLOCKER = """
 import importlib.abc, sys
 
 class _Block(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
-        if name == "promptwitness" or name.startswith("promptwitness."):
-            raise ImportError("promptwitness hidden by test: " + name)
+        if name == "athenaeum_witness" or name.startswith("athenaeum_witness."):
+            raise ImportError("athenaeum_witness hidden by test: " + name)
         return None
 
 sys.meta_path.insert(0, _Block())
 """
 
 
-def run_without_promptwitness(script: str, tmp_path: Path) -> dict[str, Any]:
-    """Run *script* in a fresh interpreter with ``promptwitness`` hidden and
+def run_without_witness(script: str, tmp_path: Path) -> dict[str, Any]:
+    """Run *script* in a fresh interpreter with ``athenaeum_witness`` hidden and
     return the JSON object it prints as its last stdout line. ``src/`` of
     THIS checkout is put first on the path so the code under test is what
     is imported, never an installed copy."""
@@ -1371,10 +1350,10 @@ def run_without_promptwitness(script: str, tmp_path: Path) -> dict[str, Any]:
     src = Path(__file__).resolve().parents[1] / "src"
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(src), env.get("PYTHONPATH", "")])
-    env["PROMPTWITNESS_DIR"] = str(tmp_path / "witness")
+    env["ATHENAEUM_WITNESS_DIR"] = str(tmp_path / "witness")
     env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
     proc = subprocess.run(
-        [sys.executable, "-c", PROMPTWITNESS_BLOCKER + script],
+        [sys.executable, "-c", ATHENAEUM_WITNESS_BLOCKER + script],
         capture_output=True,
         text=True,
         env=env,
@@ -1387,9 +1366,9 @@ def run_without_promptwitness(script: str, tmp_path: Path) -> dict[str, Any]:
     return result
 
 
-class TestPromptwitnessAbsent:
+class TestWitnessAbsent:
     def test_core_modules_import_and_no_claim_is_witnessed(self, tmp_path: Path) -> None:
-        result = run_without_promptwitness(
+        result = run_without_witness(
             """
 import json, logging
 
@@ -1404,7 +1383,7 @@ logging.getLogger("athenaeum.witness_attestation").addHandler(_Capture())
 import athenaeum.corrections
 import athenaeum.transcript_receipts
 from athenaeum.witness_attestation import (
-    AttestationIndex, attest, promptwitness_available, resolve_default_witness_dir,
+    AttestationIndex, attest, witness_available, resolve_default_witness_dir,
 )
 
 outcomes = []
@@ -1424,10 +1403,10 @@ for _ in range(2):
         ))
 
 print(json.dumps({
-    "promptwitness_loaded": any(
-        m == "promptwitness" or m.startswith("promptwitness.") for m in sys.modules
+    "witness_loaded": any(
+        m == "athenaeum_witness" or m.startswith("athenaeum_witness.") for m in sys.modules
     ),
-    "available": promptwitness_available(),
+    "available": witness_available(),
     "index_available": index.available,
     "ledger_present": index.ledger_present,
     "chain_ok": index.chain_ok,
@@ -1441,7 +1420,7 @@ print(json.dumps({
 """,
             tmp_path,
         )
-        assert result["promptwitness_loaded"] is False
+        assert result["witness_loaded"] is False
         assert result["available"] is False
         assert result["index_available"] is False
         assert result["ledger_present"] is False
@@ -1453,7 +1432,7 @@ print(json.dumps({
         assert result["tags"] == ["None"]
         # One warning per process: two loads + six attests + one extra probe.
         assert len(result["warnings"]) == 1
-        assert "promptwitness is not installed" in result["warnings"][0]
+        assert "athenaeum-witness is not installed" in result["warnings"][0]
 
     def test_flag_on_receipt_run_and_corrections_never_witness(self, tmp_path: Path) -> None:
         """The real callers, not just ``attest()``: a flag-on ``ReceiptRun``
@@ -1462,7 +1441,7 @@ print(json.dumps({
         src = Path(__file__).resolve().parents[1] / "src"
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        result = run_without_promptwitness(
+        result = run_without_witness(
             f"""
 import json
 import athenaeum
@@ -1483,7 +1462,7 @@ outcome, _digest, _origin = attest_user_stated_records(
 
 # Decision-time path: a receipt that WOULD outrank if its chain were intact.
 corrections._lookup_receipt_by_witness_ref = lambda wiki_root, ref: {{
-    "witness_strength_verified": "os-keystore",
+    "witness_strength_verified": "keychain",
     "witness_anchor_source": "opentimestamps",
 }}
 seen = []

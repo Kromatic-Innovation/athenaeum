@@ -127,6 +127,15 @@ The trust graph belongs in **athenaeum**. It is a store-integrity rule over athe
 
 ## 3. The promptwitness dependency, precisely
 
+> **Current state (athenaeum#3307).** The extraction this section anticipates
+> has happened: the package is the separate `athenaeum-witness` distribution
+> (`athenaeum_witness`), and athenaeum uses only its public API. The strength
+> vocabulary is now `none` plus the package's storage tiers (`file` <
+> `keychain` < `hardware`), read from `key.cert.storage.tier` and verified
+> through the package's `Ledger.verify` against the enrolled device keys in
+> `librarian.witness.keys`. The analysis below is kept as the record and still
+> uses the old names.
+
 Most of athenaeum#2144's athenaeum-side data path **has already shipped**. athenaeum#2147, athenaeum#2149, athenaeum#2150, athenaeum#2151, athenaeum#2152, athenaeum#2156, athenaeum#2040, athenaeum#2157, athenaeum#2158, athenaeum#2159 and athenaeum#2160 are all closed. "Depends on promptwitness" therefore means four narrower things.
 
 | Gap | Evidence | Effect on the trust graph | Blocks |

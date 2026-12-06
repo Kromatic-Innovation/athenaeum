@@ -22,8 +22,7 @@ Two files are generated, both committed:
     than migrated, never competes), else ``legacy-removal`` when the test imports one of
     its modules, else the shared lane ``wx-shared`` (athenaeum#3464, athenaeum#3496;
     ``unassigned`` remains only for a file that does not parse). A test listed in
-    ``legacy_removal.txt`` is ``legacy-removal``'s. A ``test_promptwitness_*`` file is
-    always ``wx-shared``: promptwitness is outside the boundary. The one exception is a lane's own
+    ``legacy_removal.txt`` is ``legacy-removal``'s. The one exception is a lane's own
     ``tests/storage_wave/test_<lane>_acceptance.py`` (lane id, hyphens as underscores),
     which is owned by that lane (athenaeum#3242).
 
@@ -218,9 +217,6 @@ def owner_of(
     if path.relative_to(REPO).as_posix() in legacy_tests:
         return LEGACY_LANE
     stem = path.stem.removeprefix("test_")
-    if stem.startswith("promptwitness"):
-        # promptwitness is outside the storage boundary (to be extracted, athenaeum#2162).
-        return SHARED_LANE
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError:

@@ -9901,7 +9901,7 @@ def resolve_witness_attestation_enabled(config: dict[str, Any] | None) -> bool:
 
     Gates :mod:`athenaeum.witness_attestation` entirely: with this off,
     :func:`athenaeum.transcript_receipts.write_receipt_for_origin` never
-    loads the ``promptwitness`` ledger and a ``user-stated`` classification
+    loads the witness ledger and a ``user-stated`` classification
     is written exactly as it was before this issue existed — the
     ``correct_*`` authorship gate's live-classification decision is
     byte-identical, pinned by
@@ -9949,18 +9949,16 @@ def resolve_witness_attestation_enabled(config: dict[str, Any] | None) -> bool:
 # `resolve_receipt_signing_op_reference`'s identical note above. No seeds
 # in `_DEFAULTS` (issue athenaeum#231).
 #
-# These six keys are the NIGHTLY anchoring path's config surface
+# These five keys are the NIGHTLY anchoring path's config surface
 # (athenaeum#2040, out of scope here). The two anchor paths athenaeum#2156
 # itself ships -- the `UserPromptSubmit` hook's periodic spawn and the
 # `session-end` anchor step, both in `athenaeum.claude_code_adapter` --
-# use promptwitness's own env-based resolvers directly
-# (`promptwitness.anchor.resolve_block_source`,
-# `promptwitness.anchor_rfc3161.resolve_rfc3161_url`): the hook never loads
+# use the witness package's own env-based configuration: the hook never loads
 # athenaeum.yaml at all (it is a latency-sensitive per-prompt hook), and
 # session-end's own constraint is a wall-clock budget, not adapter
 # selection. These resolvers exist so the nightly lane, this parity gate,
 # and `docs/reference/configuration.md` have a documented, discoverable
-# home for the six knobs the design names, ahead of athenaeum#2040 wiring
+# home for the five knobs the design names, ahead of athenaeum#2040 wiring
 # them to a consumer.
 # ---------------------------------------------------------------------------
 
@@ -9977,20 +9975,17 @@ class ReceiptAnchorConfigError(ValueError):
 
 
 #: Accepted ``librarian.receipt_anchor.adapters`` entries (issue
-#: athenaeum#2156). ``local-clock`` is the mandatory fallback
-#: (``promptwitness.anchor.LocalClockAnchorer``) and is always present in
+#: athenaeum#2156). They are the witness package's timestamping methods.
+#: ``local-clock`` is the mandatory fallback and is always present in
 #: :func:`resolve_receipt_anchor_adapters`'s return value even when absent
-#: from an explicit list; ``opentimestamps`` and ``rfc3161`` name the two
-#: optional network sources (``promptwitness.anchor.OpenTimestampsAnchorer``,
-#: ``promptwitness.anchor_rfc3161.Rfc3161Anchorer``).
-RECEIPT_ANCHOR_ADAPTERS = ("local-clock", "opentimestamps", "rfc3161")
+#: from an explicit list; ``opentimestamps`` is the optional network source.
+RECEIPT_ANCHOR_ADAPTERS = ("local-clock", "opentimestamps")
 
-#: Default OpenTimestamps calendars (issue athenaeum#2156) — duplicated
-#: from ``promptwitness.anchor.DEFAULT_CALENDARS`` rather than imported:
-#: this module is the import root of nearly every CLI command, and
-#: ``src/promptwitness`` is a separate, independently-extractable package
-#: (athenaeum#2162) that must not be pulled in at this module's top level
-#: just to resolve one yaml default.
+#: Default OpenTimestamps calendars (issue athenaeum#2156) — a copy of the
+#: witness package's own default calendar list rather than an import: this
+#: module is the import root of nearly every CLI command, and the optional
+#: ``athenaeum-witness`` distribution must not be needed just to resolve
+#: one yaml default.
 DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS = (
     "https://a.pool.opentimestamps.org",
     "https://b.pool.opentimestamps.org",
@@ -9998,8 +9993,8 @@ DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS = (
 )
 
 #: Default public block explorer for full OpenTimestamps verification
-#: (issue athenaeum#2156) — duplicated from
-#: ``promptwitness.anchor.DEFAULT_BLOCK_SOURCE`` for the same reason.
+#: (issue athenaeum#2156) — a copy of the witness package's default, for
+#: the same reason.
 DEFAULT_RECEIPT_ANCHOR_OTS_BLOCK_SOURCE = "https://blockstream.info/api"
 
 
@@ -10053,8 +10048,8 @@ def resolve_receipt_anchor_ots_calendars(config: dict[str, Any] | None) -> list[
     ``librarian.receipt_anchor.ots_calendars`` must be a non-empty list of
     non-empty strings; any other shape raises
     :class:`ReceiptAnchorConfigError`. yaml only, no env override — an
-    operator who wants a per-invocation override uses ``promptwitness
-    anchor``'s own CLI flags directly (see :mod:`promptwitness.anchor`).
+    operator who wants a per-invocation override uses the
+    ``athenaeum-witness anchor`` command's own flags directly.
     """
     raw: Any = None
     if isinstance(config, dict):
@@ -10082,9 +10077,8 @@ def resolve_receipt_anchor_ots_block_source(config: dict[str, Any] | None) -> st
     (:data:`DEFAULT_RECEIPT_ANCHOR_OTS_BLOCK_SOURCE`).
 
     ``librarian.receipt_anchor.ots_block_source`` — ``"offline"`` is a
-    valid value here too, the same sentinel
-    ``promptwitness.anchor.resolve_block_source`` recognizes (no network
-    access at all). yaml only, no env override.
+    valid value here too, the same sentinel the witness package recognizes
+    (no network access at all). yaml only, no env override.
     """
     raw: Any = None
     if isinstance(config, dict):
@@ -10096,28 +10090,6 @@ def resolve_receipt_anchor_ots_block_source(config: dict[str, Any] | None) -> st
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
     return DEFAULT_RECEIPT_ANCHOR_OTS_BLOCK_SOURCE
-
-
-def resolve_receipt_anchor_rfc3161_url(config: dict[str, Any] | None) -> str | None:
-    """Resolve the RFC 3161 TSA URL for the nightly anchoring path's
-    optional second attestation source (issue athenaeum#2156). DEFAULT
-    ``None`` — unset, the same no-free-default stance
-    ``promptwitness.anchor_rfc3161.resolve_rfc3161_url`` takes: no TSA is
-    free to nominate on an operator's behalf, so an unconfigured URL means
-    the adapter is simply not offered.
-
-    ``librarian.receipt_anchor.rfc3161_url``. yaml only, no env override.
-    """
-    raw: Any = None
-    if isinstance(config, dict):
-        _librarian = config.get("librarian")
-        if isinstance(_librarian, dict):
-            _receipt_anchor = _librarian.get("receipt_anchor")
-            if isinstance(_receipt_anchor, dict):
-                raw = _receipt_anchor.get("rfc3161_url")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return None
 
 
 def resolve_receipt_anchor_timeout_seconds(config: dict[str, Any] | None) -> float:
@@ -10201,20 +10173,15 @@ def resolve_witness_ledger_enabled(config: dict[str, Any] | None) -> bool:
 
 
 #: The signing-key strength vocabulary, weakest to strongest (issue
-#: athenaeum#2333). Duplicated from `promptwitness.signing.STRENGTHS` rather
-#: than imported: this module has no `promptwitness` import today, and
-#: `athenaeum.witness_attestation` (the sole consumer of this tuple) is
-#: under an explicit out-of-scope line in athenaeum#2333 forbidding any NEW
-#: `promptwitness` import beyond what it already uses. Same "duplicate +
-#: bind with a parity test" discipline `promptwitness.signing.derive_key_id`
-#: documents against `athenaeum.receipt_sealers.derive_key_id` -- see
-#: `tests/test_witness_keys_config.py::test_strengths_match_promptwitness_signing`.
+#: athenaeum#2333): ``none``, then the witness package's device-key storage
+#: tiers (issue athenaeum#3307). A copy, not an import: this module has no
+#: ``athenaeum_witness`` import. Bound to the package's own tier list by
+#: `tests/test_witness_keys_config.py::test_strengths_match_witness_tiers`.
 WITNESS_KEY_STRENGTHS: tuple[str, ...] = (
     "none",
-    "software-file",
-    "os-keystore",
-    "hardware-nonexportable",
-    "hardware-presence",
+    "file",
+    "keychain",
+    "hardware",
 )
 
 
@@ -10229,14 +10196,15 @@ def resolve_witness_keys(config: dict[str, Any] | None) -> dict[str, dict[str, A
             keys:
               ed25519:abcdef0123456789:
                 public_key: "<standard base64 of the raw 32-byte Ed25519 public key>"
-                strength: os-keystore
+                strength: keychain
 
-    Each entry's ``public_key`` is standard base64 of the RAW public-key
-    bytes :func:`promptwitness.ledger.verify_chain`'s own ``public_keys``
-    parameter expects -- never PEM, never OpenSSH wire format -- the same
-    encoding :mod:`promptwitness.signing` already uses for its own on-disk
-    key-seed storage. ``strength`` must be one of
-    :data:`WITNESS_KEY_STRENGTHS`; this is the key's REGISTERED strength,
+    Each entry is one enrolled witness DEVICE key (the key that certifies
+    each session's signing key; see the witness package's
+    ``make_enrolment``). ``public_key`` is standard base64 of the RAW
+    Ed25519 public-key bytes -- never PEM, never OpenSSH wire format -- the
+    encoding the witness package's ``TrustedKey`` takes. ``strength`` must
+    be one of :data:`WITNESS_KEY_STRENGTHS` (the storage tier the key was
+    enrolled at); this is the key's REGISTERED strength,
     independent of (and the yardstick for) whatever strength a ledger line
     signed by it claims -- see :meth:`athenaeum.witness_attestation.
     AttestationIndex.verified_strength`.
@@ -10252,10 +10220,8 @@ def resolve_witness_keys(config: dict[str, Any] | None) -> dict[str, dict[str, A
     :data:`WITNESS_KEY_STRENGTHS` drops that ONE entry rather than the
     whole map (or raising) -- one operator typo must not silently disable
     every OTHER registered key. Default ``{}``: with no declared keys,
-    every witness-ledger signature verifies against nothing, which is
-    :func:`promptwitness.ledger.verify_chain`'s own documented "no
-    signature checking" default -- i.e. this resolver returning empty
-    changes nothing about today's behaviour.
+    no witness-ledger signature is checked at all, and every line's
+    verified strength is ``none``.
 
     **Every per-entry drop is LOUD** (``logger.warning``, naming the
     ``key_id``), matching this module's own malformed-value policy (see

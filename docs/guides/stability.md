@@ -41,7 +41,8 @@ deprecation cycle.
 
 - Remote serving (`athenaeum serve --transport http`) and the `serve.auth.*`
   keys, see [Remote mode](remote.md).
-- The bundled `promptwitness` package.
+- The witness integration (the `witness` extra and the separate
+  `athenaeum-witness` package it installs).
 - The source trust graph and the commands and keys that configure it.
 
 ## Internal

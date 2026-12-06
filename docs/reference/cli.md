@@ -1,12 +1,12 @@
 # CLI Reference
 
-This page is GENERATED from `athenaeum.cli.build_parser()`'s and `promptwitness.cli.build_parser()`'s real `argparse` trees by `scripts/gen_cli_reference.py` — do not hand-edit it. CI (`tests/test_generated_docs_parity.py`) regenerates it and fails the build on any diff. To change an entry, change the subcommand's own `add_argument(...)` call in its owning module and regenerate:
+This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tree by `scripts/gen_cli_reference.py` — do not hand-edit it. CI (`tests/test_generated_docs_parity.py`) regenerates it and fails the build on any diff. To change an entry, change the subcommand's own `add_argument(...)` call in its owning module and regenerate:
 
 ```
 python scripts/gen_cli_reference.py
 ```
 
-`athenaeum` and `promptwitness` (issue athenaeum#2147) are two SEPARATE console scripts with two separate `argparse` trees, documented together on this one page. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
@@ -2289,99 +2289,3 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
 | `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |
-
-## promptwitness
-
-The `promptwitness` console script (a standalone package — see `docs/design/witness-ledger.md`). Separate `argparse` tree from `athenaeum` above, so its command index and sections are kept apart.
-
-`promptwitness demo --synthetic` (issue athenaeum#2155) renders a static, shareable HTML page with no real prompt text -- a side-by-side verified transcript and tampered transcript, turn by turn. A render of that synthetic page:
-
-![promptwitness demo: verified vs tampered transcript, synthetic data](../assets/promptwitness-demo.png)
-
-### promptwitness command index
-
-- [`promptwitness anchor`](#promptwitness-anchor) (command) — Anchor the ledger head (or --subject) with local-clock and OpenTimestamps.
-- [`promptwitness demo`](#promptwitness-demo) (command) — Render a static HTML side-by-side demo: a verified transcript next to a tampered one, turn by turn.
-- [`promptwitness hook`](#promptwitness-hook) (group) — Harness hook entry points.
-- [`promptwitness hook claude-code`](#promptwitness-hook-claude-code) (command) — Append a witness line for a Claude Code hook event.
-- [`promptwitness keygen`](#promptwitness-keygen) (command) — Generate an Ed25519 signing key, in a file (mode 0600) or an OS keystore.
-- [`promptwitness status`](#promptwitness-status) (command) — Print the ledger head seq, chain_ok, partitions, and key strength.
-- [`promptwitness verify`](#promptwitness-verify) (command) — Verify a transcript against a witness ledger; exit 0 iff every human turn is witnessed, else 1.
-
-## `promptwitness anchor`
-
-Anchor the ledger head (or --subject) with local-clock and OpenTimestamps.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--block-source` | — | — | Esplora-compatible block explorer URL for --verify, or 'offline' for no network access at all (else PROMPTWITNESS_OTS_BLOCK_SOURCE / a public default). |
-| `--dir` | — | — | Override the ledger directory (else PROMPTWITNESS_DIR / the XDG default). |
-| `--harness` | `claude-code` | — | Harness name the ledger directory is namespaced under. |
-| `--rfc3161-ca-bundle` | — | — | CA bundle path for --verify of the RFC 3161 attestation (else PROMPTWITNESS_RFC3161_CA_BUNDLE; no default). |
-| `--rfc3161-url` | — | — | RFC 3161 TSA URL for an optional, immediate second attestation source (else PROMPTWITNESS_RFC3161_URL; no default -- an unconfigured URL means this adapter is not offered at all). |
-| `--subject` | — | — | Subject to anchor (default: witness:<ledger_id>:<seq> of the current chain head). |
-| `--timeout` | `10.0` | — | Per-adapter network timeout in seconds (default: 10.0). |
-| `--upgrade` | off (flag absent) | — | Ask the OpenTimestamps calendar whether a prior pending proof for this subject has since been confirmed in Bitcoin, instead of submitting a new stamp. |
-| `--verify` | off (flag absent) | — | Run full Bitcoin verification of the OpenTimestamps attestation after anchoring. |
-
-## `promptwitness demo`
-
-Render a static HTML side-by-side demo: a verified transcript next to a tampered one, turn by turn.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--ledger` | — | — | Ledger directory to verify --transcript against (ignored in synthetic mode). |
-| `--out` | `demo.html` | — | Output HTML file path (default: demo.html). |
-| `--synthetic` | off (flag absent) | — | Generate a synthetic five-turn session and two transcripts (default when --transcript is not given; contains no real prompt text, safe to publish). |
-| `--transcript` | — | — | Render a REAL transcript JSON file instead of synthetic data (requires --ledger). The output file is written at mode 0600 and a warning is printed -- never publish it. |
-
-## `promptwitness hook`
-
-Harness hook entry points.
-
-Subcommands:
-
-- `promptwitness hook claude-code` — Append a witness line for a Claude Code hook event.
-
-## `promptwitness hook claude-code`
-
-Append a witness line for a Claude Code hook event.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--event` | — | session-end | Which Claude Code hook fired. Only 'session-end' is implemented here -- the per-turn 'UserPromptSubmit' path is wired directly through athenaeum.claude_code_adapter, in-process, not through this console script. |
-
-## `promptwitness keygen`
-
-Generate an Ed25519 signing key, in a file (mode 0600) or an OS keystore.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--force` | off (flag absent) | — | Overwrite an existing key instead of refusing. |
-| `--harness` | `claude-code` | — | Harness name the default key path is namespaced under. |
-| `--key-path` | — | — | Override the key file path (else PROMPTWITNESS_KEY_PATH / PROMPTWITNESS_SE_KEY_PATH, else <ledger_dir>/keys/ed25519.pem or <ledger_dir>/keys/secure-enclave.key). |
-| `--keystore-backend` | — | macos-keychain, secret-service, windows-dpapi | Keystore to use with --provider os-keystore (else PROMPTWITNESS_KEYSTORE_BACKEND, else this platform's). |
-| `--provider` | `software-file` | software-file, os-keystore, secure-enclave, tpm | Where to keep the key: a PEM file on disk, the OS keystore (encrypted at rest; your own session can still read it), a macOS Secure Enclave, or a TPM (both hardware-nonexportable; neither checks user presence). |
-| `--se-helper` | — | — | Override the promptwitness-se Swift helper path for --provider secure-enclave (else PROMPTWITNESS_SE_HELPER, else 'promptwitness-se' on PATH). |
-| `--tpm-backend` | — | tpm2-tools, windows-platform-crypto | TPM backend to use with --provider tpm (else PROMPTWITNESS_TPM_BACKEND, else this platform's). |
-| `--tpm-key-id` | — | — | Override the TPM key identifier for --provider tpm: a persistent object handle for tpm2-tools, or a CNG key-container name for windows-platform-crypto (else PROMPTWITNESS_TPM_KEY_ID, else a per-backend default). |
-| `--tpm-powershell` | — | — | Override the powershell(.exe) path for --tpm-backend windows-platform-crypto (else PROMPTWITNESS_TPM_POWERSHELL, else 'powershell' on PATH). |
-
-## `promptwitness status`
-
-Print the ledger head seq, chain_ok, partitions, and key strength.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--dir` | — | — | Override the ledger directory (else PROMPTWITNESS_DIR / the XDG default). |
-| `--harness` | `claude-code` | — | Harness name the ledger directory is namespaced under. |
-
-## `promptwitness verify`
-
-Verify a transcript against a witness ledger; exit 0 iff every human turn is witnessed, else 1.
-
-| Flag | Default | Choices | Help |
-|---|---|---|---|
-| `--json` | off (flag absent) | — | Print {ok, verdicts} as one JSON object instead of one line per turn. |
-| `--ledger` | — | — | Ledger directory to verify the transcript against. |
-| `--transcript` | — | — | Path to a transcript JSON file: a top-level array of {role, text, session, prompt_id} objects (role 'human' or anything else for machine-authored; see promptwitness.verify). |

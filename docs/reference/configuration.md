@@ -3024,9 +3024,8 @@ the public block explorer
 (`DEFAULT_RECEIPT_ANCHOR_OTS_BLOCK_SOURCE`).
 
 ``librarian.receipt_anchor.ots_block_source`` — ``"offline"`` is a
-valid value here too, the same sentinel
-``promptwitness.anchor.resolve_block_source`` recognizes (no network
-access at all). yaml only, no env override.
+valid value here too, the same sentinel the witness package recognizes
+(no network access at all). yaml only, no env override.
 
 ### `resolve_receipt_anchor_ots_calendars`
 
@@ -3043,25 +3042,8 @@ public pools (`DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS`).
 ``librarian.receipt_anchor.ots_calendars`` must be a non-empty list of
 non-empty strings; any other shape raises
 `ReceiptAnchorConfigError`. yaml only, no env override — an
-operator who wants a per-invocation override uses ``promptwitness
-anchor``'s own CLI flags directly (see `promptwitness.anchor`).
-
-### `resolve_receipt_anchor_rfc3161_url`
-
-- **YAML path:** `librarian.receipt_anchor.rfc3161_url`
-- **Environment variable:** —
-- **CLI flag:** —
-- **Default:** `None`
-- **Precedence:** `athenaeum.yaml` > code default
-
-Resolve the RFC 3161 TSA URL for the nightly anchoring path's
-optional second attestation source. DEFAULT
-``None`` — unset, the same no-free-default stance
-``promptwitness.anchor_rfc3161.resolve_rfc3161_url`` takes: no TSA is
-free to nominate on an operator's behalf, so an unconfigured URL means
-the adapter is simply not offered.
-
-``librarian.receipt_anchor.rfc3161_url``. yaml only, no env override.
+operator who wants a per-invocation override uses the
+``athenaeum-witness anchor`` command's own flags directly.
 
 ### `resolve_receipt_anchor_timeout_seconds`
 
@@ -4152,15 +4134,16 @@ librarian:
     keys:
       ed25519:abcdef0123456789:
         public_key: "<standard base64 of the raw 32-byte Ed25519 public key>"
-        strength: os-keystore
+        strength: keychain
 ```
 
-Each entry's ``public_key`` is standard base64 of the RAW public-key
-bytes `promptwitness.ledger.verify_chain`'s own ``public_keys``
-parameter expects -- never PEM, never OpenSSH wire format -- the same
-encoding `promptwitness.signing` already uses for its own on-disk
-key-seed storage. ``strength`` must be one of
-`WITNESS_KEY_STRENGTHS`; this is the key's REGISTERED strength,
+Each entry is one enrolled witness DEVICE key (the key that certifies
+each session's signing key; see the witness package's
+``make_enrolment``). ``public_key`` is standard base64 of the RAW
+Ed25519 public-key bytes -- never PEM, never OpenSSH wire format -- the
+encoding the witness package's ``TrustedKey`` takes. ``strength`` must
+be one of `WITNESS_KEY_STRENGTHS` (the storage tier the key was
+enrolled at); this is the key's REGISTERED strength,
 independent of (and the yardstick for) whatever strength a ledger line
 signed by it claims -- see `athenaeum.witness_attestation.
 AttestationIndex.verified_strength`.
@@ -4176,10 +4159,8 @@ bytes once decoded, or a ``strength`` outside
 `WITNESS_KEY_STRENGTHS` drops that ONE entry rather than the
 whole map (or raising) -- one operator typo must not silently disable
 every OTHER registered key. Default ``{}``: with no declared keys,
-every witness-ledger signature verifies against nothing, which is
-`promptwitness.ledger.verify_chain`'s own documented "no
-signature checking" default -- i.e. this resolver returning empty
-changes nothing about today's behaviour.
+no witness-ledger signature is checked at all, and every line's
+verified strength is ``none``.
 
 **Every per-entry drop is LOUD** (``logger.warning``, naming the
 ``key_id``), matching this module's own malformed-value policy (see
@@ -4202,7 +4183,7 @@ Resolve the witness-ledger attestation opt-in. DEFAULT OFF.
 
 Gates `athenaeum.witness_attestation` entirely: with this off,
 `athenaeum.transcript_receipts.write_receipt_for_origin` never
-loads the ``promptwitness`` ledger and a ``user-stated`` classification
+loads the witness ledger and a ``user-stated`` classification
 is written exactly as it was before this issue existed — the
 ``correct_*`` authorship gate's live-classification decision is
 byte-identical, pinned by

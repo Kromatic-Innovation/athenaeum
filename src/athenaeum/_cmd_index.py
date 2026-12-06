@@ -1303,7 +1303,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
 
         cache_dir_resolved = resolve_cache_dir(args.cache_dir)
         witness_session_end(cache_dir_resolved)
-        witness_session_end_anchor(cache_dir_resolved, wiki_root)
+        witness_session_end_anchor(cache_dir_resolved)
 
     # Issue athenaeum#1566: --references-only short-circuits BEFORE the
     # compile kill switch and the run lock. Neither applies: this path runs
