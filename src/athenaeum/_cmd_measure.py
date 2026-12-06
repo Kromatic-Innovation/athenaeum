@@ -478,6 +478,8 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
 
 def cmd_push_floor_sweep(args: argparse.Namespace) -> int:
     """``athenaeum measure push-floor-sweep`` (athenaeum#3738). Read-only."""
+    import yaml
+
     from athenaeum import push_floor_sweep, recall_metrics
 
     try:
@@ -487,7 +489,7 @@ def cmd_push_floor_sweep(args: argparse.Namespace) -> int:
             push_floor_sweep.load_cause_labels(args.causes) if args.causes is not None else None
         )
         grids = push_floor_sweep.parse_floor_specs(args.floor or [])
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"athenaeum measure push-floor-sweep: {exc}", file=sys.stderr)
         return 2
     populations = push_floor_sweep.populations_from_transcripts(

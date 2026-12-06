@@ -365,3 +365,19 @@ class TestCli:
         )
         assert rc == 2
         assert "--floor" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("which", ["gold", "causes"])
+    def test_malformed_yaml_exits_2(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], which: str
+    ) -> None:
+        from athenaeum.cli import main
+
+        bad = tmp_path / "bad.yaml"
+        bad.write_text("version: 1\nlabels: [unclosed\n")
+        gold = bad if which == "gold" else self._gold_file(tmp_path)
+        argv = ["measure", "push-floor-sweep", "--gold-set", str(gold)]
+        argv += ["--push-ledger", str(LEDGER)]
+        if which == "causes":
+            argv += ["--causes", str(bad)]
+        assert main(argv) == 2
+        assert "athenaeum measure push-floor-sweep:" in capsys.readouterr().err
