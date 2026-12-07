@@ -648,10 +648,10 @@ def hierarchy_contains(outer: str | None, inner: str | None, *, separator: str =
 
     :func:`compare_hierarchy` deliberately does not expose direction (its own
     docstring: the five-value relation vocabulary has no "contained-by"
-    counterpart) — this is the directional counterpart that issue
-    athenaeum#715's read side (:mod:`athenaeum.scope_resolution`'s in-scope
-    filter: "claim C applies to query Q iff C's scope contains Q's scope")
-    needs and :func:`compare_hierarchy` cannot answer alone. It reuses
+    counterpart) — this is the directional counterpart ("does C's scope
+    contain Q's scope") that :func:`compare_hierarchy` cannot answer alone.
+    (Its first caller, issue athenaeum#715's scope-aware recall filter, was
+    removed by issue athenaeum#3742.) It reuses
     :func:`_hierarchy_normalize`, the SAME normalization :func:`compare_hierarchy`
     uses, so the two can never disagree about what counts as an ancestor
     prefix.

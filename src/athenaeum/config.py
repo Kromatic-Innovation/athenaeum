@@ -336,6 +336,12 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "`ATHENAEUM_POLICY_PACK_EDIT_PROPOSALS_ENABLED` env var) is no longer "
         "read and has no effect"
     ),
+    "librarian.scope_aware_recall_enabled": (
+        "removed in athenaeum#3742; scope-aware recall filtering is gone and "
+        "recall relies on search ranking alone, so this key (and its "
+        "`ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED` env var) is no longer read "
+        "and has no effect"
+    ),
 }
 
 # The release that removed each key of :data:`_REMOVED_CONFIG_KEYS`. A notice
@@ -363,6 +369,7 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "librarian.sibling_widening_min_similarity": "0.33.0",
     "librarian.sibling_widening_classes": "0.33.0",
     "librarian.policy_pack_edit_proposals_enabled": "0.33.0",
+    "librarian.scope_aware_recall_enabled": "0.34.0",
 }
 
 # Removed keys whose notice never expires: a stale copy of each one silently
@@ -415,6 +422,10 @@ _REMOVED_ENV_VARS: dict[str, str] = {
     "ATHENAEUM_COMPARATOR_ENABLED": (
         "removed in athenaeum#3367; page de-duplication (the five-verdict "
         "comparator) is now always on, whatever this was set to"
+    ),
+    "ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED": (
+        "removed in athenaeum#3742; scope-aware recall filtering is gone and "
+        "recall relies on search ranking alone"
     ),
 }
 
@@ -9486,37 +9497,6 @@ def resolve_auto_supersession_enabled(config: dict[str, Any] | None) -> bool:
     return False
 
 
-def resolve_scope_aware_recall_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve the scope-aware recall opt-in (issue athenaeum#715). DEFAULT OFF.
-
-    Gates the READ side of the ``scope`` dimension in ``recall``
-    (:func:`athenaeum.mcp_server.recall_search`): with this off, a caller-supplied
-    query scope is accepted but never changes which hits are returned —
-    byte-identical to today. With this on AND a query scope supplied, hits are
-    narrowed via :func:`athenaeum.scope_resolution.resolve_most_specific` so a
-    general claim is dropped in favor of an in-scope more-specific one (or
-    dropped entirely when its ``claimed_scope`` does not contain the query
-    scope at all). This is the read-side counterpart to
-    :func:`athenaeum.verdict_effects.write_refines_declaration`, which already
-    writes the ``refines:`` edges this reads.
-
-    Mirrors :func:`resolve_auto_supersession_enabled`'s shape exactly: env
-    ``ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED`` (``1``/``true``/``yes``/``on``,
-    case-insensitive) > yaml ``librarian.scope_aware_recall_enabled`` >
-    default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    """
-    env_value = env_bool("ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED", None)
-    if env_value is not None:
-        return env_value
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("scope_aware_recall_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
-
-
 def resolve_standing_state_claim_kinds(config: dict[str, Any] | None) -> frozenset[str]:
     """Resolve which :data:`athenaeum.models.CLAIM_KINDS` count as STANDING STATE.
 
@@ -9811,7 +9791,7 @@ def resolve_tier_movement_proposals_enabled(config: dict[str, Any] | None) -> bo
     read of the push-metrics ledgers). athenaeum#719's own DoD requires a
     self-tuning trigger to land dark behind a documented config key the
     operator enables deliberately, mirroring
-    :func:`resolve_scope_aware_recall_enabled`'s shape exactly.
+    :func:`resolve_auto_supersession_enabled`'s shape exactly.
 
     Precedence: ``ATHENAEUM_TIER_MOVEMENT_PROPOSALS_ENABLED`` env
     (``1``/``true``/``yes``/``on``, case-insensitive) > yaml

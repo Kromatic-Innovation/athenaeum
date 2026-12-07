@@ -41,13 +41,13 @@ ALLOWLIST = Path(__file__).resolve().parent / "unreferenced_definitions_allowlis
 #: Modules reached only when a default-off switch is on; verified by
 #: athenaeum#3368 (dimension / stale-claim / auto-apply / rule proposals,
 #: signal mining), athenaeum#3369 (supersession, verdict ledger) and
-#: athenaeum#3370 (scope-aware recall, fold reversal in ``unfold.py``).
+#: athenaeum#3370 (fold reversal in ``unfold.py``; its scope-aware recall
+#: module was removed by athenaeum#3742).
 DEFAULT_OFF_MODULES = frozenset(
     {
         "auto_apply_proposals",
         "dimension_proposals",
         "rule_proposals",
-        "scope_resolution",
         "scoped_claims",
         "signal_mining",
         "supersession",

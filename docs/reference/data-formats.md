@@ -656,19 +656,12 @@ writes these keys. The MCP `recall` path and rows reported through
 `push-metrics record` carry none of them. `athenaeum push-metrics tail --json`
 passes all of the keys through when present.
 
-### Whether an MCP recall passed a scope (`claimed_scope_passed`)
+### Retired key: `claimed_scope_passed`
 
-A row written by the MCP `recall` path (a row with no `source` key) carries
-`claimed_scope_passed`: `true` when the caller passed a non-empty
-`claimed_scope`, `false` when it passed none, an empty string or only
-whitespace. It is a yes/no flag only; the scope value is never written. Hook
-and sidecar rows omit the key. A row written before the key existed lacks it,
-and a reader must count it as unknown, never as `false`. The ledger `v` is
-unchanged. `athenaeum push-metrics scope-passed [--since WINDOW] [--json]`
-reports the counts (`recall_rows`, `claimed_scope_passed_true`,
-`claimed_scope_passed_false`, `claimed_scope_passed_unknown`) and
-`share_passed`, the share of known rows that passed a scope (`null` when there
-are none). `push-metrics tail --json` passes the key through when present.
+Some MCP `recall` rows written by a development build of athenaeum carry
+`claimed_scope_passed`, a yes/no flag for whether the caller passed a scope.
+Nothing writes it any more, and no command counts it. Readers accept rows that
+carry it, and `push-metrics tail --json` still passes it through when present.
 
 ## Viewer payload (`athenaeum viewer --json`)
 
