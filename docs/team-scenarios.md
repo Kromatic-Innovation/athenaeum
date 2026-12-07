@@ -106,7 +106,7 @@ Requirement 7 has a consequence. If HR's store is closed to marketing and a mark
 
 Reading the HR store through a consumer chat assistant sends that content to the assistant's provider. Identity platforms already express this as conditional access: the same person is allowed or refused depending on the application and device. A store should be able to say which assistants may read it.
 
-The assistant also limits the evidence. An assistant with a local hook can produce a signed record that a person typed a prompt. A hosted chat assistant that connects over the network cannot. The source record must therefore carry an assurance level, and "declared, not verified" has to be a normal, first-class value rather than a failure.
+The assistant also limits the evidence. An assistant with a local hook can produce a signed record of how a prompt's channel and kind were classified from process signals, which is not proof that a person typed it. A hosted chat assistant that connects over the network cannot. The source record must therefore carry an assurance level, and "declared, not verified" has to be a normal, first-class value rather than a failure.
 
 ### Automated writers are identities too
 

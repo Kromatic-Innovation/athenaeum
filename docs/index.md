@@ -313,6 +313,7 @@ Evidence, kept out of the reading path.
 - [First recall without an API key on 0.32.0 — 2026-12-01](measurements/first-recall-no-api-key-0.32.0-2026-12-01.md) — the published 0.32.0 on a Claude Code login: recall in a new session after `athenaeum run` and after `session-end`, the `[uncompiled]` label clearing by session 2, plan usage per compile with the corrected disclosure ranges, and the no-key, no-login counter-example.
 - [`athenaeum run` search-index refresh cost — 2026-11-22](measurements/run-index-refresh-cost-2026-11-22.md) — what the index refresh `run` performs after its compile adds to a scheduled run, with nothing changed and with a few pages changed, on the `fts5` and `vector` backends.
 - [Per-type guidance before/after on Tier-3 merges — 2026-11-17](measurements/type-guidance-eval-2026-11-17.md) — verbatim retention of planted rule phrases across sequential merges (patch vs full-echo), the `ESCALATE:` rate for other-person observations with and without guidance, and the keep verdict on the precedence clause.
+- [Which hosts report an interactive human prompt (witness ledger) — 2026-12-07](measurements/witness-interactive-by-host-platform-2026-12-07.md) — on macOS, an agent typing through a pseudo-terminal was recorded as `interactive`/`human`, and a person typing in the desktop app was recorded as `unknown`.
 
 ---
 

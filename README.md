@@ -229,8 +229,10 @@ compatibility promise: flags and keys may change in a minor release.
 
 **Transcript authorship can be attested (experimental).** The separate `athenaeum-witness`
 package (the `witness` extra, which also provides the `athenaeum-witness` command; see
-[install](docs/guides/install.md)) keeps a hash-chained ledger recording that a human typed each
-prompt, with no prompt text stored, so a transcript can later be checked against it.
+[install](docs/guides/install.md)) keeps a hash-chained ledger recording how each prompt's
+channel and kind were classified from process signals, with no prompt text stored, so a
+transcript can later be checked against it. A ledger line is not proof that a person typed
+the prompt.
 Experimental, and not part of `athenaeum.__all__`: its CLI and formats may change in a
 minor release. → [design/witness-ledger](docs/design/witness-ledger.md)
 
