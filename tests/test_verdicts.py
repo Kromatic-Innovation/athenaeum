@@ -236,9 +236,8 @@ class TestPageIdForPath:
     def test_default_is_unchanged_bare_stem_slug(self, tmp_path: Path) -> None:
         """No *root* supplied -> byte-identical to this function's
         pre-athenaeum#1484 behavior. This is deliberate, not incidental:
-        cluster_comparator's adapter and scope_resolution's ``refines:``
-        matching both pin this exact shape (see their own test suites), so
-        the default must never move out from under them."""
+        the ``refines:`` edges already written to disk carry this exact
+        shape, so the default must never move out from under them."""
         page = tmp_path / "sub" / "project_widget.md"
         page.parent.mkdir(parents=True)
         page.write_text("claim", encoding="utf-8")

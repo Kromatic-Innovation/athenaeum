@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """``athenaeum push-metrics {baseline,coverage-audit,liveness,record,tail,
-follow-through,pull-diagnosis,sample-for-labelling,score-used,scope-passed}``
+follow-through,pull-diagnosis,sample-for-labelling,score-used}``
 — v6 MVP
 (a), issue athenaeum#711; ``liveness`` added by issue athenaeum#1422,
 ``record`` by issue athenaeum#1478, ``tail`` by issue athenaeum#1479,
 ``follow-through`` by issue athenaeum#2301, ``sample-for-labelling``/
 ``score-used`` by issue athenaeum#2302, ``pull-diagnosis`` by issue
-athenaeum#3032, and ``scope-passed`` by issue athenaeum#3739.
+athenaeum#3032.
 
-Ten subcommands: the first five over :mod:`athenaeum.push_metrics`,
+Nine subcommands: the first five over :mod:`athenaeum.push_metrics`,
 ``follow-through`` over :mod:`athenaeum.follow_through`,
 ``pull-diagnosis`` over :mod:`athenaeum.pull_diagnosis`, and the last two
-over :mod:`athenaeum.push_used_scoring` (``scope-passed``, last, is again
-over :mod:`athenaeum.push_metrics`):
+over :mod:`athenaeum.push_used_scoring`:
 
 - ``baseline``       compute precision + coverage over a stated window and
                        write/append a dated snapshot into
@@ -98,12 +97,6 @@ over :mod:`athenaeum.push_metrics`):
                        label files live outside this repo and this
                        subcommand has no default for one. Thin argv parsing
                        over :func:`athenaeum.push_used_scoring.score_against_heuristic`.
-- ``scope-passed``     count MCP ``recall`` rows by whether the caller passed
-                       a ``claimed_scope`` (true / false / unknown for rows
-                       written before the field existed) over an optional
-                       ``--since`` window, with the share passed. Counts
-                       only (issue athenaeum#3739). Thin argv parsing over
-                       :func:`athenaeum.push_metrics.summarize_claimed_scope_passed`.
 
 Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser`` —
@@ -137,14 +130,12 @@ _SUBCOMMANDS = (
     "pull-diagnosis",
     "sample-for-labelling",
     "score-used",
-    "scope-passed",
 )
 
 
 def cmd_push_metrics(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum push-metrics {baseline,coverage-audit,liveness,
-    record,tail,follow-through,pull-diagnosis,sample-for-labelling,score-used,
-    scope-passed}``."""
+    record,tail,follow-through,pull-diagnosis,sample-for-labelling,score-used}``."""
     sub = getattr(args, "push_metrics_target", None)
     if sub not in _SUBCOMMANDS:
         print(
@@ -170,9 +161,6 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
 
     if sub == "score-used":
         return _cmd_push_metrics_score_used(args)
-
-    if sub == "scope-passed":
-        return _cmd_push_metrics_scope_passed(args)
 
     from athenaeum import push_metrics
 
@@ -637,36 +625,6 @@ def _print_follow_through_report(report: Any) -> None:
         )
 
 
-def _cmd_push_metrics_scope_passed(args: argparse.Namespace) -> int:
-    """``athenaeum push-metrics scope-passed`` — how often MCP ``recall``
-    calls passed a ``claimed_scope`` (issue athenaeum#3739). Counts only;
-    read-only."""
-    from athenaeum import push_metrics
-
-    since = None
-    if getattr(args, "since", None):
-        from athenaeum.spend import parse_since
-
-        since = parse_since(args.since)
-    rows = push_metrics.read_push_records(args.cache_dir)
-    summary = push_metrics.summarize_claimed_scope_passed(rows, since=since)
-    payload = summary.to_dict()
-    if args.json:
-        sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        return 0
-    share = payload["share_passed"]
-    print(
-        f"window since: {payload['since'] or 'whole ledger'}\n"
-        f"mcp recall rows: {payload['recall_rows']}\n"
-        f"claimed_scope_passed true: {payload['claimed_scope_passed_true']}\n"
-        f"claimed_scope_passed false: {payload['claimed_scope_passed_false']}\n"
-        f"claimed_scope_passed unknown (rows written before the field): "
-        f"{payload['claimed_scope_passed_unknown']}\n"
-        f"share passed (of known rows): {f'{share:.4f}' if share is not None else 'n/a'}"
-    )
-    return 0
-
-
 def _cmd_push_metrics_follow_through(args: argparse.Namespace) -> int:
     """``athenaeum push-metrics follow-through`` — per-pushed-page
     classification (issue athenaeum#2301).
@@ -1077,32 +1035,6 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         "(athenaeum.push_used_scoring.default_score_output_path) — never "
         "inside this repo's working tree.",
     )
-    scope_passed_p = p_sub.add_parser(
-        "scope-passed",
-        help="Count MCP recall rows in the push ledger by whether the caller "
-        "passed a claimed_scope (true / false / unknown for rows written "
-        "before the field existed) and report the share passed. Counts "
-        "only: no scope values, query text or session ids.",
-    )
-    scope_passed_p.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=None,
-        help="Cache directory holding the push-metrics ledger "
-        "(default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum).",
-    )
-    scope_passed_p.add_argument(
-        "--since",
-        default=None,
-        help="Window lower bound: relative (7d/24h/30m/2w) or absolute "
-        "ISO-8601. Default: the whole ledger.",
-    )
-    scope_passed_p.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON instead of plain text.",
-    )
-
     follow_through_p = p_sub.add_parser(
         "follow-through",
         help="Per-pushed-page classification (issue athenaeum#2301): joins "

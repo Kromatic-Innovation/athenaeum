@@ -313,8 +313,6 @@ src/athenaeum/config.py::resolve_recall_hybrid_fts5_weight
 src/athenaeum/config.py::resolve_recall_hybrid_guard_rank
 # the hybrid candidate count
 src/athenaeum/config.py::resolve_recall_hybrid_k
-# whether recall is scope-aware
-src/athenaeum/config.py::resolve_scope_aware_recall_enabled
 # whether the per-turn topic extractor sees the previous turn (athenaeum#3105)
 src/athenaeum/config.py::resolve_push_context_carryover
 # what of the previous turn reaches the topic extractor (athenaeum#3105)

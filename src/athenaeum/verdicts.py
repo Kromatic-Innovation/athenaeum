@@ -325,11 +325,10 @@ def page_id_for_path(path: Path, *, root: Path | None = None) -> str:
     (the default), the id is just the bare filename stem's slug, byte-
     identical to this function's behavior before that issue. That default
     is deliberate, not an oversight: the ``refines:`` frontmatter edges
-    :mod:`athenaeum.scope_resolution` reads pin this exact bare-stem shape
-    for cross-domain slug alignment (see
-    ``tests/test_scope_resolution.py::TestRefinesEdgeThroughRecall``), so
-    this function must never change that caller's id space out from under
-    it. (:mod:`athenaeum.cluster_comparator` used to pin the same bare-stem
+    :func:`athenaeum.verdict_effects.write_refines_declaration` writes carry
+    this exact bare-stem shape, so moving the default would silently change
+    the id space of every edge already on disk.
+    (:mod:`athenaeum.cluster_comparator` used to pin the same bare-stem
     shape too, but athenaeum#1677 fixed that call site to pass a *root* —
     see :func:`athenaeum.cluster_comparator.auto_memory_root` — because the
     bare stem let two same-``origin_scope``-distinct cluster members collide
