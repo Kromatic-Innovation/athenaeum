@@ -190,8 +190,11 @@ jobs:
           # Pin the transitive tree for reproducible CI (athenaeum#556). The lock
           # is applied as a CONSTRAINTS file: pyproject.toml still resolves the
           # graph per Python version, then each package is pinned to the locked
-          # version. pyproject's published ranges are unchanged.
-          pip install -e ".[dev,vector]" -c requirements-ci.txt
+          # version. pyproject's published ranges are unchanged. `witness`
+          # (athenaeum#3748) because the deploy installs it: this is the job
+          # that exercises the lock's pins for athenaeum-witness[anchor]'s
+          # transitive deps (opentimestamps and what it pulls in).
+          pip install -e ".[dev,vector,witness]" -c requirements-ci.txt
 
       - name: Lint with ruff
         run: ruff check src/ tests/

@@ -87,8 +87,11 @@
 #                           use the `--no-fetch` CLI flag documented above instead.)
 #   ATHENAEUM_SYNC_FF_CMD   fast-forward command (default: `git merge --ff-only origin/<ref>`)
 #   ATHENAEUM_SYNC_REINSTALL=0  skip the `pip install -e` reinstall step
-#   ATHENAEUM_DEPLOY_EXTRAS pip extras to install (default: mcp,vector — what
-#                           the MCP server + librarian's vector search need)
+#   ATHENAEUM_DEPLOY_EXTRAS pip extras to install (default: mcp,vector,witness —
+#                           the MCP server, the librarian's vector search and the
+#                           `athenaeum-witness` command; defined once in
+#                           scripts/lib/deploy-extras.sh and shared with
+#                           deploy-guard.sh). Setting it replaces the default exactly.
 #
 # CI-versus-deploy dependency parity (athenaeum#1960): when the deploy
 # checkout carries requirements-ci.txt, the reinstall step above passes
@@ -102,6 +105,9 @@
 set -euo pipefail
 
 _ds_script_dir() { ( cd "$(dirname "${BASH_SOURCE[0]}")" && pwd ); }
+# The default ATHENAEUM_DEPLOY_EXTRAS, shared with deploy-guard.sh (athenaeum#3748).
+# shellcheck source=lib/deploy-extras.sh
+. "$(_ds_script_dir)/lib/deploy-extras.sh"
 _ds_dir() {
   if [ -n "${ATHENAEUM_DEPLOY_DIR:-}" ]; then
     printf '%s' "$ATHENAEUM_DEPLOY_DIR"
@@ -244,7 +250,7 @@ fi
 if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
   venv_pip="$dir/.venv/bin/pip"
   if [ -x "$venv_pip" ]; then
-    extras="${ATHENAEUM_DEPLOY_EXTRAS:-mcp,vector}"
+    extras="${ATHENAEUM_DEPLOY_EXTRAS:-$(athenaeum_default_deploy_extras)}"
     constraints="$(_ds_constraints_flag "$dir")"
     # shellcheck disable=SC2086 # intentional: $constraints is either empty
     # or "-c requirements-ci.txt" and must split into two argv words.

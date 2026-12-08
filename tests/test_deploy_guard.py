@@ -508,7 +508,8 @@ def _cmd_interpreter(cmd: str) -> str:
 
 def test_default_install_cmd_uses_athenaeum_extras(tmp_path: Path) -> None:
     # The Python build step is adapted to athenaeum's real deploy (deploy-sync.sh):
-    # editable install WITH the mcp+vector extras, not a bare uv sync / pip install.
+    # editable install WITH the mcp+vector+witness extras (athenaeum#3748), not a
+    # bare uv sync / pip install.
     # Since athenaeum#832 the interpreter is a RESOLVED absolute path rather than
     # bare `python3`; the shim pins it so the assertion stays machine-independent.
     tree = _tree_with_floor(tmp_path, ">=3.13")
@@ -516,7 +517,7 @@ def test_default_install_cmd_uses_athenaeum_extras(tmp_path: Path) -> None:
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
     assert out == (
         f'"{shims}/python3" -m venv .venv && '
-        '.venv/bin/python -m pip install -q -e ".[mcp,vector]"'
+        '.venv/bin/python -m pip install -q -e ".[mcp,vector,witness]"'
     )
     _assert_resolved_under_tmp(_cmd_interpreter(out), tmp_path)
 
@@ -535,6 +536,21 @@ def test_deploy_extras_override_flows_into_install(tmp_path: Path) -> None:
     _assert_resolved_under_tmp(_cmd_interpreter(out), tmp_path)
 
 
+def test_deploy_extras_default_is_defined_once_and_includes_witness() -> None:
+    # athenaeum#3748: both deploy scripts take their default extras from
+    # scripts/lib/deploy-extras.sh rather than each carrying its own literal,
+    # so the guard (venv refresh and rebuild) and deploy-sync.sh cannot drift
+    # apart. The per-script install-command tests above and in
+    # test_write_build_sha.py fail if `witness` is dropped from that default.
+    lib = GUARD.parent / "lib" / "deploy-extras.sh"
+    assert "athenaeum_default_deploy_extras()" in lib.read_text()
+    for script in (GUARD, GUARD.parent / "deploy-sync.sh"):
+        text = script.read_text()
+        assert "lib/deploy-extras.sh" in text, script.name
+        assert "$(athenaeum_default_deploy_extras)" in text, script.name
+        assert ":-mcp,vector" not in text, script.name
+
+
 def test_install_cmd_adds_constraints_flag_when_lock_present(tmp_path: Path) -> None:
     # athenaeum#1960 AC1, case 1: requirements-ci.txt exists in the deploy
     # tree -> the default install is constrained to CI's resolved versions
@@ -545,7 +561,7 @@ def test_install_cmd_adds_constraints_flag_when_lock_present(tmp_path: Path) -> 
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
     assert out == (
         f'"{shims}/python3" -m venv .venv && '
-        '.venv/bin/python -m pip install -q -e ".[mcp,vector]" -c requirements-ci.txt'
+        '.venv/bin/python -m pip install -q -e ".[mcp,vector,witness]" -c requirements-ci.txt'
     )
     _assert_resolved_under_tmp(_cmd_interpreter(out), tmp_path)
 
@@ -559,7 +575,7 @@ def test_install_cmd_omits_constraints_flag_when_lock_absent(tmp_path: Path) -> 
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
     assert out == (
         f'"{shims}/python3" -m venv .venv && '
-        '.venv/bin/python -m pip install -q -e ".[mcp,vector]"'
+        '.venv/bin/python -m pip install -q -e ".[mcp,vector,witness]"'
     )
     assert "-c requirements-ci.txt" not in out
     _assert_resolved_under_tmp(_cmd_interpreter(out), tmp_path)
