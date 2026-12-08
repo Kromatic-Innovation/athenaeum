@@ -301,7 +301,7 @@ def test_deploy_sync_reinstall_adds_constraints_flag_when_lock_present(
         "install",
         "-q",
         "-e",
-        ".[mcp,vector]",
+        ".[mcp,vector,witness]",
         "-c",
         "requirements-ci.txt",
     ]
@@ -321,7 +321,28 @@ def test_deploy_sync_reinstall_omits_constraints_flag_when_lock_absent(
         text=True,
     )
     assert proc.returncode == 0, proc.stderr
-    assert capture.read_text().splitlines() == ["install", "-q", "-e", ".[mcp,vector]"]
+    assert capture.read_text().splitlines() == ["install", "-q", "-e", ".[mcp,vector,witness]"]
+
+
+def test_deploy_sync_extras_override_replaces_the_default_exactly(
+    git_checkout: Path, tmp_path: Path
+) -> None:
+    # athenaeum#3748 AC2: ATHENAEUM_DEPLOY_EXTRAS still REPLACES the default
+    # (mcp,vector,witness) exactly -- it is not merged with it, so `witness`
+    # does not reappear when an operator narrows the extras.
+    _require_bash()
+    capture = tmp_path / "pip-argv.txt"
+    _install_fake_pip(git_checkout, capture)
+    env = _sync_env(git_checkout)
+    env["ATHENAEUM_DEPLOY_EXTRAS"] = "mcp"
+    proc = subprocess.run(
+        ["bash", str(DEPLOY_SYNC)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert capture.read_text().splitlines() == ["install", "-q", "-e", ".[mcp]"]
 
 
 def _bare_remote(tmp_path: Path, checkout: Path, ref: str) -> Path:

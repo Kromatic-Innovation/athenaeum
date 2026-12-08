@@ -99,8 +99,8 @@ maya-eval = [
 # install never needs it, and `receipt_sealers.py` imports `cryptography`
 # lazily (inside the sign/verify calls) so merely importing the module costs
 # nothing without it. NOT in `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py) --
-# the deploy worktree installs `mcp,vector` only. Upper-bounded like every
-# other third-party dep this project caps explicitly (see the top-of-file
+# the deploy worktree installs `mcp,vector,witness` only. Upper-bounded like
+# every other third-party dep this project caps explicitly (see the top-of-file
 # `dependencies` comment); the floor is the first release shipping the
 # `load_ssh_private_key` Ed25519 support the 1Password SSH Key item needs.
 signing = [
@@ -113,9 +113,12 @@ signing = [
 # athenaeum` never needs it and the witness features report themselves
 # unavailable instead. The `athenaeum-witness` console script comes from
 # that distribution. Pinned to the 0.2.0 release candidate until 0.2.0
-# itself is published; the released range is `>=0.2,<0.3`. NOT in
-# `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py) -- the deploy worktree
-# installs `mcp,vector` only.
+# itself is published; the released range is `>=0.2,<0.3`. The deploy
+# scripts install it by default (athenaeum#3748: their default extras are
+# `mcp,vector,witness`, scripts/lib/deploy-extras.sh), so it IS in
+# `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py) and requirements-ci.txt pins
+# its transitive deps. It stays opt-in for anyone installing the package, and
+# installing it does not turn the witness ledger on.
 witness = [
     "athenaeum-witness[anchor]==0.2.0rc1",
 ]

@@ -11,10 +11,14 @@ deploy host vs mcp 1.x in CI, both legal under the then-open range).
 
 This module is the other half: an offline parity test asserting the lock and
 the declared ranges cannot silently disagree for any DIRECT dependency the
-deploy closure actually needs -- `[project].dependencies` plus the `mcp` and
-`vector` extras (not `dev`, which is CI/tooling-only, and not `types`). For
-each one it asserts a `requirements-ci.txt` pin exists and that the pinned
-version satisfies the declared specifier, honouring environment markers.
+deploy closure actually needs -- `[project].dependencies` plus the `mcp`,
+`vector` and `witness` extras (not `dev`, which is CI/tooling-only, and not
+`types`). For each one it asserts a `requirements-ci.txt` pin exists and that
+the pinned version satisfies the declared specifier, honouring environment
+markers. A direct dependency pyproject.toml itself exact-pins (`==`, e.g.
+`athenaeum-witness[anchor]==0.2.0rc1`) is the one exception: the lock
+deliberately carries no copy of it (its header, athenaeum#2324), so the
+pyproject pin IS its pin and must not ALSO appear in the lock.
 
 Fully offline: no network, no host access, no model spend. Runs in the
 existing `pytest` CI job -- no new workflow, no pytestmark deselecting it.
@@ -36,11 +40,12 @@ LOCKFILE = REPO_ROOT / "requirements-ci.txt"
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "ci_lock_parity"
 
 # The extras whose direct deps the deploy refresh actually installs --
-# `mcp,vector`, matching scripts/deploy-guard.sh's _dg_extras default and
-# deploy-sync.sh's ATHENAEUM_DEPLOY_EXTRAS default. NOT `dev` (pulls in
-# pytest/ruff/build -- CI/tooling only, never installed on the deploy
-# checkout) and NOT `types` (mypy only).
-DIRECT_EXTRAS = ("mcp", "vector")
+# `mcp,vector,witness`, matching the default both scripts/deploy-guard.sh and
+# scripts/deploy-sync.sh take from scripts/lib/deploy-extras.sh
+# (athenaeum#3748 added `witness`). NOT `dev` (pulls in pytest/ruff/build --
+# CI/tooling only, never installed on the deploy checkout) and NOT `types`
+# (mypy only).
+DIRECT_EXTRAS = ("mcp", "vector", "witness")
 
 # pip freeze (`--exclude-editable`) output: `name==version`, optionally with
 # a trailing comment or environment marker pip itself never emits but a hand
@@ -64,7 +69,7 @@ def parse_lock(lock_text: str) -> dict[str, str]:
 
 
 def direct_requirements(pyproject_text: str) -> list[Requirement]:
-    """`[project].dependencies` + the `mcp`/`vector` extras, as parsed Requirements."""
+    """`[project].dependencies` + the DIRECT_EXTRAS extras, as parsed Requirements."""
     data = tomllib.loads(pyproject_text)
     project = data.get("project", {})
     reqs = [Requirement(s) for s in project.get("dependencies", [])]
@@ -86,18 +91,37 @@ def applicable_requirements(reqs: list[Requirement]) -> list[Requirement]:
     return [r for r in reqs if r.marker is None or r.marker.evaluate()]
 
 
+def is_exact_pin(req: Requirement) -> bool:
+    """True when *req* is a single `==` specifier (extras allowed).
+
+    pyproject.toml is the one place such a version lives: the lock leaves it
+    out on purpose (requirements-ci.txt's header, athenaeum#2324), so it has
+    no lock pin to check.
+    """
+    specs = list(req.specifier)
+    return len(specs) == 1 and specs[0].operator == "=="
+
+
 def check_parity(pyproject_text: str, lock_text: str) -> list[str]:
     """Direct-dependency parity between a pyproject.toml and a lock file.
 
     Returns a list of human-readable violation messages; empty means parity
-    holds -- every applicable direct dependency has a lock pin, and every
-    pin satisfies its declared specifier.
+    holds -- every applicable direct dependency has a lock pin that
+    satisfies its declared specifier, except an exact-pinned one, which
+    must have NO lock pin (pyproject.toml is its single source of truth).
     """
     violations: list[str] = []
     pins = parse_lock(lock_text)
     for req in applicable_requirements(direct_requirements(pyproject_text)):
         canon = canonicalize_name(req.name)
         pinned = pins.get(canon)
+        if is_exact_pin(req):
+            if pinned is not None:
+                violations.append(
+                    f"{req.name}: pyproject.toml exact-pins it ({req}), but "
+                    f"requirements-ci.txt ALSO pins {pinned}; drop the lock line"
+                )
+            continue
         if pinned is None:
             violations.append(
                 f"{req.name}: declared ({req}) but requirements-ci.txt has no pin"
@@ -175,7 +199,7 @@ name = "demo"
 dependencies = []
 
 [project.optional-dependencies]
-mcp = ['marker-demo==1.0; {marker}']
+mcp = ['marker-demo>=1.0; {marker}']
 vector = []
 """
 
@@ -197,3 +221,52 @@ def test_marker_true_in_this_environment_still_requires_a_pin() -> None:
     assert len(violations) == 1, violations
     assert violations[0].startswith("marker-demo:")
     assert "no pin" in violations[0]
+
+
+# ---------------------------------------------------------------------------
+# Exact-pinned direct dependencies (athenaeum#3748): the `witness` extra's only
+# direct dependency is `athenaeum-witness[anchor]==...`, which pyproject.toml
+# exact-pins and the lock therefore leaves out.
+# ---------------------------------------------------------------------------
+
+_EXACT_PIN_PYPROJECT = """
+[project]
+name = "demo"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = []
+vector = []
+witness = ['pinned-demo[anchor]==1.0rc1']
+"""
+
+
+def test_witness_extra_is_a_direct_deploy_extra() -> None:
+    # athenaeum#3748: the deploy installs `witness`, so its direct deps are in
+    # scope, and the real pyproject's witness extra is actually read.
+    assert "witness" in DIRECT_EXTRAS
+    names = {canonicalize_name(r.name) for r in direct_requirements(PYPROJECT.read_text())}
+    assert "athenaeum-witness" in names
+
+
+def test_exact_pinned_direct_dep_needs_no_lock_pin() -> None:
+    assert check_parity(_EXACT_PIN_PYPROJECT, "") == []
+
+
+def test_exact_pinned_direct_dep_duplicated_into_the_lock_fails() -> None:
+    violations = check_parity(_EXACT_PIN_PYPROJECT, "pinned-demo==1.0rc1\n")
+    assert len(violations) == 1, violations
+    assert violations[0].startswith("pinned-demo:")
+    assert "ALSO pins" in violations[0]
+
+
+def test_witness_transitive_deps_are_pinned_in_the_lock() -> None:
+    # athenaeum#3748 AC3: the deploy constrains its refresh to the lock, so
+    # what `athenaeum-witness[anchor]` pulls in must be pinned there. Its
+    # metadata is not readable offline from pyproject.toml, so the names are
+    # listed here; they come from athenaeum-witness 0.2.0rc1 (`cryptography`,
+    # and `opentimestamps` via `anchor`) and opentimestamps 0.5.0
+    # (`python-bitcoinlib`, `pycryptodomex`).
+    pins = parse_lock(LOCKFILE.read_text())
+    for name in ("cryptography", "opentimestamps", "python-bitcoinlib", "pycryptodomex"):
+        assert canonicalize_name(name) in pins, name

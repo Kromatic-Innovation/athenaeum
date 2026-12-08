@@ -1,8 +1,8 @@
 # requirements-ci.txt — CI-only dependency lock (athenaeum#556)
 #
 # WHAT THIS IS: a constraints lock pinning the FULL transitive dependency tree
-# resolved from `pip install -e ".[dev,vector]"`, so a green CI run at a given
-# SHA is reproducible at that SHA tomorrow. Direct deps in pyproject.toml are
+# resolved from `pip install -e ".[dev,vector,witness]"`, so a green CI run at
+# a given SHA is reproducible at that SHA tomorrow. Direct deps in pyproject.toml are
 # range-pinned with deliberate upper bounds; their TRANSITIVE closure was
 # entirely unpinned before this file, so CI drifted silently as new transitive
 # releases shipped.
@@ -12,7 +12,7 @@
 # installs (the deliberate upper bounds are unchanged). This lock only pins what
 # CI installs, and is applied as a CONSTRAINTS file, not a requirements file:
 #
-#     pip install -e ".[dev,vector]" -c requirements-ci.txt
+#     pip install -e ".[dev,vector,witness]" -c requirements-ci.txt
 #
 # pip still resolves the dependency graph from pyproject per Python version
 # (3.11 / 3.12 / 3.13), then pins each package it installs to the version below.
@@ -31,9 +31,16 @@
 # pins above stay inside the ranges this depends on.
 #
 # REGENERATE (from a clean venv on the lowest supported Python, 3.11):
-#     python -m venv .venv && .venv/bin/pip install -e ".[dev,vector]"
+#     python -m venv .venv && .venv/bin/pip install -e ".[dev,vector,witness]"
 #     .venv/bin/pip freeze --exclude-editable | sort -f > requirements-ci.txt
-#     # then restore this header
+#     # then restore this header, and drop any line for a package
+#     # pyproject.toml exact-pins (see below)
+#
+# `witness` is in the regen extras because the deploy installs it
+# (athenaeum#3748): its `athenaeum-witness[anchor]` pulls in opentimestamps,
+# python-bitcoinlib and pycryptodomex, which the deploy refresh constrains to
+# this lock. athenaeum-witness itself is exact-pinned in pyproject.toml, so it
+# has no line here.
 #
 # Dependabot proposes bumps against pyproject.toml's ranges (see
 # .github/workflows/dependabot-auto-merge.yml and docs/design/security-posture.md
@@ -143,6 +150,7 @@ opentelemetry-exporter-otlp-proto-grpc==1.45.2
 opentelemetry-proto==1.45.2
 opentelemetry-sdk==1.45.2
 opentelemetry-semantic-conventions==0.66b2
+opentimestamps==0.5.0
 orjson==3.13.0
 overrides==7.7.0
 packaging==26.4
@@ -155,6 +163,7 @@ protobuf==7.36.2
 py-key-value-aio==0.5.0
 pybase64==1.5.2
 pycparser==3.12
+pycryptodomex==3.24.2
 pydantic-settings==2.16.3
 pydantic==2.14.4
 pydantic_core==2.50.5
@@ -166,6 +175,7 @@ pyproject_hooks==1.3.3
 pytest-cov==7.1.0
 pytest==9.2.0
 pytest-xdist==3.8.0
+python-bitcoinlib==0.12.2
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-multipart==0.0.34

@@ -32,7 +32,9 @@ by `scripts/deploy-guard.sh` and stamped after every rebuild.
 - **What runs there:** the worktree's `.venv` runs the athenaeum MCP stdio
   server (`~/local-deploys/athenaeum/.venv/bin/athenaeum serve`, spawned fresh
   per Claude Code session per `~/.claude.json`) and the nightly librarian. The
-  venv installs athenaeum **editable** (`pip install -e ".[mcp,vector]"`), so
+  venv installs athenaeum **editable** (`pip install -e ".[mcp,vector,witness]"`,
+  the default extras both deploy scripts take from
+  `scripts/lib/deploy-extras.sh`; `ATHENAEUM_DEPLOY_EXTRAS` replaces them), so
   moving the worktree to the deploy ref updates the running code without a
   reinstall; the venv refresh only needs to run when dependencies/entry points
   change.

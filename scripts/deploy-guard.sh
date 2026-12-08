@@ -9,7 +9,7 @@
 # every Claude Code session per `~/.claude.json`) and the nightly librarian.
 # Since the venv installs the package EDITABLE (`pip install -e .`), a
 # fast-forward updates the running code; the venv only needs a
-# `pip install -e ".[mcp,vector]"` refresh to pull new/changed deps and entry
+# `pip install -e ".[mcp,vector,witness]"` refresh to pull new/changed deps and entry
 # points. So on drift this guard fast-forwards the deploy worktree to
 # origin/main, refreshes the venv with athenaeum's real deploy extras, then
 # stamps the running commit into `dist/.build-sha` via
@@ -55,7 +55,7 @@
 #      -> reconcile the checkout to origin/<ref> with `git reset --hard` (the
 #      deploy checkout owns no local work, and the dirty-tree refusal in step 2
 #      still guards against clobbering local edits), refresh the venv
-#      (`pip install -e ".[mcp,vector]"`), then restamp dist/.build-sha.
+#      (`pip install -e ".[mcp,vector,witness]"`), then restamp dist/.build-sha.
 #   6. POST-CONDITION: re-read HEAD and require it to equal origin/<ref> NOW.
 #      The success line reports the OBSERVED HEAD, never the intended target.
 #      A reconcile/venv/stamp FAILURE -- or a HEAD that did not actually move to
@@ -127,9 +127,12 @@
 #                             before the reset). Runs on the drift/unstamped
 #                             path only; an in-sync checkout is already running
 #                             that code.
-#   ATHENAEUM_DEPLOY_EXTRAS   pip extras for the default install (default: mcp,vector —
-#                             what the MCP server + librarian's vector search need;
-#                             matches deploy-sync.sh)
+#   ATHENAEUM_DEPLOY_EXTRAS   pip extras for the default install (default:
+#                             mcp,vector,witness — the MCP server, the librarian's
+#                             vector search and the `athenaeum-witness` command;
+#                             defined once in scripts/lib/deploy-extras.sh and
+#                             shared with deploy-sync.sh). Setting it replaces
+#                             the default exactly.
 #   ATHENAEUM_GUARD_LOG_DIR   append a JSONL abort line here on abort (default: stderr only)
 
 set -u
@@ -137,6 +140,8 @@ set -u
 # --- config ----------------------------------------------------------------
 # shellcheck source=lib/local-deploys.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/local-deploys.sh"
+# shellcheck source=lib/deploy-extras.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-extras.sh"
 
 _dg_script_dir() { ( cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd ); }
 
@@ -152,7 +157,7 @@ _dg_deploy_dir() {
   local_deploy_dir athenaeum
 }
 _dg_ref()          { printf '%s' "${ATHENAEUM_DEPLOY_REF:-main}"; }
-_dg_extras()       { printf '%s' "${ATHENAEUM_DEPLOY_EXTRAS:-mcp,vector}"; }
+_dg_extras()       { printf '%s' "${ATHENAEUM_DEPLOY_EXTRAS:-$(athenaeum_default_deploy_extras)}"; }
 
 # CI-versus-deploy dependency parity (athenaeum#1960): when the deploy tree
 # carries requirements-ci.txt (it does once the fast-forward has picked up
@@ -322,7 +327,8 @@ EOF
 
 # The default venv refresh (the "configured for Python" step): (re)build the
 # deploy checkout's own .venv exactly as deploy-sync.sh does. `pip install -e .`
-# is idempotent, and the extras pull the MCP server + vector-search deps.
+# is idempotent, and the extras pull the MCP server, vector-search and
+# athenaeum-witness deps.
 #
 # Two differences from the pre-athenaeum#832 command: the interpreter is a
 # RESOLVED absolute path known to satisfy requires-python (never bare `python3`),
