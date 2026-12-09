@@ -86,10 +86,9 @@ class TestResolveHookBudgetSeconds:
 #: Which `settings-snippet.json` hook command substrings share the one
 #: foreground budget (issue athenaeum#2204's own ruling: ONE shared
 #: default, not a per-hook table). `wiki-context-inject.sh` /
-#: `pending-questions-surface.sh` / `pre-compact-save.sh` do fixed, cheap,
-#: unrelated work (a cwd grep, a snoozed-question surface, a reminder
-#: string) and were deliberately left out of this issue's redesign -- see
-#: the PR body's "Reversible defaults" section.
+#: `pre-compact-save.sh` do fixed, cheap, unrelated work (a cwd grep, a
+#: reminder string) and were deliberately left out of this issue's redesign
+#: -- see the PR body's "Reversible defaults" section.
 _BUDGET_SHARING_COMMAND_SUBSTRINGS: tuple[str, ...] = (
     "session-start-recall.sh",
     "user-prompt-recall.sh",

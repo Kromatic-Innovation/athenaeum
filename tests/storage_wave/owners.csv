@@ -314,6 +314,7 @@ wb07-decisions-verdicts,tests/test_decisions_core.py
 wb07-decisions-verdicts,tests/test_decisions_migration.py
 wb07-decisions-verdicts,tests/test_decisions_moved_merges_cli.py
 wb07-decisions-verdicts,tests/test_decisions_pagination.py
+wb07-decisions-verdicts,tests/test_decisions_session_start_and_review_2532.py
 wx-shared,tests/test_declared_imports.py
 wa2-models,tests/test_declared_types_wiring.py
 wb10-merge-dedupe,tests/test_dedupe.py

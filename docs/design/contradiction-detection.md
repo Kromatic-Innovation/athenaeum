@@ -198,7 +198,7 @@ Stage-by-stage:
 | Resolve | `athenaeum.resolutions` | Opus per detection (capped) | `ResolutionProposal` |
 | Escalate | `athenaeum.tiers.tier4_escalate` | none | block in `_pending_questions.md` |
 | Surface | `athenaeum decisions` CLI + hook | none | SessionStart prompt |
-| Record | `resolve-questions` skill + `resolve_question` MCP | none | decision-answer file under `raw/answers/` (deferred, athenaeum#908) |
+| Record | `resolve-decisions` skill + `resolve_question` MCP | none | decision-answer file under `raw/answers/` (deferred, athenaeum#908) |
 | Apply | `athenaeum ingest-answers` (tier 0) | none — no LLM call | `[x]` mark + answer ingested + archived |
 
 Issue athenaeum#908: `resolve_question` no longer flips the checkbox itself. It
@@ -418,7 +418,7 @@ Members involved: -Users-.../auto-jordan-nationality-2026-04-10.md, -Users-.../a
 ```
 
 The user remains the final authority. The four `**Proposed resolution**`
-keys are advisory only; `resolve-questions` and the MCP `resolve_question`
+keys are advisory only; `resolve-decisions` and the MCP `resolve_question`
 tool both require explicit user confirmation before applying.
 
 ---
@@ -494,13 +494,12 @@ SessionStart hook depends on this.
 
 ### SessionStart hook
 
-`examples/claude-code/pending-questions-surface.sh` is a Bash hook that:
-
-1. Honors `~/.cache/athenaeum/pending-questions-snoozed-until` (ISO-8601
-   UTC; lexicographic compare against `date -u +%FT%TZ`). If snoozed,
-   exits silently.
-2. Calls `athenaeum decisions count --json`.
-3. Prints a one-block prompt to stdout when count > 0.
+`athenaeum-claude-hook --session-start` (issue athenaeum#2532) reads the
+decision-queue digest and, only when `actionable_now` is non-empty, emits the
+digest's one-line `headline` as `additionalContext`. It prints nothing
+otherwise, carries no page bodies, and any failure exits 0 silently, so a
+malformed pending-questions file can never block session startup. It replaces
+the old `pending-questions-surface.sh` script and its snooze file.
 
 Wire it into `~/.claude/settings.json`:
 
@@ -511,7 +510,7 @@ Wire it into `~/.claude/settings.json`:
       "matcher": "",
       "hooks": [{
         "type": "command",
-        "command": "/path/to/pending-questions-surface.sh 2>/dev/null || true",
+        "command": "athenaeum-claude-hook --session-start 2>/dev/null || true",
         "timeout": 5
       }]
     }]
@@ -519,29 +518,15 @@ Wire it into `~/.claude/settings.json`:
 }
 ```
 
-Every external call uses `|| true`; a malformed pending-questions file
-must NEVER block session startup.
+### `resolve-decisions` skill
 
-### `resolve-questions` skill
-
-`.claude/skills/resolve-questions/SKILL.md` is the interactive walk-through
-the SessionStart hook points at. Six-step flow:
-
-1. `athenaeum decisions count --json`. If 0 — stop.
-2. Loop: `athenaeum decisions next --with-proposal --json`, render to user.
-3. Ask: **accept** / **override** / **defer** / **stop**.
-4. **accept** → call MCP `resolve_question(id, answer=<action-from-proposal>)`.
-5. **override** → ask user for answer text → call `resolve_question`.
-6. **defer** → write the snooze cache for `ATHENAEUM_PQ_SNOOZE_HOURS`
-   (default 24) hours ahead.
-
-Snooze cache write contract — match `date -u +%FT%TZ` exactly:
-
-```bash
-mkdir -p ~/.cache/athenaeum
-date -u -v+24H +%FT%TZ > ~/.cache/athenaeum/pending-questions-snoozed-until
-# GNU date: date -u -d '+24 hours' +%FT%TZ
-```
+`skills/resolve-decisions/SKILL.md` (bundled in the package) is the Claude Code
+walk-through: it fetches the digest's `actionable_now`, asks up to four
+questions per round in the question UI with the recommended option first, and
+submits each answer with the item's `shown_fingerprint` and channel
+`{host: claude-code, surface: question-ui}`. From a terminal,
+`athenaeum decisions review` does the same loop with numbered options and
+channel `{host: cli, surface: tty}`.
 
 Resolved (`[x]`) entries are archived by `athenaeum ingest-answers` on the
 next librarian run; the skill does not handle archival. Issue athenaeum#908: as

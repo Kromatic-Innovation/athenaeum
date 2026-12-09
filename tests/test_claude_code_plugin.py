@@ -161,7 +161,6 @@ def test_hooks_json_reuses_the_existing_recall_hooks_not_a_second_copy() -> None
         "session-start-recall.sh",
         "user-prompt-recall.sh",
         "wiki-context-inject.sh",
-        "pending-questions-surface.sh",
         "pre-compact-save.sh",
     ):
         if shared_script in commands:

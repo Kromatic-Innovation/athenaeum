@@ -332,7 +332,6 @@ _KNOWN_HOOK_BASENAMES = frozenset(
         "wiki-context-inject.sh",
         "user-prompt-recall.sh",
         "pre-compact-save.sh",
-        "pending-questions-surface.sh",
         "rebuild-index.sh",
         "stop-hook-validate.sh",
         "athenaeum-claude-hook",

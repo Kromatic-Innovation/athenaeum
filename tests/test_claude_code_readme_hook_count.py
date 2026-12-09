@@ -5,7 +5,7 @@ directly beneath it.
 
 The two numbers drift independently — a new hook lands a table row without
 anyone updating the sentence above it (this happened twice: athenaeum#128
-added `pending-questions-surface.sh`, and `rebuild-index.sh` landed later,
+added a pending-questions hook, and `rebuild-index.sh` landed later,
 neither touching the lead count). Nothing else in the repo checks the two
 against each other, so this test is the only thing that would catch the next
 one.

@@ -154,6 +154,12 @@ markdown or in `athenaeum decisions` JSON output.
   `skills/`) so any consumer — human or agent — can invoke it. Point a session
   at it whenever someone wants to feed a new external source into a knowledge
   base.
+- `skills/resolve-decisions/SKILL.md` — **resolve-decisions**: walks the user
+  through the decision queue's actionable items in Claude Code's question UI
+  (up to 4 per round, recommended option first) and records each answer with
+  its shown fingerprint and channel `{host: claude-code, surface: question-ui}`.
+  Replaces the removed `resolve-questions` skill; ships in the package like
+  `adapter-authoring`.
 
 ## Conventions
 

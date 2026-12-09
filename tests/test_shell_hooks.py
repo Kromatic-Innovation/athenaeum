@@ -71,7 +71,6 @@ HOOKS_DIR = Path(__file__).parent.parent / "examples" / "claude-code"
 SESSION_START = HOOKS_DIR / "session-start-recall.sh"
 USER_PROMPT = HOOKS_DIR / "user-prompt-recall.sh"
 PRE_COMPACT = HOOKS_DIR / "pre-compact-save.sh"
-PENDING_QUESTIONS = HOOKS_DIR / "pending-questions-surface.sh"
 WIKI_INJECT = HOOKS_DIR / "wiki-context-inject.sh"
 REBUILD_INDEX = HOOKS_DIR / "rebuild-index.sh"
 
@@ -4720,116 +4719,6 @@ class TestRebuildIndex:
         assert result.returncode == 0
 
 
-class TestPendingQuestionsSurface:
-    """`pending-questions-surface.sh` — SessionStart hook that surfaces
-    unresolved `_pending_questions.md` blocks with a snooze cache.
-
-    Contract: never blocks startup. Empty / missing pending file → silent.
-    Populated → prints `[Pending memory questions] N unresolved (oldest: ...)`.
-    Snooze file with future date → silent. Past date → re-surfaces.
-    """
-
-    def _seed_pending(self, knowledge: Path, count: int = 2) -> None:
-        wiki = knowledge / "wiki"
-        wiki.mkdir(parents=True, exist_ok=True)
-        body = ["# Pending Questions", ""]
-        for i in range(count):
-            body.append(
-                f'## [2026-04-{10 + i:02d}] Entity: "Acme {i}" '
-                f"(from sessions/x-{i}.md)"
-            )
-            body.append(f"- [ ] Question {i}?")
-            body.append("**Conflict type**: principled")
-            body.append("**Description**: synthetic")
-            body.append("")
-            body.append("---")
-            body.append("")
-        (wiki / "_pending_questions.md").write_text("\n".join(body))
-
-    def test_silent_when_no_pending_file(self, hook_env: dict[str, str]) -> None:
-        _require("bash")
-        # hook_env's wiki has wiki pages but no _pending_questions.md.
-        result = subprocess.run(
-            ["bash", str(PENDING_QUESTIONS)],
-            env=hook_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert result.stdout == ""
-
-    def test_surfaces_count_when_populated(
-        self, hook_env: dict[str, str], tmp_path: Path
-    ) -> None:
-        _require("bash")
-        _require_hook_python(hook_env, "athenaeum.cli")
-        knowledge = Path(hook_env["KNOWLEDGE_ROOT"])
-        self._seed_pending(knowledge, count=3)
-
-        result = subprocess.run(
-            ["bash", str(PENDING_QUESTIONS)],
-            env=hook_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0, f"stderr: {result.stderr}"
-        assert "[Pending memory questions]" in result.stdout
-        assert "3 unresolved" in result.stdout
-        assert "2026-04-10" in result.stdout  # oldest
-
-    def test_silent_when_snoozed_until_future(
-        self, hook_env: dict[str, str], tmp_path: Path
-    ) -> None:
-        _require("bash")
-        knowledge = Path(hook_env["KNOWLEDGE_ROOT"])
-        self._seed_pending(knowledge, count=2)
-
-        cache_dir = tmp_path / ".cache" / "athenaeum"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        # Far-future ISO instant — must compare > now lexicographically.
-        (cache_dir / "pending-questions-snoozed-until").write_text(
-            "2999-01-01T00:00:00Z"
-        )
-
-        result = subprocess.run(
-            ["bash", str(PENDING_QUESTIONS)],
-            env=hook_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert result.stdout == ""
-
-    def test_resurfaces_after_snooze_expires(
-        self, hook_env: dict[str, str], tmp_path: Path
-    ) -> None:
-        _require("bash")
-        _require_hook_python(hook_env, "athenaeum.cli")
-        knowledge = Path(hook_env["KNOWLEDGE_ROOT"])
-        self._seed_pending(knowledge, count=1)
-
-        cache_dir = tmp_path / ".cache" / "athenaeum"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        # Past instant — should be ignored, count surfaces.
-        (cache_dir / "pending-questions-snoozed-until").write_text(
-            "2000-01-01T00:00:00Z"
-        )
-
-        result = subprocess.run(
-            ["bash", str(PENDING_QUESTIONS)],
-            env=hook_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert "[Pending memory questions]" in result.stdout
-        assert "1 unresolved" in result.stdout
-
-
 class TestKillSwitchHooks:
     """The hooks honour the kill-switch state file / env (issue athenaeum#379).
 
@@ -4925,21 +4814,6 @@ class TestKillSwitchHooks:
             capture_output=True,
             text=True,
             timeout=15,
-        )
-        assert result.returncode == 0
-        assert result.stdout == ""
-
-    def test_pending_questions_silent_when_disabled(
-        self, hook_env: dict[str, str], tmp_path: Path
-    ) -> None:
-        _require("bash")
-        self._write_disabled(tmp_path, '{"scope": "all"}')
-        result = subprocess.run(
-            ["bash", str(PENDING_QUESTIONS)],
-            env=hook_env,
-            capture_output=True,
-            text=True,
-            timeout=10,
         )
         assert result.returncode == 0
         assert result.stdout == ""
@@ -5083,7 +4957,6 @@ class TestKillSwitchHooks:
         hooks = [
             SESSION_START,
             PRE_COMPACT,
-            PENDING_QUESTIONS,
             WIKI_INJECT,
             REBUILD_INDEX,
         ]

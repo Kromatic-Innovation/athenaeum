@@ -67,6 +67,29 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Removed
+
+- `examples/claude-code/pending-questions-surface.sh` and the repo's
+  `resolve-questions` skill, which read the retired `_pending_questions.md`
+  flow and a snooze file. The `ATHENAEUM_PQ_SNOOZE_HOURS` and
+  `ATHENAEUM_PQ_HOOK_DEBUG` settings go with them. If your `settings.json`
+  wires the script, replace it with `athenaeum-claude-hook --session-start`
+  (athenaeum#2532).
+
+### Added
+
+- `athenaeum-claude-hook --session-start` (or a `SessionStart` payload) puts
+  the decision queue's one-line headline into the session as context when a
+  decision needs you, and prints nothing otherwise. It reads the persisted
+  queue, makes no model call, and never blocks a session (athenaeum#2532).
+- The bundled `resolve-decisions` skill, which asks the queue's actionable
+  decisions in Claude Code's question UI, up to four per round with the
+  recommended option first, and records each answer with what was shown and
+  the channel (athenaeum#2532).
+- `athenaeum decisions review`, an interactive terminal loop over the same
+  decisions with numbered options, recommended first, plus skip and quit. It
+  needs a terminal on stdin and exits 2 otherwise (athenaeum#2532).
+
 ## [0.34.0] - 2026-12-09
 
 **Summary.** 0.34.0 is about the intake contract: raw files are the only way
