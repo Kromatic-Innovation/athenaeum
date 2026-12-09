@@ -561,12 +561,24 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
         if action == "skip":
             skipped += 1
             continue
+        answer: dict[str, str] = {"verdict": verdict}
+        if verdict == "rename":
+            # The approve/rename/reject schema requires ``name`` with ``rename``.
+            try:
+                new_name = input_fn("New name (Enter = skip): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not new_name:
+                skipped += 1
+                continue
+            answer["name"] = new_name
         answer_args = argparse.Namespace(
             path=args.path,
             json=False,
             id=item["id"],
             type=item["type"],
-            answer=json.dumps({"verdict": verdict}),
+            answer=json.dumps(answer),
             apply="immediate",
             wait=None,
             refuse_on_pending_conflict=False,

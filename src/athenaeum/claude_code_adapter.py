@@ -930,7 +930,14 @@ def _record_budget_skip(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237)."""
+    """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237).
+
+    The console script calls this with no arguments, so ``argv`` falls back to
+    ``sys.argv[1:]``; otherwise ``--session-start`` (athenaeum#2532) would never
+    reach :func:`_run_hook` from an installed ``athenaeum-claude-hook``.
+    """
+    if argv is None:
+        argv = sys.argv[1:]
     with acting_as(RequestContext.system("hook")):
         return _run_hook(argv)
 

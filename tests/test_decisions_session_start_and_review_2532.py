@@ -76,6 +76,17 @@ class TestSessionStartHook:
         assert rc == 0
         assert json.loads(out)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
+    def test_console_script_argv_selects_the_mode(
+        self, knowledge: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The installed console script calls main() with no arguments, so the
+        # flag must be read from sys.argv, not only from an explicit argv.
+        (knowledge / "wiki" / "_pending_questions.md").write_text(_QUESTION, encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["athenaeum-claude-hook", "--session-start"])
+        rc, out, _ = _fire_hook(monkeypatch, capsys, {})
+        assert rc == 0
+        assert json.loads(out)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
     def test_emits_nothing_when_nothing_actionable(
         self, knowledge: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -221,6 +232,45 @@ class TestReviewLoop:
         assert (call.id, call.type) == ("merge-1", "merge")
         assert call.shown_fingerprint == "sha256:abc"
         assert (call.channel_host, call.channel_surface) == ("cli", "tty")
+
+    @pytest.mark.parametrize(
+        ("replies", "expected"),
+        [
+            (["2", "Acme Holdings"], [{"verdict": "rename", "name": "Acme Holdings"}]),
+            (["2", ""], []),  # no name given: skipped, nothing written
+        ],
+    )
+    def test_rename_asks_for_the_name_the_schema_requires(
+        self,
+        knowledge: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        replies: list[str],
+        expected: list[dict[str, str]],
+    ) -> None:
+        item = {
+            "id": "dp-1",
+            "type": "dimension-proposal",
+            "fingerprint": "sha256:abc",
+            "presentation": {
+                "options": [
+                    {"value": "approve", "label": "Add"},
+                    {"value": "rename", "label": "Add under another name"},
+                    {"value": "reject", "label": "Leave"},
+                ],
+                "recommendation": {"value": "approve", "rationale": "r"},
+            },
+        }
+        monkeypatch.setattr(
+            "athenaeum.decision_digest.queue_digest",
+            lambda *a, **k: {"actionable_now": [{"id": "dp-1"}]},
+        )
+        monkeypatch.setattr(_cmd_decisions, "list_pending_decisions", lambda *a, **k: [item])
+        calls: list[Any] = []
+        monkeypatch.setattr(_cmd_decisions, "_cmd_answer", lambda a: calls.append(a) or 0)
+        rc, _ = _review(knowledge, replies)
+        assert rc == 0
+        assert [json.loads(c.answer) for c in calls] == expected
 
     def test_skip_and_quit_write_nothing(
         self, knowledge: Path, capsys: pytest.CaptureFixture[str]
