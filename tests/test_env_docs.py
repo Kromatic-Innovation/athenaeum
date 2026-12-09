@@ -143,12 +143,14 @@ def test_runtime_constructed_family_member_is_not_reported() -> None:
 
 
 def test_hook_only_variable_is_not_reported() -> None:
-    # ATHENAEUM_CLI and its siblings are read only by the shipped
+    # ATHENAEUM_PYTHON and its siblings are read only by the shipped
     # examples/claude-code/*.sh hooks, outside the original src/-only scan
     # (issue athenaeum#1376 class a). scan_hooks is what makes them visible.
+    # (ATHENAEUM_CLI was the example until its only reader,
+    # pending-questions-surface.sh, was removed in athenaeum#2532.)
     got = check_env_docs.scan_hooks(check_env_docs.HOOKS_DIR)
-    assert "ATHENAEUM_CLI" in got
-    assert check_env_docs.unread({"ATHENAEUM_CLI"}, got) == set()
+    assert "ATHENAEUM_PYTHON" in got
+    assert check_env_docs.unread({"ATHENAEUM_PYTHON"}, got) == set()
 
 
 def test_derive_knobs_matches_prompt_registry() -> None:

@@ -184,7 +184,6 @@ pages or the index hasn't been built — check `~/.cache/athenaeum/`.
 |--------------------------|-----------------------------------|----------------------------------------------------------------|
 | `KNOWLEDGE_ROOT`         | `~/knowledge`                     | Knowledge base root                                            |
 | `KNOWLEDGE_WIKI_PATH`    | `$KNOWLEDGE_ROOT/wiki`            | Wiki directory (if non-standard layout)                        |
-| `ATHENAEUM_CLI`          | `athenaeum`                       | CLI binary (override for editable installs)                    |
 | `ATHENAEUM_PYTHON`       | `python3`                         | Python interpreter with athenaeum deps                         |
 | `ATHENAEUM_SRC`          | —                                 | Source checkout path (skips `pip install`, runs from source)   |
 | `ATHENAEUM_ANTHROPIC_KEY_COMMAND` | unset                | Shell command whose stdout is `ANTHROPIC_API_KEY`. Run through `sh -c`, at most once while a value is cached (see "Let the hook fetch the key for you") |
