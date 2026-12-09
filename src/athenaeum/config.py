@@ -379,6 +379,7 @@ _NEVER_EXPIRING_REMOVED_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "serve.excluded_fields",
         "storage.excluded_fields",
+        "storage.excluded_read_mapping",
         "librarian.corrections.sensitive_fields",
     }
 )

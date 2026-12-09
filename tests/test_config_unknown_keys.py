@@ -62,6 +62,7 @@ def test_never_expiring_keys_are_the_reader_visibility_ones() -> None:
     assert _NEVER_EXPIRING_REMOVED_CONFIG_KEYS == {
         "serve.excluded_fields",
         "storage.excluded_fields",
+        "storage.excluded_read_mapping",
         "librarian.corrections.sensitive_fields",
     }
 
