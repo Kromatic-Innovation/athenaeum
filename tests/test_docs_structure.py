@@ -313,7 +313,9 @@ class TestWitnessExtraPinIsDocumented:
         assert match, "pyproject.toml's witness extra no longer exact-pins athenaeum-witness"
         return match.group(1)
 
-    @pytest.mark.parametrize("page", [INSTALL_CANONICAL_PAGE, README], ids=["install.md", "README.md"])
+    @pytest.mark.parametrize(
+        "page", [INSTALL_CANONICAL_PAGE, README], ids=["install.md", "README.md"]
+    )
     def test_page_names_the_pinned_pre_release(self, page: Path) -> None:
         pin = self._witness_pin()
         text = page.read_text(encoding="utf-8")
