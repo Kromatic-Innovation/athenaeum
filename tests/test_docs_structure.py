@@ -296,6 +296,33 @@ class TestReadmeInstallMatchesCanonicalPage:
         assert 0 <= quick.find("uv tool install") < quick.find("athenaeum init")
 
 
+class TestWitnessExtraPinIsDocumented:
+    """Install docs name the exact pre-release the ``witness`` extra pins.
+
+    The extra exact-pins a pre-release of ``athenaeum-witness``, which an
+    installer cannot see from ``pip install "athenaeum[witness]"`` alone
+    (release-gate review of 0.34.0, athenaeum#3755). The pin moves with
+    ``pyproject.toml``, so the docs are checked against it, not a literal.
+    """
+
+    @staticmethod
+    def _witness_pin() -> str:
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        block = pyproject.partition("\nwitness = [")[2].partition("\n]")[0]
+        match = re.search(r"athenaeum-witness(?:\[[^\]]*\])?==([^\"\s]+)", block)
+        assert match, "pyproject.toml's witness extra no longer exact-pins athenaeum-witness"
+        return match.group(1)
+
+    @pytest.mark.parametrize("page", [INSTALL_CANONICAL_PAGE, README], ids=["install.md", "README.md"])
+    def test_page_names_the_pinned_pre_release(self, page: Path) -> None:
+        pin = self._witness_pin()
+        text = page.read_text(encoding="utf-8")
+        assert f"athenaeum-witness=={pin}" in text, (
+            f"{page.relative_to(REPO_ROOT)} mentions the witness extra but not "
+            f"the version it pins (athenaeum-witness=={pin})"
+        )
+
+
 class TestOneCanonicalInstallPage:
     """Exactly one page may show a package-install command (athenaeum#2300).
 

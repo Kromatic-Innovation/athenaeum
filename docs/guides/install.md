@@ -320,7 +320,9 @@ pip install "athenaeum[witness]"
 
 The `witness` extra installs the separate `athenaeum-witness` package, which keeps
 the hash-chained prompt witness ledger and provides the `athenaeum-witness`
-command. Without it, witness attestation reports itself unavailable and every
+command. The extra exact-pins a pre-release, `athenaeum-witness==0.2.0rc1`, so
+nothing else in the same environment can require another `athenaeum-witness`
+version. Without it, witness attestation reports itself unavailable and every
 claim stays unwitnessed. See the [witness ledger design](../design/witness-ledger.md).
 
 ## I want to work from a source checkout
