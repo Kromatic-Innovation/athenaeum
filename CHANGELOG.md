@@ -52,8 +52,9 @@ add the `erasure.key_source` and `athenaeum[keychain]` entries, to say in its
 Upgrading block that they are new, and to name the removed `athenaeum.store`
 module (athenaeum#3672); the 0.34.0 section was revised after its cut so that
 its summary lists every caller-visible break, not only the four witness
-entries marked `**BREAKING:**` (athenaeum#3753). Earlier release sections are
-kept as cut.
+entries marked `**BREAKING:**` (athenaeum#3753), and so that its upgrade
+bullet names `librarian.undo_window_days` as a setting to review
+(athenaeum#3756). Earlier release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -92,7 +93,10 @@ For most users:
 - Upgrade step you cannot skip: none for a store that does not use the
   witness ledger. If you use it, install the extra
   (`pip install "athenaeum[witness]"`) and follow step 2 below, or the
-  witness features report themselves unavailable.
+  witness features report themselves unavailable. Every store should review
+  `librarian.undo_window_days` (step 5): the undo area is on by default and
+  keeps a copy of removed content, including raw files a drop quarantines,
+  readable in the cache dir's private `undo/` directory for 7 days.
 - Breaking changes: four entries are marked `**BREAKING:**`, all in the
   witness ledger, and each has a step below. (1) The witness package is no
   longer inside the athenaeum wheel; it comes from the `witness` extra
