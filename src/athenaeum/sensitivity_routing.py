@@ -218,6 +218,7 @@ from athenaeum.storage import (
     apply_to_targets,
     available_adapters,
     dir_view,
+    free_or_matching_record_id,
     note_discard,
     route_for,
     route_for_sensitivity_class,
@@ -436,24 +437,18 @@ def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
 
 
 def _collision_free_record_id(record_id: str, *, value: str, vault: Path) -> str:
-    """The first deterministic id from *record_id* whose record is absent or holds *value*."""
-    candidate = record_id
-    records = dir_view(vault).pages
-    for n in range(_MAX_ID_PROBES):
-        if n:
-            candidate = uuid.uuid5(_RECORD_ID_NAMESPACE, f"{record_id}|{n}").hex
-        try:
-            raw = records.read(f"{candidate}.md")
-        except OSError:
-            return candidate
-        if raw is None:
-            return candidate
-        _meta, body = parse_frontmatter(raw.decode("utf-8"))
-        if _value_from_vault_body(body) == value:
-            return candidate
-    raise SensitivityRoutingError(
-        f"{vault.name}: no free vault record id after {_MAX_ID_PROBES} probes — failing closed"
-    )
+    """The first deterministic id from *record_id* whose record is absent or holds *value*.
+
+    The probe itself runs in the storage package
+    (:func:`athenaeum.storage.free_or_matching_record_id`), so no code outside it reads
+    a vault record (athenaeum#3775).
+    """
+    candidate = free_or_matching_record_id(vault, record_id, value)
+    if candidate is None:
+        raise SensitivityRoutingError(
+            f"{vault.name}: no free vault record id after {_MAX_ID_PROBES} probes — failing closed"
+        )
+    return candidate
 
 
 def _field_class_name(page_type: str) -> str:

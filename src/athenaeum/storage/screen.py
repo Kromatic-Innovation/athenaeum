@@ -318,6 +318,32 @@ def next_record_id(base: str, probe: int) -> str:
     return base if not probe else uuid.uuid5(_RECORD_ID_NAMESPACE, f"{base}|{probe}").hex
 
 
+def free_or_matching_record_id(vault: Path, base: str, value: str) -> str | None:
+    """The first id from *base* whose record in *vault* is absent or already holds *value*.
+
+    The collision probe of the legacy routed-value writer
+    (``athenaeum.sensitivity_routing``), kept inside the storage package so that no code
+    outside it reads a vault record (athenaeum#3775). It answers only "free, or already
+    holds this value" by naming the id; the stored value never leaves this function.
+    Candidates are :func:`next_record_id`'s, in order. ``None`` means every one of the
+    :data:`_MAX_ID_PROBES` candidates holds a different value; the caller fails closed.
+    """
+    from athenaeum.storage.wiki_dir import dir_view
+
+    records = dir_view(vault).pages
+    for probe in range(_MAX_ID_PROBES):
+        candidate = next_record_id(base, probe)
+        try:
+            raw = records.read(f"{candidate}.md")
+        except OSError:
+            return candidate
+        if raw is None:
+            return candidate
+        if value_from_vault_body(parse_frontmatter(raw.decode("utf-8"))[1]) == value:
+            return candidate
+    return None
+
+
 def vault_read_targets(sensitivity_class: str, config: dict[str, Any] | None) -> tuple[str, ...]:
     """The locations a class's records are read from: its rule's targets, else ``excluded``.
 

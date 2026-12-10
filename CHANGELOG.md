@@ -153,6 +153,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the pages each arm would push, their token counts, and the pages only one
   arm reaches. It calls no language model and writes only under its output
   directory; the live push is unchanged (athenaeum#3791).
+- Internal: `athenaeum.storage.free_or_matching_record_id(vault, base, value)`
+  is the legacy routed-value writer's vault collision probe, moved into the
+  storage package so that no code outside it reads a vault record. It returns
+  the first record id that is free or already holds the value, never the
+  stored value; record ids and written records are unchanged (athenaeum#3775).
 
 ## [0.35.0] - 2026-12-10
 
