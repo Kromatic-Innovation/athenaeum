@@ -88,11 +88,7 @@ _VAULT_READ_ALLOWED = {("sensitivity_routing.py", "_collision_free_record_id")}
 
 
 def _outside_storage() -> list[Path]:
-    return [
-        p
-        for p in sorted(SRC.rglob("*.py"))
-        if "storage" not in p.relative_to(SRC).parts[:-1]
-    ]
+    return [p for p in sorted(SRC.rglob("*.py")) if "storage" not in p.relative_to(SRC).parts[:-1]]
 
 
 def test_no_caller_outside_storage_resolves_a_pointer() -> None:
@@ -121,10 +117,14 @@ def test_no_caller_outside_storage_resolves_a_pointer() -> None:
             for call in ast.walk(fn):
                 if isinstance(call, ast.Call):
                     callee = ast.unparse(call.func)
-                    if callee.endswith("value_from_vault_body") and (
-                        path.name,
-                        fn.name,
-                    ) not in _VAULT_READ_ALLOWED:
+                    if (
+                        callee.endswith("value_from_vault_body")
+                        and (
+                            path.name,
+                            fn.name,
+                        )
+                        not in _VAULT_READ_ALLOWED
+                    ):
                         found.append(f"{path.name}:{call.lineno} {fn.name} reads a vault record")
     assert found == []
 
@@ -192,9 +192,25 @@ def test_pipeline_read_never_reveals_for_the_owner(tmp_path: Path, name: str) ->
 # -- 5. the index and the embeddings never hold a revealed value ----------------------
 
 
+def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
+    """The FTS5 half, with no vector extra installed (the macOS storage job has none)."""
+    from athenaeum import search
+
+    store, text = _world(tmp_path)
+    wiki = tmp_path / "knowledge" / "wiki"
+    cache = tmp_path / "cache"
+    with acting_as(ALICE):
+        assert ROUTED in store.vault.resolve(text)  # a recall that reveals
+        search.build_fts5_index(wiki, cache, incremental=False)
+    index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
+    assert ROUTED.encode() not in index_bytes
+    assert b"sensitive:pii:" in index_bytes
+
+
 def test_index_and_embeddings_hold_no_revealed_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pytest.importorskip("chromadb")  # the vector handoff needs the vector extra
     from athenaeum import search
 
     store, text = _world(tmp_path)
