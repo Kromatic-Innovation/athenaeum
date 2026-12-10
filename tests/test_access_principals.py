@@ -105,7 +105,7 @@ def test_later_link_does_not_change_earlier_resolution() -> None:
     reg = P.parse_principals(V2)
     key = ("https://idp.example.org", "u-1")
     before = reg.resolve(key, t(2026, 2, 1))
-    moved = reg.with_link("bo", key, t(2026, 9, 1))
+    moved = reg.with_link("bo", key, t(2026, 9, 1), now=t(2026, 8, 1))
     assert moved.resolve(key, t(2026, 2, 1)) == before
     assert moved.resolve(key, t(2026, 8, 31)).id == "ada"  # type: ignore[union-attr]
     assert moved.resolve(key, t(2026, 9, 1)).id == "bo"  # type: ignore[union-attr]
@@ -125,9 +125,25 @@ def test_with_link_is_append_only() -> None:
     reg = P.parse_principals(V2)
     key = ("ldap", "dc=example,dc=org", "ada")
     with pytest.raises(P.PrincipalsError, match="append-only"):
-        reg.with_link("bo", key, t(2026, 1, 1))
+        reg.with_link("bo", key, t(2026, 1, 1), now=t(2025, 12, 1))
     with pytest.raises(P.PrincipalsError, match="unknown principal"):
-        reg.with_link("ghost", key, t(2027, 1, 1))
+        reg.with_link("ghost", key, t(2027, 1, 1), now=t(2026, 8, 1))
+
+
+def test_with_link_refuses_a_backdated_link() -> None:
+    """An undated (v1-upgraded) key cannot be re-pointed at the past."""
+    reg = P.parse_principals(V2)
+    key = ("https://idp.example.org", "u-1")
+    now = t(2026, 12, 10)
+    last_month = t(2026, 11, 10)
+    before = {at: reg.resolve(key, at) for at in (t(2026, 1, 1), t(2026, 11, 20))}
+    with pytest.raises(P.PrincipalsError, match="past"):
+        reg.with_link("bo", key, last_month, now=now)
+    # the refused call changed nothing, and a link starting now is accepted
+    assert {at: reg.resolve(key, at) for at in before} == before
+    moved = reg.with_link("bo", key, now, now=now)
+    assert moved.resolve(key, t(2026, 11, 20)).id == "ada"  # type: ignore[union-attr]
+    assert moved.resolve(key, now).id == "bo"  # type: ignore[union-attr]
 
 
 def test_installation_window_and_revocation() -> None:

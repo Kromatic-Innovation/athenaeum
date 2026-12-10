@@ -35,10 +35,14 @@ Identity keys reuse :func:`athenaeum.models.asserter_identity_key` (the
 ``(iss, sub)`` and Entra shapes) and add ``("install", "SHA256:<base64>")`` and
 ``("ldap", base, uid)``.
 
-Links are append-only and carry ``valid_from``. :meth:`PrincipalRegistry.resolve`
-answers as of a time, so a link added later never changes what an earlier
-timestamp resolves to. An installation resolves from its ``valid_from`` until
-its ``revoked_at``.
+Links carry ``valid_from``. :meth:`PrincipalRegistry.resolve` answers as of a
+time. A link added through :meth:`PrincipalRegistry.with_link` cannot start
+before now, nor before an existing link for the same key, so it never changes
+what an earlier timestamp resolves to. That guarantee is for links added through
+the API only: the principals file is plain YAML, and editing it by hand is a
+local manage-identities act on the machine that holds the store, which can
+change history. An installation resolves from its ``valid_from`` until its
+``revoked_at``.
 
 A version-1 writer registry (``writers:``, the old ``writer-registry.yaml``) is
 read and upgraded in memory; :mod:`athenaeum.writer_registry` re-exports its
@@ -74,6 +78,7 @@ __all__ = [
     "WriterEntry",
     "WriterRegistry",
     "WriterRegistryError",
+    "load_configured_principals",
     "load_principals",
     "load_writer_registry",
     "parse_principals",
@@ -342,17 +347,29 @@ class PrincipalRegistry:
         principal_id: str,
         identity_key: tuple[str, ...],
         valid_from: datetime,
+        *,
+        now: datetime | None = None,
     ) -> PrincipalRegistry:
         """A new registry with one more link; the existing links are untouched.
 
-        Append-only: *valid_from* must be later than every existing link for the
-        same key, so history for earlier timestamps cannot be rewritten.
+        Append-only through this API: *valid_from* may not be earlier than the
+        current time (*now*, default the current UTC time), and must be later
+        than every existing link for the same key. A link added here therefore
+        cannot change what any past timestamp resolves to. This guards the API
+        only: hand-editing the principals file is a local manage-identities act
+        on the machine that holds the store, and can change history.
         """
         if self.get(principal_id) is None:
             raise PrincipalsError(f"principals: unknown principal {principal_id!r}")
         if not identity_key:
             raise PrincipalsError("principals: a link needs a non-empty identity key")
         start = _utc(valid_from)
+        current = _utc(now) if now is not None else datetime.now(UTC)
+        if start < current:
+            raise PrincipalsError(
+                f"principals: links are append-only; a new link cannot start in the past "
+                f"({start.isoformat()} is before {current.isoformat()})"
+            )
         for link in self.links:
             if link.identity_key == tuple(identity_key) and (link.valid_from or _MIN_TIME) >= start:
                 raise PrincipalsError(

@@ -55,7 +55,10 @@ its summary opens with one headline sentence for each of its three themes
 (athenaeum#3757), lists every caller-visible break, not only the four witness
 entries marked `**BREAKING:**` (athenaeum#3753), and names
 `librarian.undo_window_days` in its upgrade bullet as a setting to review
-(athenaeum#3756). Earlier release sections are kept as cut.
+(athenaeum#3756); the 0.35.0 section was revised after its cut so that its
+summary says the session-start hook adds a line to the session's context,
+read by the model, rather than showing a notice (athenaeum#3769). Earlier
+release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -72,19 +75,35 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- A page description no longer loses dates, year ranges, record ids,
+  version strings or decimal numbers. The contact-data strip that runs on
+  every description now asks the sensitivity registry
+  (`athenaeum.sensitivity`) what an email address or a phone number is,
+  instead of keeping its own looser pattern, which removed any run of nine
+  or more digits and separators. Email addresses and phone numbers are still
+  removed. Recall's email-handle detection and the body-address index used
+  the registry's email definition already and match exactly as before; they
+  now call it instead of carrying a copy (athenaeum#3525).
+
 ### Added
 
 - `athenaeum.access.principals` evolves the writer registry into the principals
   registry, `principals.yaml` version 2: `people`, `services` (each with a required
   `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,
   `valid_from`, `revoked_at`). Identity keys add `("install", "SHA256:<base64>")` and
-  `("ldap", base, uid)` to the existing `(iss, sub)` and Entra shapes. Links are
-  append-only with `valid_from`, and `PrincipalRegistry.resolve(key, at)` answers as of
-  a time, so a later link never changes an earlier answer. A version-1
+  `("ldap", base, uid)` to the existing `(iss, sub)` and Entra shapes. Links
+  carry `valid_from`, and `PrincipalRegistry.resolve(key, at)` answers as of a time. A
+  link added through `with_link` cannot start before now nor before an existing link
+  for the key, so it never changes an earlier answer; a hand edit of the principals
+  file is a local manage-identities act on the machine that holds the store and can
+  change history. A version-1
   `writer-registry.yaml` is read and upgraded in memory; `athenaeum.writer_registry` is
   now a deprecated re-export shim. New `access.principals` config key and
   `ATHENAEUM_PRINCIPALS` env (the old writer-registry path keys still work as a
   fallback). It labels and links only and never confers a right (athenaeum#3286).
+- Every installation now has an Ed25519 key, made on first use with no configuration (`athenaeum init` creates it; a second init keeps it). Its `SHA256:` fingerprint is the installation id (athenaeum#3290). The key lives in a machine-local private file, never in a store; two first runs racing make one key. `athenaeum keys show` prints the fingerprint, `athenaeum keys rotate` writes a rotation record signed by both the old and the new key, and `athenaeum keys revoke --self` revokes the key locally. `cryptography` moves from the `signing` extra to a core dependency (the `signing` extra still installs).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by
@@ -93,12 +112,18 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   raises `ValueError`, and no member compares with `<` or `>`. Nothing uses
   them yet. `athenaeum.access.can` is unchanged, and none of this is in
   `athenaeum.__all__` (athenaeum#3284).
+- `athenaeum.sensitivity.email_matches`, `phone_matches` and
+  `remove_matches`: the registry's definition of an email address and a
+  phone number, for code that needs it without a class decision. A test now
+  fails on an address or phone-number pattern written anywhere else in the
+  package (athenaeum#3525).
 
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
-When the decision queue holds something that needs you, Claude Code shows a
-one-line notice at session start, the bundled `resolve-decisions` skill asks
+When the decision queue holds something that needs you, a `SessionStart`
+hook adds a one-line note to the session's context (read by the model, not
+shown as a banner), the bundled `resolve-decisions` skill asks
 the decisions in Claude Code's question UI, and the new
 `athenaeum decisions review` does the same in a terminal (athenaeum#2532).
 Each answer is recorded with what was shown and the channel it came through.

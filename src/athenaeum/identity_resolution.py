@@ -21,8 +21,8 @@ authorization layer.
 returns ``None`` — "not handle-shaped" — for anything that does not
 unambiguously look like a handle). A query is handle-shaped iff:
 
-(a) it contains EXACTLY ONE email-shaped token (:data:`_EMAIL_SHAPE_RE`,
-    a minimal local shape check used only to detect the token; the matched
+(a) it contains EXACTLY ONE email-shaped token (:func:`athenaeum.sensitivity.email_matches`,
+    the registry's definition of an address, used here only to detect the token; the matched
     substring is normalized through :func:`athenaeum.pii.normalize_identifier`
     — the repo's existing identifier comparison — before any lookup), or
 (b) the whole trimmed query, with a small closed list of leading/trailing
@@ -102,11 +102,21 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: Minimal LOCAL email-shape check used only to DETECT a handle-shaped query
-#: (D2(a)). Never used for comparison/lookup — the matched substring is
-#: normalized through :func:`athenaeum.pii.normalize_identifier` (the repo's
-#: existing identifier comparison) before any resolution happens.
-_EMAIL_SHAPE_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+def _email_tokens(text: str) -> list[str]:
+    """Every email-shaped token in *text*, in order (D2(a)).
+
+    Query-shape detection is not privacy screening, but it must agree with the
+    sensitivity registry on what an address is, so it asks the registry
+    (:func:`athenaeum.sensitivity.email_matches`, athenaeum#3525) rather than
+    keeping its own pattern. Never used for comparison/lookup — the matched
+    substring is normalized through :func:`athenaeum.pii.normalize_identifier`
+    (the repo's existing identifier comparison) before any resolution happens.
+    """
+    from athenaeum.sensitivity import email_matches
+
+    return [m.value for m in email_matches(text)]
+
 
 #: Closed list of leading/trailing interrogative framing stripped before
 #: comparing a query against a registry handle value (D2(b)). A NAMED
@@ -168,7 +178,7 @@ def _detect_email_handle(query: str) -> str | None:
     query looks like an email address — a query naming two addresses is not
     a reverse lookup for either of them.
     """
-    matches = _EMAIL_SHAPE_RE.findall(query)
+    matches = _email_tokens(query)
     if len(matches) != 1:
         return None
     return matches[0]
@@ -177,16 +187,16 @@ def _detect_email_handle(query: str) -> str | None:
 def carries_email_shape(text: str) -> bool:
     """True iff *text* contains at least one email-shaped token (athenaeum#1126).
 
-    A thin public wrapper over the same conservative, LOCAL shape check
-    (:data:`_EMAIL_SHAPE_RE`) :func:`_detect_email_handle` already uses — the
-    email-shape regex stays owned by this one module rather than being
-    duplicated elsewhere (e.g. :mod:`athenaeum.tiers`, which uses this
-    function as its tier-2 fast-path gate). Like the module-private detector,
+    A thin public wrapper over the same shape check :func:`_detect_email_handle`
+    already uses — the sensitivity registry's definition of an address
+    (athenaeum#3525), so no module keeps its own email pattern (e.g.
+    :mod:`athenaeum.tiers`, which uses this function as its tier-2 fast-path
+    gate). Like the module-private detector,
     this is DETECTION only, never comparison/lookup: the substring that makes
     this ``True`` is normalized through :func:`athenaeum.pii.normalize_identifier`
     downstream, before any resolution happens — see the module docstring.
     """
-    return _EMAIL_SHAPE_RE.search(text) is not None
+    return bool(_email_tokens(text))
 
 
 def sole_email_token(text: str) -> str | None:

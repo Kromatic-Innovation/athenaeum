@@ -14,6 +14,8 @@ Exported:
 * :func:`can`, the location-rights predicate, from
   :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
   before this package existed, and its callers are unchanged).
+* :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
+  ``athenaeum.access.install_key`` (athenaeum#3290).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from athenaeum.access import install_key
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
         LABELS_NOT_VERIFIES_SENTENCE,
@@ -71,6 +74,7 @@ __all__ = [
     "load_writer_registry",
     "parse_principals",
     "parse_writer_registry",
+    "install_key",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -106,6 +110,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import principals
 
         return getattr(principals, name)
+    if name == "install_key":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.install_key")
     if name == "can":
         from athenaeum.access import predicate
 
