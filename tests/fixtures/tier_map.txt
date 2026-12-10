@@ -91,6 +91,7 @@ access 3 access
 access.conformance 3 access
 access.predicate 3 access
 access.providers 3 access
+access.providers.base 3 access
 access.providers.local 3 access
 access.providers.oidc 3 access
 access.vocab 0 foundation

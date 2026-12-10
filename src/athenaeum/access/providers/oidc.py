@@ -14,7 +14,7 @@ expiry from ``exp``.
 
 from __future__ import annotations
 
-from athenaeum.access.providers import Authenticated, Evidence, _Principal
+from athenaeum.access.providers.base import Authenticated, Evidence, _Principal
 from athenaeum.access.vocab import IdentityProof
 from athenaeum.models import asserter_identity_key
 from athenaeum.serve_auth import verified_asserter

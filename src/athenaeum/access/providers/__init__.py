@@ -28,10 +28,13 @@ from __future__ import annotations
 
 import importlib.metadata
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
-from athenaeum.access.vocab import IdentityProof
+from athenaeum.access.providers.base import (
+    Authenticated,
+    Evidence,
+    IdentityProvider,
+)
 
 __all__ = [
     "BUILTIN_PROVIDER_NAMES",
@@ -49,49 +52,6 @@ ENTRY_POINT_GROUP = "athenaeum.identity_providers"
 
 #: Names a registration or an entry point can never take over.
 BUILTIN_PROVIDER_NAMES: tuple[str, ...] = ("local", "oidc")
-
-
-@dataclass(frozen=True)
-class Evidence:
-    """What a provider may look at.
-
-    ``claims`` are the claims of a token that passed verification, or ``None``
-    when the request carries none. ``config`` is the resolved configuration
-    mapping, which ``local`` reads the owner from.
-    """
-
-    claims: Mapping[str, object] | None = None
-    config: dict[str, Any] | None = None
-
-
-@dataclass(frozen=True)
-class Authenticated:
-    """Who a provider says the request is, and how strongly it knows."""
-
-    identity_key: tuple[str, ...]
-    identity_proof: IdentityProof
-    client_id: str | None = None
-    client_type: str | None = None
-    scopes: tuple[str, ...] = ()
-    expires_at: float | None = None
-
-
-@runtime_checkable
-class IdentityProvider(Protocol):
-    """One method: authenticate verified evidence, or return ``None``."""
-
-    def authenticate(self, evidence: Evidence) -> Authenticated | None: ...
-
-
-class _Principal:
-    """Mixin giving a built-in the older ``principal(context)`` method."""
-
-    def authenticate(self, evidence: Evidence) -> Authenticated | None:  # pragma: no cover
-        raise NotImplementedError
-
-    def principal(self, context: Evidence) -> tuple[str, ...] | None:
-        found = self.authenticate(context)
-        return found.identity_key if found is not None else None
 
 
 _REGISTERED: dict[str, IdentityProvider] = {}

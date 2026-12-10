@@ -30,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from athenaeum.access.providers import Authenticated, Evidence, IdentityProvider
+from athenaeum.access.providers.base import Authenticated, Evidence, IdentityProvider
 from athenaeum.access.vocab import IdentityProof
 
 __all__ = ["ProviderConformanceTests"]
