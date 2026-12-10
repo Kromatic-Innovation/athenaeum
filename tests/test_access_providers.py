@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Identity providers as plug-ins (athenaeum#3287)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from athenaeum import identity_provider as shim
+from athenaeum.access import providers as reg
+from athenaeum.access.conformance import ProviderConformanceTests
+from athenaeum.access.providers import Authenticated, Evidence
+from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
+from athenaeum.access.providers.oidc import OidcProvider
+from athenaeum.access.vocab import IdentityProof
+
+OWNER = {"iss": "https://idp.example.org", "sub": "owner-1"}
+INSTALL = ("install", "SHA256:AbCdEf")
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    before = dict(reg._REGISTERED)
+    yield
+    reg._REGISTERED.clear()
+    reg._REGISTERED.update(before)
+
+
+class TestLocalConformance(ProviderConformanceTests):
+    expected_proof = IdentityProof.LOCAL_ACCOUNT
+
+    def make_provider(self):
+        return LocalProvider(installation_lookup=lambda: None)
+
+    def good_evidence(self):
+        return Evidence(config={"owner": {"asserter": OWNER}})
+
+    def bad_evidence(self):
+        return [Evidence(), Evidence(config={}), Evidence(config={"owner": {"asserter": {}}})]
+
+
+class TestLocalInstallationConformance(TestLocalConformance):
+    def make_provider(self):
+        return LocalProvider(installation_lookup=lambda: INSTALL)
+
+    def bad_evidence(self):
+        return ["raw"]
+
+
+class TestOidcConformance(ProviderConformanceTests):
+    expected_proof = IdentityProof.TOKEN_VERIFIED
+
+    def make_provider(self):
+        return OidcProvider()
+
+    def good_evidence(self):
+        return Evidence(claims=OWNER)
+
+    def bad_evidence(self):
+        return [Evidence(), Evidence(claims={}), Evidence(claims={"sub": 5, "iss": None})]
+
+
+class TestLocal:
+    def test_installation_identity_wins_over_owner(self) -> None:
+        provider = LocalProvider(installation_lookup=lambda: INSTALL)
+        got = provider.authenticate(Evidence(config={"owner": {"asserter": OWNER}}))
+        assert got == Authenticated(INSTALL, IdentityProof.LOCAL_ACCOUNT)
+
+    def test_owner_key_when_no_installation_identity(self) -> None:
+        provider = LocalProvider(installation_lookup=lambda: None)
+        got = provider.authenticate(Evidence(config={"owner": {"asserter": OWNER}}))
+        assert got is not None
+        assert got.identity_key == (OWNER["iss"], OWNER["sub"])
+        assert got.identity_proof is IdentityProof.LOCAL_ACCOUNT
+
+    def test_default_lookup_tolerates_missing_module(self, monkeypatch) -> None:
+        import importlib
+
+        def missing(name: str):
+            raise ModuleNotFoundError(name)
+
+        monkeypatch.setattr(importlib, "import_module", missing)
+        assert default_installation_lookup() is None
+
+    def test_default_lookup_uses_installation_module(self, monkeypatch) -> None:
+        import importlib
+        import types
+
+        fake = types.SimpleNamespace(installation_id_if_present=lambda cache_dir=None: INSTALL)
+        monkeypatch.setattr(importlib, "import_module", lambda name: fake)
+        assert default_installation_lookup() == INSTALL
+
+    def test_default_lookup_tolerates_module_without_function(self, monkeypatch) -> None:
+        import importlib
+        import types
+
+        monkeypatch.setattr(importlib, "import_module", lambda name: types.SimpleNamespace())
+        assert default_installation_lookup() is None
+
+
+class TestOidc:
+    def test_records_client_id_and_expiry_and_ignores_roles(self) -> None:
+        claims = {**OWNER, "azp": "client-9", "exp": 1900000000, "roles": ["admin"], "scp": "x"}
+        got = OidcProvider().authenticate(Evidence(claims=claims))
+        assert got is not None
+        assert got.client_id == "client-9"
+        assert got.expires_at == 1900000000.0
+        assert got.scopes == ()
+        assert got.identity_key == (OWNER["iss"], OWNER["sub"])
+
+    def test_client_id_claim_fallback(self) -> None:
+        got = OidcProvider().authenticate(Evidence(claims={**OWNER, "client_id": "c2"}))
+        assert got is not None and got.client_id == "c2"
+
+
+class _Fake:
+    def authenticate(self, evidence: Evidence) -> Authenticated | None:
+        return Authenticated(("fake", "who"), IdentityProof.HOLDER_ATTESTED)
+
+
+class _FakeEntryPoint:
+    def __init__(self, name: str, target: Any) -> None:
+        self.name = name
+        self._target = target
+
+    def load(self) -> Any:
+        return self._target
+
+
+class TestRegistry:
+    def test_entry_point_provider_is_selected_by_config(self, monkeypatch) -> None:
+        import importlib.metadata
+
+        seen: list[str] = []
+
+        def fake_entry_points(**kwargs: Any):
+            seen.append(kwargs.get("group", ""))
+            return [_FakeEntryPoint("acme-sso", _Fake)]
+
+        monkeypatch.setattr(importlib.metadata, "entry_points", fake_entry_points)
+        config = {"access": {"identity": {"provider": "acme-sso"}}}
+        name = reg.select_provider_name(config, resource_server=True)
+        assert name == "acme-sso"
+        got = reg.get_provider(name).authenticate(Evidence())
+        assert got == Authenticated(("fake", "who"), IdentityProof.HOLDER_ATTESTED)
+        assert seen and set(seen) == {"athenaeum.identity_providers"}
+        # The same through the compatibility shim the server uses.
+        assert shim.startup_provider_name(resource_server=False, config=config) == "acme-sso"
+        assert shim.get_identity_provider("acme-sso").principal(Evidence()) == ("fake", "who")
+
+    def test_entry_point_object_with_authenticate_is_used_as_is(self, monkeypatch) -> None:
+        import importlib.metadata
+
+        monkeypatch.setattr(
+            importlib.metadata, "entry_points", lambda **kw: [_FakeEntryPoint("inst", _Fake())]
+        )
+        assert reg.get_provider("inst").authenticate(Evidence()) is not None
+
+    def test_entry_point_without_authenticate_is_refused(self, monkeypatch) -> None:
+        import importlib.metadata
+
+        monkeypatch.setattr(
+            importlib.metadata, "entry_points", lambda **kw: [_FakeEntryPoint("bad", object)]
+        )
+        with pytest.raises(ValueError, match="authenticate"):
+            reg.get_provider("bad")
+
+    def test_entry_point_cannot_shadow_a_builtin(self, monkeypatch) -> None:
+        import importlib.metadata
+
+        monkeypatch.setattr(
+            importlib.metadata, "entry_points", lambda **kw: [_FakeEntryPoint("local", _Fake)]
+        )
+        assert isinstance(reg.get_provider("local"), LocalProvider)
+
+    def test_programmatic_register_and_unknown_name(self) -> None:
+        reg.register_provider("prog", _Fake())
+        assert reg.get_provider("prog").authenticate(Evidence()) is not None
+        with pytest.raises(ValueError, match="unknown identity provider"):
+            reg.get_provider("nope-not-registered")
+
+    def test_builtin_names_refuse_replacement(self) -> None:
+        for name in ("local", "oidc"):
+            with pytest.raises(ValueError, match="built in"):
+                reg.register_provider(name, _Fake())
+            with pytest.raises(ValueError, match="built in"):
+                shim.register_identity_provider(name, OidcProvider())
+        assert isinstance(reg.get_provider("oidc"), OidcProvider)
+
+    def test_bad_registrations(self) -> None:
+        with pytest.raises(ValueError):
+            reg.register_provider("", _Fake())
+        with pytest.raises(ValueError, match="authenticate"):
+            reg.register_provider("x", object())  # type: ignore[arg-type]
+
+    def test_registered_package_declares_the_group(self) -> None:
+        import tomllib
+        from pathlib import Path
+
+        data = tomllib.loads(
+            (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        group = data["project"]["entry-points"]["athenaeum.identity_providers"]
+        assert set(group) >= {"local", "oidc"}
+
+
+class TestSelection:
+    @pytest.mark.parametrize(
+        "config",
+        [
+            None,
+            {},
+            {"access": {}},
+            {"access": {"identity": {}}},
+            {"access": {"identity": {"provider": "  "}}},
+            {"access": "x"},
+        ],
+    )
+    def test_no_config_equals_todays_rule(self, config) -> None:
+        assert reg.select_provider_name(config, resource_server=True) == "oidc"
+        assert reg.select_provider_name(config, resource_server=False) == "local"
+        assert shim.startup_provider_name(resource_server=True) == "oidc"
+        assert shim.startup_provider_name(resource_server=False) == "local"
+
+    def test_config_key_wins(self) -> None:
+        config = {"access": {"identity": {"provider": "local"}}}
+        assert reg.select_provider_name(config, resource_server=True) == "local"
+
+
+class TestShimParity:
+    def test_shim_builtins_match_new_providers(self) -> None:
+        assert shim.LocalIdentityProvider is LocalProvider
+        assert shim.OidcIdentityProvider is OidcProvider
+        assert shim.get_identity_provider("oidc").principal(Evidence(claims=OWNER)) == (
+            OWNER["iss"],
+            OWNER["sub"],
+        )

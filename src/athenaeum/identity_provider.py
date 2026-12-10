@@ -36,13 +36,12 @@ parameter, so a caller cannot pick who it is.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.config import resolve_owner_asserter
-from athenaeum.models import asserter_identity_key
-from athenaeum.serve_auth import verified_asserter
+from athenaeum.access import providers as _registry
+from athenaeum.access.providers import Evidence
+from athenaeum.access.providers.local import LocalProvider
+from athenaeum.access.providers.oidc import OidcProvider
 
 __all__ = [
     "BUILTIN_IDENTITY_PROVIDERS",
@@ -56,18 +55,15 @@ __all__ = [
     "startup_provider_name",
 ]
 
+# Since athenaeum#3287 the registry, the built-ins and the selection rule live in
+# :mod:`athenaeum.access.providers`; this module keeps the names callers use.
 
-@dataclass(frozen=True)
-class IdentityContext:
-    """What a provider may look at.
+#: What a provider may look at (the registry's :class:`~athenaeum.access.providers.Evidence`).
+IdentityContext = Evidence
 
-    ``claims`` are the claims of a token that passed verification, or ``None``
-    when the request carries none. ``config`` is the resolved configuration
-    mapping, which ``local`` reads the owner from.
-    """
-
-    claims: Mapping[str, object] | None = None
-    config: dict[str, Any] | None = None
+#: The built-in providers, under their earlier class names.
+LocalIdentityProvider = LocalProvider
+OidcIdentityProvider = OidcProvider
 
 
 @runtime_checkable
@@ -77,36 +73,40 @@ class IdentityProvider(Protocol):
     def principal(self, context: IdentityContext) -> tuple[str, ...] | None: ...
 
 
-class LocalIdentityProvider:
-    """The install's owner. ``None`` when no owner is configured."""
+class _PrincipalAdapter:
+    """Gives a provider that only has ``authenticate`` the ``principal`` method."""
+
+    def __init__(self, inner: _registry.IdentityProvider) -> None:
+        self._inner = inner
+
+    def authenticate(self, evidence: Evidence) -> _registry.Authenticated | None:
+        return self._inner.authenticate(evidence)
 
     def principal(self, context: IdentityContext) -> tuple[str, ...] | None:
-        key = asserter_identity_key(resolve_owner_asserter(context.config))
-        return tuple(key) or None
+        found = self._inner.authenticate(context)
+        return found.identity_key if found is not None else None
 
 
-class OidcIdentityProvider:
-    """The principal of an already-verified bearer token.
+class _AuthenticateAdapter:
+    """Lets a ``principal``-only provider sit in the registry (proof: ``declared``)."""
 
-    Reads ``iss``, ``sub`` and the Entra ``tid`` / ``oid`` claims through
-    :func:`athenaeum.serve_auth.verified_asserter` and nothing else.
-    """
+    def __init__(self, inner: IdentityProvider) -> None:
+        self._inner = inner
 
     def principal(self, context: IdentityContext) -> tuple[str, ...] | None:
-        if context.claims is None:
+        return self._inner.principal(context)
+
+    def authenticate(self, evidence: Evidence) -> _registry.Authenticated | None:
+        from athenaeum.access.vocab import IdentityProof
+
+        key = self._inner.principal(evidence)
+        if not key:
             return None
-        key = asserter_identity_key(verified_asserter(context.claims))
-        return tuple(key) or None
+        return _registry.Authenticated(tuple(key), IdentityProof.DECLARED)
 
 
 #: Names a registration can never take over.
-BUILTIN_IDENTITY_PROVIDERS: tuple[str, ...] = ("local", "oidc")
-
-_BUILTINS: dict[str, IdentityProvider] = {
-    "local": LocalIdentityProvider(),
-    "oidc": OidcIdentityProvider(),
-}
-_REGISTERED: dict[str, IdentityProvider] = {}
+BUILTIN_IDENTITY_PROVIDERS: tuple[str, ...] = _registry.BUILTIN_PROVIDER_NAMES
 
 
 def register_identity_provider(name: str, provider: IdentityProvider) -> None:
@@ -115,31 +115,33 @@ def register_identity_provider(name: str, provider: IdentityProvider) -> None:
     Raises ``ValueError`` for a built-in name (``local``, ``oidc``) or an empty
     one; re-registering a non-built-in name replaces it.
     """
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("identity provider name must be a non-empty string")
-    if name in BUILTIN_IDENTITY_PROVIDERS:
-        raise ValueError(f"identity provider {name!r} is built in and cannot be replaced")
     if not isinstance(provider, IdentityProvider):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("identity provider name must be a non-empty string")
+        if name in BUILTIN_IDENTITY_PROVIDERS:
+            raise ValueError(f"identity provider {name!r} is built in and cannot be replaced")
         raise ValueError(f"identity provider {name!r} has no principal(context) method")
-    _REGISTERED[name] = provider
+    _registry.register_provider(name, _AuthenticateAdapter(provider))
 
 
 def get_identity_provider(name: str) -> IdentityProvider:
-    """The provider registered or built in under *name* (``ValueError`` if none)."""
-    provider = _BUILTINS.get(name) or _REGISTERED.get(name)
-    if provider is None:
-        known = ", ".join(sorted({*_BUILTINS, *_REGISTERED}))
-        raise ValueError(f"unknown identity provider {name!r}: expected one of {known}")
-    return provider
+    """The provider registered, declared by entry point, or built in under *name*."""
+    provider = _registry.get_provider(name)
+    if isinstance(provider, _AuthenticateAdapter):
+        return provider._inner
+    if isinstance(provider, IdentityProvider):
+        return provider
+    return _PrincipalAdapter(provider)
 
 
-def startup_provider_name(*, resource_server: bool) -> str:
+def startup_provider_name(*, resource_server: bool, config: dict[str, Any] | None = None) -> str:
     """The provider a process uses, decided once when it starts.
 
-    ``oidc`` for a network server configured as an OAuth resource server,
-    ``local`` for everything else: a stdio server and the command line.
+    The ``access.identity.provider`` config key when set; otherwise ``oidc`` for
+    a network server configured as an OAuth resource server and ``local`` for
+    everything else: a stdio server and the command line.
     """
-    return "oidc" if resource_server else "local"
+    return _registry.select_provider_name(config, resource_server=resource_server)
 
 
 def request_principal(

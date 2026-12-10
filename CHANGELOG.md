@@ -74,6 +74,15 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- Identity providers are plug-ins selected in config (athenaeum#3287). The new
+  `athenaeum.access.providers` registry holds the built-in `local` and `oidc`
+  providers behind one `authenticate(evidence) -> Authenticated | None` method,
+  accepts third-party providers through the `athenaeum.identity_providers`
+  entry-point group or `register_provider`, and refuses to replace a built-in
+  name. `access.identity.provider` picks one; unset, the choice is today's
+  (`oidc` as a resource server, else `local`). `athenaeum.access.conformance`
+  ships `ProviderConformanceTests`, a reusable kit a provider author subclasses.
+  `athenaeum.identity_provider` stays as a shim over the registry.
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by

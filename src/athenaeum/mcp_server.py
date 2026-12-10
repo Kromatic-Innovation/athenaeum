@@ -4559,7 +4559,9 @@ def create_server(
         startup_provider_name,
     )
 
-    _identity_provider_name = startup_provider_name(resource_server=serve_auth is not None)
+    _identity_provider_name = startup_provider_name(
+        resource_server=serve_auth is not None, config=config
+    )
     _identity_provider = get_identity_provider(_identity_provider_name)
 
     def _resolve_principal() -> tuple[str, ...] | None:

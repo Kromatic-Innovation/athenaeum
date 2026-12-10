@@ -88,7 +88,11 @@ _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
+access.conformance 3 access
 access.predicate 3 access
+access.providers 3 access
+access.providers.local 3 access
+access.providers.oidc 3 access
 access.vocab 0 foundation
 adapter_provenance 4 records
 answers 4 records
