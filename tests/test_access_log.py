@@ -329,10 +329,23 @@ def test_log_decision_applies_should_log(cache: Path) -> None:
 def test_log_decision_bad_input_is_only_audit_unwritable(
     cache: Path, fields: dict[str, Any]
 ) -> None:
-    try:
+    with pytest.raises(AuditUnwritable):
         log_decision(cache_dir=cache, resource="a/b", **fields)
-    except AuditUnwritable:
-        pass
+    assert not _file(cache).exists()
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["outcome", "right", "reason", "kind", "act_authorship", "channel", "policy_version"],
+)
+@pytest.mark.parametrize("bad", [["x"], {"a": 1}, 3.5], ids=["list", "dict", "float"])
+def test_unhashable_or_mistyped_field_is_refused_not_a_type_error(
+    cache: Path, field: str, bad: Any
+) -> None:
+    fields: dict[str, Any] = {"right": Right.READ, "outcome": "granted", "reason": Reason.GRANTED}
+    fields[field] = bad
+    with pytest.raises(AuditRefused):
+        append_decision(cache_dir=cache, resource="a/b", **fields)
     assert not _file(cache).exists()
 
 

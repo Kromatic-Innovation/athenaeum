@@ -18,6 +18,9 @@ Exported:
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
   :func:`export_head`, :class:`ChainVerification`, :class:`AuditUnwritable` and its
   subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
+* :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
+  :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
+  validated ``access:`` block.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 """
@@ -38,6 +41,7 @@ if TYPE_CHECKING:
         should_log,
         verify_chain,
     )
+    from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.vocab import (
         AsserterKind,
@@ -59,6 +63,8 @@ __all__ = [
     "IdentityProof",
     "PrincipalKind",
     "Reason",
+    "Policy",
+    "PolicyError",
     "Right",
     "append_decision",
     "can",
@@ -66,6 +72,8 @@ __all__ = [
     "log_decision",
     "should_log",
     "verify_chain",
+    "compile_policy",
+    "load_policy",
     "install_key",
 ]
 
@@ -85,6 +93,7 @@ _AUDIT_NAMES = frozenset(
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
+_POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
 def __getattr__(name: str) -> Any:
@@ -96,6 +105,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import audit
 
         return getattr(audit, name)
+    if name in _POLICY_NAMES:
+        from athenaeum.access import policy
+
+        return getattr(policy, name)
     if name == "install_key":
         import importlib
 

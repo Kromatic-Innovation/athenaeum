@@ -201,7 +201,7 @@ def _member(name: str, enum_type: Any, value: object, *, required: bool = True) 
         return None
     try:
         return str(enum_type(value).value)
-    except ValueError:
+    except (ValueError, TypeError):
         raise AuditRefused(f"{name} is not a {enum_type.__name__} value") from None
 
 
@@ -342,10 +342,16 @@ def append_decision(
     Raises :class:`AuditRefused` (an :class:`AuditUnwritable` and a
     :class:`ValueError`) for a field that is not a vocabulary member or an
     identifier, and :class:`AuditUnwritable` when the row cannot be made durable or
-    the file's tail disagrees with the saved head. Nothing is written on a raise.
+    the file's tail disagrees with the saved head. A refused field or a tail
+    mismatch writes nothing. One failure does leave a row behind: when the head
+    record cannot be saved after the row was appended, :class:`AuditUnwritable` is
+    raised but the row is already on disk (the next append heals the record). That
+    row may record ``outcome="granted"`` for a request the caller then denies, so a
+    reader must treat a row as "a decision was attempted", never as proof that data
+    was returned.
     """
     _check_chain(chain)
-    if outcome not in OUTCOMES:
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
         raise AuditRefused(f"outcome must be one of {sorted(OUTCOMES)}")
     if isinstance(policy_version, bool) or not isinstance(policy_version, (str, int, type(None))):
         raise AuditRefused("policy_version must be an integer, an identifier or None")
@@ -450,7 +456,11 @@ def verify_chain(
     """
     _check_chain(chain)
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    text = led.read_all()
+    # Read the log and its head record under the append lock, so a concurrent
+    # append (row, then record) is never seen half done as a removed tail.
+    with local.lock("access_decision_lock", cache_dir=cache_dir):
+        text = led.read_all()
+        record = _record(chain, cache_dir)
     prev = GENESIS
     count = 0
     last_prev: str | None = None
@@ -479,7 +489,6 @@ def verify_chain(
         last_prev = prev
         prev = _hash(row)
         count += 1
-    record = _record(chain, cache_dir)
     problem = _tail_problem((count, prev), record, last_prev)
     if problem is not None:
         at = count + 1 if record is not None and record[0] > count else max(count, 1)

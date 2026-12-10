@@ -59,7 +59,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
 
 def cmd_access_log_export_head(args: argparse.Namespace) -> int:
     """Print the head only for an intact chain: exit 1 (nothing on stdout) when broken."""
-    from athenaeum.access import export_head, verify_chain
+    from athenaeum.access import verify_chain
 
     try:
         result = verify_chain(args.chain, cache_dir=args.cache_dir)
@@ -70,7 +70,7 @@ def cmd_access_log_export_head(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        print(export_head(args.chain, cache_dir=args.cache_dir))
+        print(result.head)  # the verified walk's own head: one read, no second look
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

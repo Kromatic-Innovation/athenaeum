@@ -525,10 +525,26 @@ athenaeum-claude-hook --session-start 2>/dev/null || true
 
 It prints nothing when nothing is actionable, never blocks a session, and
 carries no page bodies. To answer, invoke the bundled `resolve-decisions`
-skill (shipped in the package under `skills/resolve-decisions/SKILL.md`):
-it asks the questions in Claude Code's question UI, up to four per round,
-recommended option first. From a plain terminal, run
-`athenaeum decisions review` instead.
+skill: it asks the questions in Claude Code's question UI, up to four per
+round, recommended option first. From a plain terminal, run
+`athenaeum decisions review` instead; it needs no install step.
+
+The skill ships inside the package (`athenaeum/skills/resolve-decisions/`),
+where Claude Code does not look, and the example plugin does not load it.
+Copy it into your user skills directory once, and again after each upgrade:
+
+```bash
+PY="$(head -1 "$(command -v athenaeum)")"; PY="${PY#\#!}"
+SKILL="$("$PY" -c \
+  "import importlib.resources as r; print(r.files('athenaeum') / 'skills' / 'resolve-decisions')")"
+mkdir -p ~/.claude/skills
+cp -R "$SKILL" ~/.claude/skills/
+```
+
+The first line reads the interpreter from the `athenaeum` entry point, so it
+works for a `uv tool` or `pipx` install. From a source checkout installed
+with `pip install -e .`, copy the repo's own `skills/resolve-decisions/`
+instead.
 
 CLI reference:
 

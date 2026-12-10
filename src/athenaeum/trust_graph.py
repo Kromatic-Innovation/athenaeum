@@ -54,17 +54,13 @@ Evidence-kind vocabulary (pinned for this work order; see
   was never written with that claim in mind. See
   :func:`_evidence_kind_matches`.
 
-**TG6 (issue athenaeum#2334): attestation tie-break and demote-on-broken-
-chain.** Per operator ruling OQ1 (`docs/design/trust-graph.md` §8),
-witness attestation never overrides rank — it only breaks a tie between
-two sources :func:`compare_sources` already found :data:`EQUAL`, or
-demotes a claim whose witness chain no longer verifies. See
-:func:`attestation_for` and :func:`attestation_tiebreak` near the end of
-this module. The adapter is deliberately dumb: it takes already-joined
-plain fields (never a receipt, a ledger, or a witness-package type) so
-this module's "no witness-package import, no I/O" invariant below
-extends to TG6 unchanged — the caller (`corrections._claim_attestation`)
-owns the join and the ledger read.
+**Witness attestation does not order sources.** Conflict resolution
+(`corrections.decide_verdict`) breaks a tie between two sources of equal
+rank on ``observed_at`` alone; a ``witness_ref`` on either page changes
+nothing (`docs/design/trust-graph.md` §8, OQ1). :func:`attestation_for`
+and :func:`attestation_tiebreak` near the end of this module are pure
+helpers kept from issue athenaeum#2334; no conflict-resolution path calls
+them.
 
 Layering: L1 primitive. Imports only :mod:`athenaeum.precedence` and
 :mod:`athenaeum.provenance` (both L1). No config, no LLM client, no
@@ -537,17 +533,12 @@ def compare_sources(
 
 
 # ---------------------------------------------------------------------------
-# TG6: attestation tie-break and demote-on-broken-chain (issue athenaeum#2334)
+# Attestation strength helpers (issue athenaeum#2334)
 # ---------------------------------------------------------------------------
 #
-# Operator ruling OQ1 (`docs/design/trust-graph.md` §8): attestation is a
-# TIE-BREAK and a DEMOTION only — it never overrides rank and never
-# promotes a claim across tiers. The only legal caller of this section is
-# `corrections.decide_verdict`'s own `incoming_rank == existing_rank`
-# branch (TG3, issue athenaeum#2331): that branch is unreachable once a
-# rank difference has already decided the verdict, so "never overrides
-# rank" is structural (a property of WHERE this is called), not a rule
-# enforced by anything checked in this section.
+# `docs/design/trust-graph.md` §8, OQ1: attestation does not take part in
+# conflict resolution. `corrections.decide_verdict` orders two sources of
+# equal rank by `observed_at` alone and calls nothing in this section.
 #
 # **No `athenaeum_witness` import anywhere in this module (issue
 # athenaeum#2334 AC6).** `ATTESTATION_STRENGTHS` below is a deliberate,
@@ -561,13 +552,9 @@ def compare_sources(
 #
 # **Nothing here does I/O, and nothing here reads a receipt directly
 # (issue athenaeum#2334 AC4).** `attestation_for` is a pure function over
-# already-joined plain fields its caller assembles —
-# `corrections._claim_attestation` is that caller: it re-reads the
-# matching `transcript_receipts.ReceiptEntry` and re-derives chain-
-# intactness via a FRESH `witness_attestation.AttestationIndex` on every
-# call, never cached across decisions (failure class F6, `docs/design/
-# trust-graph.md` §4) and never written back to memory frontmatter or
-# anywhere else.
+# already-joined plain fields its caller assembles. No conflict-resolution
+# path calls it: equal-rank conflicts are ordered by `observed_at` alone
+# (`docs/design/trust-graph.md` §8, OQ1).
 
 #: Decision-time attestation-strength vocabulary, weakest to strongest —
 #: ``none``, then the witness package's storage tiers. See the section note
@@ -665,16 +652,15 @@ def attestation_for(meta: Mapping[str, Any] | None) -> AttestedClaim:
 
 
 def attestation_tiebreak(a: AttestedClaim, b: AttestedClaim) -> str:
-    """Compare two :class:`AttestedClaim`\\ s for the TG6 tie-break (issue
-    athenaeum#2334, operator ruling OQ1).
+    """Compare two :class:`AttestedClaim`\\ s by effective strength (issue
+    athenaeum#2334).
 
     Returns one of :data:`OUTRANKS` / :data:`OUTRANKED` / :data:`EQUAL` —
     never :data:`INCOMPARABLE` (:data:`ATTESTATION_STRENGTHS` is a total
     order, unlike the edge-based comparison, which can contradict itself).
-    The only legal caller is `corrections.decide_verdict`'s own
-    ``incoming_rank == existing_rank`` branch: this function has no notion
-    of rank at all, so "attestation never overrides rank" is enforced by
-    WHERE it is called, not by anything checked in here.
+    This function has no notion of rank. `corrections.decide_verdict` does
+    not call it: two sources of equal rank are ordered by ``observed_at``
+    alone (`docs/design/trust-graph.md` §8, OQ1).
     """
     rank_a = ATTESTATION_STRENGTHS.index(a.effective_strength)
     rank_b = ATTESTATION_STRENGTHS.index(b.effective_strength)
