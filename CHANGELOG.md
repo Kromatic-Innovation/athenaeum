@@ -80,6 +80,17 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   load it), and name `athenaeum decisions review` as the terminal path that
   needs no install (athenaeum#3770).
 
+### Added
+
+- `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
+  module holds the access module's closed vocabularies as string enums, each
+  with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by
+  `rank()`), `Authorship` (unordered, with `Authorship.RESERVED`),
+  `PrincipalKind`, `AsserterKind`, `Channel` and `Reason`. An unknown value
+  raises `ValueError`, and no member compares with `<` or `>`. Nothing uses
+  them yet. `athenaeum.access.can` is unchanged, and none of this is in
+  `athenaeum.__all__` (athenaeum#3284).
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
