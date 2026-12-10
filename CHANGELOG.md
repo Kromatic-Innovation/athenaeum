@@ -71,10 +71,13 @@ ship without a deprecation period. See the
 [Running athenaeum in production](docs/guides/stability.md#running-athenaeum-in-production)
 for how to pin and upgrade under it.
 
-The bundled `promptwitness` package is experimental: it is not part of the
-athenaeum public API, is not covered by semver, and is subject to change
-without notice. From the release after 0.27.2 on, changes to it get their own
-`promptwitness` line in the release section, separate from `athenaeum` entries.
+The witness ledger is the separate `athenaeum-witness` package (import
+`athenaeum_witness`), installed with the `witness` extra. It is experimental:
+it is not part of the athenaeum public API, is not covered by semver, and is
+subject to change without notice. From the release after 0.27.2 on, changes to
+it get their own line in the release section, separate from `athenaeum`
+entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
+`promptwitness`.
 
 ## [Unreleased]
 
@@ -94,6 +97,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   installed package into `~/.claude/skills/`; the example plugin does not
   load it), and name `athenaeum decisions review` as the terminal path that
   needs no install (athenaeum#3770).
+- Docs: the changelog preamble and the witness attestation readout template
+  name the witness package as it is now, `athenaeum-witness` (import
+  `athenaeum_witness`, ledger directory `athenaeum-witness`), instead of
+  `promptwitness` (athenaeum#3785).
 
 ### Added
 
