@@ -82,8 +82,8 @@ _LEGACY_NAMES = (
 
 #: The one remaining read of a vault record outside ``storage/``, by file and function.
 #: ``_collision_free_record_id`` is the legacy WRITE path's dedupe probe: it compares a
-#: stored value with the one being written and delivers nothing to any caller. It goes
-#: with the legacy router (athenaeum#3225).
+#: stored value with the one being written and delivers nothing to any caller. Moving it
+#: into the storage package, and emptying this set, is athenaeum#3775.
 _VAULT_READ_ALLOWED = {("sensitivity_routing.py", "_collision_free_record_id")}
 
 
