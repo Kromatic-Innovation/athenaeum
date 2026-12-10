@@ -95,6 +95,8 @@ For most users:
   `pending-questions-surface.sh` hook and the repo's `resolve-questions` skill
   are removed, and the `ATHENAEUM_PQ_SNOOZE_HOURS` and
   `ATHENAEUM_PQ_HOOK_DEBUG` settings they read are no longer read by anything.
+  The removed-key notices for the 15 keys removed in 0.33.0 expire, so a
+  config that still sets one is no longer warned about it (step 4).
 - Behaviour changes: with the new `SessionStart` entry wired (the example
   `settings-snippet.json` and the example plugin's `hooks.json` now wire it),
   a session that starts while a decision needs you gets one line of context
@@ -114,9 +116,30 @@ For most users:
 3. If you used the `resolve-questions` skill, use the bundled
    `resolve-decisions` skill instead. It ships inside the package under
    `athenaeum/skills/resolve-decisions/`.
+4. Run `athenaeum doctor` before upgrading if you have not since 0.33.0: any
+   key its `removed_config_keys` row names under 0.34.0 and that the 0.35.0
+   `### Removed` list includes will be ignored silently from now on, so
+   delete it from `athenaeum.yaml`.
 
 ### Removed
 
+- The removed-key notices for the 15 configuration keys removed in 0.33.0,
+  whose two-minor notice window ends with this release (CONTRIBUTING.md
+  "Removed-key notices expire"): `librarian.comparator_enabled`,
+  `librarian.ingestion_gate_enabled`,
+  `librarian.section_scoped_merge_enabled`,
+  `librarian.page_recompile.merge_near_duplicates`,
+  `librarian.dimensions_registry_epoch`, `librarian.dimensions_tree_epoch`,
+  `librarian.min_merge_mean_similarity`,
+  `librarian.receipt_anchor.anchor_interval_minutes`,
+  `librarian.verdict_epoch_batch_interval_days`,
+  `librarian.compatible_recheck_days`, `librarian.compatible_recheck_writes`,
+  `librarian.sibling_widening_budget`,
+  `librarian.sibling_widening_min_similarity`,
+  `librarian.sibling_widening_classes` and
+  `librarian.policy_pack_edit_proposals_enabled`. A config that still sets one
+  loads as before, but `athenaeum run`, `athenaeum doctor` and the deploy
+  guard's config check no longer name it (athenaeum#3685).
 - `examples/claude-code/pending-questions-surface.sh` and the repo's
   `resolve-questions` skill, which read the retired `_pending_questions.md`
   flow and a snooze file. The `ATHENAEUM_PQ_SNOOZE_HOURS` and

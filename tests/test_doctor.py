@@ -1070,15 +1070,14 @@ def test_removed_config_key_warns_in_doctor(healthy_install: dict) -> None:
     existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
     cfg_path.write_text(
         existing
-        + "\nlibrarian:\n  comparator_enabled: true\n  section_scoped_merge_enabled: false\n",
+        + "\nlibrarian:\n  scope_aware_recall_enabled: true\n",
         encoding="utf-8",
     )
     results = _run_healthy(healthy_install)
     row = next(r for r in results if r.name == "removed_config_keys")
     assert row.status == "warn"
-    assert "librarian.comparator_enabled" in row.detail
-    assert "librarian.section_scoped_merge_enabled" in row.detail
-    assert "always on" in row.detail
+    assert "librarian.scope_aware_recall_enabled" in row.detail
+    assert "no longer read" in row.detail
     # A warning is not a failure: the exit code stays zero.
     assert doctor.exit_code(results) == 0
     text = doctor.format_report(results)
@@ -1110,12 +1109,12 @@ def test_refusing_removed_config_key_fails_in_doctor(healthy_install: dict) -> N
 
 
 def test_ignored_only_removed_key_is_still_a_warn_in_doctor(healthy_install: dict) -> None:
-    _append_yaml(healthy_install, "librarian:\n  dimensions_registry_epoch: 2\n")
+    _append_yaml(healthy_install, "librarian:\n  scope_aware_recall_enabled: true\n")
     row = next(
         r for r in _run_healthy(healthy_install) if r.name == "removed_config_keys"
     )
     assert row.status == "warn"
-    assert "librarian.dimensions_registry_epoch" in row.detail
+    assert "librarian.scope_aware_recall_enabled" in row.detail
 
 
 def test_unknown_top_level_key_warns_in_doctor(healthy_install: dict) -> None:
