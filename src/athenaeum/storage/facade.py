@@ -1357,8 +1357,9 @@ class VaultSpace:
     """The one place a pointer becomes a value again (athenaeum#3524).
 
     Text leaves the store with its pointers in place. :meth:`resolve` reveals or withholds
-    each pointer for the ambient caller, and only a delivery edge (a recall or entity read
-    that asks for sensitive values, the command-line query) calls it: a pipeline caller
+    each pointer for the ambient caller. Only the two delivery edges call it (an entity
+    read that asks for sensitive values, and the command-line query); recall never
+    reveals a value, it only asks whether the caller may read a record. A pipeline caller
     (``system:scheduled``, ``system:librarian``) is never handed a value, whatever it may
     otherwise read, so compile, merge and index builds see pointers only.
 

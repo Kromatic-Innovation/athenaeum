@@ -200,7 +200,7 @@ def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
     wiki = tmp_path / "knowledge" / "wiki"
     cache = tmp_path / "cache"
     with acting_as(ALICE):
-        assert ROUTED in store.vault.resolve(text)  # a recall that reveals
+        assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
         search.build_fts5_index(wiki, cache, incremental=False)
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
     assert ROUTED.encode() not in index_bytes
@@ -225,7 +225,7 @@ def test_index_and_embeddings_hold_no_revealed_value(
     monkeypatch.setattr(search.VectorBackend, "_add_records", spy)
 
     with acting_as(ALICE):
-        assert ROUTED in store.vault.resolve(text)  # a recall that reveals
+        assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
         search.build_fts5_index(wiki, cache, incremental=False)
         search.build_vector_index(wiki, cache, incremental=False)
         assert ROUTED in store.vault.resolve(text)

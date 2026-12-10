@@ -39,9 +39,10 @@ store.vault.resolve()]
 `store.vault.resolve` on the storage facade is the read half and the only place a
 pointer becomes a value again: for each pointer it looks up the vault record and
 returns the original value only if the caller's audience clears the matched class's
-`read_policy` and the caller holds the vault. A delivery edge (a recall or entity read
-that asks for sensitive values, the command-line query) calls it; the pipeline never
-does, so compile, merge and index builds see pointers only. Each revealed value is
+`read_policy` and the caller holds the vault. Only the two delivery edges call it: an
+entity read that asks for sensitive values, and the command-line query. Recall never
+reveals a value; it only asks whether the caller may read a record. The pipeline never
+calls it, so compile, merge and index builds see pointers only. Each revealed value is
 marked, and a write refuses text that carries the mark, so revealed text is never
 stored back.
 

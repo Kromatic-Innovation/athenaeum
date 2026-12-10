@@ -55,7 +55,10 @@ its summary opens with one headline sentence for each of its three themes
 (athenaeum#3757), lists every caller-visible break, not only the four witness
 entries marked `**BREAKING:**` (athenaeum#3753), and names
 `librarian.undo_window_days` in its upgrade bullet as a setting to review
-(athenaeum#3756). Earlier release sections are kept as cut.
+(athenaeum#3756); the 0.35.0 section was revised after its cut so that its
+summary says the session-start hook adds a line to the session's context,
+read by the model, rather than showing a notice (athenaeum#3769). Earlier
+release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -84,9 +87,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   the registry's email definition already and match exactly as before; they
   now call it instead of carrying a copy (athenaeum#3525).
 - A pointer to a withheld value now becomes a value again in one place only,
-  `store.vault.resolve`, applied where a recall, an entity read or the
-  command-line query hands text to the caller who asked for sensitive values
-  (athenaeum#3524). The second resolver (`resolve_pointers_in_text`,
+  `store.vault.resolve`, applied where an entity read or the command-line
+  query hands text to the caller who asked for sensitive values
+  (athenaeum#3524). Recall does not reveal values: it only checks whether the
+  caller may read a record. The second resolver (`resolve_pointers_in_text`,
   `resolve_sensitive_record`) and the second gate (`vault_read_gate`) are gone:
   a served request's grant on a vault is one decision of the store's authorizer,
   and the store's `access_audit` ledger is the one audit record of it, so the
@@ -94,6 +98,11 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   scheduled or compile run is never handed a value. Each revealed value is marked
   with an invisible separator, and a write refuses text that carries it, so
   revealed text cannot be stored back.
+- Docs: the upgrading guide and the Claude Code example README now give the
+  install step for the bundled `resolve-decisions` skill (copy it from the
+  installed package into `~/.claude/skills/`; the example plugin does not
+  load it), and name `athenaeum decisions review` as the terminal path that
+  needs no install (athenaeum#3770).
 
 ### Added
 
@@ -115,8 +124,9 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
-When the decision queue holds something that needs you, Claude Code shows a
-one-line notice at session start, the bundled `resolve-decisions` skill asks
+When the decision queue holds something that needs you, a `SessionStart`
+hook adds a one-line note to the session's context (read by the model, not
+shown as a banner), the bundled `resolve-decisions` skill asks
 the decisions in Claude Code's question UI, and the new
 `athenaeum decisions review` does the same in a terminal (athenaeum#2532).
 Each answer is recorded with what was shown and the channel it came through.
