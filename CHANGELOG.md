@@ -50,7 +50,10 @@ behaviour changes and measurement entries, and its Upgrading block gained the co
 `athenaeum run` now does; the 0.33.0 section was revised after its cut to
 add the `erasure.key_source` and `athenaeum[keychain]` entries, to say in its
 Upgrading block that they are new, and to name the removed `athenaeum.store`
-module (athenaeum#3672). Earlier release sections are kept as cut.
+module (athenaeum#3672); the 0.34.0 section was revised after its cut so that
+its summary lists every caller-visible break, not only the four witness
+entries marked `**BREAKING:**` (athenaeum#3753). Earlier release sections are
+kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -99,7 +102,19 @@ For most users:
   timestamping is removed, and a config that lists the `rfc3161` anchor
   adapter fails to load. (4) Witness record format v2 renames the strength
   vocabulary, and `librarian.witness.keys` now enrols device keys; an entry
-  with an old strength name is dropped with a warning.
+  with an old strength name is dropped with a warning. Six more changes can
+  break a caller that relies on the old behaviour, and each has a step below:
+  every on/off environment variable is read by one rule, so `AUTO_RECALL=1`
+  now keeps recall on, any other unrecognised value is ignored with a
+  warning, and an empty `ATHENAEUM_RECALL_HYBRID`, `ATHENAEUM_BATCH_MODE` or
+  `ATHENAEUM_RESOLVE_AUTO_APPLY` now means off (step 3); a merge fold strips
+  the folded page's body out of the wiki into the undo area (step 6);
+  `intake check --json` reports finding `unsupported-version` in place of
+  `batch-schema-version-unknown` (step 7); `librarian.scope_aware_recall_enabled`
+  is no longer read, and `athenaeum push-metrics scope-passed`, which no
+  release shipped, is removed with it (step 8); `athenaeum decisions` with no
+  subcommand lists and exits 0 instead of exiting 2 (step 9); and a
+  `push-metrics tail --json` row can now carry `record_type: skip` (step 9).
 - Behaviour changes: removed and replaced content (retire, field-correction
   retire, shape-rules raw removal, processed raw files, the decay sweep,
   recompile pre-images and drop quarantine) is copied to an undo area under
