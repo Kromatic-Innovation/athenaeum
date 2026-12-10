@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``athenaeum access log verify|export-head`` -- the access decision log (athenaeum#3291).
 
-``verify`` walks a hash chain and exits 1, naming the first bad ``seq``, when a row
-was edited or removed (the tail is checked against the chain's saved head record);
+``verify`` walks a hash chain and exits 1, naming the ``seq`` where the walk first
+breaks, when a row was edited or removed (a row edited but left in canonical form
+shows at the row after it, whose ``prev`` no longer matches; the tail is checked
+against the chain's saved head record);
 ``export-head`` verifies first, exits 1 printing nothing when the chain is broken,
 and otherwise prints the head hash so it can be kept somewhere an attacker with
 the cache cannot reach. Rows hold no content, so
@@ -59,21 +61,22 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
 
 def cmd_access_log_export_head(args: argparse.Namespace) -> int:
     """Print the head only for an intact chain: exit 1 (nothing on stdout) when broken."""
-    from athenaeum.access import verify_chain
+    from athenaeum.access import ChainBroken, export_head
 
     try:
-        result = verify_chain(args.chain, cache_dir=args.cache_dir)
-        if not result.ok:
-            print(
-                f"chain {result.chain}: BROKEN at seq {result.bad_seq}: {result.problem}; "
-                "refusing to export a head for a broken chain",
-                file=sys.stderr,
-            )
-            return 1
-        print(result.head)  # the verified walk's own head: one read, no second look
+        head = export_head(args.chain, cache_dir=args.cache_dir)
+    except ChainBroken as exc:
+        result = exc.verification
+        print(
+            f"chain {result.chain}: BROKEN at seq {result.bad_seq}: {result.problem}; "
+            "refusing to export a head for a broken chain",
+            file=sys.stderr,
+        )
+        return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    print(head)
     return 0
 
 
@@ -92,7 +95,8 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     actions = log_p.add_subparsers(dest="access_log_target")
     verify = actions.add_parser(
         "verify",
-        help="Walk a chain; exit 1 and name the first bad seq if a row was edited or removed.",
+        help="Walk a chain; exit 1 and name the seq where it first breaks if a row was "
+        "edited or removed (a row edited in canonical form shows at the row after it).",
     )
     _chain_args(verify)
     verify.add_argument(

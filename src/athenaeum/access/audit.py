@@ -78,6 +78,7 @@ from athenaeum.storage import local
 __all__ = [
     "AuditRefused",
     "AuditUnwritable",
+    "ChainBroken",
     "ChainVerification",
     "DEFAULT_CHAIN",
     "FIELDS",
@@ -255,16 +256,6 @@ def should_log(
     if vault or sensitive:
         return True
     return bool(audit_reads)
-
-
-def _head(chain: str, cache_dir: Path | str | None) -> tuple[int, str]:
-    """``(seq, hash)`` of the newest row, or ``(0, GENESIS)`` for an empty chain."""
-    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    for row in led.iter_reversed():
-        seq = row.get("seq")
-        if isinstance(seq, int):
-            return seq, _hash(row)
-    return 0, GENESIS
 
 
 def _record(chain: str, cache_dir: Path | str | None) -> tuple[int, str] | None:
@@ -500,7 +491,30 @@ def verify_chain(
     return ChainVerification(chain, True, count, prev)
 
 
+class ChainBroken(RuntimeError):
+    """:func:`export_head` refused: the chain did not verify.
+
+    :attr:`verification` is the failed :class:`ChainVerification`, naming the
+    ``seq`` where the walk first broke and why.
+    """
+
+    def __init__(self, verification: ChainVerification) -> None:
+        super().__init__(
+            f"chain {verification.chain}: broken at seq {verification.bad_seq}: "
+            f"{verification.problem}"
+        )
+        self.verification = verification
+
+
 def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> str:
-    """The hash of the chain's newest row (:data:`GENESIS` when empty)."""
-    _check_chain(chain)
-    return _head(chain, cache_dir)[1]
+    """The hash of the chain's newest row (:data:`GENESIS` when empty), verified.
+
+    Walks the chain with :func:`verify_chain` first and returns that walk's own
+    head, so a saved anchor is never taken from a tampered log. Raises
+    :class:`ChainBroken` when the chain does not verify, and ``ValueError`` for a
+    bad chain name.
+    """
+    result = verify_chain(chain, cache_dir=cache_dir)
+    if not result.ok:
+        raise ChainBroken(result)
+    return result.head

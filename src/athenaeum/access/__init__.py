@@ -16,7 +16,8 @@ Exported:
   before this package existed, and its callers are unchanged).
 * The decision log from :mod:`athenaeum.access.audit`: :func:`append_decision`,
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
-  :func:`export_head`, :class:`ChainVerification`, :class:`AuditUnwritable` and its
+  :func:`export_head`, :class:`ChainVerification`, :class:`ChainBroken`,
+  :class:`AuditUnwritable` and its
   subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
+        ChainBroken,
         ChainVerification,
         append_decision,
         export_head,
@@ -59,6 +61,7 @@ __all__ = [
     "AuditUnwritable",
     "Authorship",
     "Channel",
+    "ChainBroken",
     "ChainVerification",
     "IdentityProof",
     "PrincipalKind",
@@ -81,6 +84,7 @@ _AUDIT_NAMES = frozenset(
     {
         "AuditRefused",
         "AuditUnwritable",
+        "ChainBroken",
         "ChainVerification",
         "append_decision",
         "export_head",

@@ -15,6 +15,7 @@ import pytest
 from athenaeum.access import (
     AuditRefused,
     AuditUnwritable,
+    ChainBroken,
     Reason,
     Right,
     append_decision,
@@ -397,6 +398,37 @@ def test_facade_access_audit_rows_do_not_break_the_chain(cache: Path) -> None:
     local.ledger("access_audit", cache_dir=cache).append({"op": "read", "outcome": "granted"})
     _add(cache, 2)
     assert verify_chain(cache_dir=cache).ok
+
+
+def test_export_head_refuses_a_broken_chain(cache: Path) -> None:
+    """The library call verifies too, so an anchor is never saved from a tampered log."""
+    _add(cache, 3)
+    path = _file(cache)
+    lines = path.read_text().splitlines()
+    del lines[1]
+    path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(ChainBroken) as caught:
+        export_head(cache_dir=cache)
+    assert not caught.value.verification.ok
+    assert caught.value.verification.bad_seq == 2
+    assert "seq 2" in str(caught.value)
+
+
+def test_export_head_refuses_an_edited_tail_the_head_record_catches(cache: Path) -> None:
+    _add(cache, 3)
+    path = _file(cache)
+    path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
+    with pytest.raises(ChainBroken):
+        export_head(cache_dir=cache)
+
+
+def test_export_head_of_an_empty_chain_is_genesis(cache: Path) -> None:
+    assert export_head(cache_dir=cache) == audit_mod.GENESIS
+
+
+def test_export_head_rejects_a_bad_chain_name(cache: Path) -> None:
+    with pytest.raises(ValueError):
+        export_head("../escape", cache_dir=cache)
 
 
 def test_cli_verify_and_export_head(cache: Path, capsys: pytest.CaptureFixture[str]) -> None:
