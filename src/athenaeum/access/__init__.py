@@ -17,6 +17,8 @@ Exported:
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
+* :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
+  ``athenaeum.access.install_key`` (athenaeum#3290).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from athenaeum.access import install_key
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.vocab import (
@@ -49,6 +52,7 @@ __all__ = [
     "can",
     "compile_policy",
     "load_policy",
+    "install_key",
 ]
 
 _VOCAB_NAMES = frozenset(
@@ -66,6 +70,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import policy
 
         return getattr(policy, name)
+    if name == "install_key":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.install_key")
     if name == "can":
         from athenaeum.access import predicate
 

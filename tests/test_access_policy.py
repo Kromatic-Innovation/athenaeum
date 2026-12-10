@@ -120,6 +120,11 @@ def _mutate(block: dict[str, Any], fn: Any) -> dict[str, Any]:
         ),
         (lambda b: b.update(version=1), "access.version", "not supported"),
         (lambda b: b.pop("version"), "access.version", "required"),
+        (lambda b: b.update(version=2.0), "access.version", "not supported"),
+        (lambda b: b.update(version=True), "access.version", "not supported"),
+        (lambda b: b.update(break_glass=None), "access.break_glass", "expected a mapping"),
+        (lambda b: b.update(arrival=None), "access.arrival", "expected a mapping"),
+        (lambda b: b.update(authority=None), "access.authority", "expected a mapping"),
         (lambda b: b["grants"][0].update(to="nobody"), "access.grants[0].to", "not a grantee"),
         (lambda b: b["grants"][0].update(rights=["read"]), "access.grants[0]", "exactly one"),
         (lambda b: b["grants"][0].update(role="ghost"), "access.grants[0].role", "unknown role"),
@@ -224,4 +229,11 @@ def test_unquoted_on_key_is_read_as_on() -> None:
 def test_an_empty_yaml_section_means_none_declared(section: str) -> None:
     raw = yaml.safe_load(f"version: 2\noperator: person:ada\n{section}:\n")
     assert raw[section] is None
-    assert compile_policy(raw).version_hash
+    policy = compile_policy(raw)
+    assert policy.hosts == {}
+    assert policy.stores == {}
+    assert policy.roles == {}
+    assert policy.grants == ()
+    absent = compile_policy({"version": 2, "operator": "person:ada"})
+    assert policy.version_hash == absent.version_hash
+    assert section not in policy.data

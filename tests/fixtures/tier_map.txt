@@ -46,6 +46,7 @@ _cmd_fold_migrate 8 surfaces
 _cmd_import_memory 8 surfaces
 _cmd_index 8 surfaces
 _cmd_intake 8 surfaces
+_cmd_keys 8 surfaces
 _cmd_lifecycle 8 surfaces
 _cmd_machine_local_check 8 surfaces
 _cmd_measure 8 surfaces
@@ -88,6 +89,7 @@ _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
+access.install_key 3 access
 access.policy 3 access
 access.predicate 3 access
 access.vocab 0 foundation
@@ -279,7 +281,7 @@ reconcile 6 routines
 record_merge 6 routines
 recovery_yield 4 records
 recurring_claims 6 routines
-registry 0 foundation
+registry 4 records
 relatedness 6 routines
 relevance_classify 6 routines
 relevance_policy 2 policy

@@ -6,7 +6,7 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
@@ -86,6 +86,10 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
 - [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check.
 - [`athenaeum intake check`](#athenaeum-intake-check) (command) — Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
+- [`athenaeum keys`](#athenaeum-keys) (group) — Show, rotate or revoke this installation's signing key. The key is made on first use; its fingerprint is the installation id.
+- [`athenaeum keys revoke`](#athenaeum-keys-revoke) (command) — Mark this installation's key revoked locally; it will not sign again.
+- [`athenaeum keys rotate`](#athenaeum-keys-rotate) (command) — Make a new installation key and record the change, signed by the old and the new key. The old public key is kept so earlier signatures still verify.
+- [`athenaeum keys show`](#athenaeum-keys-show) (command) — Print the full installation key fingerprint.
 - [`athenaeum machine-local-check`](#athenaeum-machine-local-check) (command) — Read-only: list machine-local files (per the artifact registry) that a shared repository tracks. Exit 2 when one is found. Changes nothing.
 - [`athenaeum measure`](#athenaeum-measure) (group) — v6 memory-model measurement pack: shadow-mode complete-linkage population, backlog price sheet, ordinary-night steady-state table, C4-vs-comparator shadow parity, coordinate-coverage.
 - [`athenaeum measure backlog-price`](#athenaeum-measure-backlog-price) (command) — Backlog price sheet with a decision-inflow sensitivity table.
@@ -1136,6 +1140,36 @@ Say whether the raw files a producer wrote will be recognised by the compile run
 |---|---|---|---|
 | `--json` | off (flag absent) | — | Emit one machine-readable JSON object instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum keys`
+
+Show, rotate or revoke this installation's signing key. The key is made on first use; its fingerprint is the installation id.
+
+Subcommands:
+
+- `athenaeum keys revoke` — Mark this installation's key revoked locally; it will not sign again.
+- `athenaeum keys rotate` — Make a new installation key and record the change, signed by the old and the new key. The old public key is kept so earlier signatures still verify.
+- `athenaeum keys show` — Print the full installation key fingerprint.
+
+## `athenaeum keys revoke`
+
+Mark this installation's key revoked locally; it will not sign again.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--self` | off (flag absent) | — | Revoke this installation's own key (required). |
+
+## `athenaeum keys rotate`
+
+Make a new installation key and record the change, signed by the old and the new key. The old public key is kept so earlier signatures still verify.
+
+No flags beyond `-h`/`--help`.
+
+## `athenaeum keys show`
+
+Print the full installation key fingerprint.
+
+No flags beyond `-h`/`--help`.
 
 ## `athenaeum machine-local-check`
 

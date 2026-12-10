@@ -75,6 +75,7 @@ _STORE_KEYS = frozenset(
 _STORE_BOOL_KEYS = ("held", "per_principal", "audit_reads")
 _HOST_TYPES = frozenset({"public", "confidential"})
 _APPROVAL_MODES = frozenset({"local-channels"})
+_NULLABLE_SECTIONS = frozenset({"hosts", "stores", "roles", "grants"})
 _GRANT_KEYS = frozenset({"to", "role", "rights", "on"})
 _GRANT_KINDS = frozenset({"person", "group", "service"})
 _GRANT_WORDS = frozenset({"everyone", "anyone", "owner", "operator"})
@@ -392,10 +393,14 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
     block = _closed(raw, _ROOT, _TOP_KEYS)
     if isinstance(block.get("grants"), list):
         block = {**block, "grants": [_unyaml_on(g) for g in block["grants"]]}
+    # A section left empty in YAML (`hosts:` with its entries commented out)
+    # loads as None; it means "none declared", exactly like an absent section, so
+    # drop it before the block is frozen and hashed.
+    block = {k: v for k, v in block.items() if not (v is None and k in _NULLABLE_SECTIONS)}
     if "version" not in block:
         raise PolicyError(f"{_ROOT}.version", f"required (must be {POLICY_VERSION})")
     version = block["version"]
-    if isinstance(version, bool) or version != POLICY_VERSION:
+    if not isinstance(version, int) or isinstance(version, bool) or version != POLICY_VERSION:
         raise PolicyError(
             f"{_ROOT}.version", f"{version!r} is not supported (must be {POLICY_VERSION})"
         )
@@ -416,15 +421,13 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
         if "approval" in block
         else "local-channels"
     )
-    # A section left empty in YAML (`hosts:` with its entries commented out) loads
-    # as None; it means "none declared", like an absent section.
-    hosts_raw = block.get("hosts") or {}
+    hosts_raw = block.get("hosts", {})
     _hosts(hosts_raw, f"{_ROOT}.hosts")
-    stores_raw = block.get("stores") or {}
+    stores_raw = block.get("stores", {})
     _stores(stores_raw, f"{_ROOT}.stores", frozenset(_mapping(hosts_raw, f"{_ROOT}.hosts")))
-    roles = _roles(block.get("roles") or {}, f"{_ROOT}.roles")
+    roles = _roles(block.get("roles", {}), f"{_ROOT}.roles")
     grants = _grants(
-        block.get("grants") or [],
+        block.get("grants", []),
         f"{_ROOT}.grants",
         roles,
         frozenset(_mapping(stores_raw, f"{_ROOT}.stores")),
@@ -440,7 +443,7 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
         if "report_unanswerable" in cq:
             _boolean(cq["report_unanswerable"], f"{_ROOT}.cross_queues.report_unanswerable")
     for free in ("break_glass", "arrival", "authority"):
-        if free in block and block[free] is not None:
+        if free in block:
             _mapping(block[free], f"{_ROOT}.{free}")
 
     data = _freeze(block)
