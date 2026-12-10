@@ -432,8 +432,8 @@ knobs under the top-level `resolve:` block. Env vars override the yaml; the
 yaml overrides built-in defaults. The canonical knob table — every env var,
 yaml key, and code default for this pipeline (`models.classify`,
 `models.resolve`, `contradiction.cross_scope_mode`, `cluster_size_cap`,
-`similarity_threshold`, `resolve_max_per_run`,
-`ATHENAEUM_PQ_SNOOZE_HOURS`, and the auto-apply lane) — lives in
+`similarity_threshold`, `resolve_max_per_run`, and the auto-apply
+lane) — lives in
 [`docs/reference/configuration.md`](../reference/configuration.md#models).
 
 Notes:
@@ -727,11 +727,16 @@ Set higher (or to a very large value) when working through a backlog;
 set to `0` to disable the resolver entirely and accept all escalations
 without proposals.
 
-### Why the snooze TTL defaults to 24 h
+### Why the snooze TTL defaulted to 24 h (historical)
 
-Aligns with the daily nightly-cron cadence used for librarian rebuilds
-and any companion surfaces (e.g. the Voltaire morning briefing). A
-snooze written today re-surfaces tomorrow at the next session start —
-matching the natural review rhythm of "I'll deal with that in the
-morning". Configurable via `ATHENAEUM_PQ_SNOOZE_HOURS` for shorter or
-longer review cycles.
+> **Historical.** Removed in 0.35.0 together with the
+> `pending-questions-surface.sh` script and its snooze file (athenaeum#2532).
+> `ATHENAEUM_PQ_SNOOZE_HOURS` is no longer read by anything; the
+> `athenaeum-claude-hook --session-start` hook that replaced the script has
+> no snooze. Kept as a record of the old design.
+
+The 24 h default matched the daily nightly-cron cadence used for librarian
+rebuilds and any companion surfaces (e.g. the Voltaire morning briefing). A
+snooze written one day re-surfaced the next at session start, matching
+the natural review rhythm of "I'll deal with that in the morning". The
+hours were set by `ATHENAEUM_PQ_SNOOZE_HOURS`.
