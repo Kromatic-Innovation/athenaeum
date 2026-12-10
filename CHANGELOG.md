@@ -127,6 +127,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   phone number, for code that needs it without a class decision. A test now
   fails on an address or phone-number pattern written anywhere else in the
   package (athenaeum#3525).
+- Eval harness: `scripts/replay_push_merge.py` replays frozen push rows
+  through the current per-turn merge (FTS5 hits first, then vector hits) and
+  through one variant that fuses the two legs with
+  `reciprocal_rank_fusion` at the shipped hybrid-recall settings, then reports
+  the pages each arm would push, their token counts, and the pages only one
+  arm reaches. It calls no language model and writes only under its output
+  directory; the live push is unchanged (athenaeum#3791).
 
 ## [0.35.0] - 2026-12-10
 
