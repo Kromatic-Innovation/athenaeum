@@ -55,7 +55,10 @@ its summary opens with one headline sentence for each of its three themes
 (athenaeum#3757), lists every caller-visible break, not only the four witness
 entries marked `**BREAKING:**` (athenaeum#3753), and names
 `librarian.undo_window_days` in its upgrade bullet as a setting to review
-(athenaeum#3756). Earlier release sections are kept as cut.
+(athenaeum#3756); the 0.35.0 section was revised after its cut so that its
+summary says the session-start hook adds a line to the session's context,
+read by the model, rather than showing a notice (athenaeum#3769). Earlier
+release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -86,8 +89,9 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
-When the decision queue holds something that needs you, Claude Code shows a
-one-line notice at session start, the bundled `resolve-decisions` skill asks
+When the decision queue holds something that needs you, a `SessionStart`
+hook adds a one-line note to the session's context (read by the model, not
+shown as a banner), the bundled `resolve-decisions` skill asks
 the decisions in Claude Code's question UI, and the new
 `athenaeum decisions review` does the same in a terminal (athenaeum#2532).
 Each answer is recorded with what was shown and the channel it came through.
