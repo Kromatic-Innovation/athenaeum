@@ -49,6 +49,17 @@ output is the input to the C4-retirement decision tracked in athenaeum#1256.
 
 ---
 
+# Agent comprehension tests (`comprehension/`)
+
+`comprehension/<surface>/` holds the ground truth (`truth.md`,
+`requests.json`) for the agent comprehension test of an agent-facing surface,
+and one dated record per run (`<YYYY-MM-DD>.md`) with the verdict and
+cut-list. The ground truth is committed before any reader runs. The run
+directory itself (`.aux-comprehension-test/`) is gitignored. First run:
+athenaeum#3194, over the MCP tool list after the `include_sensitive` rename.
+
+---
+
 # North-star report (athenaeum#1523)
 
 Output for `python -m tests.evals.north_star_cli` (issue athenaeum#1523):
