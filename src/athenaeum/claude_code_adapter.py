@@ -10,6 +10,13 @@ and push telemetry included, so this adapter can never independently drift
 from that CLI's output or side effects — and prints one line of Claude
 Code hook-output JSON wrapping the envelope's rendered text.
 
+**SessionStart mode (issue athenaeum#2532).** Selected by ``--session-start``
+on argv or ``hook_event_name == "SessionStart"`` in the payload. It emits the
+decision-queue digest's ``headline`` as ``additionalContext`` (one line, no
+page bodies) when ``actionable_now`` is non-empty and prints nothing
+otherwise; it does no recall and writes no witness line. Same fail-safe axis
+as the prompt path: any failure exits 0 with no output.
+
 **Shell-hook parity (issue athenaeum#1661, plus one point closed directly by
 the athenaeum#1361 lane).** The athenaeum#1361 cutover was refused
 because this adapter drifted from the live shell hook
@@ -798,8 +805,8 @@ def _safe_record_degradation(cache_dir: Path, hook: str, event: str, detail: str
         pass
 
 
-def _hook_output(additional_context: str) -> str:
-    """Wrap rendered text in Claude Code's hook-output envelope.
+def _hook_output(additional_context: str, event: str = "UserPromptSubmit") -> str:
+    """Wrap rendered text in Claude Code's hook-output envelope for *event*.
 
     Must be wrapped in ``hookSpecificOutput.hookEventName`` — a flat
     ``{"additionalContext": ...}`` payload is silently ignored by Claude
@@ -809,11 +816,74 @@ def _hook_output(additional_context: str) -> str:
     return json.dumps(
         {
             "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
+                "hookEventName": event,
                 "additionalContext": additional_context,
             }
         }
     )
+
+
+#: ``argv`` flag that selects the ``SessionStart`` mode (issue athenaeum#2532).
+_SESSION_START_FLAG = "--session-start"
+
+#: ``hook_event_name`` value Claude Code sends on a session start.
+_SESSION_START_EVENT = "SessionStart"
+
+
+def _is_session_start(argv: list[str] | None, raw: str) -> bool:
+    """``True`` when this call is the ``SessionStart`` mode (issue athenaeum#2532):
+    ``--session-start`` on argv, or ``hook_event_name == "SessionStart"`` in the
+    stdin payload. Never raises."""
+    if argv and _SESSION_START_FLAG in argv:
+        return True
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        return False
+    return isinstance(payload, dict) and payload.get("hook_event_name") == _SESSION_START_EVENT
+
+
+def _session_start_headline(wiki_root: Path) -> str:
+    """The decision-queue digest's one-line headline, or ``""`` when no
+    decision is actionable now (issue athenaeum#2532).
+
+    Reads the persisted queue only -- no model call. Function-local imports,
+    same reason as the other lazy imports here (``tests/test_import_budget.py``).
+    """
+    from athenaeum.decision_digest import queue_digest
+    from athenaeum.storage import load_config
+
+    digest = queue_digest(wiki_root, config=load_config(wiki_root.parent))
+    if not digest["actionable_now"]:
+        return ""
+    return " ".join(str(digest["headline"]).split())
+
+
+def _run_session_start(cache_dir: Path, wiki_root: Path) -> None:
+    """Print the ``SessionStart`` ``additionalContext`` -- the digest headline,
+    one line, no page bodies -- only when something is actionable now.
+
+    Bounded by the same foreground budget as the prompt path; a timeout is
+    recorded as a ``step_timeout`` degradation and prints nothing.
+    """
+    from athenaeum.killswitch import is_disabled
+
+    # The retired shell hook honoured the recall kill switch; so does this.
+    if is_disabled("recall", cache_dir=cache_dir):
+        return
+    timeout_seconds = resolve_hook_budget_seconds(None)
+    try:
+        headline = _run_within_timeout(timeout_seconds, _session_start_headline, wiki_root)
+    except _HookTimeoutExceeded:
+        _safe_record_degradation(
+            cache_dir,
+            "session-start-digest",
+            "step_timeout",
+            f"queue_digest exceeded the foreground hook budget ({timeout_seconds}s)",
+        )
+        return
+    if headline:
+        print(_hook_output(headline, _SESSION_START_EVENT))
 
 
 def _record_declared_skip(cache_dir: Path, session_id: str) -> None:
@@ -860,16 +930,23 @@ def _record_budget_skip(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237)."""
+    """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237).
+
+    The console script calls this with no arguments, so ``argv`` falls back to
+    ``sys.argv[1:]``; otherwise ``--session-start`` (athenaeum#2532) would never
+    reach :func:`_run_hook` from an installed ``athenaeum-claude-hook``.
+    """
+    if argv is None:
+        argv = sys.argv[1:]
     with acting_as(RequestContext.system("hook")):
         return _run_hook(argv)
 
 
 def _run_hook(argv: list[str] | None = None) -> int:
     """The hook itself. Always returns 0 — see the module docstring's
-    fail-safe axis. ``argv`` is accepted (and ignored) only so this
-    matches the zero-argument console-script calling convention; the hook
-    input is read from stdin, per the ``UserPromptSubmit`` contract.
+    fail-safe axis. ``argv`` is consulted only for ``--session-start``
+    (issue athenaeum#2532); the hook input is read from stdin, per the
+    ``UserPromptSubmit``/``SessionStart`` contract.
     """
     # A bare `logging.warning` with no handler falls to `logging.lastResort`,
     # which writes to stderr -- and this hook must never write to stderr
@@ -913,6 +990,13 @@ def _run_hook(argv: list[str] | None = None) -> int:
         # recall call below. See the module docstring's "Foreign-host
         # guard" section.
         if _is_foreign_host_invocation(raw):
+            return 0
+
+        # Issue athenaeum#2532: the SessionStart mode surfaces the decision
+        # queue's headline and does nothing else -- no witness line, no
+        # recall, no notice -- so it is routed before any per-turn work.
+        if _is_session_start(argv, raw):
+            _run_session_start(cache_dir, wiki_root)
             return 0
 
         _witness_turn(cache_dir, raw)

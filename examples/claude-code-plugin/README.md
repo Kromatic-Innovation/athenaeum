@@ -37,14 +37,15 @@ difference: its hooks are self-contained.
 `hooks/hooks.json` here references `${CLAUDE_PLUGIN_ROOT}/../claude-code/...`,
 which resolves only because `examples/claude-code-plugin/` and
 `examples/claude-code/` are siblings in this repo. `hooks.json` references
-five reused hook scripts. The thin repo has no such sibling, so:
+four reused hook scripts. The thin repo has no such sibling, so:
 
 - **Four are vendored** into the thin repo's `hooks/` as verbatim copies, and
   its `hooks.json` points at `${CLAUDE_PLUGIN_ROOT}/hooks/<script>`:
   `session-start-recall.sh`, `user-prompt-recall.sh`,
   `wiki-context-inject.sh`, `pre-compact-save.sh`.
-- **`pending-questions-surface.sh` is omitted** and its `hooks.json` entry
-  removed, because athenaeum#2532 plans to remove that hook.
+- The decision-queue session-start entry is the packaged
+  `athenaeum-claude-hook --session-start` command, not a script, so there is
+  nothing to vendor for it (athenaeum#2532 removed `pending-questions-surface.sh`).
 
 This repo's copies in `examples/claude-code/` remain the single source of
 truth. The thin repo's copies must not be edited in place.

@@ -435,6 +435,169 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 _LIST_PARSER: argparse.ArgumentParser | None = None
 
 
+#: ``channel`` an answer given through :func:`_cmd_review` records (issue
+#: athenaeum#2532): the terminal this command runs in.
+_REVIEW_CHANNEL_HOST = "cli"
+_REVIEW_CHANNEL_SURFACE = "tty"
+
+
+def _review_ordered_options(presentation: dict) -> list[dict]:
+    """The presentation's options with the recommended one first."""
+    options = [o for o in (presentation.get("options") or []) if isinstance(o, dict)]
+    recommendation = presentation.get("recommendation")
+    rec_value = recommendation.get("value") if isinstance(recommendation, dict) else None
+    options.sort(key=lambda o: o.get("value") != rec_value)  # stable: False sorts first
+    return options
+
+
+def _review_render(item: dict, position: int, total: int) -> list[dict]:
+    """Print one item's presentation; return its options, recommended first."""
+    presentation = item.get("presentation") or {}
+    options = _review_ordered_options(presentation)
+    recommendation = presentation.get("recommendation")
+    rec_value = recommendation.get("value") if isinstance(recommendation, dict) else None
+    print()
+    print(f"[{position}/{total}] {item.get('type')}  {item.get('id')}")
+    print(presentation.get("context") or item.get("summary") or "")
+    if presentation.get("job"):
+        print(f"Decision: {presentation['job']}")
+    for number, option in enumerate(options, start=1):
+        tag = " (recommended)" if option.get("value") == rec_value else ""
+        print(f"  {number}. {option.get('label') or option.get('value')}{tag}")
+        for pro in option.get("pros") or []:
+            print(f"       + {pro}")
+        for con in option.get("cons") or []:
+            print(f"       - {con}")
+    if isinstance(recommendation, dict) and recommendation.get("rationale"):
+        print(f"Recommended because: {recommendation['rationale']}")
+    return options
+
+
+def _review_prompt(options: list[dict], input_fn: Any) -> tuple[str, str]:
+    """Ask for one answer. Returns ``(action, verdict)``; action is
+    ``answer`` | ``skip`` | ``quit``. EOF and Ctrl-C quit. An unrecognised
+    reply re-prompts."""
+    while True:
+        if options:
+            question = f"Choose 1-{len(options)}, [s]kip, [q]uit: "
+        else:
+            question = "Type your answer (Enter = skip, /q = quit): "
+        try:
+            reply = input_fn(question).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return "quit", ""
+        if options:
+            lowered = reply.lower()
+            if lowered in ("q", "quit"):
+                return "quit", ""
+            if lowered in ("s", "skip"):
+                return "skip", ""
+            if reply.isdigit() and 1 <= int(reply) <= len(options):
+                return "answer", str(options[int(reply) - 1]["value"])
+            print(f"  not an option: {reply!r}", file=sys.stderr)
+            continue
+        if reply == "/q":
+            return "quit", ""
+        if not reply:
+            return "skip", ""
+        return "answer", reply
+
+
+def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
+    """``athenaeum decisions review`` -- answer the digest's actionable items
+    at the terminal (issue athenaeum#2532).
+
+    Walks the same few items ``decisions digest`` offers now. Each is shown
+    from its stored ``presentation`` (recommended option first), and an
+    answer goes through :func:`_cmd_answer` -- the one write path
+    ``decisions answer`` uses -- with the item's ``fingerprint`` as the shown
+    fingerprint and channel ``{host: cli, surface: tty}``. The answerer is
+    left at that command's default (unattributed): a terminal does not
+    prove who is typing.
+
+    An item with no options takes typed text as its verdict. ``s`` skips an
+    item, ``q`` / EOF / Ctrl-C stops. Exit codes: ``0`` done (including
+    quitting and an empty queue), ``1`` an answer was refused, ``2`` stdin
+    is not a terminal. Nothing is read or written before the TTY check.
+    """
+    if input_fn is None:
+        if not sys.stdin.isatty():
+            print(
+                "error: `athenaeum decisions review` is interactive and needs a "
+                "terminal on stdin; use `decisions answer` to answer from a script.",
+                file=sys.stderr,
+            )
+            return 2
+        input_fn = input
+
+    from athenaeum.decision_digest import queue_digest
+
+    knowledge_root = _resolve_knowledge_root(args)
+    wiki_root = _resolve_wiki_root(args)
+    config = load_config(knowledge_root)
+    actionable_ids = [
+        str(i["id"]) for i in queue_digest(wiki_root, config=config)["actionable_now"]
+    ]
+    if not actionable_ids:
+        print("No decisions need you")
+        return 0
+    by_id = {
+        str(d.get("id")): d
+        for d in list_pending_decisions(
+            wiki_root,
+            max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
+            max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
+        )
+    }
+    items = [by_id[i] for i in actionable_ids if i in by_id]
+
+    answered = skipped = refused = 0
+    for position, item in enumerate(items, start=1):
+        options = _review_render(item, position, len(items))
+        action, verdict = _review_prompt(options, input_fn)
+        if action == "quit":
+            break
+        if action == "skip":
+            skipped += 1
+            continue
+        answer: dict[str, str] = {"verdict": verdict}
+        if verdict == "rename":
+            # The approve/rename/reject schema requires ``name`` with ``rename``.
+            try:
+                new_name = input_fn("New name (Enter = skip): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not new_name:
+                skipped += 1
+                continue
+            answer["name"] = new_name
+        answer_args = argparse.Namespace(
+            path=args.path,
+            json=False,
+            id=item["id"],
+            type=item["type"],
+            answer=json.dumps(answer),
+            apply="immediate",
+            wait=None,
+            refuse_on_pending_conflict=False,
+            shown_fingerprint=item.get("fingerprint") or "",
+            answerer_id="",
+            answerer_kind=None,
+            channel_host=_REVIEW_CHANNEL_HOST,
+            channel_surface=_REVIEW_CHANNEL_SURFACE,
+            evidence_strength=None,
+            evidence_ref=None,
+        )
+        if _cmd_answer(answer_args) == 0:
+            answered += 1
+        else:
+            refused += 1
+    print(f"\nreviewed: {answered} answered, {skipped} skipped, {refused} refused")
+    return 1 if refused else 0
+
+
 def cmd_decisions(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum decisions {list,next,count}``.
 
@@ -466,6 +629,7 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         "pending-answers",
         "budget",
         "digest",
+        "review",
         "challenge-coordinate",
         "migrate",
         "revalidate",
@@ -479,7 +643,7 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         print(
             "usage: athenaeum decisions "
             "{list,next,count,scan-retractions,raise-confirmation,answer,"
-            "pending-answers,budget,digest,"
+            "pending-answers,budget,digest,review,"
             "challenge-coordinate,migrate,revalidate,recompare,scrub-pii,"
             "propose-fold,revoke-merge-rejection,provenance,unfold} [...]",
             file=sys.stderr,
@@ -505,6 +669,8 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         return _cmd_budget(args)
     if sub == "digest":
         return _cmd_digest(args)
+    if sub == "review":
+        return _cmd_review(args)
 
     if sub == "migrate":
         return _cmd_migrate(args)
@@ -1016,7 +1182,7 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
             "AND merges, each tagged by type, every item framed with its "
             "reversibility class, proposed default and response schema. "
             "Modes: list, next, count, scan-retractions, raise-confirmation, "
-            "answer, budget, digest, challenge-coordinate, migrate, revalidate, "
+            "answer, budget, digest, review, challenge-coordinate, migrate, revalidate, "
             "recompare, scrub-pii, propose-fold, provenance, unfold."
         ),
     )
@@ -1264,6 +1430,22 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     _add_common(digest_p, with_proposal=False)
+
+    review_p = d_sub.add_parser(
+        "review",
+        help=(
+            "Interactive terminal loop over the digest's actionable decisions: "
+            "numbered options, recommended first, skip/quit; answers are "
+            "recorded with channel cli/tty and the shown fingerprint "
+            "(issue athenaeum#2532). Needs a TTY on stdin (exit 2 otherwise)."
+        ),
+    )
+    review_p.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
 
     challenge_p = d_sub.add_parser(
         "challenge-coordinate",

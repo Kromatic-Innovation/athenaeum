@@ -83,7 +83,7 @@ Seven example hook scripts ship in `examples/claude-code/`:
 | `wiki-context-inject.sh` | Start of each session | Cheap cwd-keyword grep — surfaces wiki pages relevant to the project being opened |
 | `user-prompt-recall.sh` | Each user turn | Thin launcher that execs the packaged Claude Code adapter, which runs the hybrid FTS5+vector search and injects the top matching wiki page names |
 | `pre-compact-save.sh` | Before compaction | Reminds the model to call `remember` on anything load-bearing |
-| `pending-questions-surface.sh` | Start of each session | Surfaces unresolved `_pending_questions.md` entries with a snooze cache |
+| `athenaeum-claude-hook --session-start` | Start of each session | Injects the decision queue's one-line headline when something needs you now (nothing otherwise); answer with the bundled `resolve-decisions` skill or `athenaeum decisions review` |
 | `rebuild-index.sh` | SessionEnd (optional) | Out-of-band index rebuild with atomic dir lock — wire when a synchronous SessionStart rebuild becomes painful |
 | `stop-hook-validate.sh` | Stop (optional) | Warns when auto-memory frontmatter is missing citation fields — see [Claude Code auto-memory integration](claude-code.md) |
 

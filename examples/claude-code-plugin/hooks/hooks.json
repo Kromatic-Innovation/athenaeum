@@ -24,7 +24,7 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/../claude-code/pending-questions-surface.sh\" 2>/dev/null || true",
+            "command": "athenaeum-claude-hook --session-start 2>/dev/null || true",
             "timeout": 5
           }
         ]

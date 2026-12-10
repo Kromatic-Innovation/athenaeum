@@ -86,7 +86,7 @@ Each claim below was read at `origin/develop` 0d63b08c.
 - **Other kit hooks** (`examples/claude-code/settings-snippet.json`):
   `session-start-recall.sh` (index build, 60-second timeout),
   `wiki-context-inject.sh` (plain-stdout cwd keyword match),
-  `pending-questions-surface.sh`, `pre-compact-save.sh`, and a `SessionEnd`
+  `athenaeum-claude-hook --session-start`, `pre-compact-save.sh`, and a `SessionEnd`
   `rebuild-index.sh`. `athenaeum session-end` calls
   `claude_code_adapter.witness_session_end`.
 - **Tier 2 precedent.** `src/athenaeum/codex_adapter.py` (`athenaeum

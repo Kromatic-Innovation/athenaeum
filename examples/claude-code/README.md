@@ -1,6 +1,6 @@
 # Claude Code integration
 
-Seven hook scripts that wire Athenaeum into Claude Code as a transparent
+Six hook scripts that wire Athenaeum into Claude Code as a transparent
 recall sidecar — including `stop-hook-validate.sh`, a `Stop`-hook template
 described in full under "Auto-memory integration" below. The scripts are
 plain bash + sqlite3 + (optional) Python; nothing here is Claude-Code-specific
@@ -12,9 +12,12 @@ that couldn't be ported to another agent runtime.
 | `wiki-context-inject.sh` | Start of each session| Cheap cwd-keyword grep — surfaces wiki pages relevant to the project being opened, before any prompt is submitted |
 | `user-prompt-recall.sh`  | Each user turn       | Thin launcher that execs the packaged Claude Code adapter, which runs the hybrid FTS5+vector search and injects top-matching wiki page names |
 | `pre-compact-save.sh`    | Before compaction    | Reminds the model to call `remember` on anything load-bearing    |
-| `pending-questions-surface.sh` | Start of each session | Surfaces unresolved `_pending_questions.md` entries with a snooze cache |
 | `rebuild-index.sh`       | SessionEnd (optional)| Out-of-band index rebuild with atomic dir lock — wire when synchronous SessionStart rebuild becomes painful (large wikis, vector backend) |
 | `stop-hook-validate.sh`  | Stop (optional)      | Warns when auto-memory frontmatter is missing citation fields — see "Auto-memory integration" below |
+
+The decision queue's session-start nudge is not a script: wire the packaged
+adapter as a second `SessionStart` command, `athenaeum-claude-hook
+--session-start` (see "Decision-queue surface" below).
 
 The package also ships the session-start, session-end and pre-compact hooks as
 one console script, `athenaeum-claude-lifecycle` (subcommands `index-check`,
@@ -181,7 +184,6 @@ pages or the index hasn't been built — check `~/.cache/athenaeum/`.
 |--------------------------|-----------------------------------|----------------------------------------------------------------|
 | `KNOWLEDGE_ROOT`         | `~/knowledge`                     | Knowledge base root                                            |
 | `KNOWLEDGE_WIKI_PATH`    | `$KNOWLEDGE_ROOT/wiki`            | Wiki directory (if non-standard layout)                        |
-| `ATHENAEUM_CLI`          | `athenaeum`                       | CLI binary (override for editable installs)                    |
 | `ATHENAEUM_PYTHON`       | `python3`                         | Python interpreter with athenaeum deps                         |
 | `ATHENAEUM_SRC`          | —                                 | Source checkout path (skips `pip install`, runs from source)   |
 | `ATHENAEUM_ANTHROPIC_KEY_COMMAND` | unset                | Shell command whose stdout is `ANTHROPIC_API_KEY`. Run through `sh -c`, at most once while a value is cached (see "Let the hook fetch the key for you") |
@@ -197,8 +199,6 @@ pages or the index hasn't been built — check `~/.cache/athenaeum/`.
 | `ATHENAEUM_FORCE_REBUILD` | `0`                              | Set to `1` to force a vector-index rebuild even if the existing one is fresher than the wiki |
 | `ATHENAEUM_INJECT_SKIP_WORDS` | `Code|Users|home|workspace|src|lib|app|var|tmp|usr` | Pipe-separated cwd path segments to ignore in `wiki-context-inject.sh` |
 | `ATHENAEUM_INJECT_MAX_RESULTS` | `3`                          | Max wiki pages to surface from `wiki-context-inject.sh`         |
-| `ATHENAEUM_PQ_SNOOZE_HOURS` | `24`                          | Snooze TTL for `pending-questions-surface.sh` (consumed by the `resolve-questions` skill when writing the snooze file) |
-| `ATHENAEUM_PQ_HOOK_DEBUG` | `0`                              | Set to `1` to log `pending-questions-surface.sh` diagnostics to stderr |
 | `SEARCH_BACKEND`         | from `athenaeum.yaml`, else `vector` | `fts5` or `vector`. **One rule everywhere:** `athenaeum.config.resolve_search_backend` — `athenaeum.yaml`'s `search_backend` over the shipped default `vector`. No entry point carries a default of its own; `athenaeum context --backend` / `codex-context --backend` override the configured value when passed and resolve it when omitted. See [`../../docs/reference/environment.md`](../../docs/reference/environment.md) |
 | `AUTO_RECALL`            | from `athenaeum.yaml` (`true`)    | Set to `false` to disable per-turn recall                      |
 | `ATHENAEUM_PUSH_EXCERPT_CHARS` | from `athenaeum.yaml` (`recall.push_excerpt_chars`), else `600` | Length of the top-match excerpt at the end of each per-turn push, at most `2000`; `0` turns it off. Also cut to fit the push-token budget and Claude Code's 10,000-character hook output cap |
@@ -505,24 +505,30 @@ correctness, at the price of no new auto-memory files for the intake above.
 Nothing here sets it; see
 [section 8 of the guide](../../docs/guides/claude-code.md#8-optional-turn-off-native-auto-memory-beside-the-push).
 
-## Pending-questions surface
+## Decision-queue surface
 
-When the librarian flags a contradiction or ambiguity, it lands in
-`~/knowledge/wiki/_pending_questions.md` as a `- [ ]` checkbox block.
-The `pending-questions-surface.sh` SessionStart hook calls
-`athenaeum decisions count --json` and prints a one-block prompt like:
+When the librarian needs a human to decide something (a contradiction, a
+merge proposal, a confirmation), it lands in the unified decision queue. At
+session start the packaged adapter reads the queue's digest (a cheap read of
+the persisted queue, no model call) and, only when something needs you now,
+injects one line as context:
 
 ```
-[Pending memory questions] 3 unresolved (oldest: 2026-04-20).
-Resolve interactively now, defer to tomorrow, or skip?
-Available via: `athenaeum decisions next --with-proposal` or the resolve-questions skill.
+3 decisions need you — 2 questions, 1 merge
 ```
 
-To resolve interactively, invoke the `resolve-questions` skill (shipped in
-the athenaeum repo at `.claude/skills/resolve-questions/SKILL.md`). It walks
-each entry and calls the `resolve_question` MCP tool with your decision.
-"Defer" writes `~/.cache/athenaeum/pending-questions-snoozed-until`; the
-hook stays silent until that ISO-8601 timestamp passes.
+Wire it as a `SessionStart` command (see `settings-snippet.json`):
+
+```
+athenaeum-claude-hook --session-start 2>/dev/null || true
+```
+
+It prints nothing when nothing is actionable, never blocks a session, and
+carries no page bodies. To answer, invoke the bundled `resolve-decisions`
+skill (shipped in the package under `skills/resolve-decisions/SKILL.md`):
+it asks the questions in Claude Code's question UI, up to four per round,
+recommended option first. From a plain terminal, run
+`athenaeum decisions review` instead.
 
 CLI reference:
 
@@ -596,7 +602,7 @@ request as a result.
 |---|---|---|---|
 | `session-start-recall.sh` | `SessionStart`, once per session | `$PYTHON` (config read, FTS5 index build, stopwords cache, overflow-breadcrumb template copy, and — when the vector backend needs rebuilding — vector index build), and — only when the athenaeum#2193 gate above opens — `op` | Files & Folders if `KNOWLEDGE_ROOT` lives under `~/Documents`/`~/Desktop`/iCloud Drive; App Data via `op` **only when the gate opens, and suppressed by `OP_LOAD_DESKTOP_APP_SETTINGS=false` unless `ATHENAEUM_OP_INTERACTIVE=1`**. No Keychain access, no Full Disk Access. |
 | `athenaeum-claude-hook` (packaged `UserPromptSubmit` adapter, launched by `user-prompt-recall.sh`) | Every user turn | None related to `op` — invokes no 1Password path at all; reads the cached `config.env` only | Files & Folders for the knowledge root. Nothing else. |
-| `pre-compact-save.sh`, `pending-questions-surface.sh`, `wiki-context-inject.sh`, `rebuild-index.sh`, `stop-hook-validate.sh` | Various (compaction, SessionStart, optional) | No `op`, no 1Password, no Keychain in any of these five scripts | Files & Folders for the knowledge root where applicable; nothing `op`- or Keychain-related |
+| `pre-compact-save.sh`, `wiki-context-inject.sh`, `rebuild-index.sh`, `stop-hook-validate.sh` | Various (compaction, SessionStart, optional) | No `op`, no 1Password, no Keychain in any of these four scripts | Files & Folders for the knowledge root where applicable; nothing `op`- or Keychain-related |
 | `athenaeum serve` (the MCP server) | Long-running, launched once | No `op` | None beyond the knowledge root |
 | The SessionEnd librarian (`athenaeum run`) | SessionEnd / cron / launchd, once per invocation | Reaches 1Password only through `receipt_sealers.OnePasswordServiceAccountKeyProvider`, which requires `OP_SERVICE_ACCOUNT_TOKEN` to even construct a subprocess call (no token ⇒ no `op` process at all), and now forces both suppression flags unconditionally | None beyond the knowledge root |
 | Shipped LaunchAgent/cron examples | Whatever you schedule: `com.athenaeum.run.plist` is daily at 03:00 (`StartCalendarInterval`), the Codex example is every 15 minutes when loaded (`StartInterval` 900s) | `examples/claude-code/com.athenaeum.run.plist` is this directory's Option C: a daily `athenaeum run` compile. `examples/codex/com.athenaeum.codex-context.plist` is the separate Codex integration's `athenaeum codex-context` job — unrelated to this audit beyond being another shipped launchd example | Neither invokes `op`. `com.athenaeum.run.plist` takes `ANTHROPIC_API_KEY` from its own `EnvironmentVariables` and sets the two `OP_*` suppression flags for the case where what it runs is a wrapper that shells out to `op`; the Codex example invokes `athenaeum codex-context` directly with no `op` and no 1Password reference |
