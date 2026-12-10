@@ -51,9 +51,10 @@ behaviour changes and measurement entries, and its Upgrading block gained the co
 add the `erasure.key_source` and `athenaeum[keychain]` entries, to say in its
 Upgrading block that they are new, and to name the removed `athenaeum.store`
 module (athenaeum#3672); the 0.34.0 section was revised after its cut so that
-its summary lists every caller-visible break, not only the four witness
-entries marked `**BREAKING:**` (athenaeum#3753), and so that its upgrade
-bullet names `librarian.undo_window_days` as a setting to review
+its summary opens with one headline sentence for each of its three themes
+(athenaeum#3757), lists every caller-visible break, not only the four witness
+entries marked `**BREAKING:**` (athenaeum#3753), and names
+`librarian.undo_window_days` in its upgrade bullet as a setting to review
 (athenaeum#3756). Earlier release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
@@ -73,17 +74,18 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [0.34.0] - 2026-12-09
 
-**Summary.** 0.34.0 is about the intake contract: raw files are the only way
-into athenaeum, and a producer needs no engine code to write them
-(athenaeum#3314). The adapter contract now states the whole file shape and
+**Summary.** 0.34.0 has three themes. The first is the intake contract: raw
+files are the only way into athenaeum, and a producer needs no engine code to
+write them (athenaeum#3314). The second is the witness split: the witness
+ledger moves out of the wheel into the separate `athenaeum-witness`
+distribution, with a new record format (athenaeum#3307). The third is the undo
+window: every operation that removes or replaces content now keeps an undo
+copy for a configurable window, on every storage medium (athenaeum#3617). For
+the intake contract, the adapter contract now states the whole file shape and
 versions it, the new `athenaeum intake check` says whether a producer's files
 will be recognised, `athenaeum recall --json` lets a producer read back
 without opening the wiki, and two standard-library example adapters show the
-pattern. The witness ledger moves out of the wheel into the separate
-`athenaeum-witness` distribution, with a new record format (athenaeum#3307).
-Every operation that removes or replaces content now keeps an undo copy for
-a configurable window, on every storage medium (athenaeum#3617). It is a
-MINOR release because it adds commands (`athenaeum intake check`,
+pattern. It is a MINOR release because it adds commands (`athenaeum intake check`,
 `athenaeum fold-migrate`, `athenaeum measure push-floor-sweep`) and a
 `recall --json` flag, removes the in-tree witness package, and carries four
 breaking changes. `athenaeum.__all__` does not change.
