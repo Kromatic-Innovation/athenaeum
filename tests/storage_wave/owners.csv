@@ -155,6 +155,7 @@ wa1-config,tests/test_3460_removed_key_compile.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
+wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_vocab.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py

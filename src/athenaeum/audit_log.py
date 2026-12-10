@@ -187,6 +187,7 @@ def build_audit_record(
     kwargs: Mapping[str, Any] | None = None,
     result: Any = None,
     reason: str | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """Build one audit record dict (pure — no I/O; split out for testing).
 
@@ -197,7 +198,10 @@ def build_audit_record(
     call's own positional/keyword arguments; ``None`` for a refusal that
     never reached a tool body, so there is nothing to hash. *result* is the
     tool's return value, scanned only by :func:`extract_page_uids` — never
-    stored itself.
+    stored itself. *request_id* (athenaeum#3291) is the id of the request the
+    call belongs to, the same one the access decision log carries, so the two
+    records join; it is always present in the row and ``None`` when the caller
+    has none.
     """
     from athenaeum.clock import now_iso
 
@@ -210,6 +214,7 @@ def build_audit_record(
         "sub": claims.get("sub"),
         "client_id": claims.get("azp") or claims.get("client_id"),
         "tool": tool_name,
+        "request_id": request_id,
         "outcome": outcome,
         "result_count": 0,
         "page_uids": [],
@@ -238,6 +243,7 @@ def record_tool_call(
     kwargs: Mapping[str, Any] | None = None,
     result: Any = None,
     reason: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     """Build and append one audit record. The one entrypoint both call sites use."""
     record = build_audit_record(
@@ -248,5 +254,6 @@ def record_tool_call(
         kwargs=kwargs,
         result=result,
         reason=reason,
+        request_id=request_id,
     )
     append_audit_record(path, record)

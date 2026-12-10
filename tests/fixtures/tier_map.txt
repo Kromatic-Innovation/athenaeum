@@ -17,6 +17,7 @@
 
 __init__ 8 surfaces
 _cli_shared 8 surfaces
+_cmd_access 8 surfaces
 _cmd_attribution 8 surfaces
 _cmd_audit 8 surfaces
 _cmd_authority 8 surfaces
@@ -89,6 +90,7 @@ _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
+access.audit 3 access
 access.install_key 3 access
 access.policy 3 access
 access.predicate 3 access
