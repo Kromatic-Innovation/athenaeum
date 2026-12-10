@@ -89,11 +89,6 @@ _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
 _EMPHASIS_RE = re.compile(r"[*_`]+")
-#: Contact data must never land in an indexed summary field, whatever the
-#: source page carries. Cheap scrub for the mechanical path; the LLM path is
-#: instructed the same way and scrubbed too.
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_PHONE_RE = re.compile(r"(?<![\w-])\+?\d[\d\s().-]{7,}\d(?![\w-])")
 
 _DESCRIBE_SYSTEM = """\
 You write one-line summaries of knowledge-base pages for a search index.
@@ -130,6 +125,23 @@ prompt and nothing else.
 # --------------------------------------------------------------------------- #
 
 
+def _strip_contact_data(text: str) -> str:
+    """*text* with every email address, then every phone number, cut out.
+
+    Contact data must never land in an indexed summary field, whatever the
+    source page carries. Page bodies are not screened before a description is
+    made from them (a person page keeps its addresses in the body), and the LLM
+    path's output is only instructed, not guaranteed, so the strip stays on
+    both paths. What counts as an address or a number is the sensitivity
+    registry's definition (:mod:`athenaeum.sensitivity`, athenaeum#3525), so
+    this strip and the write seam cannot disagree on a value.
+    """
+    from athenaeum.sensitivity import email_matches, phone_matches, remove_matches
+
+    text = remove_matches(text, email_matches(text))
+    return remove_matches(text, phone_matches(text))
+
+
 def normalize_description(value: object) -> str | None:
     """Coerce *value* to the one-line shape, or ``None`` if nothing usable.
 
@@ -144,8 +156,7 @@ def normalize_description(value: object) -> str | None:
     text = value.replace('"', "'").replace("\\", "")
     text = "".join(ch for ch in text if ch >= " " or ch in "\t\n\r")
     text = " ".join(text.split())
-    text = _EMAIL_RE.sub("", text)
-    text = _PHONE_RE.sub("", text)
+    text = _strip_contact_data(text)
     text = " ".join(text.split()).strip(" -:;,'")
     if not text:
         return None

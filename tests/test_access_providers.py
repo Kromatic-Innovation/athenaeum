@@ -236,8 +236,29 @@ class TestSelection:
         assert shim.startup_provider_name(resource_server=False) == "local"
 
     def test_config_key_wins(self) -> None:
+        config = {"access": {"identity": {"provider": "acme-sso"}}}
+        assert reg.select_provider_name(config, resource_server=True) == "acme-sso"
+        assert reg.select_provider_name(config, resource_server=False) == "acme-sso"
+
+    def test_local_refused_on_resource_server(self) -> None:
         config = {"access": {"identity": {"provider": "local"}}}
-        assert reg.select_provider_name(config, resource_server=True) == "local"
+        for select in (
+            lambda: reg.select_provider_name(config, resource_server=True),
+            lambda: shim.startup_provider_name(resource_server=True, config=config),
+        ):
+            with pytest.raises(ValueError, match="ignores token claims") as err:
+                select()
+            assert "athenaeum#3289" in str(err.value)
+            assert "owner/installation identity" in str(err.value)
+
+    def test_local_allowed_on_stdio(self) -> None:
+        config = {"access": {"identity": {"provider": "local"}}}
+        assert reg.select_provider_name(config, resource_server=False) == "local"
+        assert shim.startup_provider_name(resource_server=False, config=config) == "local"
+
+    def test_oidc_still_selectable_on_resource_server(self) -> None:
+        config = {"access": {"identity": {"provider": "oidc"}}}
+        assert reg.select_provider_name(config, resource_server=True) == "oidc"
 
 
 class TestShimParity:
@@ -248,3 +269,44 @@ class TestShimParity:
             OWNER["iss"],
             OWNER["sub"],
         )
+
+
+class TestLocalInstallIdentityOnStdio:
+    """A local install WITH an installation key keeps owner treatment on stdio.
+
+    The identity is now ``("install", <fingerprint>)`` instead of the
+    ``owner.asserter`` key. A stdio/CLI process builds no vault gate
+    (``enforce=False``), so no owner comparison sees the new shape; the one
+    comparison that does (``access.can``) is only reached on a resource server,
+    where ``local`` is refused.
+    """
+
+    def test_default_lookup_resolves_the_real_installation_key(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from athenaeum.access import install_key
+
+        expected = install_key.installation_id(tmp_path)
+        real = install_key.installation_id_if_present
+        monkeypatch.setattr(
+            install_key, "installation_id_if_present", lambda cache_dir=None: real(tmp_path)
+        )
+        found = LocalProvider().authenticate(Evidence(claims=None, config=None))
+        assert found is not None
+        assert found.identity_key == expected
+        assert found.identity_key[0] == "install"
+
+    def test_install_principal_is_not_gated_on_stdio(self, tmp_path) -> None:
+        from athenaeum.access import install_key
+        from athenaeum.request_context import RequestContext
+        from athenaeum.vault_read_gate import caller_vault_read_check
+
+        principal = install_key.installation_id(tmp_path)
+        found = LocalProvider(
+            installation_lookup=lambda: install_key.installation_id_if_present(tmp_path)
+        ).authenticate(Evidence(claims=None, config=None))
+        assert found is not None and found.identity_key == principal
+        check = caller_vault_read_check(
+            enforce=False, config=None, knowledge_root=tmp_path, audit_log_path=None
+        )
+        assert check(RequestContext(principal=principal, transport="mcp"), "any-vault") is True

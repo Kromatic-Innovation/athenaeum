@@ -26,10 +26,12 @@ tilde-rooted-path **
 # deliberately contain +alias@ email shapes as fixture input and pin them in
 # assertions (the scanner header names "a leak-detector's test fixtures that
 # deliberately contain the shapes" as the canonical use of this mechanism).
-# Scoped to the two PII test files only — a +alias email anywhere else still
-# fails the gate.
+# Scoped to the three PII test files below only — a +alias email anywhere else
+# still fails the gate. test_single_detector.py (athenaeum#3525) checks that
+# every address detector agrees on a plus-addressed fixture.
 plus-alias-email tests/test_pii_off_corpus.py
 plus-alias-email tests/test_storage_migrate_pii.py
+plus-alias-email tests/test_single_detector.py
 bare-issue-ref tests/fixtures/street_address_fixtures.py
 
 # athenaeum#1173: this suite tests validate_create_name's AC1 bare-issue-ref

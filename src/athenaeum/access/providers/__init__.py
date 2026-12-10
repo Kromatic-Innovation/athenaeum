@@ -21,7 +21,8 @@ shadowed by an entry point.
 Selection (:func:`select_provider_name`): the config key
 ``access.identity.provider``, else today's rule -- ``oidc`` when the process
 serves as a resource server, ``local`` otherwise. With no config key the rule
-is exactly what it was before this module existed.
+is exactly what it was before this module existed. Naming ``local`` while the
+process serves as a resource server is refused (see :func:`select_provider_name`).
 """
 
 from __future__ import annotations
@@ -129,10 +130,23 @@ def select_provider_name(config: Mapping[str, Any] | None, *, resource_server: b
     The ``access.identity.provider`` config key when set to a non-empty string,
     else ``oidc`` for a network server configured as an OAuth resource server
     and ``local`` for everything else (a stdio server and the command line).
+
+    Raises ``ValueError`` when the config names ``local`` and *resource_server*
+    is true: ``local`` ignores token claims, so every network caller would get
+    the owner/installation identity. athenaeum#3289 tracks lifting this.
     """
     access = config.get("access") if isinstance(config, Mapping) else None
     identity = access.get("identity") if isinstance(access, Mapping) else None
     named = identity.get("provider") if isinstance(identity, Mapping) else None
     if isinstance(named, str) and named.strip():
-        return named.strip()
+        chosen = named.strip()
+        if chosen == "local" and resource_server:
+            raise ValueError(
+                "access.identity.provider 'local' cannot be selected while serving as an "
+                "HTTP resource server: the local provider ignores token claims and would "
+                "give every network caller the owner/installation identity. Remove the "
+                "setting (a resource server then uses 'oidc') or name another provider; "
+                "athenaeum#3289 tracks lifting this restriction."
+            )
+        return chosen
     return "oidc" if resource_server else "local"
