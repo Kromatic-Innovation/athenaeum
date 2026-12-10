@@ -95,6 +95,14 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   decisions with numbered options, recommended first, plus skip and quit. It
   needs a terminal on stdin and exits 2 otherwise (athenaeum#2532).
 
+### Fixed
+
+- The example Claude Code plugin's decision-queue `SessionStart` entry now
+  runs `athenaeum-claude-hook --session-start` through `hooks/launcher.sh`,
+  from the same pinned release the plugin's MCP server uses. It used to look
+  the command up on `PATH`, which a uv-only plugin install does not populate,
+  so the decision notice never appeared (athenaeum#3768).
+
 ## [0.34.0] - 2026-12-09
 
 **Summary.** 0.34.0 has three themes. The first is the intake contract: raw

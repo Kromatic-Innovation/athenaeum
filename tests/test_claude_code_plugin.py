@@ -741,3 +741,82 @@ def test_the_warm_up_hook_does_not_discard_its_output() -> None:
     assert len(warm) == 1
     assert "2>/dev/null" not in warm[0] and "/dev/null" not in warm[0]
     assert warm[0].rstrip().endswith("|| true"), "the warm-up must never block the session"
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3768: the decision-queue SessionStart entry runs
+# `athenaeum-claude-hook` from the pinned release, never from a bare PATH
+# lookup a uv-only plugin install does not populate.
+# ---------------------------------------------------------------------------
+
+
+def _first_token(command: str) -> str:
+    try:
+        return shlex.split(command)[0]
+    except (ValueError, IndexError):
+        return command.split()[0] if command.split() else ""
+
+
+def test_no_hook_command_runs_athenaeum_claude_hook_from_path() -> None:
+    hooks = json.loads(_HOOKS_JSON.read_text(encoding="utf-8"))
+    commands = _iter_hook_commands(hooks)
+    for command in commands:
+        assert _first_token(command) != "athenaeum-claude-hook", (
+            f"{command!r} looks athenaeum-claude-hook up on PATH, which a "
+            "uv-materialised plugin install does not have"
+        )
+    queue = [c for c in commands if "--session-start-hook" in c]
+    assert len(queue) == 1, commands
+    assert _first_token(queue[0]) == "${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh"
+    assert queue[0].rstrip().endswith("|| true"), "the hook must never block the session"
+
+
+def test_session_start_hook_runs_the_packaged_hook_from_the_pinned_release(
+    tmp_path: Path,
+) -> None:
+    bin_dir, log = _stubbed_path_dir(tmp_path)
+    cache_dir = tmp_path / "cache"
+    version = json.loads(_MANIFEST.read_text(encoding="utf-8"))["version"]
+    marker = cache_dir / "claude-code-plugin" / f"ready-mcp-{version}"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+
+    result = _run_launcher(
+        "--session-start-hook",
+        tmp_path=tmp_path,
+        path_dir=bin_dir,
+        cache_dir=cache_dir,
+        extra_env={"HOME": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        f"uv run --python 3.13 --with athenaeum[mcp]=={version} "
+        "athenaeum-claude-hook --session-start"
+    ], calls
+
+
+def test_session_start_hook_is_silent_and_skips_uv_before_the_release_is_ready(
+    tmp_path: Path,
+) -> None:
+    bin_dir, log = _stubbed_path_dir(tmp_path)
+    started = time.monotonic()
+    result = _run_launcher(
+        "--session-start-hook",
+        tmp_path=tmp_path,
+        path_dir=bin_dir,
+        cache_dir=tmp_path / "cache",
+        extra_env={"HOME": str(tmp_path)},
+    )
+    assert time.monotonic() - started < 5
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert not log.exists(), "a cold build must never run inside this 5-second hook"
+
+
+def test_session_start_hook_with_uv_absent_exits_zero_silently(tmp_path: Path) -> None:
+    """The warm-up entry already shows the uv message; this one stays quiet."""
+    bin_dir = _minimal_path_dir(tmp_path, with_uv=False)
+    result = _run_launcher("--session-start-hook", tmp_path=tmp_path, path_dir=bin_dir)
+    assert result.returncode == 0
+    assert result.stdout == ""
