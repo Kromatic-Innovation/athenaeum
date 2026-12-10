@@ -278,7 +278,7 @@ reconcile 6 routines
 record_merge 6 routines
 recovery_yield 4 records
 recurring_claims 6 routines
-registry 0 foundation
+registry 4 records
 relatedness 6 routines
 relevance_classify 6 routines
 relevance_policy 2 policy
