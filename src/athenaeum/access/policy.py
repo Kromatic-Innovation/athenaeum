@@ -404,9 +404,10 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
     if "directory" in block:
         _directory(block["directory"], f"{_ROOT}.directory")
     if "principals" in block:
-        for pid, entry in _mapping(block["principals"], f"{_ROOT}.principals").items():
-            if entry is not None:
-                _mapping(entry, f"{_ROOT}.principals.{pid}")
+        # The path of the principals registry file (``principals.yaml``,
+        # athenaeum#3286), resolved by ``config.resolve_principals_path``. The
+        # registry labels identities; it is never inlined here and confers no right.
+        _string(block["principals"], f"{_ROOT}.principals")
     if "contact_details" in block:
         _contact_details(block["contact_details"], f"{_ROOT}.contact_details")
     approval_mode = (

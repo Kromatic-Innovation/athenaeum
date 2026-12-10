@@ -103,6 +103,11 @@ def _mutate(block: dict[str, Any], fn: Any) -> dict[str, Any]:
         ),
         (lambda b: b["hosts"]["desk"].pop("type"), "access.hosts.desk.type", "required"),
         (
+            lambda b: b.update(principals={"ada": {}}),
+            "access.principals",
+            "expected a non-empty string",
+        ),
+        (
             lambda b: b["hosts"]["desk"].update(type="secret"),
             "access.hosts.desk.type",
             "not one of",

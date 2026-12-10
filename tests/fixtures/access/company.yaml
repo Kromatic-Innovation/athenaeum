@@ -12,10 +12,7 @@ access:
     cache_ttl: 1h
     max_offline: 72h
     max_group_staleness: 24h
-  principals:
-    ada: {display: Ada Quill}
-    bram: {display: Bram Oyelaran}
-    ci-bot: {kind: service}
+  principals: principals.yaml
   contact_details:
     protect: stores.people
   approval:
