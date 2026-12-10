@@ -699,6 +699,7 @@ wb27-cli-ledgers,tests/test_sibling_proposal_rail_phases.py
 wb17-recall-surfaces,tests/test_sidecar_envelope_schema.py
 wb24-metrics,tests/test_signal_mining.py
 wb24-metrics,tests/test_signal_mining_phase.py
+wb03-pii-attribution,tests/test_single_detector.py
 wx-shared,tests/test_skill_packaging.py
 wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py

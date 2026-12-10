@@ -72,6 +72,26 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- A page description no longer loses dates, year ranges, record ids,
+  version strings or decimal numbers. The contact-data strip that runs on
+  every description now asks the sensitivity registry
+  (`athenaeum.sensitivity`) what an email address or a phone number is,
+  instead of keeping its own looser pattern, which removed any run of nine
+  or more digits and separators. Email addresses and phone numbers are still
+  removed. Recall's email-handle detection and the body-address index used
+  the registry's email definition already and match exactly as before; they
+  now call it instead of carrying a copy (athenaeum#3525).
+
+### Added
+
+- `athenaeum.sensitivity.email_matches`, `phone_matches` and
+  `remove_matches`: the registry's definition of an email address and a
+  phone number, for code that needs it without a class decision. A test now
+  fails on an address or phone-number pattern written anywhere else in the
+  package (athenaeum#3525).
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
