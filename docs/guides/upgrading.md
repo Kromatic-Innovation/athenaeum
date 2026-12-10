@@ -2,6 +2,25 @@
 
 # Upgrading and data lifecycle
 
+## I want to upgrade to 0.35.0
+
+Most stores need no step beyond `athenaeum doctor` after the upgrade. One change needs
+a step if it applies to you: the example `pending-questions-surface.sh` hook is
+removed. The full list of steps is the 0.35.0 "Upgrading from 0.34.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0350---2026-12-10).
+
+**If your Claude Code `settings.json` runs `pending-questions-surface.sh`.** Replace
+that `SessionStart` command with
+`athenaeum-claude-hook --session-start 2>/dev/null || true`, as
+`examples/claude-code/settings-snippet.json` now does. The new command prints the
+decision queue's one-line headline when a decision needs you and nothing otherwise.
+Unset `ATHENAEUM_PQ_SNOOZE_HOURS` and `ATHENAEUM_PQ_HOOK_DEBUG`; nothing reads them now.
+
+**If you used the `resolve-questions` skill.** Use the bundled `resolve-decisions`
+skill instead, or `athenaeum decisions review` in a terminal. The skill ships inside
+the package under `athenaeum/skills/resolve-decisions/`; see [decisions](decisions.md)
+for the queue it reads.
+
 ## I want to upgrade to 0.34.0
 
 Most stores need no step beyond `athenaeum doctor` after the upgrade. Two changes need
