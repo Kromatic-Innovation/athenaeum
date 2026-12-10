@@ -14,6 +14,15 @@ from athenaeum.access.providers import Authenticated, Evidence
 from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
 from athenaeum.access.providers.oidc import OidcProvider
 from athenaeum.access.vocab import IdentityProof
+from tests.test_mcp_oauth_resource_server import (
+    _no_ambient_serve_auth_env as _env_fixture,
+)
+from tests.test_mcp_oauth_resource_server import (
+    corpus as _corpus_fixture,
+)
+
+_no_ambient_serve_auth_env = _env_fixture
+corpus = _corpus_fixture
 
 OWNER = {"iss": "https://idp.example.org", "sub": "owner-1"}
 INSTALL = ("install", "SHA256:AbCdEf")
@@ -310,3 +319,50 @@ class TestLocalInstallIdentityOnStdio:
             enforce=False, config=None, knowledge_root=tmp_path, audit_log_path=None
         )
         assert check(RequestContext(principal=principal, transport="mcp"), "any-vault") is True
+
+
+class TestCreateServerUsesLoadedConfig:
+    """``create_server`` selects the provider from, and hands it, the config it loads."""
+
+    def test_loaded_config_selects_provider_and_reaches_it(
+        self, corpus, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.mcp_server import create_server
+
+        (corpus / "athenaeum.yaml").write_text(
+            "search_backend: keyword\naccess:\n  identity:\n    provider: acme-config\n",
+            encoding="utf-8",
+        )
+        seen: list[Any] = []
+
+        class _Spy:
+            def authenticate(self, evidence: Evidence) -> Authenticated | None:
+                seen.append(evidence.config)
+                return Authenticated(("spy", "x"), IdentityProof.DECLARED)
+
+        monkeypatch.setitem(reg._REGISTERED, "acme-config", _Spy())
+        server = create_server(raw_root=corpus / "raw", wiki_root=corpus / "wiki")
+        assert server.identity_provider_name == "acme-config"  # type: ignore[attr-defined]
+        assert server.current_principal() == ("spy", "x")  # type: ignore[attr-defined]
+        assert seen and seen[0]["access"]["identity"]["provider"] == "acme-config"
+
+    def test_no_config_selects_local_and_falls_back_to_loaded_owner(
+        self, corpus, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No config key: ``local``, as before; with no installation key, the owner key."""
+        from athenaeum.access import install_key
+        from athenaeum.mcp_server import create_server
+        from athenaeum.models import asserter_identity_key
+
+        asserter = {"iss": "https://idp.example.org", "sub": "owner-1"}
+        (corpus / "athenaeum.yaml").write_text(
+            "search_backend: keyword\nowner:\n  asserter:\n"
+            "    iss: https://idp.example.org\n    sub: owner-1\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(install_key, "installation_id_if_present", lambda cache_dir=None: None)
+        server = create_server(raw_root=corpus / "raw", wiki_root=corpus / "wiki")
+        assert server.identity_provider_name == "local"  # type: ignore[attr-defined]
+        assert server.current_principal() == tuple(  # type: ignore[attr-defined]
+            asserter_identity_key(asserter)
+        )

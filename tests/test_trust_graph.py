@@ -767,13 +767,13 @@ class TestSelectorMatchesDatedRefs:
 
 
 # ---------------------------------------------------------------------------
-# TG6 (issue athenaeum#2334): attestation tie-break and demote-on-broken-
-# chain. `attestation_for`/`attestation_tiebreak` are pure functions over
+# Attestation strength helpers (issue athenaeum#2334).
+# `attestation_for`/`attestation_tiebreak` are pure functions over
 # already-joined plain fields -- no ledger, no receipt, no athenaeum_witness
 # object anywhere in this test class, which is the point: the adapter
 # itself does no I/O (AC4) and performs no athenaeum_witness import (AC6).
-# `tests/test_corrections.py::TestAttestation*` covers the real join
-# (`corrections._claim_attestation`) through a fixture ledger + receipt.
+# Conflict resolution does not call them; `tests/test_corrections.py::
+# TestAttestationEndToEnd` pins that an attested page never changes a verdict.
 # ---------------------------------------------------------------------------
 
 
@@ -909,8 +909,8 @@ class TestAttestationStrengthsMatchWitnessVocabulary:
         assert set(ATTESTATION_STRENGTHS[1:]) == set(TIERS)
 
     def test_order_also_matches(self) -> None:
-        """Membership alone would miss a silently reordered tuple -- the
-        tie-break's correctness depends on the ORDER, not just the set."""
+        """Membership alone would miss a silently reordered tuple --
+        `attestation_tiebreak` depends on the ORDER, not just the set."""
         from athenaeum_witness.signing import TIERS
 
         assert ATTESTATION_STRENGTHS == ("none", *TIERS)

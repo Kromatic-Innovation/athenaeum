@@ -1,0 +1,83 @@
+# Invented company deployment: a shared company store, per-person stores, a
+# public-facing host and a confidential one.
+access:
+  version: 2
+  operator: person:ada
+  identity:
+    provider: oidc
+    issuer: https://id.example.test
+    admission: invite-only
+  directory:
+    source: oidc
+    cache_ttl: 1h
+    max_offline: 72h
+    max_group_staleness: 24h
+  principals: principals.yaml
+  contact_details:
+    protect: stores.people
+  approval:
+    mode: local-channels
+  hosts:
+    web-public:
+      client: example-web-widget
+      type: public
+    desk:
+      client: example-desk-app
+      type: confidential
+  stores:
+    company:
+      scope: shared
+      location: stores/company
+      held: false
+      publishing: reviewed
+      hosts: [desk]
+      client_type: [confidential]
+      identity:
+        min: token-verified
+      llm: allowed
+      audit_reads: true
+      auto_file_for: [group:staff]
+      propose: true
+    people:
+      scope: shared
+      location: stores/people
+      held: true
+      per_principal: true
+      hosts: [desk, web-public]
+      identity:
+        min: local-account
+      audit_reads: true
+  roles:
+    reader: [read]
+    contributor: [read, propose]
+    editor: [read, propose, write, compile]
+    steward: [read, propose, write, compile, approve]
+  grants:
+    - to: group:staff
+      role: reader
+      on: company
+    - to: person:bram
+      role: contributor
+      on: [company, people]
+    - to: service:ci-bot
+      rights: [read, compile]
+      on: company
+    - to: owner
+      role: steward
+      on: [company, people]
+    - to: operator
+      rights: [manage-policy, manage-identities, break-glass]
+      on: company
+    - to: anyone
+      rights: [read]
+      on: company
+  break_glass:
+    reason_required: true
+  detector:
+    read: true
+  cross_queues:
+    report_unanswerable: false
+  arrival:
+    default_store: company
+  authority:
+    approvers: [person:ada]

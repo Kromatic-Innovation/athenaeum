@@ -1625,7 +1625,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="store-durable",
         location="wiki root",
-        source_ref="transcript_receipts.py RECEIPTS_DIRNAME; corrections.py _RECEIPTS_DIRNAME",
+        source_ref="transcript_receipts.py RECEIPTS_DIRNAME",
         face="store",
         namespace="ledgers",
         anchor="knowledge-root",
@@ -1633,10 +1633,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         shape="dir",
         seals_rows=True,
         names=("_transcript_receipts",),
-        owners=(
-            "corrections.py:_RECEIPTS_DIRNAME",
-            "transcript_receipts.py:RECEIPTS_DIRNAME",
-        ),
+        owners=("transcript_receipts.py:RECEIPTS_DIRNAME",),
     ),
     ArtifactDeclaration(
         name="witness-anchors",

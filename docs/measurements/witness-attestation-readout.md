@@ -16,7 +16,7 @@ athenaeum receipts attest-readout [--since YYYY-MM] [--json]
 ```
 
 - Sources: the receipt ledger (`wiki/_transcript_receipts/<YYYY-MM>.jsonl`)
-  and the witness index (`promptwitness` ledger dir), plus
+  and the witness index (the `athenaeum-witness` ledger dir), plus
   `<cache_dir>/witness_hook_errors.jsonl`. **No transcript is opened**, so no
   claim text or digest can reach this file —
   `athenaeum.witness_readout.build_readout` is the whole computation and
@@ -98,8 +98,8 @@ count; the per-incident detail below comes from the CLI verb.
 ### `provenance-miss`
 
 Every miss other than `flag-off`, one row each. A `witness-unavailable` miss
-is left out only while the readout itself runs without `promptwitness`
-(`witness_available: false`). `likely false negative` means
+is left out only while the readout itself runs without the `athenaeum_witness`
+package (`witness_available: false`). `likely false negative` means
 the receipt carried `transcript_origin: human` and
 `transcript_entrypoint: cli` — it looked human-and-interactive and still did
 not attest, which is the shape most worth a human's attention.
@@ -142,7 +142,7 @@ clean reading is the result, not an absence of one. If any count is non-zero,
 name the single most likely cause and the next action; a non-zero
 `session-close-deficit` means an interactive turn the kind classifier could
 not recognise (`prompt_kind: unknown`), so check the prompt shapes
-`promptwitness.harness.claude_code.WRAPPERS` covers, and a non-zero
+`athenaeum_witness.harness.claude_code._WRAPPERS` covers, and a non-zero
 `hook-error` names the exception class that explains it.>`
 
 ## Not measured here

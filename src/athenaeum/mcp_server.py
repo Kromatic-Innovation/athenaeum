@@ -4568,7 +4568,7 @@ def create_server(
         from fastmcp.server.dependencies import get_access_token
 
         access = get_access_token() if serve_auth is not None else None
-        return request_principal(_identity_provider, access, config=config)
+        return request_principal(_identity_provider, access, config=_store_config)
 
     def _current_principal() -> tuple[str, ...] | None:
         """The identity key of the request being served, or ``None``.
