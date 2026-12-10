@@ -20,7 +20,9 @@ URL plus a subject, which can be long and hold ``|`` and other URL characters. E
 accepts a string or a tuple/list of strings; every part must be printable ASCII
 without whitespace and at most :data:`MAX_KEY_PART` characters, and a tuple has at
 most :data:`MAX_KEY_PARTS` parts. A string is stored as a string, a tuple as a JSON
-list of its parts. Identity keys are identifiers, never content.
+list of its parts. Identity keys are bounded opaque tokens (at most
+:data:`MAX_KEY_PARTS` parts of :data:`MAX_KEY_PART` characters each), not free
+text: the shape check cannot prove a token is not content, only that prose is refused.
 
 **Refusal.** A field that is refused raises :class:`AuditRefused`, a subclass of
 both :class:`AuditUnwritable` and :class:`ValueError`. **Callers deny on
@@ -235,13 +237,21 @@ def should_log(
     A vault or sensitive read is always logged and *audit_reads* cannot turn that
     off. Any other read is logged when the store's *audit_reads* is true.
     """
-    parsed = Right(right)
-    if outcome not in OUTCOMES:
+    try:
+        parsed = Right(right)
+    except (ValueError, TypeError) as exc:
+        raise AuditRefused("right is not a member of the Right vocabulary") from exc
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
         raise AuditRefused(f"outcome must be one of {sorted(OUTCOMES)}")
     if parsed is not Right.READ or outcome != "granted":
         return True
-    if reason is not None and Reason(reason) is Reason.GRANTED_BREAK_GLASS:
-        return True
+    if reason is not None:
+        try:
+            parsed_reason = Reason(reason)
+        except (ValueError, TypeError) as exc:
+            raise AuditRefused("reason is not a member of the Reason vocabulary") from exc
+        if parsed_reason is Reason.GRANTED_BREAK_GLASS:
+            return True
     if vault or sensitive:
         return True
     return bool(audit_reads)
@@ -311,10 +321,10 @@ def append_decision(
     right: Right | str,
     outcome: str,
     reason: Reason | str,
-    principal: str | None = None,
-    identity_key: str | None = None,
+    principal: str | tuple[str, ...] | list[str] | None = None,
+    identity_key: str | tuple[str, ...] | list[str] | None = None,
     kind: PrincipalKind | str = PrincipalKind.ANONYMOUS,
-    on_behalf_of: str | None = None,
+    on_behalf_of: str | tuple[str, ...] | list[str] | None = None,
     host: str | None = None,
     resource: str | None = None,
     store_id: str | None = None,
@@ -392,11 +402,16 @@ def log_decision(
 ) -> dict[str, Any] | None:
     """Append the decision when :func:`should_log` says so; ``None`` when it need not be.
 
-    *fields* are :func:`append_decision`'s arguments.
+    *fields* are :func:`append_decision`'s arguments. A bad or missing ``right`` or
+    ``outcome`` raises :class:`AuditRefused`, like every other refused field.
     """
+    try:
+        right, outcome = fields["right"], fields["outcome"]
+    except KeyError as exc:
+        raise AuditRefused(f"{exc.args[0]} is required") from exc
     if not should_log(
-        fields["right"],
-        fields["outcome"],
+        right,
+        outcome,
         reason=fields.get("reason"),
         vault=vault,
         sensitive=sensitive,

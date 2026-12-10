@@ -299,8 +299,10 @@ def test_writes_acts_refusals_and_break_glass_are_always_logged() -> None:
     assert should_log(
         Right.READ, "granted", reason=Reason.GRANTED_BREAK_GLASS, audit_reads=False
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(AuditRefused):
         should_log(Right.READ, "maybe")
+    with pytest.raises(AuditUnwritable):
+        should_log("nonsense", "granted")
 
 
 def test_log_decision_applies_should_log(cache: Path) -> None:
@@ -310,6 +312,28 @@ def test_log_decision_applies_should_log(cache: Path) -> None:
     assert log_decision(right=Right.READ, outcome="granted", vault=True, audit_reads=False, **base)
     assert log_decision(right=Right.ERASE, outcome="granted", audit_reads=False, **base)
     assert verify_chain(cache_dir=cache).rows == 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"right": "nonsense", "outcome": "granted", "reason": Reason.GRANTED},
+        {"right": Right.READ, "outcome": "granted", "reason": "not-a-reason"},
+        {"right": Right.READ, "outcome": "maybe", "reason": Reason.GRANTED},
+        {"outcome": "granted", "reason": Reason.GRANTED},
+        {"right": Right.READ, "reason": Reason.GRANTED},
+        {"right": ["x"], "outcome": "granted", "reason": Reason.GRANTED},
+    ],
+    ids=["bad-right", "bad-reason", "bad-outcome", "no-right", "no-outcome", "list-right"],
+)
+def test_log_decision_bad_input_is_only_audit_unwritable(
+    cache: Path, fields: dict[str, Any]
+) -> None:
+    try:
+        log_decision(cache_dir=cache, resource="a/b", **fields)
+    except AuditUnwritable:
+        pass
+    assert not _file(cache).exists()
 
 
 def test_chains_are_separate(cache: Path) -> None:

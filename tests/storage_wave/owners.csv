@@ -153,6 +153,7 @@ wb17-recall-surfaces,tests/test_3406_triggered_ingest_spend_limit.py
 wb26-ops-health,tests/test_3407_spend_limit_reporting.py
 wa1-config,tests/test_3460_removed_key_compile.py
 wb19-sync-federation,tests/test_access.py
+wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_vocab.py
@@ -701,6 +702,7 @@ wb27-cli-ledgers,tests/test_sibling_proposal_rail_phases.py
 wb17-recall-surfaces,tests/test_sidecar_envelope_schema.py
 wb24-metrics,tests/test_signal_mining.py
 wb24-metrics,tests/test_signal_mining_phase.py
+wb03-pii-attribution,tests/test_single_detector.py
 wx-shared,tests/test_skill_packaging.py
 wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py

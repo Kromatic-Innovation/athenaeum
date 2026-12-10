@@ -18,6 +18,8 @@ Exported:
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
   :func:`export_head`, :class:`ChainVerification`, :class:`AuditUnwritable` and its
   subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
+* :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
+  ``athenaeum.access.install_key`` (athenaeum#3290).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from athenaeum.access import install_key
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -63,6 +66,7 @@ __all__ = [
     "log_decision",
     "should_log",
     "verify_chain",
+    "install_key",
 ]
 
 _AUDIT_NAMES = frozenset(
@@ -92,6 +96,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import audit
 
         return getattr(audit, name)
+    if name == "install_key":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.install_key")
     if name == "can":
         from athenaeum.access import predicate
 

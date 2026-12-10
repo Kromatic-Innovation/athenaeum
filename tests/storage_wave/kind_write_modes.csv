@@ -78,3 +78,6 @@ witness_hook_errors,private,baseline
 zero_yield_state,umask,baseline
 relevance_class_cache,umask,athenaeum.relevance_classify.gate_auto_memory_classes (athenaeum#3560: born in storage state; no pre-storage writer)
 authority_manifest,umask,athenaeum.authority.load_authority_manifest (athenaeum#3697: hand-edited by the operator; the library only reads it, no pre-storage writer)
+install_key,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)
+install_key_ledger,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)
+install_key_lock,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)

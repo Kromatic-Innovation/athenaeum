@@ -198,6 +198,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "schema": ("athenaeum._cmd_schema", "add_schema_subparser"),
     "quiesce": ("athenaeum._cmd_quiesce", "add_quiesce_subparser"),
     "owner": ("athenaeum._cmd_owner", "add_owner_subparser"),
+    "keys": ("athenaeum._cmd_keys", "add_keys_subparser"),
     "subject-population": (
         "athenaeum._cmd_subject_population",
         "add_subject_population_subparser",
@@ -252,7 +253,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Audit and verification",
         ("audit", "attribution", "provenance", "receipts", "contact-surface-lint", "intake",
-         "outbound-lint", "surface-divergence", "bounce-contract", "store", "access"),
+         "outbound-lint", "surface-divergence", "bounce-contract", "store", "access", "keys"),
     ),
     (
         "Hook and integration helpers",
@@ -368,6 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     from athenaeum._cmd_import_memory import add_import_memory_subparser
     from athenaeum._cmd_index import add_index_subparsers
     from athenaeum._cmd_intake import add_intake_subparser
+    from athenaeum._cmd_keys import add_keys_subparser
     from athenaeum._cmd_lifecycle import add_lifecycle_subparsers
     from athenaeum._cmd_machine_local_check import add_machine_local_check_subparser
     from athenaeum._cmd_measure import add_measure_subparser
@@ -493,6 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     )  # reindex, compile, registry, ingest, session-end
     add_quiesce_subparser(subparsers)  # quiesce (issue athenaeum#1898)
     add_owner_subparser(subparsers)  # owner set (issue athenaeum#2652)
+    add_keys_subparser(subparsers)  # keys show/rotate/revoke (issue athenaeum#3290)
     add_triage_subparser(subparsers)  # triage run|report (issue athenaeum#1995)
     # attribution show|place|ack-observe-report (issue athenaeum#2212)
     add_attribution_subparser(subparsers)
