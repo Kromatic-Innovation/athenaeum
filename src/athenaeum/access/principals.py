@@ -339,8 +339,16 @@ class PrincipalRegistry:
     def resolve_asserter(
         self, asserter: dict[str, object] | None, at: datetime | None = None
     ) -> Principal | None:
-        """Resolve an ``asserter`` block by its :func:`asserter_identity_key`."""
-        return self._resolve_at(asserter_identity_key(asserter), at)
+        """Resolve an ``asserter`` block by its :func:`asserter_identity_key`.
+
+        An asserter whose ``iss`` is a reserved namespace (``install``, ``ldap``)
+        never resolves: those keys are made only by the registry's own
+        installation and LDAP links, so a self-declared block cannot borrow them.
+        """
+        key = asserter_identity_key(asserter)
+        if key and key[0] in _RESERVED_ISS:
+            return None
+        return self._resolve_at(key, at)
 
     def with_link(
         self,
@@ -408,6 +416,11 @@ def _str_field(entry: dict[str, Any], name: str, *, where: str) -> str:
     return value.strip()
 
 
+# ``iss`` values the registry itself uses as key namespaces; an OIDC identity
+# may not claim them, or it would collide with an installation or LDAP link.
+_RESERVED_ISS = frozenset({"install", "ldap"})
+
+
 def _identity_key(raw: Any, *, where: str) -> tuple[str, ...]:
     if not isinstance(raw, dict):
         raise PrincipalsError(f"principals: {where} must be a mapping")
@@ -423,6 +436,11 @@ def _identity_key(raw: Any, *, where: str) -> tuple[str, ...]:
         raise PrincipalsError(
             f"principals: {where} carries no derivable identity key (needs 'iss' with 'sub' "
             "or Entra 'provider_ids', or an 'ldap' mapping)"
+        )
+    if key[0] in _RESERVED_ISS:
+        raise PrincipalsError(
+            f"principals: {where} iss {key[0]!r} is reserved for the registry's own "
+            "installation and ldap identities"
         )
     return key
 

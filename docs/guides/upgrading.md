@@ -17,9 +17,24 @@ decision queue's one-line headline when a decision needs you and nothing otherwi
 Unset `ATHENAEUM_PQ_SNOOZE_HOURS` and `ATHENAEUM_PQ_HOOK_DEBUG`; nothing reads them now.
 
 **If you used the `resolve-questions` skill.** Use the bundled `resolve-decisions`
-skill instead, or `athenaeum decisions review` in a terminal. The skill ships inside
-the package under `athenaeum/skills/resolve-decisions/`; see [decisions](decisions.md)
-for the queue it reads.
+skill instead, or `athenaeum decisions review` in a terminal; see
+[decisions](decisions.md) for the queue both read. The skill ships inside the
+package under `athenaeum/skills/resolve-decisions/`, where Claude Code does not look,
+and the example plugin does not load it. Copy it into your user skills directory
+once, and again after each upgrade:
+
+```bash
+PY="$(head -1 "$(command -v athenaeum)")"; PY="${PY#\#!}"
+SKILL="$("$PY" -c \
+  "import importlib.resources as r; print(r.files('athenaeum') / 'skills' / 'resolve-decisions')")"
+mkdir -p ~/.claude/skills
+cp -R "$SKILL" ~/.claude/skills/
+```
+
+The first line reads the interpreter from the `athenaeum` entry point, so it works
+for a `uv tool` or `pipx` install too. From a source checkout installed with
+`pip install -e .`, copy the repo's own `skills/resolve-decisions/` instead. Without
+the skill, `athenaeum decisions review` asks the same questions in a terminal.
 
 ## I want to upgrade to 0.34.0
 

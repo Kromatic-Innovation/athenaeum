@@ -131,7 +131,7 @@ def test_with_link_is_append_only() -> None:
 
 
 def test_with_link_refuses_a_backdated_link() -> None:
-    """An undated (v1-upgraded) key cannot be re-pointed at the past."""
+    """An undated (v2, no valid_from) key cannot be re-pointed at the past."""
     reg = P.parse_principals(V2)
     key = ("https://idp.example.org", "u-1")
     now = t(2026, 12, 10)
@@ -144,6 +144,29 @@ def test_with_link_refuses_a_backdated_link() -> None:
     moved = reg.with_link("bo", key, now, now=now)
     assert moved.resolve(key, t(2026, 11, 20)).id == "ada"  # type: ignore[union-attr]
     assert moved.resolve(key, now).id == "bo"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("iss", ["install", "ldap"])
+def test_reserved_iss_refused_in_registry_file(iss: str) -> None:
+    """A people identity cannot claim an ``install``/``ldap`` namespace key."""
+    bad = V2.replace(
+        "- {iss: https://idp.example.org, sub: u-1}",
+        f"- {{iss: {iss}, sub: \"{FP}\", valid_from: 2027-01-01}}",
+    )
+    with pytest.raises(P.PrincipalsError, match="reserved"):
+        P.parse_principals(bad)
+
+
+@pytest.mark.parametrize("iss", ["install", "ldap"])
+def test_self_declared_asserter_cannot_borrow_reserved_namespace(iss: str) -> None:
+    """A frontmatter asserter ``{iss: install, sub: <fingerprint>}`` does not resolve."""
+    reg = P.parse_principals(V2)
+    at = t(2026, 5, 1)
+    assert reg.resolve(("install", FP), at).id == "ada"  # type: ignore[union-attr]
+    assert reg.resolve_asserter({"iss": iss, "sub": FP}, at) is None
+    # an ordinary OIDC asserter still resolves
+    ok = reg.resolve_asserter({"iss": "https://idp.example.org", "sub": "u-1"}, at)
+    assert ok is not None and ok.id == "ada"
 
 
 def test_installation_window_and_revocation() -> None:

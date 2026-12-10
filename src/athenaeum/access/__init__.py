@@ -14,6 +14,9 @@ Exported:
 * :func:`can`, the location-rights predicate, from
   :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
   before this package existed, and its callers are unchanged).
+* :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
+  :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
+  validated ``access:`` block.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 """
@@ -24,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from athenaeum.access import install_key
+    from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
         LABELS_NOT_VERIFIES_SENTENCE,
@@ -64,6 +68,8 @@ __all__ = [
     "PrincipalRegistry",
     "PrincipalsError",
     "Reason",
+    "Policy",
+    "PolicyError",
     "Right",
     "WriterEntry",
     "WriterRegistry",
@@ -74,6 +80,8 @@ __all__ = [
     "load_writer_registry",
     "parse_principals",
     "parse_writer_registry",
+    "compile_policy",
+    "load_policy",
     "install_key",
 ]
 
@@ -99,6 +107,7 @@ _PRINCIPALS_NAMES = frozenset(
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
+_POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
 def __getattr__(name: str) -> Any:
@@ -110,6 +119,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import principals
 
         return getattr(principals, name)
+    if name in _POLICY_NAMES:
+        from athenaeum.access import policy
+
+        return getattr(policy, name)
     if name == "install_key":
         import importlib
 
