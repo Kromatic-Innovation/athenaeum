@@ -133,7 +133,7 @@ from athenaeum.storage import (
     vault_for_path,
     write_raw_intake,
 )
-from athenaeum.vault_read_gate import caller_vault_read_check
+from athenaeum.vault_grant import caller_vault_read_check
 
 if TYPE_CHECKING:
     # Issue athenaeum#550: resolves the forward reference on ``create_server``'s return
@@ -146,7 +146,7 @@ if TYPE_CHECKING:
     # call site in this module (the existing convention here), so this never
     # pulls the module in at import time.
     from athenaeum.pii import ExcludedRecordIndex
-    from athenaeum.vault_read_gate import VaultReadGate
+    from athenaeum.storage import VaultReadAsked
 
 log = logging.getLogger(__name__)
 
@@ -1142,7 +1142,7 @@ def entity_read(
         caller can tell the pin from an entity that simply has no record.
         With *include_excluded* set (and not withheld), a routed-value
         pointer in the page body is replaced by its value when the caller may
-        read it (:func:`athenaeum.sensitivity_routing.resolve_pointers_in_text`).
+        read it (``store.vault.resolve``, the one place a pointer becomes a value).
     """
     from athenaeum import pii
 
@@ -1260,14 +1260,19 @@ def entity_read(
     elif include_excluded and isinstance(payload.get("body"), str):
         # athenaeum#3163: the same flag resolves routed-value pointers in the
         # body, under the class's own read_policy.
-        from athenaeum.sensitivity_routing import resolve_pointers_in_text
+        # athenaeum#3524: the one seam. A server pinned to an audience narrows the class
+        # policy further here; the store's own decision (policy, vault grant, audit) is
+        # applied to every pointer.
+        from athenaeum.sensitivity_routing import class_read_authorized
 
-        payload["body"] = resolve_pointers_in_text(
+        pinned = caller_audience
+        payload["body"] = facade_for(knowledge_root, config).vault.resolve(
             payload["body"],
-            config,
-            knowledge_root,
-            caller_audience=caller_audience,
-            vault_read_allowed=vault_read_allowed,
+            authorized=(
+                None
+                if pinned is None
+                else lambda cls: class_read_authorized(cls, config, pinned)
+            ),
         )
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
@@ -4143,22 +4148,24 @@ def create_server(
     # a request principal; without a predicate the store's default authorizer
     # would refuse that principal the excluded vault. ``enforce`` is the resource
     # server switch (``serve_auth``): off, every vault read is allowed, as this
-    # server builds no per-vault gate there; on, each vault read is checked and
-    # audited for the caller's own principal, which adds the facade's
-    # ``VaultReadGate`` line next to the tool's own gate (kept on purpose: it
-    # fails closed). ``facade_for`` / ``content_reader_for`` then return this
-    # live store. Held on the server object below so it outlives this call.
+    # server builds no per-vault gate there; on, each vault read is one decision of
+    # the store's authorizer and one ``access_audit`` row, for the caller's own
+    # principal (athenaeum#3524: there is no second gate). The pinned audience is
+    # the one every request is read under, as the class read policy is applied.
+    # ``facade_for`` / ``content_reader_for`` then return this live store. Held on
+    # the server object below so it outlives this call.
     _knowledge_root = wiki_root.parent
     _store_config = config if config is not None else load_config(_knowledge_root)
     _server_store = open_facade(
         _store_config,
         _knowledge_root,
+        cache_dir=cache_dir,
         vault_read_allowed=caller_vault_read_check(
             enforce=serve_auth is not None,
             config=_store_config,
             knowledge_root=_knowledge_root,
-            audit_log_path=audit_log_path,
         ),
+        caller_audience=lambda _request: caller_audience,
     )
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
@@ -4641,19 +4648,17 @@ def create_server(
 
     mcp.add_middleware(_RemovedToolArguments())
 
-    def _new_vault_gate(tool_name: str) -> "VaultReadGate | None":
-        """The per-vault read check for one tool call, or ``None`` when ungated."""
+    def _new_vault_gate(tool_name: str) -> "VaultReadAsked | None":
+        """The per-vault read check for one tool call, or ``None`` when ungated.
+
+        Each vault is asked of the store's authorizer, for this call's caller, once.
+        """
         if serve_auth is None:
             return None
-        from athenaeum.vault_read_gate import VaultReadGate
-
-        return VaultReadGate(
-            _current_principal(),
-            tool_name=tool_name,
-            config=config,
-            knowledge_root=wiki_root.parent,
-            audit_log_path=audit_log_path,
-        )
+        # A request whose principal cannot be resolved fails here with the identity
+        # provider's own error, before any grant is asked (fail closed).
+        _current_principal()
+        return _server_store.vault.read_check()
 
     def recall(
         query: str,

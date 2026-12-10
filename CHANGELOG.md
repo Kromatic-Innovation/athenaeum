@@ -101,6 +101,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed. Recall's email-handle detection and the body-address index used
   the registry's email definition already and match exactly as before; they
   now call it instead of carrying a copy (athenaeum#3525).
+- A pointer to a withheld value now becomes a value again in one place only,
+  `store.vault.resolve`, applied where an entity read or the command-line
+  query hands text to the caller who asked for sensitive values
+  (athenaeum#3524). Recall does not reveal values: it only checks whether the
+  caller may read a record. The second resolver (`resolve_pointers_in_text`,
+  `resolve_sensitive_record`) and the second gate (`vault_read_gate`) are gone:
+  a served request's grant on a vault is one decision of the store's authorizer,
+  and the store's `access_audit` ledger is the one audit record of it, so the
+  server's audit log no longer carries a separate `sensitive_read` line. A
+  scheduled or compile run is never handed a value. Each revealed value is marked
+  with an invisible separator, and a write refuses text that carries it, so
+  revealed text cannot be stored back.
 - Docs: the upgrading guide and the Claude Code example README now give the
   install step for the bundled `resolve-decisions` skill (copy it from the
   installed package into `~/.claude/skills/`; the example plugin does not

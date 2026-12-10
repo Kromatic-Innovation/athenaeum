@@ -304,7 +304,6 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
     access_modules = {
         "athenaeum.access",
         "athenaeum.audit_log",
-        "athenaeum.vault_read_gate",
         "athenaeum.store_rights",
         "athenaeum.store_access",
         "athenaeum.serve_auth",

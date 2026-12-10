@@ -7,12 +7,11 @@ Slices 2/4 and 3/4 of athenaeum#949's design note
 matches, routes each configured-on match's value to the secret vault (the
 existing ``excluded`` storage surface, athenaeum#429), and returns the text
 with every routed span replaced by a resolvable pointer.
-:func:`resolve_sensitive_record` (slice 3, athenaeum#1024) is that
-pointer's read path: it resolves a ``(sensitivity_class, record_id)`` pair
-back to the original value, gated on the matched class's ``read_policy``
-(§2's disposition (b) — see that function's own docstring for the full
-contract). **This module is standalone in this slice** — nothing in the
-rest of the repo calls either function yet. Wiring ``route_sensitive_values``
+The pointer's read path (slice 3, athenaeum#1024) is not in this module: it
+is ``store.vault.resolve`` on the storage facade, the one place a pointer is
+turned back into a value (athenaeum#3524). **This module is standalone in this
+slice** — nothing in the rest of the repo calls
+``route_sensitive_values`` yet. Wiring ``route_sensitive_values``
 into the top of :func:`athenaeum.librarian.process_one`, before
 ``tier0_passthrough`` and both LLM exposures, remains athenaeum#1025 (slice
 4) and is NOT implemented here.
@@ -47,7 +46,7 @@ explicitly rather than left implicit:
     alternatives (scoping to uid-bearing pages only; an advisory-only
     pointer with no read path) and proposes disposition (b): a NEW,
     record-keyed read path, independent of entity uid, resolved by
-    :func:`resolve_sensitive_record` below (athenaeum#1024).
+    ``store.vault.resolve`` (athenaeum#1024, athenaeum#3524).
     The issue's non-goal that must not change is the READ PATH'S ACCESS
     CONTROL, not its key — resolution will gate on the matched class's
     ``read_policy.access`` exactly as the uid-keyed path gates on an
@@ -198,7 +197,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -212,7 +211,6 @@ from athenaeum.sensitivity import (
     classify,
 )
 from athenaeum.storage import (
-    EXCLUDED,
     RemovedRoutingKeysError,
     RouteDecision,
     StorageConfigError,
@@ -220,7 +218,6 @@ from athenaeum.storage import (
     apply_to_targets,
     available_adapters,
     dir_view,
-    local,
     note_discard,
     route_for,
     route_for_sensitivity_class,
@@ -257,15 +254,12 @@ def _class_action(sensitivity_class: str, routing_cfg: dict[str, Any]) -> str:
     return block.get("action", "route")
 
 
-def _class_decision(
-    sensitivity_class: str, config: dict[str, Any] | None, *, require_rule: bool = True
-) -> RouteDecision:
+def _class_decision(sensitivity_class: str, config: dict[str, Any] | None) -> RouteDecision:
     """The ``storage.routes`` / ``storage.mapping`` decision for a class, or a refusal.
 
     A class with no rule is refused, naming the rule to write (athenaeum#3168):
     it no longer falls back to the built-in excluded location, and it is not
-    discarded either. ``require_rule=False`` (the read path) returns the
-    unruled decision instead, so an already-stored record stays readable.
+    discarded either.
     """
     try:
         # A storage.routes sensitivity_class rule decides first; a class no
@@ -277,7 +271,7 @@ def _class_decision(
         raise SensitivityRoutingError(
             f"sensitivity class {sensitivity_class!r} storage.mapping is invalid: {exc}"
         ) from exc
-    if decision.rule is None and require_rule:
+    if decision.rule is None:
         raise SensitivityRoutingError(_missing_rule_message(sensitivity_class))
     return decision
 
@@ -320,36 +314,24 @@ def _vault_targets_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
     knowledge_root: Path,
-    *,
-    for_read: bool = False,
 ) -> list[tuple[str, Path]]:
     """Resolve ``(name, vault root)`` for every target of *sensitivity_class* — fail closed.
-
-    ``for_read=True`` (resolving an already-stored record) lets a class with no
-    rule fall back to the built-in excluded location, where such records were
-    written before athenaeum#3168; writes still refuse a class with no rule.
 
     See this module's docstring, "Unsafe vault surface, fail closed." A class
     whose rule discards (``to: []``) has no vault: this raises, and the callers
     that reach here never do for a discarded class (see :func:`_route_one`). The
     first entry is the primary (athenaeum#3169); a rule with one target yields one.
     """
-    decision = _class_decision(sensitivity_class, config, require_rule=not for_read)
-    unruled = decision.rule is None
-    if not decision.targets and not unruled:
+    decision = _class_decision(sensitivity_class, config)
+    if not decision.targets:
         raise SensitivityRoutingError(
             f"sensitivity class {sensitivity_class!r} is discarded ({decision.rule}); "
             "there is no vault root"
         )
-    if unruled:
-        # Read fallback only (``for_read``): the built-in excluded location.
-        names: tuple[str, ...] = (EXCLUDED.name,)
-    else:
-        names = decision.targets
     roots: list[tuple[str, Path]] = []
-    for name in names:
+    for name in decision.targets:
         try:
-            adapter = EXCLUDED if unruled else available_adapters(config)[name]
+            adapter = available_adapters(config)[name]
         except (StorageConfigError, KeyError) as exc:
             raise SensitivityRoutingError(
                 f"sensitivity class {sensitivity_class!r} storage.mapping is invalid: {exc}"
@@ -373,17 +355,9 @@ def _vault_root_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
     knowledge_root: Path,
-    *,
-    for_read: bool = False,
 ) -> Path:
-    """The primary target's vault root (the one reads resolve from).
-
-    ``for_read=True`` falls back to the built-in excluded location for a class
-    with no rule (athenaeum#3168); a write never passes it.
-    """
-    return _vault_targets_for_class(
-        sensitivity_class, config, knowledge_root, for_read=for_read
-    )[0][1]
+    """The primary target's vault root."""
+    return _vault_targets_for_class(sensitivity_class, config, knowledge_root)[0][1]
 
 
 def screen_raw_for_compile(
@@ -799,9 +773,8 @@ def _pointer_text(sensitivity_class: str, record_id: str) -> str:
 
     Names the read a tool caller can actually make: ``read_entity`` with
     ``include_sensitive=true`` (athenaeum#3163), which resolves the pointer
-    through :func:`resolve_pointers_in_text`. Pointers minted before that
-    change named :func:`resolve_sensitive_record` instead; both shapes match
-    :data:`_POINTER_RE`.
+    through ``store.vault.resolve``. Pointers minted before that change named
+    the record reader instead; both shapes match :data:`_POINTER_RE`.
     """
     return (
         f"[{POINTER_PREFIX}:{sensitivity_class}:{record_id} — value withheld; "
@@ -1013,35 +986,6 @@ def route_sensitive_values(
     return redacted
 
 
-# ---------------------------------------------------------------------------
-# Slice 3/4 (athenaeum#1024) — the record-keyed read path. Standalone from
-# the write path above except for the two pieces it deliberately reuses:
-# :func:`_vault_root_for_class` (so a read is resolved from the SAME root a
-# write landed on, never re-derived) and the ``(record_id, sensitivity_class)``
-# shape :func:`_pointer_text`/:func:`_render_vault_record` already define.
-# ---------------------------------------------------------------------------
-
-#: A record id this module ever mints is exactly ``uuid.UUID.hex`` — 32
-#: lowercase hex characters, no dashes, no path separators (see
-#: :func:`_record_id_for`). Any other shape is rejected before it is used to
-#: build a path, rather than sanitized: silently coercing a malformed id
-#: into "the nearest safe-looking string" could resolve to an existing
-#: record that was never the caller's intended target.
-_RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-
-#: A sensitivity class name, restricted to the identifier-shaped charset
-#: every example in the design note and this codebase's own built-in
-#: ``pii``/config-driven classes uses (``pii``, ``secret``, ``api_key``,
-#: ``hipaa``, ...). Deliberately excludes ``/``, ``\``, ``.``, whitespace,
-#: and every other character that could make ``sensitivity_class`` behave
-#: as more than one path segment once it reaches
-#: :func:`_vault_root_for_class`, which (like :func:`route_sensitive_values`,
-#: its only other caller) trusts the string it is given — there it comes
-#: from operator config; here it comes from a caller-supplied pointer, which
-#: this module must treat as untrusted input.
-_SENSITIVITY_CLASS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-
-
 def _value_from_vault_body(body: str) -> str | None:
     """Invert :func:`_render_vault_record`'s body shape, or ``None`` if it doesn't match.
 
@@ -1072,8 +1016,7 @@ def class_read_authorized(
 ) -> bool:
     """Whether a caller pinned to *caller_audience* may read values of *sensitivity_class*.
 
-    The class-level gate of :func:`resolve_sensitive_record`, on its own so the
-    storage facade's vault join applies exactly the same decision: the class's
+    The class-level gate of the storage facade's vault join (``store.vault.resolve``): the class's
     resolved ``read_policy`` through :func:`athenaeum.models.is_page_authorized`
     (``None`` is the owner). A class the configuration does not define, or a
     configuration that cannot be resolved, is refused.
@@ -1089,203 +1032,8 @@ def class_read_authorized(
     return is_page_authorized(policy_meta, caller_audience)
 
 
-def resolve_sensitive_record(
-    sensitivity_class: str,
-    record_id: str,
-    config: dict[str, Any] | None,
-    knowledge_root: Path,
-    *,
-    caller_audience: set[str] | None = None,
-    vault_read_allowed: Callable[[str], bool] | None = None,
-) -> str | None:
-    """Resolve a pointer's ``(sensitivity_class, record_id)`` back to its value.
-
-    The read half of AC2/AC3's disposition (b) — see this module's own
-    docstring and design note §2. :func:`route_sensitive_values` mints the
-    pointer this function resolves; the two are the write/read halves of one
-    contract, standalone from each other in this slice (see the "Follow-on
-    implementation slices" list in ``docs/design/sensitivity-value-routing.md``
-    §10) but sharing :func:`_vault_root_for_class` so a read is always
-    resolved against the SAME root a write landed on.
-
-    **Contract: resolves to the original value, or to nothing resolvable —
-    never raises with any content in the exception.** Every failure mode
-    below — a malformed ``record_id``; a malformed or path-traversal-shaped
-    ``sensitivity_class``/``record_id``; an unknown class; a class this
-    ``config`` cannot safely resolve a vault root for; a ``record_id`` that
-    does not exist; a ``record_id`` that resolves under a DIFFERENT class
-    than the one requested; a caller not authorized by the class's
-    ``read_policy``; or any I/O/parse error reading the record — returns
-    ``None``, indistinguishably from every other failure mode. This is
-    deliberate, not merely convenient: per design note §2, "resolution
-    failure cannot be used to probe the vault's contents" — a caller
-    (or an attacker driving this function through a crafted pointer) must
-    not be able to tell "wrong class" from "doesn't exist" from "not
-    authorized" from the return value alone. The outer ``try/except`` is
-    belt-and-suspenders over the explicit checks below it, so an
-    unanticipated failure (a permission error, a symlink cycle, ...) fails
-    closed the same way rather than propagating a bare traceback.
-
-    **Access control — no new mechanism (AC2, and the issue's own
-    athenaeum#1024 comment thread, "AC14").** This function gates on the
-    matched class's ``read_policy.access``/``audience`` by calling
-    :func:`athenaeum.models.is_page_authorized` — the SAME function the
-    existing uid-keyed excluded-surface read path's caller
-    (``mcp_server``'s Layer C, ``is_page_authorized(fm, caller_audience)``)
-    already gates on, not a re-implementation of its access/audience
-    comparison logic. Both read paths therefore share the one place that
-    decision is actually made: a future fix to ``is_page_authorized`` (a new
-    audience special-case, a bounce-mark posture change) applies to both
-    paths at once, rather than needing to be ported across two independent
-    implementations and risking the silent-divergence failure the comment
-    thread flags. What legitimately differs between the two paths — by
-    design, not by oversight (§2) — is only the INPUT each supplies to that
-    one shared function: the uid-keyed path passes a page's own frontmatter;
-    this function passes a synthetic ``{"access": ..., "audience": [...]}``
-    built from the class's resolved :class:`~athenaeum.sensitivity.ReadPolicy`,
-    since a routed value has no owning page to read a frontmatter block
-    from. ``caller_audience`` follows the exact convention
-    ``mcp_server.py``'s ``caller_audience: set[str] | None`` already
-    establishes: ``None`` is the trusted/owner caller (authorized for
-    everything, matching :func:`athenaeum.models.is_page_authorized`'s own
-    ``None`` semantics); a non-``None`` set is a restricted caller, gated
-    exactly as any other restricted read is. This parameter is not named in
-    the issue's literal ``(sensitivity_class, record_id, config,
-    knowledge_root)`` signature sketch, but the AC that follows it —
-    "Gates on the matched class's ``read_policy``" — is unsatisfiable
-    without a way to know who is asking; every other caller-facing gate in
-    this codebase (``mcp_server.py``) reaches that same conclusion the same
-    way.
-
-    Args:
-        sensitivity_class: The class named in the pointer, e.g. the
-            ``pii`` in ``[sensitive:pii:<record_id> — ...]``. Untrusted —
-            validated against an identifier-shaped charset before it is
-            ever used to build a path.
-        record_id: The record id named in the pointer. Untrusted —
-            validated against the exact ``uuid.UUID.hex`` shape
-            :func:`_record_id_for` mints before it is ever used to build a
-            path.
-        config: Resolved ``athenaeum.yaml`` — the SAME config the write
-            path was called with, so class definitions and
-            ``storage.mapping`` resolve identically.
-        knowledge_root: Root of the knowledge base (parent of ``wiki/``) —
-            the SAME root the write path was called with.
-        caller_audience: Read-scope pin (issue athenaeum#312/#538
-            convention). ``None`` (default) is the owner/trusted caller.
-
-    Returns:
-        The original value substituted at routing time, or ``None`` when
-        nothing is resolvable for any reason above.
-    """
-    try:
-        if not isinstance(record_id, str) or not isinstance(sensitivity_class, str):
-            return None
-
-        wanted_record_id = record_id.strip()
-        if not _RECORD_ID_RE.match(wanted_record_id):
-            return None
-
-        wanted_class = sensitivity_class.strip()
-        if not wanted_class or not _SENSITIVITY_CLASS_RE.match(wanted_class):
-            return None
-
-        # Gate BEFORE touching the specific record's bytes on disk — an
-        # unauthorized caller never causes this function to read (or even
-        # stat) the record file it was refused. Resolving `available_classes`
-        # itself does no I/O beyond the already-in-hand `config` dict.
-        if not class_read_authorized(wanted_class, config, caller_audience):
-            return None
-
-        # athenaeum#3176: a served process asks whether this request's
-        # principal holds read on the record's vault, before the record is
-        # looked up. A refusal resolves to nothing, like every other failure.
-        try:
-            targets = _vault_targets_for_class(
-                wanted_class, config, knowledge_root, for_read=True
-            )
-        except SensitivityRoutingError:
-            return None
-        if vault_read_allowed is not None and not vault_read_allowed(targets[0][0]):
-            return None
-        vault_root = targets[0][1]
-
-        record_name = f"{wanted_record_id}.md"
-        vault_root_resolved = local.probe(vault_root).resolved
-        record_probe = local.probe(vault_root / record_name)
-        record_path = record_probe.resolved
-        # Defense-in-depth: the charset check above already rules out any
-        # segment that could escape `vault_root`, but this containment check
-        # (the same `Path.is_relative_to` idiom `mcp_server.py`'s raw-write
-        # guard uses, never a string-prefix compare) holds even if that
-        # charset is ever loosened without this check being revisited.
-        if not record_path.is_relative_to(vault_root_resolved):
-            return None
-        if not record_probe.is_file:
-            return None
-
-        try:
-            raw = dir_view(vault_root).pages.read(record_name)
-        except OSError:
-            return None
-        if raw is None:
-            return None
-        text = raw.decode("utf-8")
-
-        record_meta, body = parse_frontmatter(text)
-        if not record_meta.get(SENSITIVITY_ROUTED_FLAG):
-            return None
-        recorded_class = str(record_meta.get("sensitivity_class", "")).strip()
-        if recorded_class != wanted_class:
-            # The record this id resolved to (under the vault root already
-            # scoped to `wanted_class`) does not itself claim that class —
-            # a `storage.mapping` misconfiguration could in principle make
-            # two classes share a physical root; refuse rather than trust
-            # path placement alone (AC3's "different class" failure mode).
-            return None
-
-        return _value_from_vault_body(body)
-    except Exception:  # noqa: BLE001 — never-raise contract is the anti-probing
-        # boundary: a distinguishable failure would leak whether a record
-        # exists. Belt-and-suspenders (see docstring): no anticipated path
-        # reaches here, but this function's contract is "value or nothing
-        # resolvable — never raise", full stop.
-        return None
-
-
 #: Matches a pointer of either wording (see :func:`_pointer_text`): the class
 #: and record id are captured; everything after the id up to ``]`` is prose.
 _POINTER_RE = re.compile(
     rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\]]*\]"
 )
-
-
-def resolve_pointers_in_text(
-    text: str,
-    config: dict[str, Any] | None,
-    knowledge_root: Path,
-    *,
-    caller_audience: set[str] | None = None,
-    vault_read_allowed: Callable[[str], bool] | None = None,
-) -> str:
-    """Replace each resolvable pointer in *text* with its value (athenaeum#3163).
-
-    The entity read's ``include_sensitive`` path: a page body carries
-    ``[sensitive:<class>:<record_id> ...]`` pointers, and this swaps each for
-    the routed value via :func:`resolve_sensitive_record`, under the same
-    ``read_policy`` gate. A pointer that does not resolve for any reason is
-    left in place, so the caller cannot tell "not authorized" from "gone".
-    """
-
-    def _sub(match: re.Match[str]) -> str:
-        value = resolve_sensitive_record(
-            match.group(1),
-            match.group(2),
-            config,
-            knowledge_root,
-            caller_audience=caller_audience,
-            vault_read_allowed=vault_read_allowed,
-        )
-        return match.group(0) if value is None else value
-
-    return _POINTER_RE.sub(_sub, text)

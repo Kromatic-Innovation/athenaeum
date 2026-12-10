@@ -78,6 +78,7 @@ __all__ = [
     "AdoptionReport",
     "Classifier",
     "OFF_CORPUS_LEDGER_DIR",
+    "REVEALED_MARK",
     "RawScreening",
     "ScreenJob",
     "ScreeningError",
@@ -90,6 +91,7 @@ __all__ = [
     "needs_processing",
     "off_corpus_ledger_key",
     "out_of_scope_sources",
+    "refuse_revealed",
     "routing_enabled",
     "rules_configured",
     "screen_ledger",
@@ -122,6 +124,23 @@ _MAX_ID_PROBES = 64
 
 class ScreeningError(Exception):
     """A value could not be screened safely. Never carries a value or raw content."""
+
+
+#: Prefixed to each value :meth:`~athenaeum.storage.facade.VaultSpace.resolve` reveals
+#: (an invisible separator, so the delivered text reads the same). The write seam
+#: refuses any text that carries it (:func:`refuse_revealed`): a revealed value that
+#: was edited and written back would be routed to a new record by its offsets and
+#: orphan the old one (athenaeum#3524).
+REVEALED_MARK = "\u2063"
+
+
+def refuse_revealed(text: str, what: str) -> None:
+    """Raise :class:`ScreeningError` when *text* carries a revealed value's mark."""
+    if REVEALED_MARK in text:
+        raise ScreeningError(
+            f"{what} carries a value revealed from a vault; revealed text is never "
+            "written back (write the text as delivered, pointers in place)"
+        )
 
 
 @dataclass(frozen=True)

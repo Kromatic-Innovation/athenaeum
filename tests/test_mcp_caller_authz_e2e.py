@@ -25,7 +25,7 @@ from athenaeum.storage import local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import Key
 from athenaeum.storage.facade import open_store
-from athenaeum.vault_read_gate import caller_vault_read_check
+from athenaeum.vault_grant import caller_vault_read_check
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
     ISSUER,
@@ -93,6 +93,7 @@ class _World:
             encoding="utf-8",
         )
         self.audit = tmp_path / "audit.jsonl"
+        self.cache = tmp_path / "cache"
         self.store = open_store(
             CONFIG,
             knowledge,
@@ -102,7 +103,6 @@ class _World:
                 enforce=True,
                 config=CONFIG,
                 knowledge_root=knowledge,
-                audit_log_path=self.audit,
             ),
         )
         # Seeded under the backend: the vault's declaration grants this install no compile.
@@ -203,8 +203,14 @@ def test_another_token_on_the_same_facade_gets_its_own_answer(world: _World) -> 
         "denied",
         "allowed",
     ]
-    rows = [json.loads(ln) for ln in world.audit.read_text(encoding="utf-8").splitlines()]
-    outcomes = [r["outcome"] for r in rows if r.get("event") == "sensitive_read" or "vault" in r]
+    rows = local.ledger("access_audit", cache_dir=world.cache).read()
+    outcomes = [
+        r["outcome"]
+        for r in rows
+        if r["op"] == "read"
+        and r["location"] == "vault"
+        and not r["principal"].startswith("system:")
+    ]
     assert outcomes == ["granted", "denied", "granted"]  # one audited decision per request
 
 

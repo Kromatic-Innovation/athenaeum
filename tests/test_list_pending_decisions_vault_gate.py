@@ -5,7 +5,8 @@
 principal holds read on a vault before one of its values is returned
 (athenaeum#3176). ``list_pending_decisions(include_sensitive=True)`` resolves a
 vault-held field-correction value (athenaeum#3180) and must ask the same
-question, in the same order, with the same audit record.
+question, in the same order, with the same audit record (the facade's one
+``access_audit`` ledger, athenaeum#3524).
 
 The fixture is the two-vault, two-principal one of ``test_vault_read_grant``:
 ``vault_a`` is readable by Alice only and holds both the person's contact
@@ -180,13 +181,12 @@ class TestListPendingDecisionsPerVault:
 
 
 class TestAuditLog:
-    def test_both_calls_are_recorded_under_the_tool_name(self, served: _Served) -> None:
+    def test_both_calls_are_recorded_in_the_one_ledger(self, served: _Served) -> None:
         _decisions(served, ALICE, include_sensitive=True)
         _decisions(served, BOB, include_sensitive=True)
-        records = [r for r in served.records() if r["tool"] == TOOL]
-        by = {(tuple(r["principal"] or ()), r["vault"], r["outcome"]) for r in records}
-        assert by == {(ALICE, "vault_a", "granted"), (BOB, "vault_a", "denied")}
-        assert VALUE not in served.audit.read_text(encoding="utf-8")
+        by = {(r["principal"], r["location"], r["outcome"]) for r in served.records()}
+        assert by == {("/".join(ALICE), "vault_a", "granted"), ("/".join(BOB), "vault_a", "denied")}
+        assert VALUE not in served.ledger._path.read_text(encoding="utf-8")
 
     def test_a_call_without_include_sensitive_records_nothing(self, served: _Served) -> None:
         _decisions(served, ALICE)
@@ -273,10 +273,6 @@ class TestEveryToolReadingVaultValuesIsGated:
         assert all(v in granted for v in values)
         denied = call(served, NOBODY)
         assert not any(v in denied for v in values)
-        outcomes = {
-            (tuple(r["principal"] or ()), r["vault"], r["outcome"])
-            for r in served.records()
-            if r["tool"] == tool
-        }
-        assert (ALICE, "vault_a", "granted") in outcomes
-        assert (NOBODY, "vault_a", "denied") in outcomes
+        outcomes = {(r["principal"], r["location"], r["outcome"]) for r in served.records()}
+        assert ("/".join(ALICE), "vault_a", "granted") in outcomes
+        assert ("/".join(NOBODY), "vault_a", "denied") in outcomes
