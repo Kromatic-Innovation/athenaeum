@@ -130,7 +130,8 @@ class Policy:
 
     ``data`` is the validated block, deeply frozen; ``version_hash`` is the
     sha256 of its canonical JSON (sorted keys), so two blocks that differ only
-    in key order hash the same.
+    in key order hash the same. List order is significant: reordering grants,
+    or the rights inside one, is a different version.
     """
 
     version: int
@@ -415,13 +416,15 @@ def compile_policy(raw: Mapping[str, Any] | None) -> Policy:
         if "approval" in block
         else "local-channels"
     )
-    hosts_raw = block.get("hosts", {})
+    # A section left empty in YAML (`hosts:` with its entries commented out) loads
+    # as None; it means "none declared", like an absent section.
+    hosts_raw = block.get("hosts") or {}
     _hosts(hosts_raw, f"{_ROOT}.hosts")
-    stores_raw = block.get("stores", {})
+    stores_raw = block.get("stores") or {}
     _stores(stores_raw, f"{_ROOT}.stores", frozenset(_mapping(hosts_raw, f"{_ROOT}.hosts")))
-    roles = _roles(block.get("roles", {}), f"{_ROOT}.roles")
+    roles = _roles(block.get("roles") or {}, f"{_ROOT}.roles")
     grants = _grants(
-        block.get("grants", []),
+        block.get("grants") or [],
         f"{_ROOT}.grants",
         roles,
         frozenset(_mapping(stores_raw, f"{_ROOT}.stores")),

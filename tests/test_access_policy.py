@@ -218,3 +218,10 @@ def test_unquoted_on_key_is_read_as_on() -> None:
     raw = yaml.safe_load((FIXTURES / "company.yaml").read_text(encoding="utf-8"))["access"]
     assert True in raw["grants"][0]
     assert compile_policy(raw).grants[0].on == ("company",)
+
+
+@pytest.mark.parametrize("section", ["hosts", "stores", "roles", "grants"])
+def test_an_empty_yaml_section_means_none_declared(section: str) -> None:
+    raw = yaml.safe_load(f"version: 2\noperator: person:ada\n{section}:\n")
+    assert raw[section] is None
+    assert compile_policy(raw).version_hash
