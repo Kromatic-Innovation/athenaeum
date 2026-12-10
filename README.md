@@ -228,7 +228,8 @@ compatibility promise: flags and keys may change in a minor release.
 → [guides/remote](docs/guides/remote.md)
 
 **Transcript authorship can be attested (experimental).** The separate `athenaeum-witness`
-package (the `witness` extra, which also provides the `athenaeum-witness` command; see
+package (the `witness` extra, which exact-pins the pre-release `athenaeum-witness==0.2.0rc1`
+and also provides the `athenaeum-witness` command; see
 [install](docs/guides/install.md)) keeps a hash-chained ledger recording how each prompt's
 channel and kind were classified from process signals, with no prompt text stored, so a
 transcript can later be checked against it. A ledger line is not proof that a person typed
