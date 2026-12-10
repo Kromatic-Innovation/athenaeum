@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The access package: every read, write and act decision (access epic athenaeum#3282).
+
+Code outside this package imports only this facade (and the tier-0
+:mod:`athenaeum.request_context`). The facade imports nothing at module scope:
+a name resolves on first access, so importing the tier-0
+:mod:`athenaeum.access.vocab` never pulls in configuration, policy or storage.
+
+Exported:
+
+* The closed vocabularies from :mod:`athenaeum.access.vocab`: :class:`Right`,
+  :class:`IdentityProof`, :class:`Authorship`, :class:`PrincipalKind`,
+  :class:`AsserterKind`, :class:`Channel` and :class:`Reason`.
+* :func:`can`, the location-rights predicate, from
+  :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
+  before this package existed, and its callers are unchanged).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from athenaeum.access.predicate import can
+    from athenaeum.access.vocab import (
+        AsserterKind,
+        Authorship,
+        Channel,
+        IdentityProof,
+        PrincipalKind,
+        Reason,
+        Right,
+    )
+
+__all__ = [
+    "AsserterKind",
+    "Authorship",
+    "Channel",
+    "IdentityProof",
+    "PrincipalKind",
+    "Reason",
+    "Right",
+    "can",
+]
+
+_VOCAB_NAMES = frozenset(
+    {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _VOCAB_NAMES:
+        from athenaeum.access import vocab
+
+        return getattr(vocab, name)
+    if name == "can":
+        from athenaeum.access import predicate
+
+        return predicate.can
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

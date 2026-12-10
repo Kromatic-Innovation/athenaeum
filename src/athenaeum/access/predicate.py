@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """One predicate for whether a principal holds a right on a location.
 
+Reached as ``athenaeum.access.can`` through the package facade
+(:mod:`athenaeum.access`); this module was ``athenaeum/access.py`` until the
+access package was created (athenaeum#3284).
+
 Layering: L3 (imports :mod:`athenaeum.store_rights`, :mod:`athenaeum.store_access`
 and :mod:`athenaeum.config`, L2, and :mod:`athenaeum.storage` and
 :mod:`athenaeum.models`, L1).
