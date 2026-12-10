@@ -2,6 +2,72 @@
 
 # Upgrading and data lifecycle
 
+## I want to upgrade to 0.34.0
+
+Most stores need no step beyond `athenaeum doctor` after the upgrade. Two changes need
+one if they apply to you: the witness ledger moved out of the athenaeum package, and
+folded pages no longer keep their bodies in the wiki. The full list of steps is the
+0.34.0 "Upgrading from 0.33.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0340---2026-12-09).
+
+**If you use the witness ledger.** The witness package is no longer inside athenaeum.
+It is the separate `athenaeum-witness` distribution, installed with the `witness` extra;
+the [install guide](install.md#i-want-transcript-authorship-attested-experimental) has
+the install line and the pre-release version the extra pins. Without the extra, the
+witness features report themselves unavailable. Then:
+
+1. Rename every `PROMPTWITNESS_*` environment variable to its `ATHENAEUM_WITNESS_*`
+   name (for example `ATHENAEUM_WITNESS_DIR`). The old names are no longer read.
+2. Move the ledger's state directory by hand if you want to keep its history: from
+   `~/.local/state/promptwitness/` to `~/.local/state/athenaeum-witness/`, or from
+   `$XDG_STATE_HOME/promptwitness/` to `$XDG_STATE_HOME/athenaeum-witness/` if you set
+   `XDG_STATE_HOME`. If you pointed `PROMPTWITNESS_DIR` somewhere else, point
+   `ATHENAEUM_WITNESS_DIR` there instead. The new package does not read or move the
+   old directory.
+3. Re-enrol `librarian.witness.keys` with device keys and the new strength names
+   (`none`, `file`, `keychain`, `hardware`). An entry with an old strength name is
+   dropped with a warning.
+4. Delete `rfc3161` from `librarian.receipt_anchor.adapters`, and delete
+   `librarian.receipt_anchor.rfc3161_url`. A config that still lists `rfc3161` fails
+   to load.
+
+Code that imports `promptwitness` must import `athenaeum_witness` and use only its
+`__all__`.
+
+**Move the bodies of existing folded pages.** From 0.34.0 a merge fold keeps only the
+folded page's redirect stub and decision record in the wiki, and copies the body to
+the undo area. `athenaeum fold-migrate` gives folds and archived merge drafts written
+before the upgrade the same shape:
+
+1. Dry run. It lists every fold tombstone that still holds a body and every archived
+   merge block that still holds a draft, with counts, prints a fingerprint, and changes
+   nothing:
+
+   ```bash
+   athenaeum fold-migrate --path ~/knowledge
+   ```
+
+2. Apply, passing the fingerprint the dry run printed:
+
+   ```bash
+   athenaeum fold-migrate --path ~/knowledge --apply --fingerprint <fingerprint>
+   ```
+
+   The fingerprint proves the dry run saw the store as it is now. If the store changed
+   since, or the undo area cannot be written, the apply refuses (exit `2`) and changes
+   nothing: run the dry run again and apply with its new fingerprint. The apply takes
+   the run lock, so it exits `75` while another run holds it.
+
+The undo area keeps each body for `librarian.undo_window_days` (default 7 days).
+Within that window, `athenaeum fold-migrate --restore` writes the bodies back. After
+it, recover them through your storage medium. Code that read a folded page's body from
+the wiki must read it from the undo area or the storage medium instead.
+
+**Other 0.34.0 changes to check in the same pass.** Every on/off environment variable
+is now read by one rule, so check the values you set; dimension proposals and the
+threshold drafters each need their own switch; and removed content is kept in the
+undo area for the undo window. The CHANGELOG block lists each one with its step.
+
 ## I want to upgrade to 0.33.0 and move my cache-dir data into the store
 
 0.33.0 moves ledgers and the drop quarantine that older releases kept in the machine
