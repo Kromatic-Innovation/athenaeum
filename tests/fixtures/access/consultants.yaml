@@ -1,0 +1,47 @@
+# Invented consultancy deployment: each consultant has a private store and a
+# shared client-notes store; contact details stay readable.
+access:
+  version: 2
+  operator: person:marguerite
+  identity:
+    provider: local
+    admission: operator-approved
+  directory:
+    source: file
+    cache_ttl: 600
+    max_offline: 0
+    max_group_staleness: 3600
+  contact_details: readable
+  approval:
+    mode: local-channels
+  hosts:
+    laptop-mcp:
+      client: example-stdio-client
+      type: confidential
+  stores:
+    client-notes:
+      scope: shared
+      location: stores/client-notes
+      hosts: [laptop-mcp]
+      client_type: confidential
+      identity:
+        min: holder-attested
+      llm: denied
+      audit_reads: false
+    consultant-private:
+      scope: private
+      location: stores/private
+      per_principal: true
+      held: true
+  roles:
+    consultant: [read, propose, write]
+  grants:
+    - to: group:consultants
+      role: consultant
+      on: client-notes
+    - to: owner
+      rights: [read, write]
+      on: consultant-private
+    - to: person:tobias
+      rights: [read, propose]
+      on: client-notes

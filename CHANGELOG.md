@@ -113,6 +113,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.access.compile_policy` parses and validates the deployment's
+  `access:` block (schema version 2) into an immutable `Policy` with a
+  `version_hash` that does not depend on key order. An invalid block raises
+  `PolicyError` naming the key path; `approval.mode` accepts only
+  `local-channels`. A missing block gives `Policy.single_owner()`, and
+  `load_policy(config)` reads the block from the loaded config, never from a
+  store. Nothing enforces it yet (athenaeum#3285).
 - Every installation now has an Ed25519 key, made on first use with no configuration (`athenaeum init` creates it; a second init keeps it). Its `SHA256:` fingerprint is the installation id (athenaeum#3290). The key lives in a machine-local private file, never in a store; two first runs racing make one key. `athenaeum keys show` prints the fingerprint, `athenaeum keys rotate` writes a rotation record signed by both the old and the new key, and `athenaeum keys revoke --self` revokes the key locally. `cryptography` moves from the `signing` extra to a core dependency (the `signing` extra still installs).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each

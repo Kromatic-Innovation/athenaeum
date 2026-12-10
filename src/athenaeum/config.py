@@ -399,6 +399,7 @@ def find_refusing_removed_config_keys(config: dict[str, Any]) -> list[tuple[str,
 # reference and the default config stay inside this set, so it cannot rot.
 KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
     {
+        "access",
         "audit",
         "auto_recall",
         "contradiction",
