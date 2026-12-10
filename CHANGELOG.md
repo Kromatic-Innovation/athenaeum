@@ -86,6 +86,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - When two claims have the same source rank, the newer observation now wins.
   Attestation is no longer used as a tie-break. Nothing changes when source
   trust is off.
+- A claim whose witness chain is broken is no longer demoted when it
+  conflicts with a claim of the same source rank (athenaeum#2334).
 - A page description no longer loses dates, year ranges, record ids,
   version strings or decimal numbers. The contact-data strip that runs on
   every description now asks the sensitivity registry
