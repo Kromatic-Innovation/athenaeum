@@ -86,6 +86,14 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
+  module holds the access module's closed vocabularies as string enums, each
+  with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by
+  `rank()`), `Authorship` (unordered, with `Authorship.RESERVED`),
+  `PrincipalKind`, `AsserterKind`, `Channel` and `Reason`. An unknown value
+  raises `ValueError`, and no member compares with `<` or `>`. Nothing uses
+  them yet. `athenaeum.access.can` is unchanged, and none of this is in
+  `athenaeum.__all__` (athenaeum#3284).
 - `athenaeum.sensitivity.email_matches`, `phone_matches` and
   `remove_matches`: the registry's definition of an email address and a
   phone number, for code that needs it without a class decision. A test now
