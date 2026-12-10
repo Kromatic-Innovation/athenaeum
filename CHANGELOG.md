@@ -83,15 +83,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
-- Witness attestation no longer decides a field-correction conflict between
-  two sources of equal rank. With `librarian.source_trust_enabled` on, a
-  claim whose page carried a verified `witness_ref` used to beat a newer
-  claim of the same rank; now the newer `observed_at` wins, as it does with
-  the setting off. A witnessed label records how a claim was entered, not
-  whether its value is correct. Rank differences, source-trust edges and
-  behaviour with the setting off are unchanged, and the demotion of a claim
-  whose witness chain is broken goes too, since it only fed this tie-break
-  (athenaeum#2334).
+- When two claims have the same source rank, the newer observation now wins.
+  Attestation is no longer used as a tie-break. Nothing changes when source
+  trust is off.
 - A page description no longer loses dates, year ranges, record ids,
   version strings or decimal numbers. The contact-data strip that runs on
   every description now asks the sensitivity registry

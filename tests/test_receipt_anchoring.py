@@ -551,7 +551,7 @@ class TestAnchorsOnceThenNotAgain:
         records = iter_stored_anchors(wiki, MONTH)
         assert [r.end_line for r in records] == [2, 3]
 
-    def test_a_witness_ledger_attestation_for_the_digest_is_not_imported(
+    def test_a_witness_ledger_attestation_of_the_digest_is_not_imported(
         self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
         """Receipt partitions are no longer anchored at SessionEnd, so the
