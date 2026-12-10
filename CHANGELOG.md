@@ -81,6 +81,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Removed
+
+- `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
+  `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
+  `attestation_tiebreak`. Nothing called them once attestation stopped
+  deciding equal-rank conflicts, and none of them was in `athenaeum.__all__`
+  (athenaeum#3787).
+
 ### Changed
 
 - When two claims have the same source rank, the newer observation now wins.
