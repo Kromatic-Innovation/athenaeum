@@ -2105,6 +2105,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         personal_data=True,
     ),
     ArtifactDeclaration(
+        name="access-decision-head",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_decision_head (athenaeum#3291): the newest "
+        "row's seq and hash per chain; no content",
+        face="local",
+        kind="access_decision_head",
+        anchor="cache",
+        path="access-decisions/{key}.head.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-decision-lock",
         persistence_class="operational",
         operational_scope="machine-local",

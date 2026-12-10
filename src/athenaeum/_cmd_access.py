@@ -2,8 +2,10 @@
 """``athenaeum access log verify|export-head`` -- the access decision log (athenaeum#3291).
 
 ``verify`` walks a hash chain and exits 1, naming the first bad ``seq``, when a row
-was edited or removed; ``export-head`` prints the head hash so it can be kept
-somewhere an attacker with the cache cannot reach. Rows hold no content, so
+was edited or removed (the tail is checked against the chain's saved head record);
+``export-head`` verifies first, exits 1 printing nothing when the chain is broken,
+and otherwise prints the head hash so it can be kept somewhere an attacker with
+the cache cannot reach. Rows hold no content, so
 neither command can print any. Presentation only: the chain is
 :mod:`athenaeum.access.audit`'s (reached through the :mod:`athenaeum.access`
 facade).
@@ -56,9 +58,18 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_access_log_export_head(args: argparse.Namespace) -> int:
-    from athenaeum.access import export_head
+    """Print the head only for an intact chain: exit 1 (nothing on stdout) when broken."""
+    from athenaeum.access import export_head, verify_chain
 
     try:
+        result = verify_chain(args.chain, cache_dir=args.cache_dir)
+        if not result.ok:
+            print(
+                f"chain {result.chain}: BROKEN at seq {result.bad_seq}: {result.problem}; "
+                "refusing to export a head for a broken chain",
+                file=sys.stderr,
+            )
+            return 1
         print(export_head(args.chain, cache_dir=args.cache_dir))
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

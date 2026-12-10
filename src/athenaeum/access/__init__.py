@@ -16,7 +16,8 @@ Exported:
   before this package existed, and its callers are unchanged).
 * The decision log from :mod:`athenaeum.access.audit`: :func:`append_decision`,
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
-  :func:`export_head`, :class:`ChainVerification` and :class:`AuditUnwritable`.
+  :func:`export_head`, :class:`ChainVerification`, :class:`AuditUnwritable` and its
+  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from athenaeum.access.audit import (
+        AuditRefused,
         AuditUnwritable,
         ChainVerification,
         append_decision,
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AsserterKind",
+    "AuditRefused",
     "AuditUnwritable",
     "Authorship",
     "Channel",
@@ -64,6 +67,7 @@ __all__ = [
 
 _AUDIT_NAMES = frozenset(
     {
+        "AuditRefused",
         "AuditUnwritable",
         "ChainVerification",
         "append_decision",

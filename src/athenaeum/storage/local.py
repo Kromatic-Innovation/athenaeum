@@ -454,6 +454,14 @@ register_kind(
     relpath="access-decisions/{key}.jsonl",
     apis=("ledger",),
 )
+# The newest row's ``seq`` and hash per chain, so an edited or truncated tail is caught
+# (athenaeum#3291). One small JSON value per chain.
+register_kind(
+    "access_decision_head",
+    private=True,
+    relpath="access-decisions/{key}.head.json",
+    apis=("state",),
+)
 register_kind(
     "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
 )

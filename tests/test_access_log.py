@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from typing import Any
 import pytest
 
 from athenaeum.access import (
+    AuditRefused,
     AuditUnwritable,
     Reason,
     Right,
@@ -25,6 +28,18 @@ from athenaeum.cli import main
 from athenaeum.storage import local
 
 SECRET = "the-confidential-diagnosis-text"
+_ID_FIELDS = (
+    "resource",
+    "principal",
+    "identity_key",
+    "on_behalf_of",
+    "reason_ref",
+    "store_id",
+    "request_id",
+    "host",
+    "grant",
+    "policy_version",
+)
 
 
 @pytest.fixture
@@ -68,6 +83,13 @@ def test_content_never_reaches_the_ledger(cache: Path) -> None:
             _add(cache, **{field: SECRET + " with spaces and more text"})
     with pytest.raises(ValueError):
         _add(cache, resource="x" * 300)
+    body = "# Heading\n\nDiagnosis: " + SECRET + "\nline two of the page body\n"
+    blob = base64.b64encode(os.urandom(225)).decode()  # 300 chars, one token
+    assert len(blob) == 300 and " " not in blob
+    for field in _ID_FIELDS:
+        for bad in (body, blob):
+            with pytest.raises(AuditRefused):
+                _add(cache, **{field: bad})
     with pytest.raises(TypeError):  # no free-text field exists to carry a body
         append_decision(  # type: ignore[call-arg]
             right="read", outcome="granted", reason="granted", cache_dir=cache, body=SECRET
@@ -77,7 +99,9 @@ def test_content_never_reaches_the_ledger(cache: Path) -> None:
     with pytest.raises(ValueError):
         _add(cache, reason="because " + SECRET)
     _add(cache, 2)
-    assert SECRET.encode() not in _file(cache).read_bytes()
+    ledger_bytes = _file(cache).read_bytes()
+    assert SECRET.encode() not in ledger_bytes
+    assert b"line two" not in ledger_bytes
     # A rejected row wrote nothing: the chain still verifies with only the two good rows.
     result = verify_chain(cache_dir=cache)
     assert result.ok and result.rows == 2
@@ -135,13 +159,101 @@ def test_removing_the_first_row_is_detected(cache: Path) -> None:
     assert verify_chain(cache_dir=cache).bad_seq == 1
 
 
-def test_dropping_the_tail_needs_the_saved_head(cache: Path) -> None:
+def test_dropping_the_tail_is_detected_and_expect_head_still_anchors(cache: Path) -> None:
     _add(cache, 3)
     head = export_head(cache_dir=cache)
     path = _file(cache)
     path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
-    assert verify_chain(cache_dir=cache).ok  # the file alone cannot know
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 3
     assert not verify_chain(cache_dir=cache, expect_head=head).ok
+
+
+def test_editing_the_last_row_is_detected(cache: Path) -> None:
+    _add(cache, 3)
+    path = _file(cache)
+    lines = path.read_text().splitlines()
+    row = json.loads(lines[-1])
+    row["outcome"] = "denied"
+    lines[-1] = json.dumps(row, sort_keys=True, separators=(",", ":"))
+    path.write_text("\n".join(lines) + "\n")
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 3
+
+
+def test_tampered_tail_makes_append_refuse(cache: Path) -> None:
+    _add(cache, 3)
+    path = _file(cache)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n")  # truncate
+    before = path.read_bytes()
+    with pytest.raises(AuditUnwritable):
+        _add(cache)
+    assert path.read_bytes() == before
+    row = json.loads(lines[-1])
+    row["outcome"] = "denied"
+    edited = json.dumps(row, sort_keys=True, separators=(",", ":"))
+    path.write_text("\n".join([*lines[:-1], edited]) + "\n")
+    with pytest.raises(AuditUnwritable):
+        _add(cache)
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_missing_head_record_on_a_nonempty_chain_is_refused(cache: Path) -> None:
+    _add(cache, 2)
+    local.state("access_decision_head", cache_dir=cache, key="main").delete()
+    assert not verify_chain(cache_dir=cache).ok
+    with pytest.raises(AuditUnwritable):
+        _add(cache)
+
+
+def test_crash_between_row_and_head_record_heals(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add(cache, 2)
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        with pytest.raises(AuditUnwritable):
+            _add(cache)
+    assert verify_chain(cache_dir=cache).ok  # one row ahead of the record is accepted
+    _add(cache)
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.rows == 4
+
+
+def test_real_identity_keys_are_loggable(cache: Path) -> None:
+    from athenaeum.models import asserter_identity_key
+
+    iss = "https://login.example.test/" + "tenant-segment/" * 8 + "v2.0"
+    key = asserter_identity_key({"iss": iss, "sub": "user|with|pipes+and=equals?x=1#frag"})
+    assert len(iss) > 128 and key
+    _add(cache, principal=key, identity_key=key, on_behalf_of=key)
+    _add(cache, principal="|".join(key), identity_key="|".join(key))
+    (first, second) = local.ledger("access_decision_log", cache_dir=cache, key="main").read()
+    assert first["identity_key"] == list(key)
+    assert second["identity_key"] == "|".join(key)
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_every_refusal_is_one_denyable_type(cache: Path) -> None:
+    for bad in (
+        {"principal": ("a", "b c")},
+        {"principal": ("x" * 300, "s")},
+        {"identity_key": ("a",) * 5},
+        {"identity_key": ()},
+        {"on_behalf_of": 7},
+        {"host": "has space"},
+        {"kind": "not-a-kind"},
+        {"chain": "Bad Chain"},
+        {"outcome": "maybe"},
+    ):
+        with pytest.raises(AuditUnwritable):
+            _add(cache, **bad)
+    assert not _file(cache).exists()
 
 
 def test_garbage_line_is_detected(cache: Path) -> None:
@@ -267,6 +379,9 @@ def test_cli_verify_and_export_head(cache: Path, capsys: pytest.CaptureFixture[s
     capsys.readouterr()
     assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
     assert "seq 2" in capsys.readouterr().err
+    assert main(["access", "log", "export-head", "--cache-dir", str(cache)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "BROKEN" in captured.err
 
 
 def test_cli_chain_option_and_bad_name(cache: Path, capsys: pytest.CaptureFixture[str]) -> None:
