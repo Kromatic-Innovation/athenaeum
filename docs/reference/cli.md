@@ -6,10 +6,14 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
+- [`athenaeum access`](#athenaeum-access) (group) — Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+- [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
+- [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's head hash.
+- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the first bad seq if a row was edited or removed.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
 - [`athenaeum attribution ack-observe-report`](#athenaeum-attribution-ack-observe-report) (command) — Acknowledge one contact-surface-lint --attribution observe report as clean, for the `auto` preflight (design §9.3).
 - [`athenaeum attribution place`](#athenaeum-attribution-place) (command) — File a human answer for one parked suspect through the placement executor, with decided_by: human and no calibrated probability.
@@ -178,6 +182,42 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum verdicts show-one-pair`](#athenaeum-verdicts-show-one-pair) (command) — Show the current live verdict for one pair.
 - [`athenaeum verdicts show-stale`](#athenaeum-verdicts-show-stale) (command) — List every live verdict currently flagged stale.
 - [`athenaeum viewer`](#athenaeum-viewer) (command) — Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-deliberately vs. overlap recall for one session.
+
+## `athenaeum access`
+
+Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+
+Subcommands:
+
+- `athenaeum access log` — The hash-chained access decision log.
+
+## `athenaeum access log`
+
+The hash-chained access decision log.
+
+Subcommands:
+
+- `athenaeum access log export-head` — Print the chain's head hash.
+- `athenaeum access log verify` — Walk a chain; exit 1 and name the first bad seq if a row was edited or removed.
+
+## `athenaeum access log export-head`
+
+Print the chain's head hash.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
+
+## `athenaeum access log verify`
+
+Walk a chain; exit 1 and name the first bad seq if a row was edited or removed.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
+| `--expect-head` | — | — | A head hash saved earlier; also fails if the tail was changed or dropped. |
 
 ## `athenaeum attribution`
 

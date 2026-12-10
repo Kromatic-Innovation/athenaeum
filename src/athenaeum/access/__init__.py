@@ -14,6 +14,9 @@ Exported:
 * :func:`can`, the location-rights predicate, from
   :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
   before this package existed, and its callers are unchanged).
+* The decision log from :mod:`athenaeum.access.audit`: :func:`append_decision`,
+  :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
+  :func:`export_head`, :class:`ChainVerification` and :class:`AuditUnwritable`.
 """
 
 from __future__ import annotations
@@ -21,6 +24,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from athenaeum.access.audit import (
+        AuditUnwritable,
+        ChainVerification,
+        append_decision,
+        export_head,
+        log_decision,
+        should_log,
+        verify_chain,
+    )
     from athenaeum.access.predicate import can
     from athenaeum.access.vocab import (
         AsserterKind,
@@ -34,14 +46,33 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AsserterKind",
+    "AuditUnwritable",
     "Authorship",
     "Channel",
+    "ChainVerification",
     "IdentityProof",
     "PrincipalKind",
     "Reason",
     "Right",
+    "append_decision",
     "can",
+    "export_head",
+    "log_decision",
+    "should_log",
+    "verify_chain",
 ]
+
+_AUDIT_NAMES = frozenset(
+    {
+        "AuditUnwritable",
+        "ChainVerification",
+        "append_decision",
+        "export_head",
+        "log_decision",
+        "should_log",
+        "verify_chain",
+    }
+)
 
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
@@ -53,6 +84,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import vocab
 
         return getattr(vocab, name)
+    if name in _AUDIT_NAMES:
+        from athenaeum.access import audit
+
+        return getattr(audit, name)
     if name == "can":
         from athenaeum.access import predicate
 

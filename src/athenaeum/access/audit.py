@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The access decision log: content-free, hash-chained, written before data returns.
+
+Access epic athenaeum#3282, issue athenaeum#3291. Every access decision that
+matters is one row in an append-only local ledger. Each row carries ``prev``, the
+sha256 of the previous row's canonical JSON, so editing or removing a row breaks
+the chain and :func:`verify_chain` names the first bad ``seq``.
+
+**Content-free by construction.** :func:`append_decision` accepts only the
+structured fields below. There is no payload, body or query field. Every field is
+either a member of a closed vocabulary from :mod:`athenaeum.access.vocab` or an
+*identifier*: a single token of letters, digits and ``._:@/+-`` with no
+whitespace, length-bounded (:data:`MAX_IDENTIFIER`). Prose, a page body or a query
+phrase contains whitespace or exceeds the bound, so it is refused with
+:class:`ValueError` before any byte is written. An identifier is a name for a
+thing, never the thing.
+
+**Always logged.** :func:`should_log` is the one decision: writes, proposals,
+compiles, acts, refusals and break-glass are always logged; a vault or sensitive
+read is always logged and no setting turns that off; any other read follows the
+store's ``audit_reads``. :func:`log_decision` applies it. :func:`append_decision`
+logs unconditionally.
+
+**Written before data returns, and a failure denies.** A write that cannot be
+made raises :class:`AuditUnwritable` (carrying
+:attr:`~athenaeum.access.vocab.Reason.AUDIT_UNWRITABLE`); the caller returns its
+denial instead of the data.
+
+**Chains.** ``chain=`` names a separate hash chain, one file per name, for a
+cross-queue pair. The default chain is :data:`DEFAULT_CHAIN`. Appends take an
+exclusive lock around read-head plus append, so concurrent writers keep one
+consistent chain.
+
+What the chain proves: an edit or removal anywhere but the tail is detected from
+the file alone. The tail row is protected only by a head hash kept elsewhere
+(:func:`export_head`, ``verify --expect-head``).
+
+Layering: tier 3 access. Imports :mod:`athenaeum.storage.local` and the tier-0
+vocabularies.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from athenaeum.access.vocab import Authorship, Channel, PrincipalKind, Reason, Right
+from athenaeum.clock import now_iso
+from athenaeum.storage import local
+
+__all__ = [
+    "AuditUnwritable",
+    "ChainVerification",
+    "DEFAULT_CHAIN",
+    "FIELDS",
+    "GENESIS",
+    "MAX_IDENTIFIER",
+    "OUTCOMES",
+    "append_decision",
+    "export_head",
+    "log_decision",
+    "should_log",
+    "verify_chain",
+]
+
+#: The chain used when none is named.
+DEFAULT_CHAIN = "main"
+
+#: ``prev`` of the first row of a chain.
+GENESIS = "0" * 64
+
+#: Longest identifier (a principal, a store id, a grant id).
+MAX_IDENTIFIER = 128
+#: Longest ``resource`` identifier (a path-like location name).
+MAX_RESOURCE = 256
+
+#: What a decision came to.
+OUTCOMES: frozenset[str] = frozenset({"granted", "denied"})
+
+#: Every field of a row, in the issue's order. Nothing else is ever written.
+FIELDS: tuple[str, ...] = (
+    "seq",
+    "prev",
+    "ts",
+    "request_id",
+    "policy_version",
+    "principal",
+    "identity_key",
+    "kind",
+    "on_behalf_of",
+    "host",
+    "right",
+    "resource",
+    "store_id",
+    "outcome",
+    "reason",
+    "grant",
+    "act_authorship",
+    "channel",
+    "reason_ref",
+)
+
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]*")
+_CHAIN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+class AuditUnwritable(RuntimeError):
+    """The decision log could not be written; the caller must deny.
+
+    :attr:`reason` is the vocabulary value to report.
+    """
+
+    reason = Reason.AUDIT_UNWRITABLE
+
+
+def _identifier(name: str, value: object, *, limit: int = MAX_IDENTIFIER) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string identifier or None, not {type(value).__name__}")
+    if len(value) > limit or _IDENTIFIER.fullmatch(value) is None:
+        raise ValueError(
+            f"{name} must be one identifier token of at most {limit} characters "
+            "(letters, digits and ._:@/+-, no whitespace): the decision log holds no content"
+        )
+    return value
+
+
+def _member(name: str, enum_type: Any, value: object, *, required: bool = True) -> str | None:
+    if value is None:
+        if required:
+            raise ValueError(f"{name} is required")
+        return None
+    try:
+        return str(enum_type(value).value)
+    except ValueError:
+        raise ValueError(f"{name}={value!r} is not a {enum_type.__name__} value") from None
+
+
+def _check_chain(chain: str) -> str:
+    if not isinstance(chain, str) or _CHAIN.fullmatch(chain) is None:
+        raise ValueError(
+            f"chain {chain!r} must be 1-64 characters of [a-z0-9_-], "
+            "starting with a letter or digit"
+        )
+    return chain
+
+
+def _canonical(row: Mapping[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _hash(row: Mapping[str, Any]) -> str:
+    return hashlib.sha256(_canonical(row).encode("ascii")).hexdigest()
+
+
+def should_log(
+    right: Right | str,
+    outcome: str,
+    *,
+    reason: Reason | str | None = None,
+    vault: bool = False,
+    sensitive: bool = False,
+    audit_reads: bool = True,
+) -> bool:
+    """Whether a decision must be written.
+
+    Everything but a read is always logged, as is any refusal and any break-glass.
+    A vault or sensitive read is always logged and *audit_reads* cannot turn that
+    off. Any other read is logged when the store's *audit_reads* is true.
+    """
+    parsed = Right(right)
+    if outcome not in OUTCOMES:
+        raise ValueError(f"outcome={outcome!r} must be one of {sorted(OUTCOMES)}")
+    if parsed is not Right.READ or outcome != "granted":
+        return True
+    if reason is not None and Reason(reason) is Reason.GRANTED_BREAK_GLASS:
+        return True
+    if vault or sensitive:
+        return True
+    return bool(audit_reads)
+
+
+def _head(chain: str, cache_dir: Path | str | None) -> tuple[int, str]:
+    """``(seq, hash)`` of the newest row, or ``(0, GENESIS)`` for an empty chain."""
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    for row in led.iter_reversed():
+        seq = row.get("seq")
+        if isinstance(seq, int):
+            return seq, _hash(row)
+    return 0, GENESIS
+
+
+def append_decision(
+    *,
+    right: Right | str,
+    outcome: str,
+    reason: Reason | str,
+    principal: str | None = None,
+    identity_key: str | None = None,
+    kind: PrincipalKind | str = PrincipalKind.ANONYMOUS,
+    on_behalf_of: str | None = None,
+    host: str | None = None,
+    resource: str | None = None,
+    store_id: str | None = None,
+    request_id: str | None = None,
+    policy_version: str | int | None = None,
+    grant: str | None = None,
+    act_authorship: Authorship | str | None = None,
+    channel: Channel | str | None = None,
+    reason_ref: str | None = None,
+    chain: str = DEFAULT_CHAIN,
+    cache_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Append one decision row to *chain* and return it. Always writes.
+
+    Raises :class:`ValueError` for a field that is not a vocabulary member or an
+    identifier (nothing is written), and :class:`AuditUnwritable` when the row
+    cannot be made durable.
+    """
+    _check_chain(chain)
+    if outcome not in OUTCOMES:
+        raise ValueError(f"outcome={outcome!r} must be one of {sorted(OUTCOMES)}")
+    if isinstance(policy_version, bool) or not isinstance(policy_version, (str, int, type(None))):
+        raise ValueError("policy_version must be an integer, an identifier or None")
+    body: dict[str, Any] = {
+        "ts": now_iso(),
+        "request_id": _identifier("request_id", request_id),
+        "policy_version": (
+            policy_version
+            if isinstance(policy_version, int)
+            else _identifier("policy_version", policy_version)
+        ),
+        "principal": _identifier("principal", principal),
+        "identity_key": _identifier("identity_key", identity_key),
+        "kind": _member("kind", PrincipalKind, kind),
+        "on_behalf_of": _identifier("on_behalf_of", on_behalf_of),
+        "host": _identifier("host", host),
+        "right": _member("right", Right, right),
+        "resource": _identifier("resource", resource, limit=MAX_RESOURCE),
+        "store_id": _identifier("store_id", store_id),
+        "outcome": outcome,
+        "reason": _member("reason", Reason, reason),
+        "grant": _identifier("grant", grant),
+        "act_authorship": _member("act_authorship", Authorship, act_authorship, required=False),
+        "channel": _member("channel", Channel, channel, required=False),
+        "reason_ref": _identifier("reason_ref", reason_ref),
+    }
+    try:
+        with local.lock("access_decision_lock", cache_dir=cache_dir):
+            seq, prev = _head(chain, cache_dir)
+            row = {"seq": seq + 1, "prev": prev, **body}
+            line = _canonical(row) + "\n"
+            local.ledger("access_decision_log", cache_dir=cache_dir, key=chain).append_line(line)
+    except Exception as exc:  # any failure to make the row durable denies the request
+        raise AuditUnwritable(
+            f"the access decision log is unwritable: {type(exc).__name__}"
+        ) from exc
+    return row
+
+
+def log_decision(
+    *,
+    vault: bool = False,
+    sensitive: bool = False,
+    audit_reads: bool = True,
+    **fields: Any,
+) -> dict[str, Any] | None:
+    """Append the decision when :func:`should_log` says so; ``None`` when it need not be.
+
+    *fields* are :func:`append_decision`'s arguments.
+    """
+    if not should_log(
+        fields["right"],
+        fields["outcome"],
+        reason=fields.get("reason"),
+        vault=vault,
+        sensitive=sensitive,
+        audit_reads=audit_reads,
+    ):
+        return None
+    return append_decision(**fields)
+
+
+@dataclass(frozen=True)
+class ChainVerification:
+    """The result of walking a chain."""
+
+    chain: str
+    ok: bool
+    rows: int
+    head: str
+    bad_seq: int | None = None
+    problem: str | None = None
+
+
+def verify_chain(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    expect_head: str | None = None,
+) -> ChainVerification:
+    """Walk *chain* from its first row. The first bad ``seq`` is named.
+
+    Detects an edited row (the next row's ``prev`` no longer matches, and a row
+    whose bytes are not its own canonical form), a removed row (a ``seq`` gap or
+    a wrong ``prev``), a non-JSON line and a row with unknown fields. With
+    *expect_head* it also catches a changed or dropped tail.
+    """
+    _check_chain(chain)
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    text = led.read_all()
+    prev = GENESIS
+    count = 0
+
+    def bad(seq: int, why: str) -> ChainVerification:
+        return ChainVerification(chain, False, count, prev, seq, why)
+
+    for line in text.split("\n"):
+        if not line:
+            continue
+        expected = count + 1
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return bad(expected, "line is not JSON")
+        if not isinstance(row, dict):
+            return bad(expected, "line is not a row")
+        if tuple(sorted(row)) != tuple(sorted(FIELDS)):
+            return bad(expected, "row fields are not the decision-log fields")
+        if row["seq"] != expected:
+            return bad(expected, f"expected seq {expected}, found {row['seq']!r}")
+        if row["prev"] != prev:
+            return bad(expected, "prev does not match the previous row")
+        if line != _canonical(row):
+            return bad(expected, "row is not in canonical form")
+        prev = _hash(row)
+        count += 1
+    if expect_head is not None and expect_head != prev:
+        return ChainVerification(
+            chain, False, count, prev, count + 1, "head does not match the expected head"
+        )
+    return ChainVerification(chain, True, count, prev)
+
+
+def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> str:
+    """The hash of the chain's newest row (:data:`GENESIS` when empty)."""
+    _check_chain(chain)
+    return _head(chain, cache_dir)[1]

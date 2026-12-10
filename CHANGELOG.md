@@ -74,6 +74,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- The access decision log (`athenaeum.access.audit`, athenaeum#3291): an append-only, hash-chained local ledger of access decisions (principal, right, resource, outcome, reason) that holds identifiers and vocabulary values only, never content. Writes, acts, refusals, break-glass, and vault and sensitive reads are always logged; other reads follow the store's `audit_reads`. A row that cannot be written raises `AuditUnwritable` so the caller denies. `athenaeum access log verify` names the first edited or removed row, `athenaeum access log export-head` prints the head hash, and `--chain` keeps a separate chain per cross-queue pair. Remote tool-call audit rows gain a `request_id` field.
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by

@@ -1,5 +1,7 @@
 kind,mode,source
 access_audit,private,baseline
+access_decision_log,private,born in access (athenaeum#3291: no pre-storage writer)
+access_decision_lock,private,born in access (athenaeum#3291: no pre-storage writer)
 audit_log,private,baseline
 auto_memory_manifest,umask,baseline
 batch_reconcile,umask,baseline
