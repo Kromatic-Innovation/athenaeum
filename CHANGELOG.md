@@ -101,6 +101,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed. Recall's email-handle detection and the body-address index used
   the registry's email definition already and match exactly as before; they
   now call it instead of carrying a copy (athenaeum#3525).
+- A pointer to a withheld value now becomes a value again in one place only,
+  `store.vault.resolve`, applied where an entity read or the command-line
+  query hands text to the caller who asked for sensitive values
+  (athenaeum#3524). Recall does not reveal values: it only checks whether the
+  caller may read a record. The second resolver (`resolve_pointers_in_text`,
+  `resolve_sensitive_record`) and the second gate (`vault_read_gate`) are gone:
+  a served request's grant on a vault is one decision of the store's authorizer,
+  and the store's `access_audit` ledger is the one audit record of it, so the
+  server's audit log no longer carries a separate `sensitive_read` line. A
+  scheduled or compile run is never handed a value. Each revealed value is marked
+  with an invisible separator, and a write refuses text that carries it, so
+  revealed text cannot be stored back.
 - Docs: the upgrading guide and the Claude Code example README now give the
   install step for the bundled `resolve-decisions` skill (copy it from the
   installed package into `~/.claude/skills/`; the example plugin does not
@@ -129,6 +141,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   fallback). The `iss` values `install` and `ldap` are reserved: a registry identity
   that claims one is refused at load, and a self-declared `asserter` with one never
   resolves. It labels and links only and never confers a right (athenaeum#3286).
+- The access decision log (`athenaeum.access.audit`, athenaeum#3291): an append-only, hash-chained local ledger of access decisions (principal, right, resource, outcome, reason) that holds identifiers and vocabulary values only, never content. Writes, acts, refusals, break-glass, and vault and sensitive reads are always logged; other reads follow the store's `audit_reads`. A row that cannot be written raises `AuditUnwritable` so the caller denies. `athenaeum access log verify` names the seq where the chain first breaks (a row edited but left in canonical form shows at the row after it), `athenaeum access log export-head` and `export_head()` verify the chain before returning the head hash (`ChainBroken` when it does not verify), and `--chain` keeps a separate chain per cross-queue pair. Remote tool-call audit rows gain a `request_id` field.
 - `athenaeum.access.compile_policy` parses and validates the deployment's
   `access:` block (schema version 2) into an immutable `Policy` with a
   `version_hash` that does not depend on key order. An invalid block raises

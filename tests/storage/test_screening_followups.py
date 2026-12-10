@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 
 from athenaeum import raw_screening, sensitivity_routing
-from athenaeum.audit_log import record_sensitive_read  # noqa: F401
 from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.sensitivity import SensitivityMatch, register_recognizer
 from athenaeum.storage import ledger_text
@@ -27,7 +26,7 @@ from athenaeum.storage.backends.git import PushResult
 from athenaeum.storage.facade import open_store
 from athenaeum.storage.routing import available_adapters  # noqa: F401
 from athenaeum.storage.screen import ScreeningError
-from athenaeum.vault_read_gate import VaultReadGate, caller_vault_read_check
+from athenaeum.vault_grant import caller_vault_read_check
 from tests.storage.facade_support import (  # noqa: F401
     RecordingAuthorizer,
     _store_locations,
@@ -315,8 +314,14 @@ def test_a_class_policy_refusal_asks_no_location_and_audits_nothing(tmp_path: Pa
     assert asked == []  # the policy runs before any location is asked, as in the legacy read
 
 
-def test_the_sensitive_read_audit_matches_the_legacy_path(tmp_path: Path) -> None:
-    """With ``caller_vault_read_check`` wired, a read audits exactly as the legacy join does."""
+def test_the_sensitive_read_is_one_decision_and_one_audit_row(tmp_path: Path) -> None:
+    """With ``caller_vault_read_check`` wired, a read is one grant and one ``access_audit`` row.
+
+    The per-vault grant is part of the facade's authorizer (athenaeum#3524): the answer for a
+    principal that holds the vault and one that does not, and a row for each, in the one
+    ledger the facade writes -- there is no second audit log.
+    """
+    from athenaeum.storage import local
     from tests.test_vault_read_grant import ALICE, BOB, CONFIG, seed_two_vaults
 
     knowledge = seed_two_vaults(tmp_path / "knowledge")
@@ -337,53 +342,28 @@ def test_the_sensitive_read_audit_matches_the_legacy_path(tmp_path: Path) -> Non
     (knowledge / "vault_a" / "sensitivity" / "pii").mkdir(parents=True)
     (knowledge / "vault_a" / "sensitivity" / "pii" / f"{rid}.md").write_text(record)
 
-    legacy_log, facade_log = tmp_path / "legacy.jsonl", tmp_path / "facade.jsonl"
+    cache = tmp_path / "cache"
     store = open_store(
         cfg,
         knowledge,
-        cache_dir=tmp_path / "cache",
+        cache_dir=cache,
         vault_read_allowed=caller_vault_read_check(
-            enforce=True,
-            config=cfg,
-            knowledge_root=knowledge,
-            audit_log_path=facade_log,
-            tool_name="storage",
+            enforce=True, config=cfg, knowledge_root=knowledge
         ),
         caller_audience=lambda caller: {"reader"},
     )
-
-    def legacy(principal: tuple[str, str]) -> str | None:
-        gate = VaultReadGate(
-            principal,
-            tool_name="storage",
-            config=cfg,
-            knowledge_root=knowledge,
-            audit_log_path=legacy_log,
-        )
-        return sensitivity_routing.resolve_sensitive_record(
-            "pii", rid, cfg, knowledge, caller_audience={"reader"}, vault_read_allowed=gate
-        )
-
-    outcomes = {}
+    values = {}
     for who, principal in (("alice", ALICE), ("bob", BOB)):
         with acting_as(RequestContext(principal=principal, transport="mcp")):
-            outcomes[who] = store.vault.read("pii", rid)
-            assert outcomes[who] == legacy(principal)
+            values[who] = store.vault.read("pii", rid)
+    assert values == {"alice": "secret-value", "bob": None}
 
-    def audited(path: Path) -> list[tuple[Any, str, str]]:
-        rows = [json.loads(r) for r in path.read_text().splitlines()]
-        return [(tuple(r["principal"]), r["vault"], r["outcome"]) for r in rows]
-
-    # One logical read is one audit row per log. Once the legacy join reads the record
-    # through the storage seam (athenaeum#3250) the facade's gate audits that read too,
-    # in the facade's log, so an allowed read can sit next to the facade read it is
-    # compared with; the refusal is turned away by the join's own vault check first.
-    rows = audited(facade_log)
-    assert [row for i, row in enumerate(rows) if i == 0 or row != rows[i - 1]] == audited(
-        legacy_log
-    )
-    assert [o for _, _, o in audited(legacy_log)] == ["granted", "denied"]
-    assert "secret-value" not in facade_log.read_text()
+    rows = [r for r in local.ledger("access_audit", cache_dir=cache).read() if r["op"] == "read"]
+    assert [(r["principal"], r["location"], r["outcome"]) for r in rows] == [
+        ("/".join(ALICE), "vault_a", "granted"),
+        ("/".join(BOB), "vault_a", "denied"),
+    ]
+    assert "secret-value" not in str(local.ledger("access_audit", cache_dir=cache).read())
 
 
 # -- 4. push on an empty branch -----------------------------------------------------------

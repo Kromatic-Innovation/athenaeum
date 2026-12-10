@@ -69,3 +69,39 @@ def facade(tmp_path: Path, config: dict[str, Any] | None = None, **kw: Any) -> S
         cache_dir=cache,
         **kw,
     )
+
+
+def resolve_record(
+    sensitivity_class: Any,
+    record_id: Any,
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    *,
+    caller_audience: set[str] | None = None,
+    vault_read_allowed: Any = None,
+) -> str | None:
+    """The value of one vault record through the facade's one read seam, or ``None``.
+
+    The vault join (``store.vault.read``) for a one-off store on *knowledge_root*, for tests
+    that check what a pointer resolves to. With *vault_read_allowed* (``vault -> bool``) the
+    read is made as a request principal the vault grant is asked about; without it, as the
+    command line (the install's owner). *caller_audience* is the audience the read is made for.
+    """
+    import tempfile
+
+    from athenaeum.request_context import RequestContext
+
+    request = RequestContext(principal=("https://iss.example", "tester"), transport="mcp")
+    with tempfile.TemporaryDirectory() as cache:
+        store = open_store(
+            config,
+            knowledge_root,
+            cache_dir=cache,
+            vault_read_allowed=(
+                None if vault_read_allowed is None else lambda _c, vault: vault_read_allowed(vault)
+            ),
+            caller_audience=lambda _c: caller_audience,
+        )
+        caller = Caller.system("cli") if vault_read_allowed is None else request
+        with acting_as(caller):
+            return store.vault.read(sensitivity_class, record_id)

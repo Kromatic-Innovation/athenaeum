@@ -14,6 +14,11 @@ Exported:
 * :func:`can`, the location-rights predicate, from
   :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
   before this package existed, and its callers are unchanged).
+* The decision log from :mod:`athenaeum.access.audit`: :func:`append_decision`,
+  :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
+  :func:`export_head`, :class:`ChainVerification`, :class:`ChainBroken`,
+  :class:`AuditUnwritable` and its
+  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
@@ -27,6 +32,17 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from athenaeum.access import install_key
+    from athenaeum.access.audit import (
+        AuditRefused,
+        AuditUnwritable,
+        ChainBroken,
+        ChainVerification,
+        append_decision,
+        export_head,
+        log_decision,
+        should_log,
+        verify_chain,
+    )
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -59,8 +75,12 @@ __all__ = [
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
+    "AuditRefused",
+    "AuditUnwritable",
     "Authorship",
     "Channel",
+    "ChainBroken",
+    "ChainVerification",
     "IdentityProof",
     "Link",
     "Principal",
@@ -80,6 +100,11 @@ __all__ = [
     "load_writer_registry",
     "parse_principals",
     "parse_writer_registry",
+    "append_decision",
+    "export_head",
+    "log_decision",
+    "should_log",
+    "verify_chain",
     "compile_policy",
     "load_policy",
     "install_key",
@@ -104,6 +129,20 @@ _PRINCIPALS_NAMES = frozenset(
     }
 )
 
+_AUDIT_NAMES = frozenset(
+    {
+        "AuditRefused",
+        "AuditUnwritable",
+        "ChainBroken",
+        "ChainVerification",
+        "append_decision",
+        "export_head",
+        "log_decision",
+        "should_log",
+        "verify_chain",
+    }
+)
+
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
@@ -119,6 +158,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import principals
 
         return getattr(principals, name)
+    if name in _AUDIT_NAMES:
+        from athenaeum.access import audit
+
+        return getattr(audit, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 

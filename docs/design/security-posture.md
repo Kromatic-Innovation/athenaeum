@@ -582,11 +582,13 @@ read now also asks the principal of the request, per vault.
   vault shows the same redaction marker as a listing without
   `include_sensitive`, and the item is still listed. The check is made only
   for the items on the returned page.
-- **Audit.** The server's audit log gets one record per vault per sensitive
-  read: the tool name (`recall`, `read_entity` or `list_pending_decisions`),
-  the principal's identity key, the vault and the outcome (`granted` or
+- **Audit.** The grant is one decision of the storage facade's authorizer, and
+  the facade writes the one audit row (`access_audit` in the cache directory):
+  the principal, the operation, the vault and the outcome (`granted` or
   `denied`), written before the read proceeds. It carries no value and no field
-  name. If the log cannot be written the call fails.
+  name. If the ledger cannot be written the read fails. The server's own audit
+  log (`serve.audit_log`) records the tool call and no longer carries a
+  separate vault row.
 - **Unchanged.** A local stdio server and the command line have no resource
   server and no grant check: the sensitive-read flag alone decides.
 

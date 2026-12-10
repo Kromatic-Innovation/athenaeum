@@ -973,7 +973,7 @@ def _read_entity_to_stdout(
     presentation, never behaviour.
     """
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
-    from athenaeum.storage import content_reader_for, load_config
+    from athenaeum.storage import content_reader_for, facade_for, load_config
 
     knowledge_root = local.probe(path.expanduser()).resolved
     config = load_config(knowledge_root)
@@ -1010,10 +1010,8 @@ def _read_entity_to_stdout(
         if include_excluded and isinstance(entity_dict.get("body"), str):
             # athenaeum#3163: the same flag resolves routed-value pointers in
             # the page body, as the MCP `read_entity` tool does.
-            from athenaeum.sensitivity_routing import resolve_pointers_in_text
-
-            entity_dict["body"] = resolve_pointers_in_text(
-                entity_dict["body"], config, knowledge_root
+            entity_dict["body"] = facade_for(knowledge_root, config).vault.resolve(
+                entity_dict["body"]
             )
         payload = json.dumps(entity_dict, indent=2, default=json_date_default)
     except Exception as exc:  # noqa: BLE001 — deliberately broad, see docstring above

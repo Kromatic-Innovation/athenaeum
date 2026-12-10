@@ -445,6 +445,26 @@ register_kind(
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
+# The hash-chained access decision log (athenaeum#3291), one file per chain. A separate kind
+# from ``access_audit``: the facade appends unchained rows there, and one unchained row would
+# break the chain walk. Rows hold identifiers and vocabulary values, never content.
+register_kind(
+    "access_decision_log",
+    private=True,
+    relpath="access-decisions/{key}.jsonl",
+    apis=("ledger",),
+)
+# The newest row's ``seq`` and hash per chain, so an edited or truncated tail is caught
+# (athenaeum#3291). One small JSON value per chain.
+register_kind(
+    "access_decision_head",
+    private=True,
+    relpath="access-decisions/{key}.head.json",
+    apis=("state",),
+)
+register_kind(
+    "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
+)
 # What screening each directory-view write would have done (athenaeum#3522). Private: a
 # row names the object written (a page name is often a person's name), never a value.
 register_kind(
