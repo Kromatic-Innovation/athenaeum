@@ -301,6 +301,12 @@ class PrincipalRegistry:
     def resolve(
         self, identity_key: tuple[str, ...], at: datetime | None = None
     ) -> Principal | None:
+        """The principal *identity_key* resolved to as of *at*; see :meth:`_resolve_at`."""
+        return self._resolve_at(identity_key, at)
+
+    def _resolve_at(
+        self, identity_key: tuple[str, ...], at: datetime | None = None
+    ) -> Principal | None:
         """The principal *identity_key* resolved to as of *at* (default: now).
 
         Of the links for the key already started at *at*, the latest wins; if
@@ -329,7 +335,7 @@ class PrincipalRegistry:
         self, asserter: dict[str, object] | None, at: datetime | None = None
     ) -> Principal | None:
         """Resolve an ``asserter`` block by its :func:`asserter_identity_key`."""
-        return self.resolve(asserter_identity_key(asserter), at)
+        return self._resolve_at(asserter_identity_key(asserter), at)
 
     def with_link(
         self,

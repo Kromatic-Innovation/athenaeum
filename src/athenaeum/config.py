@@ -8860,7 +8860,7 @@ def resolve_principals_path(
 
     default = knowledge_root / "principals.yaml"
     legacy_default = knowledge_root / "writer-registry.yaml"
-    if not default.exists() and legacy_default.exists():
+    if not local.probe(default).exists and local.probe(legacy_default).exists:
         return legacy_default
     return default
 
