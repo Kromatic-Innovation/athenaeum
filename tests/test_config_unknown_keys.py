@@ -77,7 +77,7 @@ def test_the_four_stage_stopping_keys_are_classified_refusing() -> None:
 
 
 def test_ignored_only_key_is_not_refusing() -> None:
-    cfg = {"librarian": {"dimensions_registry_epoch": 2}}
+    cfg = {"librarian": {"scope_aware_recall_enabled": True}}
     assert find_refusing_removed_config_keys(cfg) == []
 
 

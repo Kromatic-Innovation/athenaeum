@@ -179,10 +179,10 @@ class TestConfigCheck:
     def test_ignored_removed_key_warns_but_exits_zero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        root = self._root(tmp_path, "librarian:\n  dimensions_registry_epoch: 2\n")
+        root = self._root(tmp_path, "librarian:\n  scope_aware_recall_enabled: true\n")
         assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
         captured = capsys.readouterr()
-        assert "librarian.dimensions_registry_epoch" in captured.err
+        assert "librarian.scope_aware_recall_enabled" in captured.err
         assert "WARN" in captured.err
 
     def test_unknown_key_warns_but_exits_zero(

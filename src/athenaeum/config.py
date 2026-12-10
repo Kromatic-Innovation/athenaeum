@@ -257,85 +257,6 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "refuses to start while this key is set, because ignoring it would "
         "silently change what a served process returns"
     ),
-    "librarian.comparator_enabled": (
-        "removed in athenaeum#3367; page de-duplication (the five-verdict "
-        "comparator) is now always on, whatever this was set to, and is "
-        "bounded by the run-level call limit, run deadline and spend ceilings"
-    ),
-    "librarian.ingestion_gate_enabled": (
-        "removed in athenaeum#3371; the ingestion gate was built switched off "
-        "and never switched on, so the key is no longer read and has no "
-        "effect"
-    ),
-    "librarian.section_scoped_merge_enabled": (
-        "removed in athenaeum#3377; section-scoped merging (fencing only the "
-        "relevant section of a page into a merge prompt) is now always on, "
-        "so the key is no longer read and the whole-page fallback it "
-        "selected is gone"
-    ),
-    "librarian.page_recompile.merge_near_duplicates": (
-        "removed in athenaeum#3377; the applier now always merges the "
-        "near-duplicate sections a plan proposes, so the key (and its "
-        "environment-variable override) is no "
-        "longer read and merging can no longer be turned off"
-    ),
-    "librarian.dimensions_registry_epoch": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_DIMENSION_REGISTRY_EPOCH` env var) is no longer "
-        "read and has no effect"
-    ),
-    "librarian.dimensions_tree_epoch": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_DIMENSION_TREE_EPOCH` env var) is no longer read "
-        "and has no effect"
-    ),
-    "librarian.min_merge_mean_similarity": (
-        "removed in athenaeum#3380; the mean-similarity merge-proposal gate it "
-        "configured was removed in athenaeum#2435 and its resolver had no "
-        "caller, so this key (and its `ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY` env "
-        "var) is no longer read and has no effect"
-    ),
-    "librarian.receipt_anchor.anchor_interval_minutes": (
-        "removed in athenaeum#3380; its resolver had no caller; the hook reads "
-        "only `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` (env), which is "
-        "unchanged, so this key is no longer read and has no effect"
-    ),
-    "librarian.verdict_epoch_batch_interval_days": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_VERDICT_EPOCH_BATCH_INTERVAL_DAYS` env var) is no "
-        "longer read and has no effect"
-    ),
-    "librarian.compatible_recheck_days": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_COMPATIBLE_RECHECK_DAYS` env var) is no longer "
-        "read and has no effect"
-    ),
-    "librarian.compatible_recheck_writes": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_COMPATIBLE_RECHECK_WRITES` env var) is no longer "
-        "read and has no effect"
-    ),
-    "librarian.sibling_widening_budget": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_SIBLING_WIDENING_BUDGET` env var) is no longer "
-        "read and has no effect"
-    ),
-    "librarian.sibling_widening_min_similarity": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_SIBLING_WIDENING_MIN_SIMILARITY` env var) is no "
-        "longer read and has no effect"
-    ),
-    "librarian.sibling_widening_classes": (
-        "removed in athenaeum#3380; its resolver had no caller, so this key "
-        "(and its `ATHENAEUM_SIBLING_WIDENING_CLASSES` env var) is no longer "
-        "read and has no effect"
-    ),
-    "librarian.policy_pack_edit_proposals_enabled": (
-        "removed in athenaeum#3380; the drafter it gated had no detector and no "
-        "caller, so this key (and its "
-        "`ATHENAEUM_POLICY_PACK_EDIT_PROPOSALS_ENABLED` env var) is no longer "
-        "read and has no effect"
-    ),
     "librarian.scope_aware_recall_enabled": (
         "removed in athenaeum#3742; scope-aware recall filtering is gone and "
         "recall relies on search ranking alone, so this key (and its "
@@ -354,21 +275,6 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "storage.excluded_fields": "0.32.0",
     "storage.excluded_read_mapping": "0.32.0",
     "serve.excluded_fields": "0.31.0",
-    "librarian.comparator_enabled": "0.33.0",
-    "librarian.ingestion_gate_enabled": "0.33.0",
-    "librarian.section_scoped_merge_enabled": "0.33.0",
-    "librarian.page_recompile.merge_near_duplicates": "0.33.0",
-    "librarian.dimensions_registry_epoch": "0.33.0",
-    "librarian.dimensions_tree_epoch": "0.33.0",
-    "librarian.min_merge_mean_similarity": "0.33.0",
-    "librarian.receipt_anchor.anchor_interval_minutes": "0.33.0",
-    "librarian.verdict_epoch_batch_interval_days": "0.33.0",
-    "librarian.compatible_recheck_days": "0.33.0",
-    "librarian.compatible_recheck_writes": "0.33.0",
-    "librarian.sibling_widening_budget": "0.33.0",
-    "librarian.sibling_widening_min_similarity": "0.33.0",
-    "librarian.sibling_widening_classes": "0.33.0",
-    "librarian.policy_pack_edit_proposals_enabled": "0.33.0",
     "librarian.scope_aware_recall_enabled": "0.34.0",
 }
 
