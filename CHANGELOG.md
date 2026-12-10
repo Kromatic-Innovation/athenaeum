@@ -74,6 +74,15 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Changed
 
+- A page description no longer loses dates, year ranges, record ids,
+  version strings or decimal numbers. The contact-data strip that runs on
+  every description now asks the sensitivity registry
+  (`athenaeum.sensitivity`) what an email address or a phone number is,
+  instead of keeping its own looser pattern, which removed any run of nine
+  or more digits and separators. Email addresses and phone numbers are still
+  removed. Recall's email-handle detection and the body-address index used
+  the registry's email definition already and match exactly as before; they
+  now call it instead of carrying a copy (athenaeum#3525).
 - A pointer to a withheld value now becomes a value again in one place only,
   `store.vault.resolve`, applied where a recall, an entity read or the
   command-line query hands text to the caller who asked for sensitive values
@@ -85,6 +94,23 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   scheduled or compile run is never handed a value. Each revealed value is marked
   with an invisible separator, and a write refuses text that carries it, so
   revealed text cannot be stored back.
+
+### Added
+
+- Every installation now has an Ed25519 key, made on first use with no configuration (`athenaeum init` creates it; a second init keeps it). Its `SHA256:` fingerprint is the installation id (athenaeum#3290). The key lives in a machine-local private file, never in a store; two first runs racing make one key. `athenaeum keys show` prints the fingerprint, `athenaeum keys rotate` writes a rotation record signed by both the old and the new key, and `athenaeum keys revoke --self` revokes the key locally. `cryptography` moves from the `signing` extra to a core dependency (the `signing` extra still installs).
+- `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
+  module holds the access module's closed vocabularies as string enums, each
+  with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by
+  `rank()`), `Authorship` (unordered, with `Authorship.RESERVED`),
+  `PrincipalKind`, `AsserterKind`, `Channel` and `Reason`. An unknown value
+  raises `ValueError`, and no member compares with `<` or `>`. Nothing uses
+  them yet. `athenaeum.access.can` is unchanged, and none of this is in
+  `athenaeum.__all__` (athenaeum#3284).
+- `athenaeum.sensitivity.email_matches`, `phone_matches` and
+  `remove_matches`: the registry's definition of an email address and a
+  phone number, for code that needs it without a class decision. A test now
+  fails on an address or phone-number pattern written anywhere else in the
+  package (athenaeum#3525).
 
 ## [0.35.0] - 2026-12-10
 
@@ -174,6 +200,14 @@ For most users:
 - `athenaeum decisions review`, an interactive terminal loop over the same
   decisions with numbered options, recommended first, plus skip and quit. It
   needs a terminal on stdin and exits 2 otherwise (athenaeum#2532).
+
+### Fixed
+
+- The example Claude Code plugin's decision-queue `SessionStart` entry now
+  runs `athenaeum-claude-hook --session-start` through `hooks/launcher.sh`,
+  from the same pinned release the plugin's MCP server uses. It used to look
+  the command up on `PATH`, which a uv-only plugin install does not populate,
+  so the decision notice never appeared (athenaeum#3768).
 
 ## [0.34.0] - 2026-12-09
 

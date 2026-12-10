@@ -26,6 +26,11 @@
   without a unit designator, with or without a trailing city/state/ZIP —
   never non-US formats, PO-box-only lines, or bare postal codes (see the
   recogniser's own docstring for the full in-scope/non-goal list).
+- **One definition (athenaeum#3525)** — :func:`email_matches`,
+  :func:`phone_matches` and :func:`remove_matches`, for modules that need to
+  know what an address or a number looks like without a class decision.
+  ``tests/test_single_detector.py`` fails on an address or phone-number
+  pattern written anywhere outside this module and :mod:`athenaeum.pii`.
 
 No production module imports this one yet as of S1a/S1b — no caller was
 migrated onto :func:`classify` in those two slices (that was slice S3,
@@ -487,9 +492,57 @@ class _StreetAddressRecognizer:
 # module's only side effect.
 # ---------------------------------------------------------------------------
 
-register_recognizer(_EmailRecognizer())
-register_recognizer(_PhoneRecognizer())
+_EMAIL_RECOGNIZER = _EmailRecognizer()
+_PHONE_RECOGNIZER = _PhoneRecognizer()
+
+register_recognizer(_EMAIL_RECOGNIZER)
+register_recognizer(_PHONE_RECOGNIZER)
 register_recognizer(_StreetAddressRecognizer())
+
+
+def email_matches(text: str) -> list[SensitivityMatch]:
+    """The email-address spans of *text*, as the built-in ``email`` recogniser sees them.
+
+    The one definition of an email address for any module that needs one
+    without a class decision (athenaeum#3525): query-shape detection in
+    :mod:`athenaeum.identity_resolution`, the body-address index in
+    :mod:`athenaeum.registry`, the description strip in
+    :mod:`athenaeum.page_description`. Unlike :func:`classify`, this does not
+    consult a class configuration, so a deployment that rebinds or unbinds the
+    ``email`` recogniser in ``sensitivity.classes`` does not change what these
+    modules consider an address. One match per occurrence, in text order, each
+    with its ``span``.
+    """
+    return _EMAIL_RECOGNIZER.detect(text=text, frontmatter=None)
+
+
+def phone_matches(text: str) -> list[SensitivityMatch]:
+    """The phone-number spans of *text*, as the built-in ``phone`` recogniser sees them.
+
+    The phone counterpart of :func:`email_matches`, with the recogniser's
+    false-positive exclusions (record ids, dates, year and port ranges)
+    applied. One match per occurrence, in text order, each with its ``span``.
+    """
+    return _PHONE_RECOGNIZER.detect(text=text, frontmatter=None)
+
+
+def remove_matches(text: str, matches: list[SensitivityMatch]) -> str:
+    """*text* with every span in *matches* cut out (athenaeum#3525).
+
+    Overlapping or span-less matches are skipped rather than cut twice. The
+    surrounding text is left as is: a caller that wants whitespace collapsed
+    does that itself.
+    """
+    pieces: list[str] = []
+    position = 0
+    spans = sorted(m.span for m in matches if m.span is not None)
+    for start, end in spans:
+        if start < position:
+            continue
+        pieces.append(text[position:start])
+        position = end
+    pieces.append(text[position:])
+    return "".join(pieces)
 
 
 # ---------------------------------------------------------------------------

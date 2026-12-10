@@ -1,5 +1,5 @@
 {
-  "description": "Wires the existing examples/claude-code/ recall hooks (unchanged, reused in place -- not copied, see README.md) plus a launcher-owned warm-up step that keeps SessionStart fast on a first run before the pinned athenaeum release has been materialized through uv.",
+  "description": "Wires the existing examples/claude-code/ recall hooks (unchanged, reused in place -- not copied, see README.md) plus two launcher-owned steps: a warm-up that keeps SessionStart fast on a first run before the pinned athenaeum release has been materialized through uv, and the decision-queue notice (athenaeum-claude-hook --session-start), run from that same pinned release so it needs no athenaeum on PATH.",
   "hooks": {
     "SessionStart": [
       {
@@ -24,7 +24,7 @@
           },
           {
             "type": "command",
-            "command": "athenaeum-claude-hook --session-start 2>/dev/null || true",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/launcher.sh\" --session-start-hook 2>/dev/null || true",
             "timeout": 5
           }
         ]

@@ -7,7 +7,7 @@
 #      mode. Blocks (as `uv run` naturally does) if the pinned release has
 #      never been materialized yet; that is a one-time cost the MCP
 #      connection is allowed to wait on.
-#   2. hooks.json's SessionStart entry: `launcher.sh --ensure-ready` --
+#   2. hooks.json's SessionStart entries: `launcher.sh --ensure-ready` --
 #      never blocks. It reports which state holds (ready / a LIVE prior
 #      prepare still running / a STALE prior prepare that died and is being
 #      restarted / one just kicked off) and returns immediately either way,
@@ -17,6 +17,11 @@
 #      SIGKILL, the session closing, a reboot mid-build -- which otherwise
 #      wedges every future session in "still preparing" forever with no
 #      self-recovery. See `_lock_is_live` below.
+#      And `launcher.sh --session-start-hook` -- runs the decision-queue
+#      `athenaeum-claude-hook --session-start` from the SAME pinned release,
+#      so it works with no athenaeum on PATH (athenaeum#3768). Never blocks
+#      either: before the pinned release is ready it prints nothing and
+#      exits 0.
 #
 # Deliberately POSIX-ish bash with (almost) no external-command dependency
 # on its two tested paths (see tests/test_claude_code_plugin.py):
@@ -63,6 +68,11 @@ MANIFEST="${PLUGIN_ROOT}/.claude-plugin/plugin.json"
 # ---------------------------------------------------------------------------
 if ! command -v uv >/dev/null 2>&1; then
   _uv_msg="[athenaeum plugin] 'uv' was not found on PATH. This plugin requires uv to run the pinned athenaeum release -- there is no pip fallback here. Install it (see https://docs.astral.sh/uv/getting-started/installation/ or run: curl -LsSf https://astral.sh/uv/install.sh | sh), then restart this session. Note: if this plugin's MCP server already failed to connect once, Claude Code caches that failure and may keep athenaeum skipped for about 15 minutes even after uv is installed. To retry at once, edit the plugin config: run /plugin, open athenaeum and save its configuration (or run: claude plugin configure athenaeum@athenaeum-claude-plugin)."
+  if [ "${1:-}" = "--session-start-hook" ]; then
+    # The --ensure-ready entry that runs just before this one in hooks.json
+    # already showed the uv message; saying it twice adds nothing.
+    exit 0
+  fi
   if [ "${1:-}" = "--ensure-ready" ]; then
     # SessionStart hook: stdout is the ONLY channel the user and the model
     # both see (stderr only reaches a debug log -- athenaeum#3046). Emit hook
@@ -266,6 +276,23 @@ if [ "${1:-}" = "--ensure-ready" ]; then
     echo "[athenaeum plugin] still preparing athenaeum ${PINNED_VERSION} via uv (first run) -- recall runs in reduced/FTS5-only mode until this finishes; see ${PREPARE_LOG}."
   fi
   exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Decision-queue SessionStart hook (athenaeum#3768): run the packaged
+# `athenaeum-claude-hook --session-start` from the pinned release rather than
+# from PATH, which a uv-only plugin install does not populate. Only once the
+# ready marker exists -- then the environment is already in uv's cache and
+# `uv run` starts in well under the hook's timeout. Before that it prints
+# nothing and exits 0: the --ensure-ready entry has already started the
+# build, and a cold dependency resolution must never stall a session.
+# stdin (the SessionStart payload) passes through to the hook.
+# ---------------------------------------------------------------------------
+if [ "${1:-}" = "--session-start-hook" ]; then
+  if [ ! -f "$READY_MARKER" ]; then
+    exit 0
+  fi
+  exec uv run --python 3.13 --with "$PINNED_SPEC" athenaeum-claude-hook --session-start
 fi
 
 # ---------------------------------------------------------------------------
