@@ -466,26 +466,57 @@ class TestRoutedValuePointer:
         assert match is not None
         return match.group(1), match.group(2), email
 
-    def test_gate_decides_before_the_record_is_read(self, tmp_path: Path) -> None:
-        from tests.storage.facade_support import resolve_record
+    def test_gate_decides_before_the_record_is_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A refused grant is decided before the vault location's backend is touched.
+
+        The read is counted at the backend seam of the vault location (no stdlib spy,
+        athenaeum#3602). The granted read is the positive control: the same spy sees the
+        record read, so an empty count on the refusal is not a blind spy.
+        """
+        import tempfile
+
+        from athenaeum.request_context import RequestContext, acting_as
+        from athenaeum.storage.facade import open_store
 
         cfg = ROUTING_ON
         cls, record_id, email = self._routed(tmp_path)
-        assert resolve_record(cls, record_id, cfg, tmp_path) == email
-
         asked: list[str] = []
+        allow = {"value": False}
 
-        def deny(vault: str) -> bool:
+        def grant(_caller: Any, vault: str) -> bool:
             asked.append(vault)
-            return False
+            return allow["value"]
 
-        # the grant is asked, and a refusal resolves to nothing, as a missing record does
-        assert resolve_record(cls, record_id, cfg, tmp_path, vault_read_allowed=deny) is None
-        assert asked
-        assert (
-            resolve_record(cls, record_id, cfg, tmp_path, vault_read_allowed=lambda v: True)
-            == email
-        )
+        request = RequestContext(principal=("https://iss.example", "tester"), transport="mcp")
+        with tempfile.TemporaryDirectory() as cache:
+            store = open_store(
+                cfg,
+                tmp_path,
+                cache_dir=cache,
+                vault_read_allowed=grant,
+                caller_audience=lambda _c: None,
+            )
+            location = store.vault.locations(cls)[0]
+            backend = store._locations[location].backend
+            reads: list[Any] = []
+            real_read = backend.read
+
+            def counted(key: Any, *a: Any, **k: Any) -> bytes:
+                reads.append(key)
+                return real_read(key, *a, **k)
+
+            monkeypatch.setattr(backend, "read", counted)
+            with acting_as(request):
+                # refused: the grant is asked, the answer is nothing, and no record is read
+                assert store.vault.read(cls, record_id) is None
+                assert asked == [location]
+                assert reads == []
+                # granted: the same spy sees the record read, and the value comes back
+                allow["value"] = True
+                assert store.vault.read(cls, record_id) == email
+                assert len(reads) == 1
 
 
 class TestInternalListingsDisposition:

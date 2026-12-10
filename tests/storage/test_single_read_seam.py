@@ -259,3 +259,87 @@ def test_revealed_text_cannot_be_written_back(tmp_path: Path) -> None:
         assert store.pages.read("p.md").decode() == text  # the page is untouched
         assert store.pages.stat("copy.md") is None
         store.pages.put("p.md", text.encode())  # the text as delivered with pointers is fine
+
+
+# -- 7. the served store's class decision (Quine review of PR athenaeum#3776) ---------
+
+
+@pytest.mark.parametrize("pinned", [None, {"reader"}, {"someone-else"}])
+def test_the_served_store_applies_the_class_policy_the_legacy_resolver_did(
+    tmp_path: Path, pinned: set[str] | None
+) -> None:
+    """``create_server`` gives its store the server's pinned audience, so nothing widens.
+
+    Before athenaeum#3524 the served reveal (``read_entity`` with ``include_sensitive``)
+    called the legacy resolver with ``caller_audience=<the server's pin>``, and the class
+    gate was ``class_read_authorized(cls, config, pin)`` (``None`` is the owner, the
+    unpinned server's meaning everywhere in ``mcp_server``). The served store must answer
+    exactly that for a request principal: no wider on an unpinned server, no narrower on a
+    pinned one.
+    """
+    from athenaeum.mcp_server import create_server
+    from athenaeum.sensitivity_routing import class_read_authorized
+
+    cfg = _config()
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "wiki").mkdir()
+    server = create_server(
+        raw_root=tmp_path / "raw",
+        wiki_root=tmp_path / "wiki",
+        cache_dir=tmp_path / "cache",
+        config=cfg,
+        caller_audience=pinned,
+    )
+    store = server.store  # type: ignore[attr-defined]
+    for request in (ALICE, BOB):
+        assert store._class_read_allowed(request, "pii") is class_read_authorized(
+            "pii", cfg, pinned
+        )
+    assert store._class_read_allowed(ALICE, "no-such-class") is False
+
+
+def _calls_by_function(path: Path, predicate: Any) -> set[str]:
+    """``"<file>::<enclosing function>"`` for each call in *path* that *predicate* accepts."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: set[str] = set()
+
+    def walk(node: ast.AST, enclosing: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            name = enclosing
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                name = child.name
+            if isinstance(child, ast.Call) and predicate(child.func):
+                found.add(f"{path.relative_to(SRC).as_posix()}::{name}")
+            walk(child, name)
+
+    walk(tree, "<module>")
+    return found
+
+
+def test_only_the_delivery_edges_consult_the_class_audience() -> None:
+    """The store's audience is read by ``VaultSpace.read`` alone, reached only from the edges.
+
+    The served store's audience provider therefore decides nothing for recall, decision or
+    listing reads: those ask ``vault.read_check()`` / ``may_read``, the location authorizer,
+    which no audience changes.
+    """
+
+    def class_check(func: ast.expr) -> bool:
+        return isinstance(func, ast.Attribute) and func.attr == "_class_read_allowed"
+
+    def vault_value_read(func: ast.expr) -> bool:
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr in ("read", "resolve")
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "vault"
+        )
+
+    class_checks: set[str] = set()
+    value_reads: set[str] = set()
+    for path in sorted(SRC.rglob("*.py")):
+        class_checks |= _calls_by_function(path, class_check)
+        if "storage" not in path.relative_to(SRC).parts:
+            value_reads |= _calls_by_function(path, vault_value_read)
+    assert class_checks == {"storage/facade.py::read"}
+    assert value_reads == {"mcp_server.py::entity_read", "_cmd_query.py::_read_entity_to_stdout"}
