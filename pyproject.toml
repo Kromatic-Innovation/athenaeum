@@ -47,6 +47,11 @@ dependencies = [
     # "Supported dependency ranges" in docs/guides/install.md).
     "anthropic>=0.50.0,<3.0",
     "pydantic>=2.0,<3.0",
+    # athenaeum#3290: every installation makes an Ed25519 key on first use, with no
+    # configuration, so the library that signs with it is core (it was the `signing`
+    # extra). Imported lazily by `access/install_key.py`. Same bounds as the extra;
+    # the lock pins it for every CI job.
+    "cryptography>=42,<51",
 ]
 
 [project.optional-dependencies]
@@ -94,9 +99,10 @@ maya-eval = [
     "transformers>=4.40,<6.0",
     "torch>=2.2,<3.0",
 ]
-# Issue athenaeum#2039: Ed25519 signing for transcript receipts. An OPT-IN
-# extra, not a core dependency: the sealer defaults to `noop`, so a plain
-# install never needs it, and `receipt_sealers.py` imports `cryptography`
+# Issue athenaeum#2039: Ed25519 signing for transcript receipts. Since
+# athenaeum#3290 `cryptography` is a core dependency (the installation key), so this
+# extra is kept only so `athenaeum[signing]` keeps installing; it adds nothing. The
+# receipt sealer defaults to `noop`, and `receipt_sealers.py` imports `cryptography`
 # lazily (inside the sign/verify calls) so merely importing the module costs
 # nothing without it. NOT in `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py) --
 # the deploy worktree installs `mcp,vector,witness` only. Upper-bounded like

@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -261,8 +260,18 @@ def render_registry(registry: dict[str, Any]) -> str:
 #: machine, and is never written at the knowledge root (athenaeum#3477).
 BODY_EMAIL_INDEX_NAME = "registry-body-emails.json"
 
-#: Same shape :mod:`athenaeum.identity_resolution` uses to detect an address.
-_BODY_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+def _body_emails(body: str) -> list[str]:
+    """Every address in *body*, in order.
+
+    Asks the sensitivity registry (:func:`athenaeum.sensitivity.email_matches`)
+    rather than keeping a pattern here, so this index and
+    :mod:`athenaeum.identity_resolution` agree on what an address is
+    (athenaeum#3525).
+    """
+    from athenaeum.sensitivity import email_matches
+
+    return [m.value for m in email_matches(body)]
 
 
 def body_email_key(address: str) -> str:
@@ -300,7 +309,7 @@ def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
         uid = _clean_scalar(meta.get("uid")) if meta else ""
         if not uid or not _is_person_page(meta):
             continue
-        for address in _BODY_EMAIL_RE.findall(body):
+        for address in _body_emails(body):
             index.setdefault(body_email_key(address), set()).add((uid, name))
     return {
         "version": REGISTRY_VERSION,
@@ -345,6 +354,6 @@ def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
         meta, body = parse_frontmatter(text)
         if _clean_scalar(meta.get("uid") if meta else "") != uid or not _is_person_page(meta):
             continue
-        if any(a.lower() == wanted for a in _BODY_EMAIL_RE.findall(body)):
+        if any(a.lower() == wanted for a in _body_emails(body)):
             uids.add(uid)
     return sorted(uids)
