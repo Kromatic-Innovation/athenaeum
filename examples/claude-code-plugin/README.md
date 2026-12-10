@@ -43,9 +43,15 @@ four reused hook scripts. The thin repo has no such sibling, so:
   its `hooks.json` points at `${CLAUDE_PLUGIN_ROOT}/hooks/<script>`:
   `session-start-recall.sh`, `user-prompt-recall.sh`,
   `wiki-context-inject.sh`, `pre-compact-save.sh`.
-- The decision-queue session-start entry is the packaged
-  `athenaeum-claude-hook --session-start` command, not a script, so there is
-  nothing to vendor for it (athenaeum#2532 removed `pending-questions-surface.sh`).
+- The decision-queue session-start entry runs
+  `hooks/launcher.sh --session-start-hook`, which is already part of the
+  plugin tree, so there is nothing to vendor for it (athenaeum#2532 removed
+  `pending-questions-surface.sh`). The launcher runs the packaged
+  `athenaeum-claude-hook --session-start` command from the same pinned
+  release it uses for the MCP server, so the entry needs no athenaeum on
+  `PATH` (athenaeum#3768). Until that release has been prepared through `uv`
+  (the `--ensure-ready` entry starts it on the first session), the entry
+  prints nothing.
 
 This repo's copies in `examples/claude-code/` remain the single source of
 truth. The thin repo's copies must not be edited in place.
