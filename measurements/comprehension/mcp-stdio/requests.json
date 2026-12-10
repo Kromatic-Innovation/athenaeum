@@ -1,0 +1,16 @@
+[
+  { "id": "q1", "request": "I already have Dana Reyes's uid (per_7k2m9q). What is her email address?", "expected": "read_entity", "nearMiss": "recall" },
+  { "id": "q2", "request": "Find the person we spoke to at Northwind about the pilot and give me their phone number.", "expected": "recall", "nearMiss": "read_entity" },
+  { "id": "q3", "request": "List every person whose current company is Northwind, with their Google contact email.", "expected": "enumerate_entities", "nearMiss": "recall" },
+  { "id": "q4", "request": "What do we know about the Orion project?", "expected": "recall", "nearMiss": "enumerate_entities" },
+  { "id": "q5", "request": "Remember that I prefer aisle seats on flights.", "expected": "remember", "nearMiss": "set_capture_rule" },
+  { "id": "q6", "request": "From now on, don't keep anything tagged personal.", "expected": "set_capture_rule", "nearMiss": "relevance_policy" },
+  { "id": "q7", "request": "What are you set to remember about me?", "expected": "relevance_policy", "nearMiss": "set_capture_rule" },
+  { "id": "q8", "request": "What kinds of things does this knowledge base track, and which fields can I filter on?", "expected": "entity_schema", "nearMiss": "enumerate_entities" },
+  { "id": "q9", "request": "At session start, give me a one-line status of how many decisions are waiting for me.", "expected": "queue_digest", "nearMiss": "list_pending_decisions" },
+  { "id": "q10", "request": "Show me all the pending questions and merge proposals so I can work through them.", "expected": "list_pending_decisions", "nearMiss": "queue_digest" },
+  { "id": "q11", "request": "Approve merge proposal m_3f9a.", "expected": "resolve_merge", "nearMiss": "resolve_question" },
+  { "id": "q12", "request": "I'm not sure whether the user meant the stricter reading of their instruction. Log this so a human can decide later, after this session ends.", "expected": "raise_decision", "nearMiss": "resolve_question" },
+  { "id": "q13", "request": "When was the no-meetings-on-Friday axiom promoted, and by whom?", "expected": "list_axiom_audit" },
+  { "id": "q14", "request": "Translate this paragraph into Spanish.", "expected": "none" }
+]
