@@ -172,8 +172,7 @@ def parse_writer_registry(text: str) -> WriterRegistry:
         raise WriterRegistryError("writer registry: empty document")
     if not isinstance(raw, dict):
         raise WriterRegistryError(
-            "writer registry: top-level document must be a mapping "
-            f"(got {type(raw).__name__})"
+            f"writer registry: top-level document must be a mapping (got {type(raw).__name__})"
         )
 
     version = raw.get("version")
@@ -243,9 +242,7 @@ def load_writer_registry(path: Path) -> WriterRegistry:
             return WriterRegistry(version=SUPPORTED_REGISTRY_VERSION)
         text = raw.decode("utf-8")
     except OSError as exc:
-        raise WriterRegistryError(
-            f"writer registry: could not read {path} ({exc})"
-        ) from exc
+        raise WriterRegistryError(f"writer registry: could not read {path} ({exc})") from exc
     return parse_writer_registry(text)
 
 

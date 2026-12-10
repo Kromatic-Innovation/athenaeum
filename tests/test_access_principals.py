@@ -151,7 +151,7 @@ def test_reserved_iss_refused_in_registry_file(iss: str) -> None:
     """A people identity cannot claim an ``install``/``ldap`` namespace key."""
     bad = V2.replace(
         "- {iss: https://idp.example.org, sub: u-1}",
-        f"- {{iss: {iss}, sub: \"{FP}\", valid_from: 2027-01-01}}",
+        f'- {{iss: {iss}, sub: "{FP}", valid_from: 2027-01-01}}',
     )
     with pytest.raises(P.PrincipalsError, match="reserved"):
         P.parse_principals(bad)
