@@ -14,6 +14,9 @@ Exported:
 * :func:`can`, the location-rights predicate, from
   :mod:`athenaeum.access.predicate` (it was the whole of ``athenaeum.access``
   before this package existed, and its callers are unchanged).
+* :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
+  :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
+  validated ``access:`` block.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.vocab import (
         AsserterKind,
@@ -39,13 +43,18 @@ __all__ = [
     "IdentityProof",
     "PrincipalKind",
     "Reason",
+    "Policy",
+    "PolicyError",
     "Right",
     "can",
+    "compile_policy",
+    "load_policy",
 ]
 
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
+_POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
 def __getattr__(name: str) -> Any:
@@ -53,6 +62,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import vocab
 
         return getattr(vocab, name)
+    if name in _POLICY_NAMES:
+        from athenaeum.access import policy
+
+        return getattr(policy, name)
     if name == "can":
         from athenaeum.access import predicate
 

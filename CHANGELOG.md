@@ -74,6 +74,13 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- `athenaeum.access.compile_policy` parses and validates the deployment's
+  `access:` block (schema version 2) into an immutable `Policy` with a
+  `version_hash` that does not depend on key order. An invalid block raises
+  `PolicyError` naming the key path; `approval.mode` accepts only
+  `local-channels`. A missing block gives `Policy.single_owner()`, and
+  `load_policy(config)` reads the block from the loaded config, never from a
+  store. Nothing enforces it yet (athenaeum#3285).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by
