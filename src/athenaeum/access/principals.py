@@ -484,7 +484,17 @@ def upgrade_writer_registry(registry: WriterRegistry) -> PrincipalRegistry:
     ``person`` maps to a person, ``software_agent`` to an agent and
     ``organization`` to a person with ``asserter_type="organization"``. A
     version-1 entry carries no owner, so none becomes a ``service``.
+
+    An entry whose ``iss`` is a reserved namespace (``install``, ``ldap``) is
+    refused with :class:`WriterRegistryError`, exactly as a version-2 identity
+    is: an upgraded link would otherwise skip every installation and LDAP check.
     """
+    for w in registry.writers:
+        if w.identity_key and w.identity_key[0] in _RESERVED_ISS:
+            raise WriterRegistryError(
+                f"writer registry: {w.label!r} iss {w.identity_key[0]!r} is reserved for "
+                "the registry's own installation and ldap identities"
+            )
     kinds = {"software_agent": PrincipalKind.AGENT.value}
     principals = tuple(
         Principal(

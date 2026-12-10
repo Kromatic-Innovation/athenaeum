@@ -158,6 +158,21 @@ def test_reserved_iss_refused_in_registry_file(iss: str) -> None:
 
 
 @pytest.mark.parametrize("iss", ["install", "ldap"])
+def test_reserved_iss_refused_in_a_version_1_registry(iss: str, tmp_path: Path) -> None:
+    """A legacy writer entry cannot claim an ``install``/``ldap`` key either."""
+    bad = V1.replace(
+        "iss: https://idp.example.org\n    sub: svc-release-bot", f'iss: {iss}\n    sub: "{FP}"'
+    )
+    assert bad != V1
+    with pytest.raises(P.WriterRegistryError, match="reserved"):
+        P.parse_principals(bad)
+    path = tmp_path / "writer-registry.yaml"
+    path.write_text(bad, encoding="utf-8")
+    with pytest.raises(P.PrincipalsError, match="reserved"):
+        P.load_principals(path)
+
+
+@pytest.mark.parametrize("iss", ["install", "ldap"])
 def test_self_declared_asserter_cannot_borrow_reserved_namespace(iss: str) -> None:
     """A frontmatter asserter ``{iss: install, sub: <fingerprint>}`` does not resolve."""
     reg = P.parse_principals(V2)
