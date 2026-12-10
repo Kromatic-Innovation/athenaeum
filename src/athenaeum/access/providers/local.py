@@ -30,8 +30,14 @@ def default_installation_lookup() -> tuple[str, str] | None:
     """The installation identity, or ``None`` (no module, no function, no key)."""
     try:
         module = importlib.import_module("athenaeum.access.install_key")
-        lookup = module.installation_id_if_present
-    except (ModuleNotFoundError, AttributeError):
+    except ModuleNotFoundError as exc:
+        # Only the module itself being absent means "no installation key"; a
+        # dependency missing inside it must surface, not silently swap identity.
+        if exc.name != "athenaeum.access.install_key":
+            raise
+        return None
+    lookup = getattr(module, "installation_id_if_present", None)
+    if lookup is None:
         return None
     found = lookup()
     return (str(found[0]), str(found[1])) if found else None

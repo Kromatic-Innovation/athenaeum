@@ -78,10 +78,22 @@ class TestLocal:
         import importlib
 
         def missing(name: str):
-            raise ModuleNotFoundError(name)
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
 
         monkeypatch.setattr(importlib, "import_module", missing)
         assert default_installation_lookup() is None
+
+    def test_default_lookup_surfaces_a_dependency_missing_inside_the_module(
+        self, monkeypatch
+    ) -> None:
+        import importlib
+
+        def broken(name: str):
+            raise ModuleNotFoundError("No module named 'cryptography'", name="cryptography")
+
+        monkeypatch.setattr(importlib, "import_module", broken)
+        with pytest.raises(ModuleNotFoundError):
+            default_installation_lookup()
 
     def test_default_lookup_uses_installation_module(self, monkeypatch) -> None:
         import importlib

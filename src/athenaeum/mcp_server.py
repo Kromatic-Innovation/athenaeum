@@ -4560,7 +4560,7 @@ def create_server(
     )
 
     _identity_provider_name = startup_provider_name(
-        resource_server=serve_auth is not None, config=config
+        resource_server=serve_auth is not None, config=_store_config
     )
     _identity_provider = get_identity_provider(_identity_provider_name)
 
