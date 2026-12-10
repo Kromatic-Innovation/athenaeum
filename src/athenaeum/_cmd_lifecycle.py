@@ -316,6 +316,17 @@ def _print_git_hooks_notice(target: Path) -> None:
     )
 
 
+def _ensure_installation_key() -> None:
+    """Create this installation's key if absent (athenaeum#3290); a second init keeps it."""
+    from athenaeum.access import install_key
+    from athenaeum.storage import local
+
+    try:
+        print(f"Installation key: {install_key.installation_id()[1]}")
+    except (OSError, local.LocalRefusal, install_key.InstallKeyError) as exc:
+        print(f"warning: could not create the installation key: {exc}", file=sys.stderr)
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.doctor import check_key_mode
@@ -341,6 +352,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
     print(f"Initialized knowledge directory at {target}")
+    _ensure_installation_key()
     if not no_history:
         _print_git_hooks_notice(target)
     if no_history:

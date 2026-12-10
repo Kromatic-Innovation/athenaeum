@@ -478,6 +478,16 @@ register_kind(
     overridable=True,
 )
 register_kind("config_env", private=True, relpath="config.env", apis=("secret",))
+# The installation key (athenaeum#3290): an Ed25519 seed, created once by exclusive create.
+# Deliberately NOT ``overridable`` and without ``override_env``: no configuration value may
+# redirect which key an installation signs with.
+register_kind("install_key", private=True, relpath="install-key", apis=("secret",))
+# The key's rotation and revocation records. Public keys and signatures only, never a seed.
+register_kind(
+    "install_key_ledger", private=True, relpath="install-key-ledger.jsonl", apis=("ledger",)
+)
+# Serialises rotate / revoke; creation needs no lock (it is exclusive).
+register_kind("install_key_lock", private=True, relpath="install-key.lock", apis=("lock",))
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
 )
@@ -1620,6 +1630,22 @@ class Secret:
     def write(self, data: bytes) -> None:
         _prepare_file(self._k, self._path, self._anchor)
         _write_atomic(self._path, bytes(data), private=True, guard=_guard_label(self._k))
+
+    def create_exclusive(self, data: bytes) -> bool:
+        """Create the file with *data* only if the name is free; ``True`` when this call made it.
+
+        The content is fully written and fsynced before the name appears (hard-linked into
+        place), so a concurrent reader never sees a partial file, and of any number of
+        racing callers exactly one gets ``True``. An existing file is left untouched.
+        """
+        _prepare_file(self._k, self._path, self._anchor)
+        try:
+            _write_atomic(
+                self._path, bytes(data), private=True, guard=_guard_label(self._k), exclusive=True
+            )
+        except VersionConflict:
+            return False
+        return True
 
     def delete(self) -> None:
         _guard(self._k, self._path)
