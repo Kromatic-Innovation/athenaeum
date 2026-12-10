@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import multiprocessing
 import os
 import stat
@@ -145,10 +146,14 @@ def test_rotation_record_verifies_under_both_keys(tmp_path: Path) -> None:
     assert install_key.verify_rotation(record)
     assert install_key.rotation_records(tmp_path) == [record]
     body = install_key._rotation_body(record)
-    assert install_key.verify(old_fp, old_pub, body, base64.b64decode(record["sig_old"]))
-    assert install_key.verify(new_fp, new_pub, body, base64.b64decode(record["sig_new"]))
+    dom = install_key.ROTATION_DOMAIN
+    sig_old, sig_new = base64.b64decode(record["sig_old"]), base64.b64decode(record["sig_new"])
+    assert install_key._verify_in(dom, old_fp, old_pub, body, sig_old)
+    assert install_key._verify_in(dom, new_fp, new_pub, body, sig_new)
     # Neither signature stands in for the other.
-    assert not install_key.verify(old_fp, old_pub, body, base64.b64decode(record["sig_new"]))
+    assert not install_key._verify_in(dom, old_fp, old_pub, body, sig_new)
+    # A record signature is not a `sign()` signature.
+    assert not install_key.verify(old_fp, old_pub, body, sig_old)
     tampered = {**record, "new": old_fp}
     assert not install_key.verify_rotation(tampered)
     # The new key is current and signs.
@@ -193,3 +198,156 @@ def test_keys_cli(
     capsys.readouterr()
     assert cli.main(["keys", "revoke", "--self"]) == 0
     assert install_key.is_revoked()
+
+
+def test_sign_cannot_forge_a_rotation_record(tmp_path: Path) -> None:
+    old_fp, old_pub = _fp(tmp_path), install_key.public_key(tmp_path)
+    record = install_key.rotate(tmp_path)
+    body = install_key._rotation_body(record)
+    # A caller of sign() with chosen bytes gets a DOMAIN signature, never a record signature.
+    forged = {**record, "sig_old": base64.b64encode(install_key.sign(body, tmp_path)).decode()}
+    assert not install_key.verify_rotation(forged)
+    assert not install_key._verify_in(
+        install_key.ROTATION_DOMAIN, old_fp, old_pub, body, install_key.sign(body, tmp_path)
+    )
+    domains = {install_key.DOMAIN, install_key.ROTATION_DOMAIN, install_key.REVOKE_DOMAIN}
+    assert len(domains) == 3
+
+
+def test_sign_cannot_forge_a_revocation_record(tmp_path: Path) -> None:
+    fp = _fp(tmp_path)
+    ledger = local.ledger("install_key_ledger", cache_dir=tmp_path)
+    record = {"type": "revocation", "v": 1, "fingerprint": fp, "at": "2026-01-01T00:00:00Z"}
+    body = install_key._revocation_body(record)
+    record["sig"] = base64.b64encode(install_key.sign(body, tmp_path)).decode()
+    ledger.append(record)
+    with pytest.raises(install_key.InstallKeyError, match="does not verify"):
+        install_key.is_revoked(tmp_path)
+    with pytest.raises(install_key.InstallKeyError):
+        install_key.sign(b"x", tmp_path)
+
+
+def test_corrupted_ledger_line_fails_closed(tmp_path: Path) -> None:
+    install_key.revoke_self(tmp_path)
+    ledger_path = tmp_path / "install-key-ledger.jsonl"
+    row = ledger_path.read_text().splitlines()[0]
+    ledger_path.write_text(row[: len(row) // 2] + "\n")  # the revocation row, torn
+    with pytest.raises(install_key.InstallKeyError, match="unreadable"):
+        install_key.is_revoked(tmp_path)
+    with pytest.raises(install_key.InstallKeyError):
+        install_key.sign(b"x", tmp_path)
+    ledger_path.write_text("5\n")  # parses, but is not a record
+    with pytest.raises(install_key.InstallKeyError):
+        install_key.sign(b"x", tmp_path)
+    ledger_path.write_bytes(b"\xff\xfe\n")
+    with pytest.raises(install_key.InstallKeyError):
+        install_key.sign(b"x", tmp_path)
+
+
+def test_revocation_row_is_signed_and_verifies(tmp_path: Path) -> None:
+    record = install_key.revoke_self(tmp_path)
+    assert install_key._verify_revocation(record, install_key.public_key(tmp_path))
+    assert not install_key.verify(
+        record["fingerprint"],
+        install_key.public_key(tmp_path),
+        install_key._revocation_body(record),
+        base64.b64decode(record["sig"]),
+    )
+
+
+def test_real_config_knobs_do_not_change_the_fingerprint_or_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    before = install_key.installation_id()  # exactly as `init` calls it: no arguments
+    key_file = cache / "install-key"
+    seed = key_file.read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    cfg = (
+        f"cache_dir: {elsewhere}\nsearch_backend: fts5\nauto_recall: false\n"
+        f"storage:\n  history: none\n  cache_dir: {elsewhere}\n"
+        "owner:\n  uid: someone\nvector:\n  provider: none\n"
+    )
+    for target in (work, tmp_path):
+        (target / "athenaeum.yaml").write_text(cfg)
+    assert install_key.installation_id() == before
+    assert key_file.read_bytes() == seed
+    assert not elsewhere.exists()
+    # And through the real `init` path, which has its own config in the knowledge dir.
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "athenaeum.yaml").write_text(cfg)
+    assert cli.main(["init", "--path", str(kb), "--no-history"]) == 0
+    assert install_key.installation_id() == before
+    assert key_file.read_bytes() == seed
+    assert not elsewhere.exists()
+
+
+def test_the_cache_root_selects_the_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    fp_a, fp_b = _fp(a), _fp(b)
+    assert fp_a != fp_b
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(a))
+    assert install_key.installation_id()[1] == fp_a
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(b))
+    assert install_key.installation_id()[1] == fp_b
+    assert install_key.installation_id(a)[1] == fp_a  # the argument wins over the env
+
+
+def test_exclusive_create_falls_back_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_link(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", no_link)
+    sec = local.secret("install_key", cache_dir=tmp_path)
+    assert sec.create_exclusive(b"a" * 32) is True
+    assert sec.create_exclusive(b"b" * 32) is False
+    assert sec.read() == b"a" * 32
+    assert stat.S_IMODE(os.stat(tmp_path / "install-key").st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
+    # A key made through the fallback is a normal key.
+    assert install_key.installation_id(tmp_path)[0] == "install"
+
+
+def test_other_link_errors_still_raise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_space(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "link", no_space)
+    with pytest.raises(OSError):
+        local.secret("install_key", cache_dir=tmp_path).create_exclusive(b"a" * 32)
+
+
+def test_a_short_seed_is_a_creation_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_key, "_PARTIAL_WAIT", 0.001)
+    sec = local.secret("install_key", cache_dir=tmp_path)
+    full = b"k" * 32
+    sec.write(b"")  # the fallback has made the name but not yet written
+    real_read = local.Secret.read
+    calls = {"n": 0}
+
+    def read(self: local.Secret) -> bytes | None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            self.write(full)
+        return real_read(self)
+
+    monkeypatch.setattr(local.Secret, "read", read)
+    private = install_key._load(tmp_path, create=False)
+    assert private is not None and calls["n"] >= 3
+    # A seed that stays short is still refused, not replaced.
+    monkeypatch.setattr(local.Secret, "read", real_read)
+    sec.write(b"short")
+    monkeypatch.setattr(install_key, "_PARTIAL_RETRIES", 2)
+    with pytest.raises(install_key.InstallKeyError):
+        install_key.installation_id(tmp_path)

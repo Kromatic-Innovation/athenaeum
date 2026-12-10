@@ -1142,6 +1142,40 @@ def _write_atomic(
         os.close(parent_fd)
 
 
+#: ``os.link`` failures meaning "this filesystem has no hard links" (not "name taken").
+_NO_HARDLINK_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EMLINK})
+
+
+def _create_in_place(parent_fd: int, name: str, data: bytes, *, private: bool, shown: Path) -> None:
+    """Exclusive-create fallback for filesystems without hard links.
+
+    ``O_CREAT|O_EXCL`` still picks one winner, but the name appears before the content is
+    written, so a concurrent reader can see a short file; readers that care retry.
+    """
+    try:
+        fd = paths.open_at(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
+            _file_mode(private),
+            parent_fd,
+        )
+    except FileExistsError:
+        raise VersionConflict(f"{shown} already exists") from None
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if private:
+                os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        try:
+            os.unlink(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def _write_atomic_at(
     parent_fd: int,
     name: str,
@@ -1179,6 +1213,10 @@ def _write_atomic_at(
                 os.link(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             except FileExistsError:
                 raise VersionConflict(f"{shown} already exists") from None
+            except OSError as exc:
+                if exc.errno not in _NO_HARDLINK_ERRNOS:
+                    raise
+                _create_in_place(parent_fd, name, data, private=private, shown=shown)
             os.unlink(tmp, dir_fd=parent_fd)
         else:
             os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
@@ -1636,7 +1674,9 @@ class Secret:
 
         The content is fully written and fsynced before the name appears (hard-linked into
         place), so a concurrent reader never sees a partial file, and of any number of
-        racing callers exactly one gets ``True``. An existing file is left untouched.
+        racing callers exactly one gets ``True``. An existing file is left untouched. On a
+        filesystem without hard links it falls back to ``O_CREAT|O_EXCL`` plus a write: still
+        one winner, but a reader may briefly see a short file.
         """
         _prepare_file(self._k, self._path, self._anchor)
         try:

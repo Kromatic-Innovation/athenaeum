@@ -18,12 +18,17 @@ imported lazily so importing this module costs nothing).
   a different installation, not a different key for this one.
 * **Signing** uses the domain-separation prefix :data:`DOMAIN` so a signature
   made here can never be replayed as a signature over some other protocol's bytes.
+  Rotation and revocation records are signed under their own prefixes
+  (:data:`ROTATION_DOMAIN`, :data:`REVOKE_DOMAIN`), so no payload handed to
+  :func:`sign` can produce a valid record signature.
 * **Rotation** writes a record signed by both the old and the new key to the
   ``install_key_ledger`` kind. The old *public* key stays in that record, so
   every earlier signature still verifies; the old seed is dropped.
 * **Revocation** (``revoke --self``) marks the current key revoked locally. A
   revoked key refuses to sign; its fingerprint is still the installation id until
-  the key is rotated.
+  the key is rotated. Revocation state fails closed: a ledger with an unreadable
+  line, or a revocation row whose signature does not verify, raises
+  :class:`InstallKeyError` instead of reading as "not revoked".
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,6 +48,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DOMAIN",
+    "REVOKE_DOMAIN",
+    "ROTATION_DOMAIN",
     "InstallKeyError",
     "KeyRevokedError",
     "installation_id",
@@ -58,11 +66,17 @@ __all__ = [
 
 #: Domain-separation prefix prepended to every payload before signing.
 DOMAIN = b"athenaeum-install-v1\0"
+#: Prefix for rotation records; distinct from :data:`DOMAIN` so ``sign`` cannot forge one.
+ROTATION_DOMAIN = b"athenaeum-install-rotation-v1\0"
+#: Prefix for revocation records; distinct from :data:`DOMAIN` and :data:`ROTATION_DOMAIN`.
+REVOKE_DOMAIN = b"athenaeum-install-revoke-v1\0"
 
 _KIND = "install_key"
 _LEDGER = "install_key_ledger"
 _LOCK = "install_key_lock"
 _SEED_LEN = 32
+_PARTIAL_RETRIES = 50
+_PARTIAL_WAIT = 0.02
 
 
 class InstallKeyError(Exception):
@@ -115,16 +129,31 @@ def _seed_of(private: Ed25519PrivateKey) -> bytes:
     )
 
 
+def _read_seed(secret: local.Secret) -> bytes | None:
+    """Read the seed; a short or empty file may be a creation in progress, so retry briefly.
+
+    The exclusive create is atomic where hard links work; on filesystems without them it
+    falls back to an in-place write that a reader can catch half-done.
+    """
+    seed = secret.read()
+    for _ in range(_PARTIAL_RETRIES):
+        if seed is None or len(seed) >= _SEED_LEN:
+            break
+        time.sleep(_PARTIAL_WAIT)
+        seed = secret.read()
+    return seed
+
+
 def _load(cache_dir: Path | str | None, *, create: bool) -> Ed25519PrivateKey | None:
     secret = local.secret(_KIND, cache_dir=cache_dir)
-    seed = secret.read()
+    seed = _read_seed(secret)
     if seed is None:
         if not create:
             return None
         fresh = _ed25519().Ed25519PrivateKey.generate()
         if not secret.create_exclusive(_seed_of(fresh)):
             # Lost the race: the winner's file is complete the moment it exists.
-            seed = secret.read()
+            seed = _read_seed(secret)
             if seed is None:  # deleted between the two calls; take the slow path again
                 return _load(cache_dir, create=True)
             return _private_from_seed(seed)
@@ -155,37 +184,84 @@ def public_key(cache_dir: Path | str | None = None) -> bytes:
 
 
 def _ledger_rows(cache_dir: Path | str | None) -> list[dict[str, Any]]:
-    return local.ledger(_LEDGER, cache_dir=cache_dir).read(tolerant=True)
+    """Every ledger row; any unreadable line raises (revocation state fails closed)."""
+    try:
+        rows = local.ledger(_LEDGER, cache_dir=cache_dir).read()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise InstallKeyError(
+            f"the installation key ledger has an unreadable line ({exc}); refusing to treat "
+            "the key as un-revoked. Repair or remove the damaged line by hand."
+        ) from exc
+    if not all(isinstance(r, dict) for r in rows):
+        raise InstallKeyError("the installation key ledger has a line that is not a record")
+    return rows
+
+
+def _revocation_body(record: dict[str, Any]) -> bytes:
+    return _canonical({k: record[k] for k in ("type", "v", "fingerprint", "at")})
+
+
+def _verify_revocation(record: dict[str, Any], pubkey: bytes) -> bool:
+    try:
+        return _verify_in(
+            REVOKE_DOMAIN,
+            record["fingerprint"],
+            pubkey,
+            _revocation_body(record),
+            base64.b64decode(record["sig"], validate=True),
+        )
+    except Exception:  # noqa: BLE001 - a malformed record is not verified
+        return False
+
+
+def _revocation_of(
+    private: Ed25519PrivateKey, cache_dir: Path | str | None
+) -> dict[str, Any] | None:
+    """The verified revocation row for *private*'s key, ``None`` when there is none.
+
+    A row naming this key whose signature does not verify raises: a forged or damaged
+    revocation row must not quietly read as "not revoked".
+    """
+    pub = _raw_public(private)
+    fp = fingerprint_of(pub)
+    found: dict[str, Any] | None = None
+    for row in _ledger_rows(cache_dir):
+        if row.get("type") == "revocation" and row.get("fingerprint") == fp:
+            if not _verify_revocation(row, pub):
+                raise InstallKeyError(
+                    f"a revocation row for {fp} in the installation key ledger does not "
+                    "verify; refusing to sign. Repair the ledger by hand."
+                )
+            found = found or row
+    return found
 
 
 def is_revoked(cache_dir: Path | str | None = None) -> bool:
-    """Whether the current key has a local revocation record."""
+    """Whether the current key has a local revocation record.
+
+    Raises :class:`InstallKeyError` when the ledger cannot be read or a revocation row
+    for this key does not verify (fail closed).
+    """
     private = _load(cache_dir, create=False)
     if private is None:
         return False
-    fp = fingerprint_of(_raw_public(private))
-    return any(
-        r.get("type") == "revocation" and r.get("fingerprint") == fp
-        for r in _ledger_rows(cache_dir)
-    )
+    return _revocation_of(private, cache_dir) is not None
 
 
-def _sign_with(private: Ed25519PrivateKey, payload: bytes) -> bytes:
-    return bytes(private.sign(DOMAIN + bytes(payload)))
+def _sign_with(private: Ed25519PrivateKey, payload: bytes, domain: bytes = DOMAIN) -> bytes:
+    return bytes(private.sign(domain + bytes(payload)))
 
 
 def sign(payload: bytes, cache_dir: Path | str | None = None) -> bytes:
     """Sign ``DOMAIN + payload`` with the current key (created on first use).
 
-    Raises :class:`KeyRevokedError` once the key is revoked.
+    Raises :class:`KeyRevokedError` once the key is revoked, and :class:`InstallKeyError`
+    when revocation state cannot be established (unreadable ledger).
     """
     private = _load(cache_dir, create=True)
     assert private is not None
-    fp = fingerprint_of(_raw_public(private))
-    if any(
-        r.get("type") == "revocation" and r.get("fingerprint") == fp
-        for r in _ledger_rows(cache_dir)
-    ):
+    if _revocation_of(private, cache_dir) is not None:
+        fp = fingerprint_of(_raw_public(private))
         raise KeyRevokedError(f"the installation key {fp} is revoked; run `athenaeum keys rotate`")
     return _sign_with(private, payload)
 
@@ -195,12 +271,16 @@ def verify(fingerprint: str, pubkey: bytes, payload: bytes, sig: bytes) -> bool:
 
     Never raises on malformed input; a bad key, fingerprint or signature is ``False``.
     """
+    return _verify_in(DOMAIN, fingerprint, pubkey, payload, sig)
+
+
+def _verify_in(domain: bytes, fingerprint: str, pubkey: bytes, payload: bytes, sig: bytes) -> bool:
     try:
         if len(pubkey) != _SEED_LEN or fingerprint_of(bytes(pubkey)) != fingerprint:
             return False
         ed = _ed25519()
         ed.Ed25519PublicKey.from_public_bytes(bytes(pubkey)).verify(
-            bytes(sig), DOMAIN + bytes(payload)
+            bytes(sig), domain + bytes(payload)
         )
     except Exception:  # noqa: BLE001 - any failure to verify is "not verified"
         return False
@@ -248,8 +328,8 @@ def rotate(cache_dir: Path | str | None = None) -> dict[str, Any]:
             "at": _now(),
         }
         body = _rotation_body(record)
-        record["sig_old"] = _b64(_sign_with(old, body))
-        record["sig_new"] = _b64(_sign_with(new, body))
+        record["sig_old"] = _b64(_sign_with(old, body, ROTATION_DOMAIN))
+        record["sig_new"] = _b64(_sign_with(new, body, ROTATION_DOMAIN))
         local.ledger(_LEDGER, cache_dir=cache_dir).append(record)
         local.secret(_KIND, cache_dir=cache_dir).write(_seed_of(new))
         return record
@@ -261,10 +341,18 @@ def verify_rotation(record: dict[str, Any]) -> bool:
         body = _rotation_body(record)
         old_pub = base64.b64decode(record["old_pub"], validate=True)
         new_pub = base64.b64decode(record["new_pub"], validate=True)
-        return verify(
-            record["old"], old_pub, body, base64.b64decode(record["sig_old"], validate=True)
-        ) and verify(
-            record["new"], new_pub, body, base64.b64decode(record["sig_new"], validate=True)
+        return _verify_in(
+            ROTATION_DOMAIN,
+            record["old"],
+            old_pub,
+            body,
+            base64.b64decode(record["sig_old"], validate=True),
+        ) and _verify_in(
+            ROTATION_DOMAIN,
+            record["new"],
+            new_pub,
+            body,
+            base64.b64decode(record["sig_new"], validate=True),
         )
     except Exception:  # noqa: BLE001 - a malformed record is not verified
         return False
@@ -283,11 +371,11 @@ def revoke_self(cache_dir: Path | str | None = None) -> dict[str, Any]:
     with local.lock(_LOCK, cache_dir=cache_dir):
         private = _load(cache_dir, create=True)
         assert private is not None
+        existing = _revocation_of(private, cache_dir)
+        if existing is not None:
+            return existing
         fp = fingerprint_of(_raw_public(private))
-        for row in _ledger_rows(cache_dir):
-            if row.get("type") == "revocation" and row.get("fingerprint") == fp:
-                return row
         record: dict[str, Any] = {"type": "revocation", "v": 1, "fingerprint": fp, "at": _now()}
-        record["sig"] = _b64(_sign_with(private, _canonical({k: record[k] for k in record})))
+        record["sig"] = _b64(_sign_with(private, _revocation_body(record), REVOKE_DOMAIN))
         local.ledger(_LEDGER, cache_dir=cache_dir).append(record)
         return record
