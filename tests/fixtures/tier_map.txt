@@ -94,6 +94,7 @@ access.audit 3 access
 access.install_key 3 access
 access.policy 3 access
 access.predicate 3 access
+access.principals 3 access
 access.vocab 0 foundation
 adapter_provenance 4 records
 answers 4 records
@@ -400,6 +401,6 @@ wiki_write_guard 4 records
 witness_anchor 6 routines
 witness_attestation 4 records
 witness_readout 7 orchestration
-writer_registry 0 foundation
+writer_registry 3 access
 yesno 3 provider
 zero_yield 4 records

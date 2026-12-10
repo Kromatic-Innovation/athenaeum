@@ -125,6 +125,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.access.principals` evolves the writer registry into the principals
+  registry, `principals.yaml` version 2: `people`, `services` (each with a required
+  `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,
+  `valid_from`, `revoked_at`). Identity keys add `("install", "SHA256:<base64>")` and
+  `("ldap", base, uid)` to the existing `(iss, sub)` and Entra shapes. Links
+  carry `valid_from`, and `PrincipalRegistry.resolve(key, at)` answers as of a time. A
+  link added through `with_link` cannot start before now nor before an existing link
+  for the key, so it never changes an earlier answer; a hand edit of the principals
+  file is a local manage-identities act on the machine that holds the store and can
+  change history. A version-1
+  `writer-registry.yaml` is read and upgraded in memory; `athenaeum.writer_registry` is
+  now a deprecated re-export shim. New `access.principals` config key and
+  `ATHENAEUM_PRINCIPALS` env (the old writer-registry path keys still work as a
+  fallback). The `iss` values `install` and `ldap` are reserved: a registry identity
+  that claims one is refused at load, and a self-declared `asserter` with one never
+  resolves. It labels and links only and never confers a right (athenaeum#3286).
 - The access decision log (`athenaeum.access.audit`, athenaeum#3291): an append-only, hash-chained local ledger of access decisions (principal, right, resource, outcome, reason) that holds identifiers and vocabulary values only, never content. Writes, acts, refusals, break-glass, and vault and sensitive reads are always logged; other reads follow the store's `audit_reads`. A row that cannot be written raises `AuditUnwritable` so the caller denies. `athenaeum access log verify` names the seq where the chain first breaks (a row edited but left in canonical form shows at the row after it), `athenaeum access log export-head` and `export_head()` verify the chain before returning the head hash (`ChainBroken` when it does not verify), and `--chain` keeps a separate chain per cross-queue pair. Remote tool-call audit rows gain a `request_id` field.
 - `athenaeum.access.compile_policy` parses and validates the deployment's
   `access:` block (schema version 2) into an immutable `Policy` with a

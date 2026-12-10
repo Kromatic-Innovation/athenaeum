@@ -29,9 +29,7 @@ _CONFIG_FILES = (_SRC / "athenaeum" / "config.py",)
 
 # Resolvers kept on purpose although nothing under src/ calls them yet.
 # Each entry needs a reason; add one only when work that will call it is planned.
-_ALLOWED_UNCALLED = {
-    "resolve_writer_registry_path": "planned writer-registry work reads it",
-}
+_ALLOWED_UNCALLED: dict[str, str] = {}
 
 
 @functools.cache

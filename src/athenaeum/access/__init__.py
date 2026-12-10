@@ -45,6 +45,22 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
+    from athenaeum.access.principals import (
+        LABELS_NOT_VERIFIES_SENTENCE,
+        SUPPORTED_REGISTRY_VERSION,
+        Link,
+        Principal,
+        PrincipalRegistry,
+        PrincipalsError,
+        WriterEntry,
+        WriterRegistry,
+        WriterRegistryError,
+        load_configured_principals,
+        load_principals,
+        load_writer_registry,
+        parse_principals,
+        parse_writer_registry,
+    )
     from athenaeum.access.vocab import (
         AsserterKind,
         Authorship,
@@ -56,6 +72,8 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "LABELS_NOT_VERIFIES_SENTENCE",
+    "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
     "AuditRefused",
     "AuditUnwritable",
@@ -64,13 +82,25 @@ __all__ = [
     "ChainBroken",
     "ChainVerification",
     "IdentityProof",
+    "Link",
+    "Principal",
     "PrincipalKind",
+    "PrincipalRegistry",
+    "PrincipalsError",
     "Reason",
     "Policy",
     "PolicyError",
     "Right",
-    "append_decision",
+    "WriterEntry",
+    "WriterRegistry",
+    "WriterRegistryError",
     "can",
+    "load_configured_principals",
+    "load_principals",
+    "load_writer_registry",
+    "parse_principals",
+    "parse_writer_registry",
+    "append_decision",
     "export_head",
     "log_decision",
     "should_log",
@@ -79,6 +109,25 @@ __all__ = [
     "load_policy",
     "install_key",
 ]
+
+_PRINCIPALS_NAMES = frozenset(
+    {
+        "LABELS_NOT_VERIFIES_SENTENCE",
+        "SUPPORTED_REGISTRY_VERSION",
+        "Link",
+        "Principal",
+        "PrincipalRegistry",
+        "PrincipalsError",
+        "WriterEntry",
+        "WriterRegistry",
+        "WriterRegistryError",
+        "load_configured_principals",
+        "load_principals",
+        "load_writer_registry",
+        "parse_principals",
+        "parse_writer_registry",
+    }
+)
 
 _AUDIT_NAMES = frozenset(
     {
@@ -105,6 +154,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import vocab
 
         return getattr(vocab, name)
+    if name in _PRINCIPALS_NAMES:
+        from athenaeum.access import principals
+
+        return getattr(principals, name)
     if name in _AUDIT_NAMES:
         from athenaeum.access import audit
 
