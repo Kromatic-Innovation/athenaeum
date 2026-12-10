@@ -74,6 +74,17 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- `athenaeum.access.principals` evolves the writer registry into the principals
+  registry, `principals.yaml` version 2: `people`, `services` (each with a required
+  `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,
+  `valid_from`, `revoked_at`). Identity keys add `("install", "SHA256:<base64>")` and
+  `("ldap", base, uid)` to the existing `(iss, sub)` and Entra shapes. Links are
+  append-only with `valid_from`, and `PrincipalRegistry.resolve(key, at)` answers as of
+  a time, so a later link never changes an earlier answer. A version-1
+  `writer-registry.yaml` is read and upgraded in memory; `athenaeum.writer_registry` is
+  now a deprecated re-export shim. New `access.principals` config key and
+  `ATHENAEUM_PRINCIPALS` env (the old writer-registry path keys still work as a
+  fallback). It labels and links only and never confers a right (athenaeum#3286).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by

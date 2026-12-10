@@ -22,7 +22,6 @@ restore_operator_dimension, open issue athenaeum#3343
 retire_batch, open issue athenaeum#3582
 
 # --- kept for planned federation work ---
-resolve_writer_registry_path, planned federation work (writer_registry)
 mint_raise_id, planned federation work (raise protocol identifiers)
 mint_message_id, planned federation work (raise protocol identifiers)
 render_batch, planned federation work (raise protocol messages)

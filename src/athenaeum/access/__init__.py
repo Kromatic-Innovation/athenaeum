@@ -22,6 +22,22 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from athenaeum.access.predicate import can
+    from athenaeum.access.principals import (
+        LABELS_NOT_VERIFIES_SENTENCE,
+        SUPPORTED_REGISTRY_VERSION,
+        Link,
+        Principal,
+        PrincipalRegistry,
+        PrincipalsError,
+        WriterEntry,
+        WriterRegistry,
+        WriterRegistryError,
+        load_configured_principals,
+        load_principals,
+        load_writer_registry,
+        parse_principals,
+        parse_writer_registry,
+    )
     from athenaeum.access.vocab import (
         AsserterKind,
         Authorship,
@@ -33,15 +49,48 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "LABELS_NOT_VERIFIES_SENTENCE",
+    "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
     "Authorship",
     "Channel",
     "IdentityProof",
+    "Link",
+    "Principal",
     "PrincipalKind",
+    "PrincipalRegistry",
+    "PrincipalsError",
     "Reason",
     "Right",
+    "WriterEntry",
+    "WriterRegistry",
+    "WriterRegistryError",
     "can",
+    "load_configured_principals",
+    "load_principals",
+    "load_writer_registry",
+    "parse_principals",
+    "parse_writer_registry",
 ]
+
+_PRINCIPALS_NAMES = frozenset(
+    {
+        "LABELS_NOT_VERIFIES_SENTENCE",
+        "SUPPORTED_REGISTRY_VERSION",
+        "Link",
+        "Principal",
+        "PrincipalRegistry",
+        "PrincipalsError",
+        "WriterEntry",
+        "WriterRegistry",
+        "WriterRegistryError",
+        "load_configured_principals",
+        "load_principals",
+        "load_writer_registry",
+        "parse_principals",
+        "parse_writer_registry",
+    }
+)
 
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
@@ -53,6 +102,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import vocab
 
         return getattr(vocab, name)
+    if name in _PRINCIPALS_NAMES:
+        from athenaeum.access import principals
+
+        return getattr(principals, name)
     if name == "can":
         from athenaeum.access import predicate
 

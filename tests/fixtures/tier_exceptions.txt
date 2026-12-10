@@ -69,7 +69,6 @@ storage.routing -> store_rights
 store_boundary -> storage
 store_boundary -> storage.facade
 store_boundary -> storage.loading
-writer_registry -> storage.wiki_dir
 
 [libraries]
 batch -> anthropic
