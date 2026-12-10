@@ -45,7 +45,6 @@ schedule::_read_cached_config_env:1
 schema_text::_load_schema_text:1
 search::_read_generation:1
 search::_write_generation:1
-sensitivity_routing::resolve_sensitive_record:1
 store_links::_resolved:1
 tiers::_reresolve_open_questions_impl:1
 tiers::schema_fragment_state:1

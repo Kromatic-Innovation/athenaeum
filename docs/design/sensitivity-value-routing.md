@@ -68,7 +68,7 @@ the read path rather than only a destination:
 
 ```
 [sensitive:<class>:<record_id> — value withheld; resolve via
-athenaeum.sensitivity_routing.resolve_sensitive_record()]
+store.vault.resolve()]
 ```
 
 This satisfies the issue's explicit complaint about today's
@@ -616,7 +616,8 @@ gating these filings):
   (fixture knowledge roots only — no live vault call), not yet wired into
   the librarian.
 - **athenaeum#1024 — Slice 3: the record-keyed read path.** Blocked by
-  athenaeum#1023. `resolve_sensitive_record` (§2's disposition (b)):
+  athenaeum#1023. `store.vault.resolve` (§2's disposition (b); first built as
+  `resolve_sensitive_record`, now the storage facade's vault join):
   resolves a pointer's `(class, record_id)` back to its value, gated on the
   matched class's `read_policy`, failing closed (returns nothing
   resolvable, never raises with content in the message) for a malformed

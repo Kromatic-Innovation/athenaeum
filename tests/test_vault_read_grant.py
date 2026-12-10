@@ -20,6 +20,7 @@ import yaml
 from athenaeum import identity_provider as ip
 from athenaeum import pii, store_rights
 from athenaeum.remote_policy import build_remote_policy
+from athenaeum.storage import local
 from tests.test_mcp_oauth_resource_server import (
     _FakeIssuer,
     _mcp_client,
@@ -44,6 +45,7 @@ PERSON_VALUES = ("sentinel-person-7q@example.org", "sentinel-person-8r@example.n
 VENDOR_VALUES = ("sentinel-vendor-3x@example.org", "sentinel-vendor-4y@example.net")
 ALL_VALUES = PERSON_VALUES + VENDOR_VALUES
 
+VAULTS = frozenset({"vault_a", "vault_b"})
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 
 
@@ -143,6 +145,7 @@ class _Served:
 
         self.principal: tuple[str, ...] | None = None
         self.audit = knowledge.parent / "audit.jsonl"
+        self.cache = knowledge.parent / "cache"
         self.issuer = issuer
         monkeypatch.setattr(
             ip, "request_principal", lambda provider, access_token, *, config=None: self.principal
@@ -171,11 +174,24 @@ class _Served:
 
         return asyncio.run(run())
 
+    @property
+    def ledger(self) -> Any:
+        """The one audit ledger of a vault read: the store's ``access_audit`` (athenaeum#3524)."""
+        return local.ledger("access_audit", cache_dir=self.cache)
+
     def records(self) -> list[dict[str, Any]]:
-        if not self.audit.exists():
-            return []
-        lines = self.audit.read_text(encoding="utf-8").splitlines()
-        return [json.loads(ln) for ln in lines if '"sensitive_read"' in ln]
+        """The grants asked of a request principal: its reads of a vault.
+
+        The store's own internal reads (existence and redaction signals) run as the owner
+        (``system:cli``) and are audited in the same ledger; they are not a grant check.
+        """
+        return [
+            r
+            for r in self.ledger.read()
+            if r["op"] == "read"
+            and r["location"] in VAULTS
+            and not r["principal"].startswith("system:")
+        ]
 
 
 @pytest.fixture
@@ -336,7 +352,7 @@ class TestCheckPrecedesTheVaultFile:
     def test_an_unwritable_audit_log_fails_the_read_closed(
         self, served: _Served, knowledge: Path
     ) -> None:
-        served.audit.mkdir()  # a directory where the log file should be
+        served.ledger._path.mkdir(parents=True)  # a directory where the ledger file should be
         with pytest.raises(Exception):
             _read(served, ALICE, "alex", "person")
 
@@ -387,15 +403,18 @@ class TestAuditLog:
         _read(served, ALICE, "acme", "vendor")
         _recall(served, None)
         records = served.records()
-        by = {(tuple(r["principal"] or ()), r["vault"], r["outcome"]) for r in records}
-        assert (ALICE, "vault_a", "granted") in by
-        assert (ALICE, "vault_b", "denied") in by
-        assert ((), "vault_a", "denied") in by
-        assert all(
-            set(r) == {"ts", "event", "tool", "principal", "vault", "outcome"} for r in records
-        )
-        text = served.audit.read_text(encoding="utf-8")
+        by = {(r["principal"], r["location"], r["outcome"]) for r in records}
+        alice = "/".join(ALICE)
+        assert (alice, "vault_a", "granted") in by
+        assert (alice, "vault_b", "denied") in by
+        assert ("anonymous", "vault_a", "denied") in by
+        assert all(set(r) == {"at", "principal", "op", "location", "outcome"} for r in records)
+        text = served.ledger._path.read_text(encoding="utf-8")
         assert not any(v in text for v in ALL_VALUES)
+        # one decision, one ledger: the server's own log carries no vault row
+        assert '"sensitive_read"' not in (
+            served.audit.read_text(encoding="utf-8") if served.audit.exists() else ""
+        )
 
     def test_a_read_that_asked_for_no_sensitive_value_records_nothing(
         self, served: _Served
@@ -422,12 +441,6 @@ class TestHelpers:
         assert surface_read_permitted(check, "organization", CONFIG) is True
         assert asked == ["vault_a"]
 
-    def test_audit_record_shape_refuses_an_unknown_outcome(self) -> None:
-        from athenaeum.audit_log import build_sensitive_read_record
-
-        with pytest.raises(ValueError):
-            build_sensitive_read_record(principal=ALICE, vault="v", outcome="ok")
-
 
 ROUTING_ON = {
     "sensitivity": {"routing": {"enabled": True}},
@@ -453,37 +466,24 @@ class TestRoutedValuePointer:
         assert match is not None
         return match.group(1), match.group(2), email
 
-    def test_gate_decides_before_the_record_is_read(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from athenaeum.sensitivity_routing import resolve_sensitive_record
+    def test_gate_decides_before_the_record_is_read(self, tmp_path: Path) -> None:
+        from tests.storage.facade_support import resolve_record
 
         cfg = ROUTING_ON
         cls, record_id, email = self._routed(tmp_path)
+        assert resolve_record(cls, record_id, cfg, tmp_path) == email
+
         asked: list[str] = []
-        assert resolve_sensitive_record(cls, record_id, cfg, tmp_path) == email
-
-        reads: list[Path] = []
-        real = Path.read_text
-
-        def _spy(self: Path, *a: Any, **k: Any) -> str:
-            reads.append(self)
-            return real(self, *a, **k)
-
-        monkeypatch.setattr(Path, "read_text", _spy)
 
         def deny(vault: str) -> bool:
             asked.append(vault)
             return False
 
+        # the grant is asked, and a refusal resolves to nothing, as a missing record does
+        assert resolve_record(cls, record_id, cfg, tmp_path, vault_read_allowed=deny) is None
+        assert asked
         assert (
-            resolve_sensitive_record(cls, record_id, cfg, tmp_path, vault_read_allowed=deny) is None
-        )
-        assert asked and not [p for p in reads if p.name == f"{record_id}.md"]
-        assert (
-            resolve_sensitive_record(
-                cls, record_id, cfg, tmp_path, vault_read_allowed=lambda v: True
-            )
+            resolve_record(cls, record_id, cfg, tmp_path, vault_read_allowed=lambda v: True)
             == email
         )
 

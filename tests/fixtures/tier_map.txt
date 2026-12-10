@@ -382,7 +382,7 @@ uid_collision_lint 7 orchestration
 unfold 6 routines
 usage_report 4 records
 vault_declaration 4 records
-vault_read_gate 3 access
+vault_grant 3 access
 vecmath 0 foundation
 verdict_effects 6 routines
 verdicts 4 records

@@ -72,6 +72,20 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- A pointer to a withheld value now becomes a value again in one place only,
+  `store.vault.resolve`, applied where a recall, an entity read or the
+  command-line query hands text to the caller who asked for sensitive values
+  (athenaeum#3524). The second resolver (`resolve_pointers_in_text`,
+  `resolve_sensitive_record`) and the second gate (`vault_read_gate`) are gone:
+  a served request's grant on a vault is one decision of the store's authorizer,
+  and the store's `access_audit` ledger is the one audit record of it, so the
+  server's audit log no longer carries a separate `sensitive_read` line. A
+  scheduled or compile run is never handed a value. Each revealed value is marked
+  with an invisible separator, and a write refuses text that carries it, so
+  revealed text cannot be stored back.
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
