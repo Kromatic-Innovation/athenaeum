@@ -72,6 +72,14 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the upgrading guide and the Claude Code example README now give the
+  install step for the bundled `resolve-decisions` skill (copy it from the
+  installed package into `~/.claude/skills/`; the example plugin does not
+  load it), and name `athenaeum decisions review` as the terminal path that
+  needs no install (athenaeum#3770).
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
