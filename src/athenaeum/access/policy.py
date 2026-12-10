@@ -279,39 +279,39 @@ def _hosts(value: Any, path: str) -> None:
 def _stores(value: Any, path: str, host_ids: frozenset[str]) -> None:
     for name, entry in _mapping(value, path).items():
         _string(name, path)
-        store_path = f"{path}.{name}"
-        block = _closed(entry, store_path, _STORE_KEYS)
+        store_key = f"{path}.{name}"
+        block = _closed(entry, store_key, _STORE_KEYS)
         for key in ("scope", "location", "publishing"):
             if key in block:
-                _string(block[key], f"{store_path}.{key}")
+                _string(block[key], f"{store_key}.{key}")
         for key in _STORE_BOOL_KEYS:
             if key in block:
-                _boolean(block[key], f"{store_path}.{key}")
+                _boolean(block[key], f"{store_key}.{key}")
         if "hosts" in block:
-            for i, host in enumerate(_string_list(block["hosts"], f"{store_path}.hosts")):
+            for i, host in enumerate(_string_list(block["hosts"], f"{store_key}.hosts")):
                 if host not in host_ids:
-                    raise PolicyError(f"{store_path}.hosts[{i}]", f"unknown host {host!r}")
+                    raise PolicyError(f"{store_key}.hosts[{i}]", f"unknown host {host!r}")
         if "client_type" in block:
             for i, ctype in enumerate(
-                _string_list(block["client_type"], f"{store_path}.client_type")
+                _string_list(block["client_type"], f"{store_key}.client_type")
             ):
                 if ctype not in _HOST_TYPES:
                     raise PolicyError(
-                        f"{store_path}.client_type[{i}]",
+                        f"{store_key}.client_type[{i}]",
                         f"{ctype!r} is not one of public, confidential",
                     )
         if "identity" in block:
-            ident = _closed(block["identity"], f"{store_path}.identity", frozenset({"min"}))
+            ident = _closed(block["identity"], f"{store_key}.identity", frozenset({"min"}))
             try:
                 IdentityProof(ident.get("min"))
             except ValueError:
                 known = ", ".join(p.value for p in IdentityProof)
                 raise PolicyError(
-                    f"{store_path}.identity.min",
+                    f"{store_key}.identity.min",
                     f"unknown proof {ident.get('min')!r} (known: {known})",
                 ) from None
         if "auto_file_for" in block:
-            _string_list(block["auto_file_for"], f"{store_path}.auto_file_for")
+            _string_list(block["auto_file_for"], f"{store_key}.auto_file_for")
 
 
 def _roles(value: Any, path: str) -> dict[str, frozenset[Right]]:
