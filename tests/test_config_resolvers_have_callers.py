@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import functools
-import logging
 from pathlib import Path
 
 import pytest
@@ -114,17 +113,13 @@ def _nested(dotted: str) -> dict:
 
 
 @pytest.mark.parametrize("key", _REMOVED_BY_3380)
-def test_old_config_with_removed_key_loads_and_prints_the_notice(
-    key: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_old_config_with_removed_key_still_loads(key: str, tmp_path: Path) -> None:
+    """These keys were removed in 0.33.0; their removed-key notice expired in
+    0.35.0 (CONTRIBUTING.md "Removed-key notices expire"), and an old config
+    that still sets one keeps loading."""
     import yaml
 
-    assert key in _REMOVED_CONFIG_KEYS
-    text = yaml.safe_dump(_nested(key))
-    with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-        config = parse_config(text, tmp_path)
-    assert [k for k, _ in find_removed_config_keys(config)] == [key]
-    assert any(
-        "Ignoring removed config key" in r.getMessage() and key in r.getMessage()
-        for r in caplog.records
-    )
+    assert key not in _REMOVED_CONFIG_KEYS
+    config = parse_config(yaml.safe_dump(_nested(key)), tmp_path)
+    assert isinstance(config, dict)
+    assert find_removed_config_keys(config) == []

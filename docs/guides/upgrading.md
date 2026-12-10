@@ -2,6 +2,25 @@
 
 # Upgrading and data lifecycle
 
+## I want to upgrade to 0.35.0
+
+Most stores need no step beyond `athenaeum doctor` after the upgrade. One change needs
+a step if it applies to you: the example `pending-questions-surface.sh` hook is
+removed. The full list of steps is the 0.35.0 "Upgrading from 0.34.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0350---2026-12-10).
+
+**If your Claude Code `settings.json` runs `pending-questions-surface.sh`.** Replace
+that `SessionStart` command with
+`athenaeum-claude-hook --session-start 2>/dev/null || true`, as
+`examples/claude-code/settings-snippet.json` now does. The new command prints the
+decision queue's one-line headline when a decision needs you and nothing otherwise.
+Unset `ATHENAEUM_PQ_SNOOZE_HOURS` and `ATHENAEUM_PQ_HOOK_DEBUG`; nothing reads them now.
+
+**If you used the `resolve-questions` skill.** Use the bundled `resolve-decisions`
+skill instead, or `athenaeum decisions review` in a terminal. The skill ships inside
+the package under `athenaeum/skills/resolve-decisions/`; see [decisions](decisions.md)
+for the queue it reads.
+
 ## I want to upgrade to 0.34.0
 
 Most stores need no step beyond `athenaeum doctor` after the upgrade. Two changes need
@@ -176,9 +195,11 @@ merged pages only on an exact or qualified name collision.
 The comparison makes model calls. The run-level call limit, the run deadline and
 the spending limits bound them; `athenaeum doctor` reports the limits in force in
 its `spend_limits` row and confirms de-duplication runs in its `page_dedup` row.
-If either old setting is still present, the next run, `athenaeum doctor` and
-`load_config` print a one-line notice that it no longer has any effect. Delete
-the key from `athenaeum.yaml` or unset the variable to clear it.
+If `ATHENAEUM_COMPARATOR_ENABLED` is still set, the next run, `athenaeum doctor`
+and `load_config` print a one-line notice that it no longer has any effect; unset
+it to clear the notice. From 0.35.0 the `librarian.comparator_enabled` yaml key
+no longer gets a notice (its two-minor notice window ended) and is ignored
+silently, so delete it from `athenaeum.yaml`.
 
 ## I want to check before the first scheduled run whether an upgrade left vault data undeclared
 

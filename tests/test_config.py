@@ -922,22 +922,6 @@ class TestLoadConfig:
         assert cfg["auto_recall"] is True  # default preserved
         assert cfg["search_backend"] == "vector"
 
-    @pytest.mark.parametrize("value", ["true", "false"])
-    def test_removed_comparator_enabled_key_notices_once(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
-    ) -> None:
-        """athenaeum#3367: page de-duplication is always on. A config that
-        still sets the old key, to either value, loads and gets ONE notice."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            f"librarian:\n  comparator_enabled: {value}\n"
-        )
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            cfg = load_config(tmp_path)
-        assert "comparator_enabled" in cfg["librarian"]
-        notices = [r for r in caplog.records if "librarian.comparator_enabled" in r.message]
-        assert len(notices) == 1, caplog.text
-        assert "athenaeum#3367" in notices[0].message
-
     @pytest.mark.parametrize("value", ["1", "0", ""])
     def test_removed_comparator_env_var_notices_once(
         self,
@@ -1016,29 +1000,6 @@ class TestLoadConfig:
         assert len(matches) == 2, caplog.text
         assert "'review'" in matches[0].message
         assert "librarian.page_recompile.mode" in matches[0].message
-
-    @pytest.mark.parametrize(
-        ("yaml_text", "key"),
-        [
-            (
-                "librarian:\n  section_scoped_merge_enabled: false\n",
-                "librarian.section_scoped_merge_enabled",
-            ),
-            (
-                "librarian:\n  page_recompile:\n    merge_near_duplicates: false\n",
-                "librarian.page_recompile.merge_near_duplicates",
-            ),
-        ],
-    )
-    def test_removed_switches_load_and_print_notice(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, yaml_text: str, key: str
-    ) -> None:
-        """athenaeum#3377: the two retired on/off switches load and warn."""
-        (tmp_path / "athenaeum.yaml").write_text(yaml_text)
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
-            load_config(tmp_path)
-        matches = [r for r in caplog.records if key in r.message and "athenaeum#3377" in r.message]
-        assert len(matches) == 1, caplog.text
 
     def test_oversize_page_action_review_does_not_warn(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
