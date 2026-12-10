@@ -175,7 +175,7 @@ raises and no value is returned, because a read that cannot be audited is not ma
 | Class not found in `available_classes` | `None`. |
 | Caller's audience fails `is_page_authorized` against the class's `read_policy` | `None` — checked before any record file is even read. |
 | The caller holds no grant on the vault, or is a pipeline caller | `None` — the authorizer's one decision, audited in `access_audit`. |
-| A record path outside the vault location | Cannot occur: the key is built from the validated class and id, a storage `Key` refuses an empty, `.` or `..` segment, and the files backend resolves the path beneath the location's root one `O_NOFOLLOW` component at a time and refuses a key that reaches outside it (athenaeum#3505, athenaeum#3513). This replaces the old resolver's `Path.is_relative_to` containment check. |
+| A record path outside the vault location | Cannot occur: the key is built from the validated class and id, a storage `Key` refuses an empty, `.` or `..` segment, and the files backend resolves the path beneath the location's root one `O_NOFOLLOW` component at a time and refuses a key that reaches outside it. This replaces the old resolver's `Path.is_relative_to` containment check. |
 | Record file missing, unreadable, or its stored `sensitivity_class` doesn't match the class the pointer named | `None`. |
 
 Entity routing refuses on a separate set of name-quality and collision gates:
