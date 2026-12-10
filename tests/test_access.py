@@ -167,7 +167,7 @@ def test_owner_path_unchanged(tmp_path: Path) -> None:
 
 def test_not_on_recall_query_path() -> None:
     for mod in ("search", "mcp_server"):
-        path = Path(access.__file__).parent / f"{mod}.py"
+        path = Path(access.__file__).parent.parent / f"{mod}.py"
         if path.exists():
             assert "athenaeum.access" not in path.read_text(encoding="utf-8")
 
