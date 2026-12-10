@@ -86,6 +86,11 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   removed. Recall's email-handle detection and the body-address index used
   the registry's email definition already and match exactly as before; they
   now call it instead of carrying a copy (athenaeum#3525).
+- Docs: the upgrading guide and the Claude Code example README now give the
+  install step for the bundled `resolve-decisions` skill (copy it from the
+  installed package into `~/.claude/skills/`; the example plugin does not
+  load it), and name `athenaeum decisions review` as the terminal path that
+  needs no install (athenaeum#3770).
 
 ### Added
 
