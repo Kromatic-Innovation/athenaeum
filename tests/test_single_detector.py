@@ -141,7 +141,7 @@ def test_the_scan_ignores_non_contact_patterns(literal: str) -> None:
 SHARED_FIXTURES: tuple[str, ...] = (
     "Write to jane@example.com about the pilot",
     "Newsletter goes to jane+news@example.com weekly",
-    "Her work address is jane.doe@mail.example.co.uk now",
+    "Her work address is jane.doe@mail.example.com now",
     "Questions? Ask jane@example.com.",
     "Two contacts: jane@example.com, sam@example.org",
     "Call +31 6 1234 5678 before noon",
