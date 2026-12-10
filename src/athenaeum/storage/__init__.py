@@ -168,6 +168,7 @@ __all__ = [
     "ScreeningError",
     "Span",
     "free_or_matching_record_id",
+    "value_from_vault_body",
     "GIT_MISSING_MESSAGE",
     "HistoryUnavailable",
     "InitResult",
@@ -308,6 +309,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "Span": ("athenaeum.storage.screen", "Span"),
     # athenaeum#3775: the legacy routed-value writer's collision probe.
     "free_or_matching_record_id": ("athenaeum.storage.vault_records", "free_or_matching_record_id"),
+    "value_from_vault_body": ("athenaeum.storage.vault_records", "value_from_vault_body"),
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
     "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
     "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),
