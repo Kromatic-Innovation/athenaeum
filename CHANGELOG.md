@@ -86,6 +86,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Added
 
+- Every installation now has an Ed25519 key, made on first use with no configuration (`athenaeum init` creates it; a second init keeps it). Its `SHA256:` fingerprint is the installation id (athenaeum#3290). The key lives in a machine-local private file, never in a store; two first runs racing make one key. `athenaeum keys show` prints the fingerprint, `athenaeum keys rotate` writes a rotation record signed by both the old and the new key, and `athenaeum keys revoke --self` revokes the key locally. `cryptography` moves from the `signing` extra to a core dependency (the `signing` extra still installs).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
   with a `VERSION`: `Right` (with `Right.ACTS`), `IdentityProof` (ordered by

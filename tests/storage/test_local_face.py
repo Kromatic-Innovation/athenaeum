@@ -210,6 +210,24 @@ def test_secret_is_0600_and_requires_a_private_kind(kinds, cache):
         local.secret("t_pub_file", cache_dir=cache)
 
 
+def test_secret_create_exclusive_makes_one_private_file(kinds, cache):
+    sec = local.secret("erasure_key", cache_dir=cache)
+    assert sec.create_exclusive(b"a" * 32) is True
+    assert sec.create_exclusive(b"b" * 32) is False
+    assert sec.read() == b"a" * 32
+    assert mode(cache / "_erasure_hmac_key") == 0o600
+    assert not [p for p in cache.iterdir() if p.name.startswith(".")]
+
+
+def test_secret_create_exclusive_honours_the_store_location_guard(kinds, cache, tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    local.register_store_location(store)
+    with pytest.raises(local.LocalRefusal):
+        local.secret("erasure_key", cache_dir=cache, override=store / "k").create_exclusive(b"x")
+    assert not (store / "k").exists()
+
+
 def test_sqlite_file_modes_follow_the_kind(kinds, cache):
     local.register_kind("t_priv_db", private=True, relpath="db/x.sqlite", apis=ALL_APIS)
     try:
