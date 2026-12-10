@@ -118,6 +118,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   phone number, for code that needs it without a class decision. A test now
   fails on an address or phone-number pattern written anywhere else in the
   package (athenaeum#3525).
+- `athenaeum doctor` has a `storage_layout` row. It is a `FAIL` when
+  `athenaeum storage migrate` has a pending step that finds something to move
+  (a store `athenaeum run` refuses until it is migrated), and names the
+  command to run. It is OK on a fresh store and on a migrated store, and it
+  only reads: it never moves data or records the layout version. Before, a
+  store with a legacy `_drops.jsonl` in the cache dir passed `doctor` while
+  the nightly run was refused (athenaeum#3674).
 
 ## [0.35.0] - 2026-12-10
 
