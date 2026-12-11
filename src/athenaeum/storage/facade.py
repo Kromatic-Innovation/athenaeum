@@ -1936,13 +1936,14 @@ class StorageFacade:
 
         For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
         the delete files an undo copy like any other, and an erased object's bytes must
-        not outlive the erasure in the undo area (athenaeum#3790).
+        not outlive the erasure in the undo area (athenaeum#3790). Gated as ``erase`` on the
+        ref's locations: removing a copy is as destructive as an erasure.
         """
-        targets = self._resolve(ref, None)
-        if isinstance(targets, Discard):
+        plan = self._plan("erase", ref, None)
+        if plan is None:
             return []
         removed: list[str] = []
-        for location, key in targets:
+        for location, key in plan[1]:
             removed += _undo.forget_undo(
                 Ref(key.namespace, key.name, None, location), cache_dir=self._cache_dir
             )

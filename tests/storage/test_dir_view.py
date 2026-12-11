@@ -1242,7 +1242,8 @@ def test_only_the_choke_point_calls_an_engine_write() -> None:
     assert sugar == {scope for scope, _ in writes} - {"_view_write"}
     # and the spaces reach the choke point, not an engine
     source = Path(wiki_dir.__file__).read_text(encoding="utf-8")
-    assert source.count("_view_write(") == 5  # the definition and four public writers
+    # the definition, four public writers and redact_file (athenaeum#3790)
+    assert source.count("_view_write(") == 6
 
 
 def test_a_refused_symlinked_directory_is_reported_as_skipped(tmp_path: Path) -> None:
