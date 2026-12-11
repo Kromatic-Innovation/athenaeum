@@ -317,7 +317,9 @@ def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
     }
 
 
-def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
+def lookup_body_email(
+    knowledge_root: Path, address: str, *, sidecar_cache: dict[str, Any] | None = None
+) -> list[str]:
     """Sorted uids of pages whose body carried *address* at the last build.
 
     O(1) after one JSON load of the sidecar. Each hit is re-verified against
@@ -326,13 +328,25 @@ def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
     The sidecar is the private ``body_email_index`` cache kind. Missing/unreadable/malformed
     sidecar (a machine that never ran ``athenaeum registry``) returns ``[]``: the caller
     reports plain ``no-match``.
+
+    *sidecar_cache* (issue athenaeum#3786): a dict the caller keeps for one
+    read-only window, so many lookups load the sidecar once. The first call
+    stores what it loaded (or that nothing loaded) there; later calls reuse
+    it. ``None`` loads the sidecar on every call.
     """
-    try:
-        stored = local.state("body_email_index").get()
-    except (OSError, ValueError):
-        return []
-    raw = stored.value if stored is not None else None
-    addresses = raw.get("addresses") if isinstance(raw, dict) else None
+    if sidecar_cache is not None and "addresses" in sidecar_cache:
+        addresses = sidecar_cache["addresses"]
+    else:
+        try:
+            stored = local.state("body_email_index").get()
+        except (OSError, ValueError):
+            if sidecar_cache is not None:
+                sidecar_cache["addresses"] = None
+            return []
+        raw = stored.value if stored is not None else None
+        addresses = raw.get("addresses") if isinstance(raw, dict) else None
+        if sidecar_cache is not None:
+            sidecar_cache["addresses"] = addresses
     entries = addresses.get(body_email_key(address)) if isinstance(addresses, dict) else None
     if not isinstance(entries, list):
         return []
