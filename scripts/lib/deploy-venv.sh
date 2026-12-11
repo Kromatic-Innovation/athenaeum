@@ -14,8 +14,9 @@
 #     build `.venv.new`, install the extras into it, check it, swap it in, and
 #     remove the old venv only after the swap held. A failed build leaves the
 #     old venv untouched.
-#   * Never run `-m venv` over an existing venv without `--clear`: a fresh
-#     venv is only ever created into a directory that does not exist yet.
+#   * Never run `-m venv` over an existing venv, with or without `--clear`: a
+#     venv is only ever created into a directory that does not exist yet
+#     (`.venv` when there is none, otherwise the fresh `.venv.new`).
 #   * Install through `<venv>/bin/python -m pip`, never `bin/pip`.
 #
 # Only bash builtins plus sed/tr/head are used on the decision path, so a test
@@ -115,7 +116,9 @@ athenaeum_venv_rebuild_beside() {
     rm -rf "$new"
     return 1
   fi
-  if ! "$new/bin/python" -c 'import athenaeum' >/dev/null 2>&1; then
+  # -I: isolated mode, so the import cannot be satisfied from the checkout's
+  # source tree (cwd) when the installed package is broken.
+  if ! "$new/bin/python" -I -c 'import athenaeum' >/dev/null 2>&1; then
     echo "deploy-venv: ${new} cannot import athenaeum after install; existing ${venv} left untouched" >&2
     rm -rf "$new"
     return 1
@@ -138,7 +141,7 @@ athenaeum_venv_rebuild_beside() {
   # `.venv.new` path. Reinstalling in place rewrites them for `.venv`
   # (dependencies are already present, so this resolves nothing new).
   if ! "$venv/bin/python" -m pip install "$@" \
-    || ! "$venv/bin/python" -c 'import athenaeum' >/dev/null 2>&1; then
+    || ! "$venv/bin/python" -I -c 'import athenaeum' >/dev/null 2>&1; then
     rm -rf "$venv"
     if [ -d "$old" ]; then
       mv "$old" "$venv"
