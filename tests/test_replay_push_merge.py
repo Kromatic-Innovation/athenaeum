@@ -344,3 +344,330 @@ def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     )
     assert code == 2
     assert "replay_push_merge:" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3838: id form, row builder, miss reasons, parent names
+# ---------------------------------------------------------------------------
+
+
+def test_delivered_page_in_the_index_and_not_seen_is_repushed_by_the_baseline(
+    tmp_path: Path, fake_vector
+) -> None:
+    """Counter-example: only the id form or the seen list may keep a page out."""
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+    out = replay.replay_row(_row(delivered=["z3.md"]), cache_dir=tmp_path, floors=None)
+    assert out["delivered_repushed_by_baseline"] == ["z3.md"]
+
+
+def _diagnosed(tmp_path: Path, row: Any, floors: Any = None) -> dict[str, str]:
+    out = replay.replay_row(row, cache_dir=tmp_path, floors=floors, diagnose=True)
+    return out["delivered_miss_reasons"]
+
+
+def test_miss_reason_excluded_by_seen(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+    row = _row(seen=["z1.md"], delivered=["z1.md"])
+    assert _diagnosed(tmp_path, row) == {"z1.md": "excluded_by_seen"}
+
+
+def test_miss_reason_cut_by_cap(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+    assert _diagnosed(tmp_path, _row(delivered=["z8.md"])) == {"z8.md": "cut_by_cap"}
+
+
+def test_miss_reason_cut_by_budget(tmp_path: Path, fake_vector) -> None:
+    huge = "Zebrafish " + "x" * 6000
+    _build_index(tmp_path, _eight_fts_pages({"z2.md": huge}))
+    fake_vector(tmp_path, [])
+    assert _diagnosed(tmp_path, _row(delivered=["z2.md"])) == {"z2.md": "cut_by_budget"}
+
+
+def test_miss_reason_below_floor(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [("v1.md", "Vector Page", 0.9)])
+    floors = {"fts5": None, "vector": 0.5}
+    assert _diagnosed(tmp_path, _row(delivered=["v1.md"]), floors) == {"v1.md": "below_floor"}
+
+
+def test_miss_reason_outside_window(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    hits = [(f"v{i}.md", f"Vector {i}", 0.1 + i / 1000) for i in range(1, 21)]
+    fake_vector(tmp_path, hits)
+    assert ctx.CANDIDATE_WINDOW < 20
+    assert _diagnosed(tmp_path, _row(delivered=["v20.md"])) == {"v20.md": "outside_window"}
+
+
+def test_miss_reason_absent_from_index(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+    assert _diagnosed(tmp_path, _row(delivered=["gone.md"])) == {"gone.md": "absent_from_index"}
+
+
+def test_miss_reason_not_matched(tmp_path: Path, fake_vector) -> None:
+    pages = [*_eight_fts_pages(), ("w1.md", "Water Notes", "water")]
+    _build_index(tmp_path, pages)
+    fake_vector(tmp_path, [])
+    assert _diagnosed(tmp_path, _row(delivered=["w1.md"])) == {"w1.md": "not_matched"}
+
+
+def test_row_without_terms_is_not_matched_not_absent(tmp_path: Path, fake_vector) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+    row = _row(terms=[], delivered=["z1.md"])
+    assert _diagnosed(tmp_path, row) == {"z1.md": "not_matched"}
+
+
+def test_miss_reasons_are_distinct_machine_readable_names() -> None:
+    assert len(set(replay.MISS_REASONS)) == len(replay.MISS_REASONS) == 7
+    assert set(replay.EXTRACTION_MISS_REASONS) == {"absent_from_index", "not_matched"}
+    assert set(replay.RANKING_MISS_REASONS) == {
+        "cut_by_budget",
+        "cut_by_cap",
+        "below_floor",
+        "outside_window",
+    }
+
+
+def test_summary_counts_each_miss_reason_and_they_add_up(tmp_path: Path, fake_vector) -> None:
+    cache = tmp_path / "index"
+    cache.mkdir()
+    _build_index(cache, [*_eight_fts_pages(), ("w1.md", "Water Notes", "water")])
+    fake_vector(cache, [])
+    rows_file = tmp_path / "rows.jsonl"
+    _write_rows(
+        rows_file,
+        [
+            {
+                "id": "a",
+                "prompt": "",
+                "terms": TERMS,
+                "seen": ["z1.md"],
+                "delivered": ["z1.md", "z2.md", "w1.md", "gone.md"],
+            },
+            {"id": "b", "prompt": "", "terms": TERMS, "delivered": ["z8.md"]},
+        ],
+    )
+    summary = replay.run(rows_file, cache, tmp_path / "out", floors=None, diagnose_misses=True)
+    delivered = summary["delivered"]
+    assert delivered["miss_reasons"] == {
+        "excluded_by_seen": 1,
+        "cut_by_budget": 0,
+        "cut_by_cap": 1,
+        "below_floor": 0,
+        "outside_window": 0,
+        "absent_from_index": 1,
+        "not_matched": 1,
+    }
+    assert delivered["pushed_again_by_baseline"] == 1
+    assert delivered["pushed_again_by_baseline"] + sum(delivered["miss_reasons"].values()) == 5
+    on_disk = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert on_disk["delivered"]["miss_reasons"] == delivered["miss_reasons"]
+
+
+def test_summary_has_no_miss_reasons_unless_asked(tmp_path: Path, fake_vector) -> None:
+    cache = tmp_path / "index"
+    cache.mkdir()
+    _build_index(cache, _eight_fts_pages())
+    fake_vector(cache, [])
+    rows_file = tmp_path / "rows.jsonl"
+    _write_rows(rows_file, [{"id": "a", "prompt": "", "terms": TERMS, "delivered": ["z1.md"]}])
+    summary = replay.run(rows_file, cache, tmp_path / "out", floors=None)
+    assert "miss_reasons" not in summary["delivered"]
+    rows = (tmp_path / "out" / "rows.jsonl").read_text()
+    assert "delivered_miss_reasons" not in rows
+
+
+def test_parent_names_are_replayed_only_with_a_wiki_root(
+    tmp_path: Path, fake_vector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build_index(tmp_path, _eight_fts_pages())
+    fake_vector(tmp_path, [])
+
+    def fake_parents(cands: list[Any], wiki_root: Path | None) -> None:
+        if wiki_root is not None:
+            for c in cands:
+                c.parent_name = "Example Holdings"
+
+    monkeypatch.setattr(ctx, "_resolve_parent_names", fake_parents)
+    plain = replay.replay_row(_row(), cache_dir=tmp_path, floors=None)
+    with_wiki = replay.replay_row(_row(), cache_dir=tmp_path, floors=None, wiki_root=tmp_path)
+    assert with_wiki["baseline"]["tokens"] > plain["baseline"]["tokens"]
+
+
+# --- row builder ------------------------------------------------------------
+
+UID8 = "3f0ea402"
+UID16 = "00112233445566ff"
+
+
+def _ledger_index(cache: Path) -> None:
+    _build_index(
+        cache,
+        [
+            (f"{UID8}-ada-example.md", "Ada Example", "zebrafish"),
+            (f"{UID16}-acme-sample.md", "Acme Sample", "zebrafish"),
+            ("notes/field-guide.md", "Field Guide", "zebrafish"),
+            ("plain-note.md", "Plain Note", "zebrafish"),
+            ("cafebabe-one.md", "One", "zebrafish"),
+            ("cafebabe-two.md", "Two", "zebrafish"),
+        ],
+    )
+
+
+def _rec(session: str, ids: list[str], *, terms: Any = ("zebrafish",), **kw: Any) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "session_id": session,
+        "source": "sidecar",
+        "items": [{"id": i, "tier": "internal", "scope": "open", "token_cost": 5} for i in ids],
+    }
+    if terms is not None:
+        rec["query_terms"] = list(terms)
+    rec.update(kw)
+    return rec
+
+
+def test_builder_resolves_uid_filename_and_subdirectory_ids(tmp_path: Path) -> None:
+    _ledger_index(tmp_path)
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    ledger = [
+        _rec("s1", [UID8, "notes/field-guide.md"]),
+        _rec("s1", [UID16, "plain-note.md", "deadbeef"], terms=["tank", "water"]),
+    ]
+    rows, stats = replay.build_rows(ledger, resolver)
+    assert [r["id"] for r in rows] == ["row-00001", "row-00002"]
+    assert rows[0]["delivered"] == [f"{UID8}-ada-example.md", "notes/field-guide.md"]
+    assert rows[0]["seen"] == []
+    assert rows[0]["terms"] == ["zebrafish"]
+    assert rows[0]["prompt"] == ""
+    # A unique uid prefix (8 and 16 hex), a bare filename and a subdirectory
+    # filename resolve; an id matching nothing is kept as given and counted.
+    assert rows[1]["delivered"] == [f"{UID16}-acme-sample.md", "plain-note.md", "deadbeef"]
+    assert rows[1]["seen"] == [f"{UID8}-ada-example.md", "notes/field-guide.md"]
+    assert stats["id_resolution"]["delivered"] == {
+        "filename": 2,
+        "uid": 2,
+        "unresolved": 1,
+        "ambiguous": 0,
+    }
+    assert stats["id_resolution"]["seen"] == {
+        "filename": 1,
+        "uid": 1,
+        "unresolved": 0,
+        "ambiguous": 0,
+    }
+    assert stats["rows_built"] == 2
+
+
+def test_builder_counts_ambiguous_ids_and_keeps_them(tmp_path: Path) -> None:
+    _ledger_index(tmp_path)
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    rows, stats = replay.build_rows([_rec("s1", ["cafebabe"])], resolver)
+    assert rows[0]["delivered"] == ["cafebabe"]
+    assert stats["id_resolution"]["delivered"]["ambiguous"] == 1
+
+
+def test_builder_leaves_out_skip_rows_and_rows_without_terms_or_items(tmp_path: Path) -> None:
+    _ledger_index(tmp_path)
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    ledger = [
+        _rec("s1", [UID8], skip_reason="harness_injected"),
+        _rec("s1", [UID8], terms=None),
+        _rec("s1", [], terms=["zebrafish"]),
+        _rec("s1", [UID8]),
+    ]
+    rows, stats = replay.build_rows(ledger, resolver)
+    assert len(rows) == 1
+    assert stats["rows_left_out"] == {"skip_row": 1, "no_query_terms": 1, "no_items": 1}
+    assert stats["ledger_rows"] == 4
+
+
+def test_builder_seen_is_per_session_and_filtered_by_source(tmp_path: Path) -> None:
+    _ledger_index(tmp_path)
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    recall_row = _rec("s1", ["plain-note.md"], terms=None)
+    del recall_row["source"]  # an explicit recall call writes no source
+    ledger = [
+        _rec("s1", [UID8]),
+        recall_row,
+        _rec("s2", [UID16]),
+        _rec("s1", ["notes/field-guide.md"]),
+    ]
+    rows, _ = replay.build_rows(ledger, resolver)
+    last = rows[-1]
+    assert last["seen"] == [f"{UID8}-ada-example.md"]  # not the recall row, not session s2
+    rows, _ = replay.build_rows(ledger, resolver, seen_sources={"sidecar", "recall"})
+    assert rows[-1]["seen"] == [f"{UID8}-ada-example.md", "plain-note.md"]
+
+
+def test_builder_limit_keeps_the_most_recent_rows_with_full_session_seen(tmp_path: Path) -> None:
+    _ledger_index(tmp_path)
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    ledger = [_rec("s1", [UID8]), _rec("s1", [UID16]), _rec("s1", ["plain-note.md"])]
+    rows, stats = replay.build_rows(ledger, resolver, limit=1)
+    assert len(rows) == 1
+    assert rows[0]["delivered"] == ["plain-note.md"]
+    assert rows[0]["seen"] == [f"{UID8}-ada-example.md", f"{UID16}-acme-sample.md"]
+    assert stats["rows_left_out"]["older_than_limit"] == 2
+
+
+def test_build_rows_cli_writes_valid_input_and_counts_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = tmp_path / "index"
+    cache.mkdir()
+    _ledger_index(cache)
+    ledger = tmp_path / "_push_records.jsonl"
+    ledger.write_text(
+        json.dumps(_rec("s1", [UID8])) + "\n" + "{torn\n" + json.dumps(_rec("s1", [UID16])) + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "built" / "rows.jsonl"
+    code = replay.main(
+        ["build-rows", "--ledger", str(ledger), "--index", str(cache), "--out", str(out)]
+    )
+    assert code == 0
+    rows = replay.parse_rows(out.read_text(encoding="utf-8").splitlines())
+    assert [r.delivered for r in rows] == [
+        (f"{UID8}-ada-example.md",),
+        (f"{UID16}-acme-sample.md",),
+    ]
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["rows_built"] == 2
+    assert "ada" not in json.dumps(printed)  # counts only
+
+
+def test_build_rows_cli_reports_a_missing_ledger(tmp_path: Path) -> None:
+    code = replay.main(
+        [
+            "build-rows",
+            "--ledger",
+            str(tmp_path / "none.jsonl"),
+            "--index",
+            str(tmp_path),
+            "--out",
+            str(tmp_path / "o.jsonl"),
+        ]
+    )
+    assert code == 2
+
+
+def test_uid_delivered_page_is_repushed_once_the_builder_resolved_it(
+    tmp_path: Path, fake_vector
+) -> None:
+    """The point of the builder: a raw uid never matches, the built row does."""
+    _ledger_index(tmp_path)
+    fake_vector(tmp_path, [])
+    resolver = replay.IdResolver(replay.read_index_filenames(tmp_path))
+    rows, _ = replay.build_rows([_rec("s1", [UID8, "notes/field-guide.md"])], resolver)
+    built = replay.parse_rows([json.dumps(rows[0])])[0]
+    out = replay.replay_row(built, cache_dir=tmp_path, floors=None)
+    assert sorted(out["delivered_repushed_by_baseline"]) == sorted(
+        [f"{UID8}-ada-example.md", "notes/field-guide.md"]
+    )
+    raw = replay.Row("r", "", ("zebrafish",), frozenset(), (UID8,))
+    unresolved = replay.replay_row(raw, cache_dir=tmp_path, floors=None)
+    assert unresolved["delivered_repushed_by_baseline"] == []
