@@ -106,10 +106,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `remember` reply, whoever the caller is: the engine never trusts a label
   in the bytes it is given, because the digest is unkeyed and anyone can
   compute it. The only label that survives a rewrite is the one the store
-  already holds for that item: a write over an existing item, through the
-  facade or a directory view, carries the stored core over as it was, so no
-  routine rewrites a core (a compile run leaves every raw item's core
-  byte-identical). A raw item a directory view creates (import-memory, the
+  already holds for an item it has adopted or written: a write over such an
+  item, through the facade, a transaction or a directory view, carries the
+  stored core over as it was, so no routine rewrites a core (a compile run
+  leaves every raw item's core byte-identical). A write over a dropped file
+  that nothing has adopted yet trusts nothing in it: the write adopts the new
+  bytes, stamped as a drop (a drop a multi-principal install holds is refused).
+  Where no screening is configured nothing adopts a dropped file, so every
+  stored raw file is read as the store's own there. A raw item a directory view creates (import-memory, the
   correction batch writer, correction handoffs, drop restore) is stamped
   too. Pages do not yet record the `request_id` of the raw items they were
   compiled from. Only the write that creates

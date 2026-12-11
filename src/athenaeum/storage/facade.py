@@ -1865,20 +1865,30 @@ class StorageFacade:
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
         self._gate(caller, op, [loc for loc, _ in targets])
         data = self._screen_apply(caller, ref, data, job)
+        stamped: dict[str, bytes] = {}
         if ref.namespace == "raw":
-            first_location, first_key = targets[0]
-            data = self._stamp_raw(
-                caller, ref, data, self._stored_raw(first_location, first_key)
-            )
+            fresh: bytes | None = None
+            for location, key in targets:
+                existing = self._stored_raw(location, key)
+                if existing is not None:
+                    stamped[location] = self._stamp_raw(caller, ref, data, existing, location)
+                    continue
+                if fresh is None:  # one label for every location a new item is written to
+                    fresh = self._stamp_raw(caller, ref, data, None, location)
+                stamped[location] = fresh
         with _undo.undo_operation():
             for location, key in targets:
                 self._undo_copy(location, key)
             written = {
-                location: self._locations[location].backend.put(key, data, expect=expect)
+                location: self._locations[location].backend.put(
+                    key, stamped.get(location, data), expect=expect
+                )
                 for location, key in targets
             }
         if ref.namespace == "raw" and op == "put":
-            self._mark_adopted(ref, [loc for loc, _ in targets], data)
+            self._mark_adopted(
+                ref, [loc for loc, _ in targets], stamped.get(targets[0][0], data)
+            )
         return written
 
     def _undo_copy(self, location: str, key: Key) -> str | None:
@@ -2010,18 +2020,46 @@ class StorageFacade:
         return self._screen_ledger(caller, ref.namespace, ref.name, data)
 
     def _stamp_raw(
-        self, caller: RequestContext, ref: Ref, data: bytes, existing: bytes | None
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        existing: bytes | None,
+        location: str | None = None,
     ) -> bytes:
-        """*data* as the raw item *ref* is stored: stamped when new, else its stored core kept.
+        """*data* as the raw item *ref* is stored (athenaeum#3293).
 
-        A stamper that defines ``carry(context, ref, data, stored)`` is given the stored
-        bytes of an item being rewritten and keeps the label the engine stored
-        (athenaeum#3293); any other stamper is asked to stamp as for a new item.
+        A new item is stamped. A rewrite of an item the store knows (adopted, or written
+        through it) keeps the label it stored: a stamper that defines
+        ``carry(context, ref, data, stored)`` is given the stored bytes and writes that
+        core into *data*. A rewrite of a file that is NOT known to the store (an outside
+        program dropped it and nothing has adopted it) trusts nothing in its bytes: the
+        write is the adoption of *data*, stamped as a drop, and a drop held in
+        quarantine is refused as an append to one is.
         """
+        if existing is None:
+            return self._stamper.stamp(caller, ref, data)
+        if self._raw_unadopted(ref.name, location or ref.location, existing):
+            if self._holds_drop(caller, ref):
+                raise ScreeningError(
+                    f"raw:{ref.name} is held in quarantine: no principal is mapped to it"
+                )
+            return self._stamper.stamp(_dropped(caller), ref, data)
         carry = getattr(self._stamper, "carry", None)
-        if existing is not None and carry is not None:
-            return bytes(carry(caller, ref, data, existing))
-        return self._stamper.stamp(caller, ref, data)
+        if carry is None:
+            return self._stamper.stamp(caller, ref, data)
+        return bytes(carry(caller, ref, data, existing))
+
+    def _raw_unadopted(self, name: str, location: str | None, stored: bytes) -> bool:
+        """Whether the stored raw file *name* is one the store has not adopted or written.
+
+        The predicate of :meth:`_adopt_raw` and ``raw.unadopted``: the file's bytes are
+        not the ones recorded in the adoption ledger. With no screening configured
+        nothing adopts a file and every stored raw file is read as the store's own.
+        """
+        if (location or DEFAULT_ADAPTER_NAME) != DEFAULT_ADAPTER_NAME:
+            return False
+        return self._screening.is_unadopted(name, stored)
 
     def _stored_raw(self, location: str, key: Key) -> bytes | None:
         """The bytes now stored at *key* of *location*, or ``None`` when there are none."""
@@ -2041,7 +2079,11 @@ class StorageFacade:
     ) -> bytes:
         """*data* as a directory view stores the raw item *name* (see :meth:`_stamp_raw`)."""
         ref = Ref("raw", name, None, location)
-        return self._stamp_raw(caller or self._caller(), ref, data, existing)
+        return self._stamp_raw(caller or self._caller(), ref, data, existing, location)
+
+    def _mark_view_raw(self, name: str, location: str | None, data: bytes) -> None:
+        """Record the bytes a directory view stored for the raw item *name* as the store's."""
+        self._mark_adopted(Ref("raw", name, None, location), [location or ""], data)
 
     def _screen_for_view(
         self,
@@ -3025,7 +3067,7 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         data = self._screen_ledger(caller, key.namespace, key.name, data)
         if key.namespace == "raw":
-            data = self._stamp_raw(caller, ref, data, self._stored_raw(location, key))
+            data = self._stamp_raw(caller, ref, data, self._stored_raw(location, key), location)
         return data
 
     def _mark_applied_raw(self, steps: Sequence[_txn.Step], outcomes: Sequence[str]) -> None:

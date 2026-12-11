@@ -469,6 +469,7 @@ def _view_write(
     )
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
+    mark_raw: tuple[str, str | None] | None = None
     if op != "move" and not erasure and access.facade is not None and access.rel is not None:
         # athenaeum#3293: a raw item a view writes carries the source label: a new item is
         # stamped, a rewrite keeps the core the store already holds, and an append to an
@@ -480,10 +481,14 @@ def _view_write(
                 stored = access.facade._stamp_view_raw(
                     inner, access.location, stored, access.caller, existing
                 )
+                mark_raw = (inner, access.location)
     if op == "put":
         if not erasure:
             _view_undo(view, access, name)
-        return engine.put(name, stored, expect, mode, modified)
+        version = engine.put(name, stored, expect, mode, modified)
+        if mark_raw is not None:
+            access.facade._mark_view_raw(mark_raw[0], mark_raw[1], stored)
+        return version
     if op == "append":
         engine.append(name, stored, 0o644 if mode is None else mode)
         return None

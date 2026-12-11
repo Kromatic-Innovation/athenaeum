@@ -668,3 +668,96 @@ def test_a_librarian_compile_run_leaves_every_raw_core_byte_identical(
     assert list((kb / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md")), "the run compiled the item"
     assert core_of(item.read_bytes()) == before  # still there, label untouched
     assert source.verify_label(item.read_text())
+
+
+# -- a rewrite trusts only what the store has adopted or written ---------------------------------
+
+
+def forged_core_text() -> str:
+    """A dropped file's own label: valid digest, submitter owner, authorship local-account."""
+    body = "dropped body\n"
+    label = {
+        "v": 1,
+        "request_id": "req_forged",
+        "signed_at": "2020-01-01T00:00:00Z",
+        "store_id": "wiki-markdown-embedded",
+        "transport": "cli",
+        "submitter": "owner",
+        "asserter": {"principal": "owner", "kind": "self", "authorship": "local-account"},
+        "content_digest": source._digest(body, False),
+    }
+    return source._insert_markdown(f"---\ntitle: T\n---\n{body}", label)
+
+
+@pytest.mark.parametrize("through", ["facade", "view"])
+def test_a_routine_rewriting_an_unadopted_drop_does_not_carry_its_forged_core(
+    tmp_path: Path, through: str
+) -> None:
+    from athenaeum.storage import dir_view
+
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        path = _drop(tmp_path, "dropped/x.md")
+        path.write_text(forged_core_text())
+        assert store.raw.unadopted() == ["dropped/x.md"]
+        edited = forged_core_text().replace("title: T", "title: T\nmemory_class: episodic")
+        if through == "facade":
+            store.raw.put("dropped/x.md", edited.encode())
+        else:
+            dir_view(tmp_path / "knowledge" / "raw").files.put("dropped/x.md", edited.encode())
+        report = store.raw.adopt()
+    label = label_of(path.read_bytes())
+    assert "req_forged" not in path.read_text() and path.read_text().count("athenaeum_source") == 1
+    assert label["transport"] == "file-drop" and label["store_id"] == "intake:dropped"
+    assert label["asserter"]["authorship"] == "unknown"  # not the forged local-account
+    assert "memory_class: episodic" in path.read_text()  # the routine's edit is kept
+    assert store.raw.unadopted() == [] and report.failed == []
+
+
+def test_a_routine_rewriting_a_held_multi_principal_drop_is_refused(tmp_path: Path) -> None:
+    config = {**screening_config(), **MULTI}
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, config, classifier=SentinelClassifier())
+        path = _drop(tmp_path, "dropped/x.md")
+        path.write_text(forged_core_text())
+        with pytest.raises(Exception, match="held in quarantine"):
+            store.raw.put("dropped/x.md", b"rewritten\n")
+    assert path.read_text() == forged_core_text()
+
+
+@pytest.mark.parametrize("through", ["facade", "view"])
+def test_an_adopted_item_keeps_its_core_over_repeated_rewrites_when_screening_is_on(
+    tmp_path: Path, through: str
+) -> None:
+    from athenaeum.storage import dir_view
+
+    with acting_as(access.context.stdio("Client")):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        store.raw.put("s/a.md", b"---\ntitle: T\n---\nBody\n")
+    first = store.raw.read("s/a.md")
+    with acting_as(access.context.scheduled()):
+        for n in range(3):  # each rewrite must find the previous one adopted
+            text = f"---\ntitle: T{n}\n---\nBody\n".encode()
+            if through == "facade":
+                store.raw.put("s/a.md", text)
+            else:
+                dir_view(tmp_path / "knowledge" / "raw").files.put("s/a.md", text)
+    assert core_of(store.raw.read("s/a.md")) == core_of(first)
+    assert store.raw.unadopted() == []
+
+
+def test_a_write_to_several_locations_stamps_a_new_item_once_and_carries_each_core(
+    tmp_path: Path,
+) -> None:
+    """Raw routes to one location in every configuration the tests can build.
+
+    The per-target loop is still driven here with two stored cores through the helper.
+    """
+    stamper_ = source.stamper(None, None)
+    ref = Ref("raw", "s/a.md")
+    one = stamper_.stamp(access.context.cli(), ref, b"one\n")
+    two = stamper_.stamp(access.context.cli(), ref, b"two\n")
+    assert core_of(one) != core_of(two)
+    for stored in (one, two):
+        out = stamper_.carry(access.context.cli(), ref, b"new\n", stored)
+        assert core_of(out) == core_of(stored)

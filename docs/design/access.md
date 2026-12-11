@@ -298,7 +298,11 @@ Rules:
 - A label in the bytes a caller supplies is never kept, whoever the caller is:
   the digest is unkeyed, so it shows a changed body but not who wrote the
   label. The only label that survives a rewrite is the one the store already
-  holds for the item; its core is carried over as it was.
+  holds for an item it has adopted or written; its core is carried over as it
+  was. A write over a dropped file nothing has adopted yet trusts nothing in
+  it: the write adopts the new bytes, stamped as a drop. Where no screening is
+  configured nothing adopts a dropped file, so every stored raw file is read as
+  the store's own there.
 - No routine rewrites the core, and a test runs a real compile over a stamped
   item to show it. Compiled pages do not yet record the `request_id` of the
   raw items they came from; that link is planned.
