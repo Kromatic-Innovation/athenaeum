@@ -23,8 +23,8 @@ Mappings
   the location named for its audience set. A page with no tag, or a tag the reader does
   not understand, moves to the owner-only ``unclassified`` location (audience-using
   installs only). A page an operator marked ``internal``, ``confidential`` or
-  ``personal`` with no audience moves to the owner-only ``owner-only`` location. ``access: open`` pages stay where
-  they are.
+  ``personal`` with no audience moves to the owner-only ``owner-only`` location.
+  ``access: open`` pages stay where they are.
 * A ``serve.auth.allowed_identities`` entry maps to a registry principal. An email
   maps only through a registry person that lists it with ``email_verified: true``;
   a ``sub`` value maps through the registry link ``(serve.auth.issuer, sub)``. An
