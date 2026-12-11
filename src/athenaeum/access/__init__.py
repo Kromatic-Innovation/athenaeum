@@ -39,6 +39,9 @@ Exported:
   ``with acting_as(access.context.cli()), access.authorizing():`` (or the
   builder that fits them),
   so every store opened there asks :func:`decide` and logs the decision.
+* :mod:`athenaeum.access.xqueue`, the cross-store question queue, as
+  ``athenaeum.access.xqueue``: a question about two stores that only readers of
+  both may see (athenaeum#3302).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
 """
@@ -48,7 +51,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import context, install_key
+    from athenaeum.access import context, install_key, xqueue
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -135,6 +138,7 @@ __all__ = [
     "compile_policy",
     "load_policy",
     "install_key",
+    "xqueue",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -207,6 +211,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.install_key")
+    if name == "xqueue":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.xqueue")
     if name == "context":
         import importlib
 

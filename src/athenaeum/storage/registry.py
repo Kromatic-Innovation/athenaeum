@@ -2285,6 +2285,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="access-xqueue",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_xqueue (athenaeum#3302): the cross-store "
+        "question queue, one object per store pair; opaque page references, no content",
+        face="local",
+        kind="access_xqueue",
+        anchor="cache",
+        path="access-xqueue",
+        shape="dir",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
         name="view-privacy-audit",
         persistence_class="operational",
         operational_scope="machine-local",
