@@ -294,10 +294,16 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
 
     client = None
     try:
-        client = build_llm_client(config=config, aspect="compile", knob="classify")
+        client = build_llm_client(
+            config=config,
+            aspect="compile",
+            knob="classify",
+            allowed_providers=store_allowed_providers(config),
+        )
     except DisabledError:
         raise  # the kill switch is not an offline degrade; the entry point exits
     except ProviderConfigError as exc:

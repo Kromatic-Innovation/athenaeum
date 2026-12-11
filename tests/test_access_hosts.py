@@ -360,3 +360,42 @@ def test_the_provider_module_imports_no_access_code() -> None:
         elif isinstance(node, ast.ImportFrom):
             names += [f"{node.module}.{a.name}" for a in node.names]
     assert not [n for n in names if n == "athenaeum.access" or n.startswith("athenaeum.access.")]
+
+
+# -- every routine that builds a client passes the allowed providers -------------------
+
+#: Call sites that send no store content to a model, with why. Anything else
+#: that calls ``build_llm_client`` / ``get_or_build`` must pass ``allowed_providers=``.
+_EXEMPT_CLIENT_SITES = {
+    # shadow-parity measurement: runs a curated cases file with no config, not a store
+    ("_cmd_measure.py", "build_llm_client"),
+    # reachability probe: builds a client to see if the tier is callable, sends nothing
+    ("_cmd_calibration.py", "build_llm_client"),
+}
+
+
+def test_every_client_site_passes_the_allowed_providers() -> None:
+    import ast
+
+    import athenaeum
+
+    root = Path(athenaeum.__file__).parent
+    missing: list[str] = []
+    seen = 0
+    for path in sorted(root.glob("*.py")):
+        if path.name == "provider.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if name not in ("build_llm_client", "get_or_build"):
+                continue
+            seen += 1
+            if (path.name, name) in _EXEMPT_CLIENT_SITES:
+                continue
+            if not any(k.arg == "allowed_providers" for k in node.keywords):
+                missing.append(f"{path.name}:{node.lineno}")
+    assert seen > 15
+    assert not missing, f"client built without allowed_providers=: {missing}"

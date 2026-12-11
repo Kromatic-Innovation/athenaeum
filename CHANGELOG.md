@@ -192,7 +192,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum.access.allowed_providers(store, *more, universe=...)` returns the
   model providers a store's content may be sent to: its `llm` list, or every
   provider in `universe` when it has none, intersected across several stores.
-  The librarian compiles the store at the default location with it: a step
+  The librarian and every other routine that sends store content to a model
+  (`_cmd_pending`, `_cmd_audit`, `_cmd_recompile`, `query_topics` and the rest)
+  ask it for the store at the default location through
+  `athenaeum.provider_gate.store_allowed_providers`: a step
   whose resolved provider is not allowed gets no client and is skipped, as with
   no API key, and no other provider is substituted. `build_llm_client` and
   `LLMClientCache.get_or_build` take an `allowed_providers` argument for this;

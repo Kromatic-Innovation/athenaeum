@@ -273,7 +273,6 @@ from athenaeum.pii import (
 )
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.provider import (
-    VALID_PROVIDERS,
     ClaudeCliNotLoggedInError,
     LLMBackend,
     LLMClientCache,
@@ -283,6 +282,7 @@ from athenaeum.provider import (
     preflight_provider,
     resolve_provider,
 )
+from athenaeum.provider_gate import store_allowed_providers
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.registry import assert_handles_placed, collect_handles
@@ -7558,20 +7558,6 @@ def _degraded_phases_without_key() -> str:
     return ", ".join(_ROUTED_KNOB_PHASE_LABELS[knob] for knob in _LIBRARIAN_ROUTED_KNOBS)
 
 
-def _store_allowed_providers(config: dict[str, Any] | None) -> tuple[str, ...]:
-    """The providers the compiled store's content may be sent to (athenaeum#3297).
-
-    The run compiles the store at the default storage location. Its ``llm``
-    list (all providers when it has none, or when no ``access:`` block names
-    the location) is intersected with the providers this build knows.
-    """
-    from athenaeum import access as _access
-
-    return _access.allowed_providers(
-        f"loc:{_storage.DEFAULT_ADAPTER_NAME}", universe=VALID_PROVIDERS, config=config
-    )
-
-
 def _run_preconditions(ctx: RunContext) -> int | None:
     """Git/config preconditions gate: provider resolution + preflight, the
     ANTHROPIC_API_KEY/wiki-root existence checks and the store history-capability
@@ -7583,7 +7569,7 @@ def _run_preconditions(ctx: RunContext) -> int | None:
     # Issue athenaeum#330: resolve the active LLM provider (env ATHENAEUM_LLM_PROVIDER >
     # yaml llm.provider > api). A misconfigured value raises — surface it as a
     # clean run failure rather than a traceback.
-    ctx.allowed_providers = _store_allowed_providers(ctx.config)
+    ctx.allowed_providers = store_allowed_providers(ctx.config)
     try:
         ctx.provider = resolve_provider(ctx.config)
         # Issue athenaeum#841: validate every per-knob override this pipeline

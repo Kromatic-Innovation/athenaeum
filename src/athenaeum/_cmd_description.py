@@ -54,13 +54,19 @@ def cmd_description(args: argparse.Namespace) -> int:
     config: dict[str, Any] | None = None
     if not args.mechanical:
         from athenaeum.provider import build_llm_client
+        from athenaeum.provider_gate import store_allowed_providers
         from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
         # ``knob="classify"`` — the describer is a Haiku-class sibling of the
         # Tier-2 classifier, so it inherits that knob's provider/model routing
         # instead of introducing a config key nothing else uses.
-        client = build_llm_client(config, aspect="compile", knob="classify")
+        client = build_llm_client(
+            config,
+            aspect="compile",
+            knob="classify",
+            allowed_providers=store_allowed_providers(config),
+        )
         if client is None:
             print(
                 "error: no LLM client is configured for the 'classify' knob "
