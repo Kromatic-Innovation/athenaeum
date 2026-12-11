@@ -92,6 +92,7 @@ _yesno_worker 3 provider
 access 3 access
 access.audit 3 access
 access.conformance 3 access
+access.decision 3 access
 access.install_key 3 access
 access.policy 3 access
 access.predicate 3 access
