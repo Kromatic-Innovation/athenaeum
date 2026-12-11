@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 import athenaeum.access as access
-from athenaeum.access.decide import LOCAL_CHANNELS, AccessContext, Decision, decide
+from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, Decision, decide
 from athenaeum.access.policy import Policy, PolicyError, compile_policy
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason, Right
 
@@ -171,7 +171,9 @@ def _bots_policy() -> Policy:
     return compile_policy(block)
 
 
-def _agent(policy: Policy, person: str, **over: Any) -> AccessContext:
+def _agent(
+    policy: Policy, person: str, groups: tuple[str, ...] = ("bots",), **over: Any
+) -> AccessContext:
     person_ctx = _ctx(policy, person)
     return _ctx(
         policy,
@@ -180,7 +182,7 @@ def _agent(policy: Policy, person: str, **over: Any) -> AccessContext:
         kind=PrincipalKind.AGENT,
         known=True,
         active=True,
-        groups=("bots",),
+        groups=groups,
         person_id=person_ctx.principal_id,
         person_groups=person_ctx.groups,
         person_is_owner=person_ctx.is_owner,
@@ -198,6 +200,49 @@ def test_agent_gets_what_both_hold() -> None:
     policy = _bots_policy()
     assert decide(_agent(policy, "bram"), Right.READ, "store:company").allowed
     assert decide(_agent(policy, "owner"), Right.WRITE, "store:company").allowed
+
+
+def test_agent_inherits_its_persons_rights_with_no_grant_of_its_own(policy: Policy) -> None:
+    ctx = _agent(policy, "bram", groups=())
+    d = decide(ctx, Right.READ, "store:company")
+    assert (d.allowed, d.reason) == (True, Reason.GRANTED)
+    # bram is a contributor on people; an agent of bram holds that too
+    assert decide(ctx, Right.PROPOSE, "store:people").allowed
+    # but nothing bram lacks
+    assert decide(ctx, Right.WRITE, "store:company").reason is Reason.NO_GRANT
+
+
+def test_agent_of_bram_is_held_to_the_delegation_ceiling(policy: Policy) -> None:
+    ctx = _agent(policy, "bram", groups=(), scopes=("read",))
+    assert decide(ctx, Right.READ, "store:company").allowed
+    d = decide(ctx, Right.PROPOSE, "store:company")
+    assert (d.allowed, d.reason) == (False, Reason.DELEGATION_CEILING)
+
+
+def test_agent_conditions_and_act_channel_still_apply(policy: Policy) -> None:
+    assert (
+        decide(
+            _agent(policy, "bram", groups=(), host="web-public"), Right.READ, "store:company"
+        ).reason
+        is Reason.HOST_NOT_ALLOWED
+    )
+    d = decide(
+        _agent(policy, "owner", groups=(), channel=Channel.HTTP), Right.APPROVE, "store:company"
+    )
+    assert d.reason is Reason.ACT_CHANNEL
+
+
+def test_agent_unknown_and_denied_resource_look_the_same(policy: Policy) -> None:
+    ctx = _agent(policy, "dana", groups=())
+    a = decide(ctx, Right.WRITE, "store:people")
+    b = decide(ctx, Right.WRITE, "store:nope")
+    assert a.public_reason == b.public_reason == "not-permitted"
+    assert (a.allowed, a.grant, a.policy_version) == (b.allowed, b.grant, b.policy_version)
+
+
+def test_agent_of_an_unknown_person_is_refused(policy: Policy) -> None:
+    d = decide(replace(_agent(policy, "bram"), person_known=False), Right.READ, "store:company")
+    assert not d.allowed
 
 
 def test_agent_never_exceeds_its_person() -> None:
@@ -371,10 +416,15 @@ def test_decide_is_pure_and_returns_a_frozen_decision(policy: Policy) -> None:
 
 
 def test_facade_exports() -> None:
-    assert access.decide is decide or access.decide.decide is decide
+    import importlib
+    import sys
+
+    before = access.decide
+    assert before is decide
+    importlib.import_module("athenaeum.access.decision")
+    assert "athenaeum.access.decision" in sys.modules
+    assert access.decide is decide  # importing the submodule does not shadow it
     assert access.Decision is Decision
     assert access.AccessContext is AccessContext
-    assert callable(access.decide)
     assert {"decide", "Decision", "AccessContext", "can"} <= set(access.__all__)
-    d = access.decide(_ctx(Policy.single_owner(), "owner"), Right.READ, "store:x")
-    assert d.allowed
+    assert access.decide(_ctx(Policy.single_owner(), "owner"), Right.READ, "store:x").allowed

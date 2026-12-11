@@ -23,7 +23,7 @@ Exported:
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
 * :func:`decide`, :class:`AccessContext` and :class:`Decision` from
-  :mod:`athenaeum.access.decide`: the pure, policy-based decision function
+  :mod:`athenaeum.access.decision`: the pure, policy-based decision function
   (athenaeum#3289). Not called from storage yet. It is separate from
   :func:`can`, which is unchanged.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
         should_log,
         verify_chain,
     )
-    from athenaeum.access.decide import AccessContext, Decision, decide
+    from athenaeum.access.decision import AccessContext, Decision, decide
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -172,13 +172,9 @@ def __getattr__(name: str) -> Any:
 
         return getattr(audit, name)
     if name in _DECIDE_NAMES:
-        import importlib
+        from athenaeum.access import decision
 
-        module = importlib.import_module("athenaeum.access.decide")
-        # ``athenaeum.access.decide`` is both the submodule and the function. The
-        # import system rebinds the package attribute to the submodule, so the
-        # submodule is itself callable (see ``decide.py``) and either spelling works.
-        return module if name == "decide" else getattr(module, name)
+        return getattr(decision, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 

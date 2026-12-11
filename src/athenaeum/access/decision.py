@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The access decision function (access epic athenaeum#3282, athenaeum#3289).
 
+The module is named ``decision`` so that its name does not shadow the facade
+function ``athenaeum.access.decide``, which lives here.
+
 Layering: L3 (access). Imports the standard library and the access package's
 own :mod:`~athenaeum.access.vocab` and :mod:`~athenaeum.access.policy`. It
 reads no configuration, file or network: :func:`decide` is a pure function of an
@@ -43,21 +46,22 @@ Semantics chosen here
 * Public result. :attr:`Decision.public_reason` collapses ``no-grant`` and
   ``unknown-resource`` to ``not-permitted``; :attr:`Decision.reason` keeps the
   precise code for the decision log.
-* Agents. An agent's own grants (through its groups, ``everyone``, ``anyone``;
-  the grant grammar has no ``agent:`` grantee) must each also be held by its
-  person; a right the agent holds that its person lacks is refused with
+* Agents act for their person. If the person holds a right (through the person's
+  id, the person's groups, ``everyone``, ``anyone``, ``owner`` or ``operator``)
+  the agent holds it, with no grant of its own. If the person lacks it but the
+  agent's own grants (its groups, ``everyone``, ``anyone``; the grant grammar has
+  no ``agent:`` grantee) would give it, the agent is refused with
   ``agent-exceeds-person`` (refused, not silently narrowed, so the log shows the
-  misconfiguration).
+  misconfiguration). Otherwise ``no-grant``. An agent of an unknown or inactive
+  person is refused with ``principal-inactive``. The delegation ceiling,
+  conditions and act channel then apply as for anyone.
 * Local channels, for acts: ``cli``, ``stdio``, ``hand-edit``, ``scheduled``.
   ``http``, ``file-drop`` and ``arrival`` are not local.
 """
 
 from __future__ import annotations
 
-import sys
-import types
 from dataclasses import dataclass
-from typing import Any
 
 from athenaeum.access.policy import Grant, Policy, PolicyError
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason, Right
@@ -249,36 +253,48 @@ def decide(
     if ctx.known and not ctx.active:
         return _deny(Reason.PRINCIPAL_INACTIVE, version)
     known_active = ctx.known and ctx.active
+    is_agent = ctx.kind is PrincipalKind.AGENT and known_active
 
     # 3. grants, before the resource is looked at
     def _evaluate(
-        groups: tuple[str, ...] | None, is_owner: bool, principal_id: str | None, anyone_only: bool
+        groups: tuple[str, ...] | None,
+        is_owner: bool,
+        principal_id: str | None,
+        active: bool,
     ) -> tuple[bool, str | None, Reason | None]:
+        name = _matching_store_name(resource) or _store_name(policy, resource)
         if groups is None:
             # directory unavailable: a group grant on the store would matter
-            name = _matching_store_name(resource) or _store_name(policy, resource)
             _, _, group_seen = _held(policy, frozenset(), name, right)
-            if group_seen and not anyone_only:
+            if group_seen and active:
                 return False, None, Reason.DIRECTORY_UNAVAILABLE
             groups = ()
         grantees = _grantees(
-            policy,
-            principal_id,
-            known_active,
-            _group_ids(groups),
-            is_owner,
-            anyone_only=anyone_only,
+            policy, principal_id, active, _group_ids(groups), is_owner, anyone_only=not active
         )
-        name = _matching_store_name(resource) or _store_name(policy, resource)
         if policy.is_single_owner:
-            owns = is_owner and known_active and right in _owner_rights(policy)
+            owns = is_owner and active and right in _owner_rights(policy)
             return owns, "owner" if owns else None, None
         held, label, _ = _held(policy, grantees, name, right)
         return held, label, None
 
-    held, label, failure = _evaluate(ctx.groups, ctx.is_owner, ctx.principal_id, not known_active)
+    # 4. an agent acts for its person: the person's rights are the agent's
+    exceeds = False
+    if is_agent:
+        if not (ctx.person_known and ctx.person_active):
+            return _deny(Reason.PRINCIPAL_INACTIVE, version)
+        held, label, failure = _evaluate(
+            ctx.person_groups, ctx.person_is_owner, ctx.person_id, True
+        )
+        if failure is None and not held:
+            own_held, _, failure = _evaluate(ctx.groups, False, ctx.principal_id, True)
+            exceeds = own_held
+    else:
+        held, label, failure = _evaluate(ctx.groups, ctx.is_owner, ctx.principal_id, known_active)
     if failure is not None:
         return _deny(failure, version)
+    if exceeds:
+        return _deny(Reason.AGENT_EXCEEDS_PERSON, version)
     if not held:
         if not known_active:
             return _deny(Reason.UNKNOWN_PRINCIPAL, version)
@@ -294,18 +310,6 @@ def decide(
     if store is None and not (policy.is_single_owner and _well_formed(resource)):
         return _deny(Reason.UNKNOWN_RESOURCE, version)
 
-    # 4. an agent never exceeds its person
-    if ctx.kind is PrincipalKind.AGENT:
-        if not (ctx.person_known and ctx.person_active):
-            return _deny(Reason.PRINCIPAL_INACTIVE, version)
-        person_held, _, person_fail = _evaluate(
-            ctx.person_groups, ctx.person_is_owner, ctx.person_id, False
-        )
-        if person_fail is not None:
-            return _deny(person_fail, version)
-        if not person_held:
-            return _deny(Reason.AGENT_EXCEEDS_PERSON, version)
-
     # 5. delegation ceiling
     if ctx.scopes is not None and right.value not in ctx.scopes:
         return _deny(Reason.DELEGATION_CEILING, version)
@@ -320,18 +324,3 @@ def decide(
     if right in Right.ACTS and not local:
         return _deny(Reason.ACT_CHANNEL, version)
     return Decision(True, Reason.GRANTED, label, version)
-
-
-class _CallableModule(types.ModuleType):
-    """Make this module callable as :func:`decide`.
-
-    ``athenaeum.access.decide`` names both this submodule and the facade's
-    function. Importing a submodule rebinds it on its package, so without this
-    ``access.decide(...)`` would depend on import order.
-    """
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Decision:
-        return decide(*args, **kwargs)
-
-
-sys.modules[__name__].__class__ = _CallableModule
