@@ -19,13 +19,17 @@ Groups are returned by group object ``id``, never ``displayName``: a display
 name is neither unique nor administrator-controlled (any user may create a
 group called ``admins``). Policy that names an Entra group names its object id.
 Membership follows ``@odata.nextLink`` pagination; the link is handed to the
-transport as the next path.
+transport as the next path, but only when its scheme and host match the
+configured Graph base (default ``https://graph.microsoft.com``); a link to any
+other origin stops the lookup with ``DirectoryUnavailable`` and is never handed
+to the transport.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 from athenaeum.access.directories.base import (
     DirectoryNotFound,
@@ -34,8 +38,9 @@ from athenaeum.access.directories.base import (
     as_group_set,
 )
 
-__all__ = ["EntraGraphDirectory", "GraphTransport"]
+__all__ = ["DEFAULT_GRAPH_BASE", "EntraGraphDirectory", "GraphTransport"]
 
+DEFAULT_GRAPH_BASE = "https://graph.microsoft.com"
 _MAX_PAGES = 1000
 
 GraphTransport = Callable[[str], Mapping[str, Any]]
@@ -43,8 +48,17 @@ GraphTransport = Callable[[str], Mapping[str, Any]]
 
 class EntraGraphDirectory:
     def __init__(
-        self, transport: GraphTransport, *, tenant_id: str, issuer: str | None = None
+        self,
+        transport: GraphTransport,
+        *,
+        tenant_id: str,
+        issuer: str | None = None,
+        graph_base: str = DEFAULT_GRAPH_BASE,
     ) -> None:
+        base = urlsplit(graph_base)
+        if base.scheme != "https" or not base.netloc:
+            raise ValueError("entra-graph graph_base must be an https URL")
+        self._origin = (base.scheme, base.netloc.lower())
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise ValueError("entra-graph directory requires a non-empty tenant_id")
         self._transport = transport
@@ -90,7 +104,12 @@ class EntraGraphDirectory:
                 return DirectoryUnavailable("entra-graph: malformed membership response")
             found |= as_group_set(r.get("id") for r in rows if isinstance(r, Mapping))
             nxt = (body or {}).get("@odata.nextLink")
-            path = nxt if isinstance(nxt, str) and nxt else None
+            path = None
+            if isinstance(nxt, str) and nxt:
+                link = urlsplit(nxt)
+                if (link.scheme.lower(), link.netloc.lower()) != self._origin:
+                    return DirectoryUnavailable("entra-graph: nextLink points at another origin")
+                path = nxt
         return frozenset(found)
 
     def active(self, identity_key: IdentityKey) -> bool | DirectoryUnavailable:

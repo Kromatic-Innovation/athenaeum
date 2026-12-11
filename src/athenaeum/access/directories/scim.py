@@ -12,7 +12,8 @@ unknown identity and costs no transport call. A response is accepted only when
 exactly one returned resource has an ``id`` equal to the requested one: zero
 matches, a server that ignored the filter and returned another user, or a
 duplicate all mean "not found" (so inactive). The user's ``active`` flag and
-``groups[].display`` values are read from the User resource. There is no
+``groups[].value`` values (the group ids, never the display names, which are
+not unique or administrator-controlled) are read from the User resource. There is no
 default transport.
 """
 
@@ -59,7 +60,7 @@ class ScimDirectory:
         rows = user.get("groups")
         if not isinstance(rows, list):
             return frozenset()
-        return as_group_set(r.get("display") for r in rows if isinstance(r, Mapping))
+        return as_group_set(r.get("value") for r in rows if isinstance(r, Mapping))
 
     def active(self, identity_key: IdentityKey) -> bool | DirectoryUnavailable:
         user = self._user(tuple(identity_key))

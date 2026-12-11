@@ -22,7 +22,7 @@ from athenaeum.access.directories import (
 )
 from athenaeum.access.directories.base import parse_duration
 from athenaeum.access.directories.entra_graph import EntraGraphDirectory
-from athenaeum.access.directories.ldap import LdapDirectory
+from athenaeum.access.directories.ldap import LdapDirectory, check_ldap_url, ldap3_search
 from athenaeum.access.directories.oidc_claims import (
     OidcClaimsDirectory,
     TokenLifetimeError,
@@ -38,7 +38,8 @@ BOB = (ISS, "bob")
 NOBODY = (ISS, "nobody")
 ENTRA_ADA = (ISS, "entra", "tenant-1", "oid-ada")
 ENTRA_NOBODY = (ISS, "entra", "tenant-1", "oid-none")
-LDAP_ADA = ("ldap", "dc=example,dc=test", "ada")
+BASE = "dc=example,dc=test"
+LDAP_ADA = ("ldap", BASE, "ada")
 LDAP_NOBODY = ("ldap", "dc=example,dc=test", "nobody")
 
 
@@ -149,7 +150,9 @@ class TestEntraConformance(DirectoryConformanceTests):
 
 
 class TestLdapConformance(DirectoryConformanceTests):
-    expected_groups = GROUPS
+    expected_groups = frozenset(
+        {"cn=staff,ou=groups,dc=example,dc=test", "CN=eng,ou=groups,dc=example,dc=test"}
+    )
 
     def make_directory(self):
         return LdapDirectory(
@@ -162,7 +165,8 @@ class TestLdapConformance(DirectoryConformanceTests):
                         ]
                     }
                 }
-            )
+            ),
+            base_dn=BASE,
         )
 
     def known_key(self):
@@ -182,7 +186,10 @@ class TestScimConformance(DirectoryConformanceTests):
                     "ada": {
                         "id": "ada",
                         "active": True,
-                        "groups": [{"display": "staff"}, {"display": "eng"}],
+                        "groups": [
+                            {"value": "staff", "display": "S"},
+                            {"value": "eng", "display": "E"},
+                        ],
                     }
                 }
             ),
@@ -377,7 +384,7 @@ def test_removal_in_each_backend_resolves_to_principal_inactive(kind):
         remove = lambda: users["ada"].update(active=False)  # noqa: E731
     elif kind == "ldap":
         entries = {"ada": {"memberOf": ["cn=staff,dc=example,dc=test"]}}
-        inner, key = LdapDirectory(ldap_search(entries)), LDAP_ADA
+        inner, key = LdapDirectory(ldap_search(entries), base_dn=BASE), LDAP_ADA
         remove = lambda: entries["ada"].update(nsAccountLock=["true"])  # noqa: E731
     else:
         holder = {"d": StaticDirectory({"staff": [ADA]})}
@@ -410,7 +417,7 @@ def test_transport_failure_is_unavailable_not_empty():
         raise TimeoutError
 
     assert isinstance(ScimDirectory(boom, issuer=ISS).active(ADA), DirectoryUnavailable)
-    assert isinstance(LdapDirectory(boom).active(LDAP_ADA), DirectoryUnavailable)
+    assert isinstance(LdapDirectory(boom, base_dn=BASE).active(LDAP_ADA), DirectoryUnavailable)
     assert isinstance(ScimDirectory(lambda *_: {}, issuer=ISS).active(ADA), DirectoryUnavailable)
 
 
@@ -421,13 +428,13 @@ def test_ldap_filter_value_is_escaped():
         seen.append(flt)
         return []
 
-    LdapDirectory(search).active(("ldap", "dc=example,dc=test", "a*)(uid=*"))
+    LdapDirectory(search, base_dn=BASE).active(("ldap", "dc=example,dc=test", "a*)(uid=*"))
     assert seen == ["(uid=a\\2a\\29\\28uid=\\2a)"]
 
 
 def test_ldap_ambiguous_match_is_not_active():
     two = [{"memberOf": []}, {"memberOf": []}]
-    assert LdapDirectory(lambda *_: two).active(LDAP_ADA) is False
+    assert LdapDirectory(lambda *_: two, base_dn=BASE).active(LDAP_ADA) is False
 
 
 def test_entra_disabled_account_has_no_groups():
@@ -498,8 +505,8 @@ def test_entra_issuer_is_optional_but_tenant_is_required():
 
 def test_entra_follows_next_link_pagination():
     pages = {
-        "first": {"value": [{"id": "g1"}], "@odata.nextLink": "https://graph.example.test/p2"},
-        "https://graph.example.test/p2": {"value": [{"id": "g2"}]},
+        "first": {"value": [{"id": "g1"}], "@odata.nextLink": "https://graph.microsoft.com/p2"},
+        "https://graph.microsoft.com/p2": {"value": [{"id": "g2"}]},
     }
     seen: list[str] = []
 
@@ -512,13 +519,13 @@ def test_entra_follows_next_link_pagination():
         return {"id": "oid-ada", "accountEnabled": True}
 
     assert entra(transport).groups(ENTRA_ADA) == frozenset({"g1", "g2"})
-    assert seen[-1] == "https://graph.example.test/p2"
+    assert seen[-1] == "https://graph.microsoft.com/p2"
 
 
 def test_entra_endless_pagination_fails_closed():
     def transport(path):
-        if "transitiveMemberOf" in path or path.startswith("loop"):
-            return {"value": [], "@odata.nextLink": "loop"}
+        if "transitiveMemberOf" in path or path.endswith("/loop"):
+            return {"value": [], "@odata.nextLink": "https://graph.microsoft.com/loop"}
         return {"id": "oid-ada", "accountEnabled": True}
 
     assert isinstance(entra(transport).groups(ENTRA_ADA), DirectoryUnavailable)
@@ -537,21 +544,21 @@ def _scim(resources, calls=None):
 
 
 def test_scim_server_ignoring_the_filter_cannot_return_another_user():
-    other = {"id": "bob", "active": True, "groups": [{"display": "admins"}]}
+    other = {"id": "bob", "active": True, "groups": [{"value": "admins"}]}
     directory = _scim([other])
     assert directory.active(ADA) is False
     assert directory.groups(ADA) == frozenset()
 
 
 def test_scim_duplicate_match_is_not_found():
-    dup = {"id": "ada", "active": True, "groups": [{"display": "staff"}]}
+    dup = {"id": "ada", "active": True, "groups": [{"value": "staff"}]}
     directory = _scim([dup, dict(dup)])
     assert directory.active(ADA) is False
     assert directory.groups(ADA) == frozenset()
 
 
 def test_scim_picks_the_exact_match_among_extra_resources():
-    ada = {"id": "ada", "active": True, "groups": [{"display": "staff"}]}
+    ada = {"id": "ada", "active": True, "groups": [{"value": "staff"}]}
     directory = _scim([{"id": "bob", "active": True}, ada])
     assert directory.groups(ADA) == frozenset({"staff"})
 
@@ -570,6 +577,115 @@ def test_scim_foreign_issuer_or_shape_is_unknown_with_no_transport_call(key):
 def test_scim_requires_an_issuer():
     with pytest.raises(ValueError, match="issuer"):
         ScimDirectory(lambda *_: {}, issuer="")
+
+
+# --- group identity, ldap base pin, nextLink origin, ldap TLS ---------------
+
+
+def test_ldap_same_cn_in_different_ous_stays_distinct():
+    entry = {
+        "memberOf": [
+            " cn=admins,ou=it,dc=example,dc=test ",
+            "cn=admins,ou=guests,dc=example,dc=test",
+        ]
+    }
+    got = LdapDirectory(lambda *_: [entry], base_dn=BASE).groups(LDAP_ADA)
+    assert got == frozenset(
+        {"cn=admins,ou=it,dc=example,dc=test", "cn=admins,ou=guests,dc=example,dc=test"}
+    )
+    assert "admins" not in got
+
+
+def test_scim_same_display_name_stays_distinct():
+    user = {
+        "id": "ada",
+        "active": True,
+        "groups": [
+            {"value": "gid-1", "display": "admins"},
+            {"value": "gid-2", "display": "admins"},
+        ],
+    }
+    assert _scim([user]).groups(ADA) == frozenset({"gid-1", "gid-2"})
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        ("ldap", "dc=other,dc=test", "ada"),
+        ("ldap", "DC=example,DC=test", "ada"),
+        ("ldap", BASE),
+        (ISS, BASE, "ada"),
+        (),
+    ],
+)
+def test_ldap_foreign_base_is_unknown_with_no_search_call(key):
+    calls: list[Any] = []
+
+    def search(*args):
+        calls.append(args)
+        return [{"memberOf": ["cn=g,dc=example,dc=test"]}]
+
+    directory = LdapDirectory(search, base_dn=BASE)
+    assert directory.active(key) is False
+    assert directory.groups(key) == frozenset()
+    assert calls == []
+
+
+def test_ldap_requires_a_base_dn():
+    with pytest.raises(ValueError, match="base_dn"):
+        LdapDirectory(lambda *_: [], base_dn="")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example.test/v1.0/next",
+        "http://graph.microsoft.com/v1.0/next",
+        "//graph.microsoft.com/v1.0/next",
+        "/v1.0/next",
+    ],
+)
+def test_entra_next_link_to_another_origin_is_never_followed(link):
+    seen: list[str] = []
+
+    def transport(path):
+        seen.append(path)
+        if "transitiveMemberOf" in path:
+            return {"value": [{"id": "g1"}], "@odata.nextLink": link}
+        return {"id": "oid-ada", "accountEnabled": True}
+
+    assert isinstance(entra(transport).groups(ENTRA_ADA), DirectoryUnavailable)
+    assert link not in seen
+
+
+def test_entra_graph_base_must_be_https():
+    with pytest.raises(ValueError, match="https"):
+        EntraGraphDirectory(lambda p: {}, tenant_id="t", graph_base="http://graph.example.test")
+
+
+@pytest.mark.parametrize(
+    "url", ["ldap://ldap.example.test", "http://ldap.example.test", "ldap.example.test", ""]
+)
+def test_ldap3_search_refuses_cleartext_before_connecting(url, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_ldap3(name, *a, **k):
+        assert name != "ldap3", "ldap3 must not be imported before the URL is refused"
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_ldap3)
+    with pytest.raises(ValueError, match="refusing LDAP url"):
+        ldap3_search(url, "cn=svc,dc=example,dc=test", "secret")
+
+
+def test_ldap_url_check_accepts_encrypted_forms():
+    assert check_ldap_url("ldaps://ldap.example.test") is True
+    assert check_ldap_url("LDAPS://ldap.example.test") is True
+    assert check_ldap_url("ldap://ldap.example.test", start_tls=True) is False
+    with pytest.raises(ValueError):
+        check_ldap_url("ldap://ldap.example.test", start_tls=False)
 
 
 def test_cache_rejects_inverted_bounds():
