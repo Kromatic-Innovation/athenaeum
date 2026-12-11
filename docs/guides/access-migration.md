@@ -131,8 +131,10 @@ A migration is not run twice: once the file has a versioned `access:` block,
   write tools through a served process. The migrated grant gives it the read
   right only; add `propose` or `write` where you want it.
 - **Pages on other surfaces stay put.** A page already on a surface of its own
-  is not moved, and that surface's location becomes owner-only unless its own
-  `_store/access.yaml` says otherwise.
+  is not moved. In an install with an audience pin, that surface's location
+  becomes owner-only unless its own `_store/access.yaml` says otherwise. With
+  no audience pin, the served process already shows every surface to every
+  allow-listed identity, so those identities keep read access to it.
 - **Old settings stay.** The audience pin and the allow-lists are left in
   `athenaeum.yaml`; the migration does not remove them.
 
