@@ -74,7 +74,6 @@ from athenaeum._cli_shared import (
     lock_held_exit,
 )
 from athenaeum.killswitch import DisabledError
-from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import register_known_commands
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
@@ -707,7 +706,12 @@ def main(argv: list[str] | None = None) -> int:
         # athenaeum#3237: a command runs as the install's command-line caller; the
         # server loop runs as ``serve`` (never the owner), so only a tool call,
         # which the MCP middleware re-labels with the request principal, acts for someone.
-        with acting_as(RequestContext.system("serve" if args.command == "serve" else "cli")):
+        # athenaeum#3292: the access module is the authorizer of every store the
+        # command opens, and the caller carries the full command-line context.
+        from athenaeum import access
+
+        caller = access.context.serve() if args.command == "serve" else access.context.cli()
+        with access.entry(caller):
             return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry

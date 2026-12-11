@@ -262,7 +262,6 @@ from athenaeum.config import (
     resolve_recall_cap_ceiling,
     resolve_search_backend,
 )
-from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import local
 
 #: Default periodic in-session anchor interval, in minutes (issue
@@ -938,7 +937,9 @@ def main(argv: list[str] | None = None) -> int:
     """
     if argv is None:
         argv = sys.argv[1:]
-    with acting_as(RequestContext.system("hook")):
+    from athenaeum import access
+
+    with access.entry(access.context.hook()):
         return _run_hook(argv)
 
 

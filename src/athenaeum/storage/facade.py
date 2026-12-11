@@ -68,6 +68,7 @@ from athenaeum.storage.authz import (
     NoStamper,
     SourceStamper,
     VaultReadCheck,
+    current_authorizer_factory,
 )
 from athenaeum.storage.backend import (
     ANY,
@@ -576,7 +577,14 @@ def open_store(
             if location.root is not None:
                 local.register_store_location(location.root)
         if authorizer is None:
-            authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
+            # athenaeum#3292: the entry point's authorizer (the access module's), when
+            # one is installed; otherwise today's checks.
+            factory = current_authorizer_factory()
+            authorizer = (
+                factory(config, root, vault_read_allowed=vault_read_allowed, cache_dir=cache_dir)
+                if factory is not None
+                else DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
+            )
         if classifier is None and _screen.routing_enabled(config):
             routing = importlib.import_module("athenaeum.sensitivity_routing")
             classifier = routing.SensitivityClassifier(config)
