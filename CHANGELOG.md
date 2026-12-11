@@ -297,6 +297,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   only reads: it never moves data or records the layout version. Before, a
   store with a legacy `_drops.jsonl` in the cache dir passed `doctor` while
   the nightly run was refused (athenaeum#3674).
+- Docs: the memory-system research and design history is imported as
+  historical notes under `docs/design-history/memory-strategy/`
+  (athenaeum#3360), with an index page saying the documents predate the
+  current design and are not maintained. One research note is omitted.
 
 ## [0.35.0] - 2026-12-10
 
