@@ -111,7 +111,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G01: CLI `import-memory`
 
-- **Child issue:** athenaeum#3848
+- **Child issue:** athenaeum#3848, "Storage (G01): run the CLI import-memory writers under an open store"
 - **Entry point:** CLI: `_cmd_import_memory.py`
 - **Rows:** 1
 - **Modules:** `_cmd_import_memory.py`
@@ -121,7 +121,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G02: Small CLI commands: authority, axiom, calibration, owner, relate, decompose-page, drops, pii-restore, correct-notes
 
-- **Child issue:** athenaeum#3849
+- **Child issue:** athenaeum#3849, "Storage (G02): run the small CLI command writers (authority, axiom, calibration, owner, relate, decompose-page, drops, pii-restore, correct-notes) under an open store"
 - **Entry point:** CLI: one `_cmd_*.py` handler each
 - **Rows:** 12
 - **Modules:** `_cmd_authority.py`, `axiom_governance.py`, `calibration.py`, `drops.py`, `note_corrections.py`, `owner_page.py`, `page_decompose.py`, `page_relations.py`, `pii_restore.py`
@@ -131,7 +131,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G03: Small CLI commands: index registry, test-mcp, recompile, recover-parked, quarantine
 
-- **Child issue:** athenaeum#3850
+- **Child issue:** athenaeum#3850, "Storage (G03): run the small CLI command writers (index registry, test-mcp, recompile, recover-parked, quarantine) under an open store"
 - **Entry point:** CLI: one `_cmd_*.py` handler each
 - **Rows:** 12
 - **Modules:** `_cmd_index.py`, `_cmd_query.py`, `page_recompile_generic.py`, `page_recompile_plan.py`, `parked_recovery.py`, `quarantine.py`, `tiers.py`
@@ -141,7 +141,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G04: CLI measurement and reporting: measure, push-metrics, subject-population
 
-- **Child issue:** athenaeum#3851
+- **Child issue:** athenaeum#3851, "Storage (G04): run the measure, push-metrics and subject-population CLI writers under an open store"
 - **Entry point:** CLI: `_cmd_measure.py`, `_cmd_push_metrics.py`, `_cmd_subject_population.py`
 - **Rows:** 7
 - **Modules:** `measurement_docs.py`, `shadow_parity.py`, `subject_population.py`
@@ -151,7 +151,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G05: CLI `repair` family
 
-- **Child issue:** athenaeum#3852
+- **Child issue:** athenaeum#3852, "Storage (G05): run the repair CLI writers under an open store"
 - **Entry point:** CLI: `_cmd_repair.py`
 - **Rows:** 10
 - **Modules:** `contact_record_fold.py`, `contact_record_repair.py`, `fold_target_repair.py`, `pii.py`, `repair.py`, `tombstone_repair.py`
@@ -161,7 +161,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G06: CLI storage, schema and fold migrations and the backfills
 
-- **Child issue:** athenaeum#3853
+- **Child issue:** athenaeum#3853, "Storage (G06): run the storage, schema and fold migration and backfill CLI writers under an open store"
 - **Entry point:** CLI: `_cmd_storage.py`, `_cmd_merges.py`, `_cmd_schema.py`, `_cmd_fold_migrate.py`, `_cmd_memory_class.py`, `_cmd_description.py`
 - **Rows:** 13
 - **Modules:** `_cmd_storage.py`, `fold_migrate.py`, `memory_class_backfill.py`, `page_description.py`, `pending_merges.py`, `pending_merges_pii.py`, `schema_migrate.py`, `storage/undo.py`, `storage_migrate.py`
@@ -171,7 +171,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G07: CLI decisions, merges and pending answer paths
 
-- **Child issue:** athenaeum#3854
+- **Child issue:** athenaeum#3854, "Storage (G07): run the decisions, merges and pending CLI answer-path writers under an open store"
 - **Entry point:** CLI: `_cmd_decisions.py`, `_cmd_merges.py`, `_cmd_pending.py`
 - **Rows:** 10
 - **Modules:** `answers.py`, `decision_answers.py`, `retraction_cascade.py`, `supersession.py`, `unfold.py`, `verdicts.py`
@@ -181,7 +181,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G08: Shared decision-queue ledgers
 
-- **Child issue:** athenaeum#3855
+- **Child issue:** athenaeum#3855, "Storage (G08): run the shared decision-queue ledger writers under an open store"
 - **Entry point:** Shared helpers reached from CLI `decisions`/`pending`/`curate`/`lifecycle`/`doctor`/`triage` and the MCP `resolve_*` / `review_audit_item` tools
 - **Rows:** 12
 - **Modules:** `answers.py`, `decision_budget.py`, `decision_presentations.py`, `decisions.py`, `entity_rename.py`, `fingerprint.py`, `pending_merges.py`, `provenance.py`, `resolution_claims.py`, `verdicts.py`
@@ -191,7 +191,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G09: Shared resolution enactment (resolutions, rule and relevance-policy edits, page recompile apply and undo)
 
-- **Child issue:** athenaeum#3856
+- **Child issue:** athenaeum#3856, "Storage (G09): run the shared resolution-enactment writers (resolutions, rule and relevance-policy edits, page recompile apply/undo) under an open store"
 - **Entry point:** Shared helpers reached from CLI `decisions`/`pending`/`recompile` and the MCP `resolve_*` / `review_audit_item` / `set_capture_rule` tools
 - **Rows:** 14
 - **Modules:** `page_recompile_apply.py`, `page_recompile_undo.py`, `relevance_policy_edit.py`, `resolutions.py`, `rule_proposals.py`, `store_links.py`
@@ -201,7 +201,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G10: Dedupe and supersession enactment
 
-- **Child issue:** athenaeum#3857
+- **Child issue:** athenaeum#3857, "Storage (G10): run the dedupe and supersession enactment writers under an open store"
 - **Entry point:** CLI `_cmd_curate.py` and librarian `_run_wiki_dedup_phase`
 - **Rows:** 8
 - **Modules:** `dedupe.py`, `reasoning_tiers.py`, `supersession.py`, `verdict_effects.py`
@@ -211,7 +211,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G11: Retire and contact-record cascade
 
-- **Child issue:** athenaeum#3858
+- **Child issue:** athenaeum#3858, "Storage (G11): run the retire and contact-record cascade writers under an open store"
 - **Entry point:** CLI `_cmd_retire.py`, `_cmd_attribution.py`, and shared PII helpers reached from many commands
 - **Rows:** 11
 - **Modules:** `contact_index_cache.py`, `contact_record_fold.py`, `erasure.py`, `pii.py`, `pii_attribution.py`, `retire_targets.py`, `retire_tombstone.py`
@@ -221,7 +221,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G12: Librarian retire pass, finalize and run-level files
 
-- **Child issue:** athenaeum#3859
+- **Child issue:** athenaeum#3859, "Storage (G12): run the librarian retire pass, finalize and run-level file writers under an open store"
 - **Entry point:** Librarian: `_run_retire`, `_run_finalize_phase`, `_run_audit_nightly_drain_phase`, `_write_stuck_ledger`, `_write_quarantine_candidates`, `_write_deferred_manifest`, `rebuild_index`
 - **Rows:** 14
 - **Modules:** `audit.py`, `librarian.py`, `retire.py`, `stuck_ledger.py`, `verdicts.py`
@@ -231,7 +231,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G13: Librarian per-file compile and entity tier
 
-- **Child issue:** athenaeum#3860
+- **Child issue:** athenaeum#3860, "Storage (G13): run the librarian per-file compile and entity-tier writers under an open store"
 - **Entry point:** Librarian: `process_one`, `_run_entity_tier_phase`, `_run_pending_batch_collect_phase`, `_apply_tier3_results`
 - **Rows:** 11
 - **Modules:** `batch.py`, `field_constraints.py`, `intake.py`, `librarian.py`, `rules.py`, `schema_amendment_proposals.py`, `structured_upsert.py`, `wiki_write_guard.py`
@@ -241,7 +241,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G14: Librarian auto-memory compile, merge and stamping
 
-- **Child issue:** athenaeum#3861
+- **Child issue:** athenaeum#3861, "Storage (G14): run the librarian auto-memory compile, merge and stamping writers under an open store"
 - **Entry point:** Librarian: `_run_auto_memory_phase`, `_run_merge_only_phase`, `_bridge_owner_memories`, stamping passes; CLI `_cmd_index.py`; MCP `remember_write`
 - **Rows:** 9
 - **Modules:** `claim_kind.py`, `decay_bucket.py`, `intake.py`, `merge.py`, `owner_memory_bridge.py`, `raw_screening.py`, `sensitivity_routing.py`
@@ -251,7 +251,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G15: Librarian corrections and shape-rule phases
 
-- **Child issue:** athenaeum#3862
+- **Child issue:** athenaeum#3862, "Storage (G15): run the librarian corrections and shape-rule phase writers under an open store"
 - **Entry point:** Librarian: `_run_correction_phase`, `_run_shape_rule_phase`
 - **Rows:** 11
 - **Modules:** `compiled_exempt.py`, `corrections.py`, `rules.py`
@@ -261,7 +261,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G16: Librarian proposal and signal-mining phases
 
-- **Child issue:** athenaeum#3863
+- **Child issue:** athenaeum#3863, "Storage (G16): run the librarian proposal and signal-mining phase writers under an open store"
 - **Entry point:** Librarian: `_run_auto_apply_proposals_phase`, `_run_signal_mining_phase`, `_run_rule_proposal_phase`, `_run_tier_movement_proposals_phase`, cluster report
 - **Rows:** 6
 - **Modules:** `auto_apply_proposals.py`, `clusters.py`, `dimension_proposals.py`, `rule_proposals.py`, `tier_movement_proposals.py`
@@ -271,7 +271,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G17: Sync, push and receipts
 
-- **Child issue:** athenaeum#3864
+- **Child issue:** athenaeum#3864, "Storage (G17): run the sync, push and receipts writers under an open store"
 - **Entry point:** Librarian pull/push (`_maybe_pull_before_run`, `_maybe_push_after_run`), `_run_store_intake_phase`, nightly anchor; CLI `_cmd_receipts.py`
 - **Rows:** 8
 - **Modules:** `decay_sweep.py`, `store_decisions.py`, `store_reviews.py`, `sync_integrate.py`, `transcript_receipts.py`, `witness_anchor.py`
@@ -281,7 +281,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G18: Legacy spend reservation and reconcile ledger migration
 
-- **Child issue:** athenaeum#3865
+- **Child issue:** athenaeum#3865, "Storage (G18): run the legacy spend reservation and reconcile ledger migration writers under an open store"
 - **Entry point:** Shared: `spend.reservation_ledger_path` / `batch_state.reconcile_ledger_path`, reached from most commands that spend
 - **Rows:** 2
 - **Modules:** `spend.py`
@@ -291,7 +291,7 @@ outside `storage/wiki_dir.py`, reads included; this inventory replaces it.
 
 ### G19: Public functions with no in-tree entry point
 
-- **Child issue:** athenaeum#3866
+- **Child issue:** athenaeum#3866, "Storage (G19): migrate or retire the unbound writers in public functions with no in-tree entry point"
 - **Entry point:** None found: reached only by tests (and any library caller)
 - **Rows:** 7
 - **Modules:** `dimensions.py`, `raise_acceptance.py`, `verdicts.py`
