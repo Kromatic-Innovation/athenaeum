@@ -199,6 +199,21 @@ does not answer.
   built: how a page is copied from one store to another with provenance and no link back,
   where proposals wait, how a retraction or a newer version follows the copy, and what
   happens to a copy whose origin can no longer be watched.
+- [Memory strategy: research and design history](design-history/memory-strategy/README.md) —
+  historical, unmaintained notes from before the current design: the research and decisions
+  behind the plaintext-wiki memory model. The documents are
+  [context](design-history/memory-strategy/00-context.md),
+  [Anthropic memory](design-history/memory-strategy/01-research-r1-anthropic.md),
+  [related workstreams](design-history/memory-strategy/02-research-issues.md),
+  [Karpathy wiki](design-history/memory-strategy/03-research-karpathy-wiki.md),
+  [external systems](design-history/memory-strategy/04-research-r2-external-systems.md),
+  [sidecar patterns](design-history/memory-strategy/05-research-sidecar-patterns.md),
+  [knowledge organization](design-history/memory-strategy/06-research-knowledge-organization.md),
+  [trust and provenance](design-history/memory-strategy/07-research-trust-provenance.md),
+  [entity template](design-history/memory-strategy/08-entity-page-template.md),
+  [entity template v2](design-history/memory-strategy/09-entity-template-v2.md),
+  [design draft](design-history/memory-strategy/10-design-doc-draft.md) and
+  [decision log](design-history/memory-strategy/11-decision-log.md).
 
 ## Measurements
 
