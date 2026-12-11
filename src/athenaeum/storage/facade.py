@@ -1931,6 +1931,14 @@ class StorageFacade:
             cache_dir=self._cache_dir,
         )
 
+    def _forget_undo_path(self, path: str) -> list[str]:
+        """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
+        try:
+            ref: Ref | None = self.ref_for_path(path)
+        except ValueError:
+            ref = None
+        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir)
+
     def _screen_apply(
         self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
     ) -> bytes:

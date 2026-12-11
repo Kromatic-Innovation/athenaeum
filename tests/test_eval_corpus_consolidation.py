@@ -364,9 +364,9 @@ def small_wiki(tmp_path: Path) -> Path:
     root = tmp_path / "small"
     wiki = build_corpus(scale=_SCALE).materialize(root)
     _assert_disposable(wiki)
-    # ``resolve_merge``'s fold path fails closed with ``no_git_repo`` unless
-    # ``wiki_root`` resolves inside a repository (issue athenaeum#947) -- the
-    # removal must stay recoverable through plain ``git revert``. Worth
+    # ``resolve_merge``'s fold path commits its provenance snapshot and the fold
+    # itself when ``wiki_root`` resolves inside a repository (issue athenaeum#947;
+    # without one it runs on the undo copies alone, athenaeum#3790). Worth
     # exercising rather than stubbing, and the SHARED helper is used rather
     # than a local one so the git identity a CI runner may not have
     # configured is set the same way every other fold fixture sets it.

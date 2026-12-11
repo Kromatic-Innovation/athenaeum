@@ -1,0 +1,463 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The storage layer files the undo copy itself (athenaeum#3790).
+
+Every replace, delete or overwriting move of store content through the facade, a
+directory view or a transaction files the object's current bytes in the shared undo area
+(:mod:`athenaeum.storage.undo`) before the backend acts, on every medium. The registry
+declares which objects are exempt; no caller opts in or out.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import dir_view, erase_file, registry, undo
+from athenaeum.storage.backend import Key
+from athenaeum.storage.facade import StorageFacade, open_store
+from athenaeum.storage.registry import (
+    ARTIFACT_REGISTRY,
+    STORE_NAMESPACES,
+    UNDO_BY_NAMESPACE,
+    UNDO_COPY,
+    UNDO_EXEMPT,
+    UNDO_EXEMPT_NAMES,
+    UNDO_TREATMENTS,
+    undo_treatment,
+)
+from athenaeum.storage.routing import Ref
+from tests.storage.facade_support import _store_locations  # noqa: F401
+
+OLD = b"old bytes that must be restorable\n"
+NEW = b"new bytes\n"
+
+#: The memory location of the ``memory`` medium: pages of page type ``memtype`` live there.
+MEMORY_CONFIG: dict[str, Any] = {
+    "storage": {
+        "history": "none",
+        "adapters": {"mem": {"backend": "memory", "surface_root": "mem"}},
+        "mapping": {"memtype": "mem"},
+    }
+}
+
+#: One non-exempt object of each copied namespace: ``(namespace, name, page type)``.
+KINDS = [
+    ("pages", "people/alice.md", None),
+    ("raw", "src/note.md", None),
+    ("quarantine", "held.md", None),
+    ("queue", "_pending_questions.md", None),
+]
+
+MEDIA = ["git", "files", "memory"]
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    with acting_as(Caller.system("cli")):
+        yield
+
+
+def _open(tmp_path: Path, medium: str) -> tuple[StorageFacade, Path, Path]:
+    root = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    if medium == "git":
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "develop", str(root)], check=True)
+        config: dict[str, Any] = {}
+    elif medium == "files":
+        config = {"storage": {"history": "none"}}
+    else:
+        config = MEMORY_CONFIG
+    return open_store(config, root, create=True, cache_dir=cache), root, cache
+
+
+def _entries(cache: Path) -> list[tuple[dict[str, Any], bytes]]:
+    found = []
+    for entry in sorted((cache / "undo").glob("*.undo")):
+        head, _, body = entry.read_bytes().partition(b"\n")
+        found.append((json.loads(head), body))
+    return found
+
+
+def _ref(store: StorageFacade, namespace: str, name: str, page_type: str | None) -> Ref:
+    ref = Ref(namespace, name, page_type, None)
+    targets = store._resolve(ref, None)
+    assert not isinstance(targets, type(None))
+    return ref
+
+
+def _located(store: StorageFacade, ref: Ref) -> tuple[str, Key]:
+    targets = store._resolve(ref, None)
+    assert isinstance(targets, list)
+    return targets[0]
+
+
+def _kinds_for(medium: str) -> list[tuple[str, str, str | None]]:
+    if medium == "memory":  # a memory location holds the pages its page type places there
+        return [("pages", "people/alice.md", "memtype")]
+    return KINDS
+
+
+CASES = [(medium, kind) for medium in MEDIA for kind in _kinds_for(medium)]
+
+
+# -- the declarations -------------------------------------------------------------------
+
+
+def test_every_store_namespace_declares_an_undo_treatment_with_a_reason() -> None:
+    assert STORE_NAMESPACES <= set(UNDO_BY_NAMESPACE)
+    for namespace, decision in UNDO_BY_NAMESPACE.items():
+        assert decision.treatment in UNDO_TREATMENTS, namespace
+        assert decision.reason.strip(), namespace
+    for _pattern, decision in UNDO_EXEMPT_NAMES:
+        assert decision.treatment == UNDO_EXEMPT
+        assert decision.reason.strip()
+
+
+def test_every_registered_artifact_has_an_undo_treatment() -> None:
+    assert ARTIFACT_REGISTRY
+    for row in ARTIFACT_REGISTRY:
+        assert row.undo_treatment in UNDO_TREATMENTS, row.name
+
+
+def test_a_row_that_contradicts_the_tables_is_refused() -> None:
+    row = next(r for r in ARTIFACT_REGISTRY if r.face == "store" and r.namespace == "ledgers")
+    with pytest.raises(ValueError, match="declares undo"):
+        type(row)(**{**row.__dict__, "undo_treatment": UNDO_COPY})
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "treatment"),
+    [
+        ("pages", "people/alice.md", UNDO_COPY),
+        ("raw", "src/note.md", UNDO_COPY),
+        ("queue", "_pending_questions.md", UNDO_COPY),
+        ("config", "_pii-allowlist.yml", UNDO_COPY),
+        ("ledgers", "_drops.jsonl", UNDO_EXEMPT),
+        ("pages", "_verdicts/2026-12.jsonl", UNDO_EXEMPT),
+        ("state", "_storage_layout.json", UNDO_EXEMPT),
+        ("pages", "_attribution/_key", UNDO_EXEMPT),
+        ("pages", "sensitivity/private/" + "0" * 32 + ".md", UNDO_EXEMPT),
+        ("", "vault/sensitivity/private/" + "0" * 32 + ".md", UNDO_EXEMPT),
+        ("pages", "records/person/uid-1/" + "ab" * 32, UNDO_EXEMPT),
+    ],
+)
+def test_the_treatment_is_decided_by_what_the_object_is(
+    namespace: str, name: str, treatment: str
+) -> None:
+    assert undo_treatment(namespace, name) == treatment
+
+
+def test_no_public_write_takes_an_undo_flag() -> None:
+    import inspect
+
+    for fn in (StorageFacade.put, StorageFacade.delete, StorageFacade.move):
+        assert not any("undo" in p for p in inspect.signature(fn).parameters), fn
+
+
+# -- every kind x every medium x every operation ----------------------------------------
+
+
+def _put_over(store: StorageFacade, root: Path, ref: Ref) -> None:
+    store.put(ref, NEW)
+
+
+def _delete(store: StorageFacade, root: Path, ref: Ref) -> None:
+    assert store.delete(ref)
+
+
+def _txn_put(store: StorageFacade, root: Path, ref: Ref) -> None:
+    location, key = _located(store, ref)
+    meta = store._locations[location].backend.stat(key)
+    assert meta is not None
+    with store.transaction() as txn:
+        txn.put(location, key, NEW, expect=meta.version)
+
+
+def _txn_delete(store: StorageFacade, root: Path, ref: Ref) -> None:
+    location, key = _located(store, ref)
+    meta = store._locations[location].backend.stat(key)
+    assert meta is not None
+    with store.transaction() as txn:
+        txn.delete(location, key, expect=meta.version)
+
+
+def _view_path(store: StorageFacade, ref: Ref) -> Path:
+    location, key = _located(store, ref)
+    backend = store._locations[location].backend
+    return Path(backend.root) / str(backend.rel_path(key))
+
+
+def _view_put(store: StorageFacade, root: Path, ref: Ref) -> None:
+    path = _view_path(store, ref)
+    dir_view(path.parent).files.put(path.name, NEW)
+
+
+def _view_delete(store: StorageFacade, root: Path, ref: Ref) -> None:
+    path = _view_path(store, ref)
+    assert dir_view(path.parent).files.delete(path.name)
+
+
+def _view_move_over(store: StorageFacade, root: Path, ref: Ref) -> None:
+    path = _view_path(store, ref)
+    side = path.with_name("incoming-" + path.name.lstrip("_"))
+    view = dir_view(path.parent).files
+    view.put(side.name, NEW)
+    view.move(side.name, path.name, overwrite=True)
+
+
+OPS: dict[str, Callable[[StorageFacade, Path, Ref], None]] = {
+    "facade-put": _put_over,
+    "facade-delete": _delete,
+    "txn-put": _txn_put,
+    "txn-delete": _txn_delete,
+    "view-put": _view_put,
+    "view-delete": _view_delete,
+    "view-move-overwrite": _view_move_over,
+}
+
+#: A memory location is not a directory on disk: no directory view reaches it.
+_DISK_ONLY = {"view-put", "view-delete", "view-move-overwrite"}
+
+
+@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize(("medium", "kind"), CASES, ids=[f"{m}-{k[0]}" for m, k in CASES])
+def test_replace_or_delete_files_an_undo_copy_first(
+    tmp_path: Path, medium: str, kind: tuple[str, str, str | None], op: str
+) -> None:
+    if medium == "memory" and op in _DISK_ONLY:
+        pytest.skip("a memory location has no directory on disk")
+    store, root, cache = _open(tmp_path, medium)
+    namespace, name, page_type = kind
+    ref = _ref(store, namespace, name, page_type)
+    store.put(ref, OLD)
+    assert _entries(cache) == []  # a create files nothing
+    OPS[op](store, root, ref)
+    entries = _entries(cache)
+    assert [body for _h, body in entries] == [OLD], op
+    header = entries[0][0]
+    location, key = _located(store, ref)
+    assert header["ref"] is not None
+    assert (header["ref"]["namespace"], header["ref"]["name"]) == (key.namespace, key.name)
+    # The copy restores byte for byte.
+    undo_id = undo.find_undo(Ref(key.namespace, key.name, None, location), cache_dir=cache)[0]
+    undo.restore_undo(store, undo_id, cache_dir=cache)
+    assert store.read(ref) == OLD
+
+
+@pytest.mark.parametrize("medium", ["git", "files"])
+def test_an_exempt_object_is_never_copied(tmp_path: Path, medium: str) -> None:
+    store, _root, cache = _open(tmp_path, medium)
+    ledger = Ref("ledgers", "_drops.jsonl", None, None)
+    store.put(ledger, OLD)
+    store.put(ledger, NEW)
+    store.delete(ledger)
+    assert _entries(cache) == []
+
+
+# -- a create copies nothing ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("medium", MEDIA)
+def test_a_create_files_no_undo_entry(tmp_path: Path, medium: str) -> None:
+    store, _root, cache = _open(tmp_path, medium)
+    namespace, name, page_type = _kinds_for(medium)[0]
+    store.put(Ref(namespace, name, page_type, None), OLD)
+    location, _key = _located(store, Ref(namespace, name, page_type, None))
+    with store.transaction() as txn:
+        txn.put(location, Key(namespace, "people/bob.md"), OLD, expect=None)
+    if medium != "memory":
+        path = _view_path(store, Ref(namespace, "people/carol.md", page_type, None))
+        dir_view(path.parent).files.put(path.name, OLD)
+    assert _entries(cache) == []
+
+
+# -- a failed copy refuses the write ----------------------------------------------------
+
+
+def _refuse_area(*_args: object, **_kwargs: object) -> str:
+    raise OSError("the undo area is full")
+
+
+@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize("medium", ["git", "files"])
+def test_a_failed_copy_refuses_the_write_and_changes_nothing(
+    tmp_path: Path, medium: str, op: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, root, cache = _open(tmp_path, medium)
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, OLD)
+    path = _view_path(store, ref)
+    before = path.read_bytes()
+    monkeypatch.setattr(undo, "_put_entry", _refuse_area)
+    with pytest.raises(undo.UndoCopyError, match="refused"):
+        OPS[op](store, root, ref)
+    assert path.read_bytes() == before == OLD
+    assert _entries(cache) == []
+
+
+# -- one copy per logical operation -----------------------------------------------------
+
+
+def test_a_transaction_files_one_copy_per_replaced_object(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    a, b = Ref("pages", "people/a.md", None, None), Ref("pages", "people/b.md", None, None)
+    store.put(a, b"a-old\n")
+    store.put(b, b"b-old\n")
+    (loc_a, key_a), (loc_b, key_b) = _located(store, a), _located(store, b)
+    backend = store._locations[loc_a].backend
+    meta_a, meta_b = backend.stat(key_a), backend.stat(key_b)
+    assert meta_a is not None and meta_b is not None
+    with store.transaction() as txn:
+        txn.put(loc_a, key_a, b"a-new\n", expect=meta_a.version)
+        txn.delete(loc_b, key_b, expect=meta_b.version)
+        txn.put(loc_a, Key("pages", "people/c.md"), b"c\n", expect=None)  # a create
+    assert sorted(body for _h, body in _entries(cache)) == [b"a-old\n", b"b-old\n"]
+
+
+def test_a_retried_write_files_exactly_one_copy(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, OLD)
+    with undo.undo_operation():
+        for attempt in range(3):  # a write retried, then rolled back, inside one operation
+            store.put(ref, f"attempt {attempt}\n".encode())
+        store.put(ref, NEW)
+    assert [body for _h, body in _entries(cache)] == [OLD]
+
+
+def test_an_explicit_copy_inside_an_operation_is_the_operations_copy(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, OLD)
+    location, key = _located(store, ref)
+    with undo.undo_operation():
+        explicit = undo.put_undo(
+            store, Ref(key.namespace, key.name, None, location), cache_dir=cache
+        )
+        store.put(ref, NEW)
+        store.delete(ref)
+    entries = _entries(cache)
+    assert [body for _h, body in entries] == [OLD]
+    assert undo.find_undo(Ref(key.namespace, key.name, None, location), cache_dir=cache) == [
+        explicit
+    ]
+
+
+def test_the_filed_id_is_returned_through_the_scoped_accessor(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, OLD)
+    path = _view_path(store, ref)
+    with undo.undo_filed() as filed:
+        store.put(ref, NEW)
+    location, key = _located(store, ref)
+    assert filed.for_ref(Ref(key.namespace, key.name, None, location)) == filed.ids[0]
+    assert filed.for_path(path) == filed.ids[0]
+    assert undo.read_undo(filed.ids[0], cache_dir=cache) == OLD
+
+
+# -- erasure leaves nothing behind ------------------------------------------------------
+
+
+def test_facade_erase_leaves_no_pre_erasure_bytes_in_the_undo_area(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", "person", None)
+    store.put(ref, b"secret v1\n")
+    store.put(ref, b"secret v2\n")  # files a copy of v1
+    assert _entries(cache)
+    store.erase(ref)
+    assert _entries(cache) == []
+
+
+def test_erase_file_takes_no_copy_and_forgets_earlier_ones(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, b"secret v1\n")
+    path = _view_path(store, ref)
+    dir_view(path.parent).files.put(path.name, b"secret v2\n")  # files a copy of v1
+    assert _entries(cache)
+    assert erase_file(path)
+    assert not path.exists()
+    assert _entries(cache) == []
+
+
+def test_a_vault_record_is_never_copied(tmp_path: Path) -> None:
+    store, root, cache = _open(tmp_path, "files")
+    record = root / "wiki" / "sensitivity" / "private" / ("0" * 32 + ".md")
+    view = dir_view(record.parent).files
+    view.put(record.name, b"value one\n")
+    view.put(record.name, b"value two\n")
+    view.delete(record.name)
+    assert _entries(cache) == []
+    assert registry.undo_treatment("", str(record)) == UNDO_EXEMPT
+
+
+# -- the lint: no new explicit undo call outside storage --------------------------------
+
+#: Callers outside ``athenaeum/storage/`` that still file an explicit undo copy, each with
+#: the reason the storage layer's own copy does not replace it (athenaeum#3790). Each one
+#: runs inside :func:`athenaeum.storage.undo_operation`, so the storage layer does not
+#: file a second copy of the same object. A new entry needs a reason; a new call outside
+#: this list fails the test.
+_CALLER_CACHE = (
+    "names its own undo area (a caller-chosen cache directory, athenaeum#3618); the "
+    "storage layer files its copy under the owning store's cache directory"
+)
+EXPLICIT_UNDO_CALLERS: dict[str, str] = {
+    "corrections.py": "batch retire: " + _CALLER_CACHE + ", and a git-history store removes "
+    "the batch with git rm, which no storage write path sees",
+    "decay_sweep.py": "copies every swept page before the first removal, so one failed copy "
+    "removes nothing (all or nothing); " + _CALLER_CACHE,
+    "drops.py": "quarantine returns the id it filed for drops restore; " + _CALLER_CACHE,
+    "fold_bodies.py": "the id is written into the redirect stub that replaces the page, so it "
+    "must exist before that write",
+    "librarian.py": "raw removal: " + _CALLER_CACHE,
+    "page_recompile_apply.py": "the id is recorded in the apply ledger and journal before the "
+    "page is replaced",
+    "retire.py": "copies every member before the first removal; a git-history store removes "
+    "with git rm, which no storage write path sees; " + _CALLER_CACHE,
+    "rules.py": "a git-history store removes with git rm, which no storage write path sees; "
+    + _CALLER_CACHE,
+}
+
+_UNDO_CALLS = frozenset({"put_undo", "put_undo_for_path", "put_undo_file"})
+
+
+def _explicit_undo_calls() -> dict[str, int]:
+    import ast
+
+    src = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
+    found: dict[str, int] = {}
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        if rel.startswith("storage/"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if name in _UNDO_CALLS:
+                found[rel] = found.get(rel, 0) + 1
+    return found
+
+
+def test_no_explicit_undo_call_outside_storage_except_the_declared_ones() -> None:
+    found = _explicit_undo_calls()
+    undeclared = sorted(set(found) - set(EXPLICIT_UNDO_CALLERS))
+    assert not undeclared, (
+        f"{undeclared} call put_undo* outside athenaeum/storage/. The storage layer files the "
+        "undo copy of every replace and delete itself (athenaeum#3790); remove the call, or "
+        "declare it in EXPLICIT_UNDO_CALLERS with the reason the storage copy does not cover it"
+    )
+    stale = sorted(set(EXPLICIT_UNDO_CALLERS) - set(found))
+    assert not stale, f"{stale} no longer call put_undo*: remove them from EXPLICIT_UNDO_CALLERS"
+    for reason in EXPLICIT_UNDO_CALLERS.values():
+        assert reason.strip()

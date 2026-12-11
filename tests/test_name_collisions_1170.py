@@ -125,6 +125,10 @@ def _git_log_messages(root: Path) -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
+def _undo_area_full(*_args: object, **_kwargs: object) -> str:
+    raise OSError("the undo area is full")
+
+
 # ---------------------------------------------------------------------------
 # scan_name_collisions
 # ---------------------------------------------------------------------------
@@ -654,11 +658,15 @@ class TestAutoMergeFailureModesAreLogged:
         assert "Acme" in merges_text
 
     def test_resolve_merge_failure_is_logged_neither_page_touched(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A real (unmocked) resolve_merge failure: the wiki is NOT a git
-        repo, so the fold-into-existing approve fails closed with
-        error_code=no_git_repo BEFORE any mutation (issue athenaeum#947).
+        """A real (unmocked) resolve_merge failure: the undo area cannot be
+        written, so the fold-into-existing approve fails closed with
+        error_code=fold_undo_unwritable BEFORE any mutation (athenaeum#3790
+        retired the old no_git_repo gate; the undo copy is the guard now).
         Asserts the failure is logged, merged is not incremented, and
         neither page is touched -- the integration boundary with the reused
         fold machinery, not just the happy path."""
@@ -670,7 +678,7 @@ class TestAutoMergeFailureModesAreLogged:
         page_b = _write_page(
             wiki, "acme-dup.md", uid="u2", name="Acme", type_="company", body=""
         )
-        # Deliberately no init_git_repo(wiki) here.
+        monkeypatch.setattr("athenaeum.storage.undo._put_entry", _undo_area_full)
 
         with caplog.at_level(logging.WARNING):
             result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
@@ -678,7 +686,7 @@ class TestAutoMergeFailureModesAreLogged:
         assert result["unambiguous"] == 1
         assert result["merged"] == 0
         assert "name-collision-auto-merge-failed" in caplog.text
-        assert "no_git_repo" in caplog.text
+        assert "fold_undo_unwritable" in caplog.text
         assert page_a.exists()
         assert page_b.exists()
         assert "Acme is a widget company." in page_a.read_text(encoding="utf-8")
@@ -1501,13 +1509,13 @@ class TestContentComparatorConfidence:
         dup_path = _write_page(
             wiki, "acme-2.md", uid="u2", name="Acme", type_="company", body="Body two."
         )
-        # Deliberately no init_git_repo(wiki) here.
-
+        # The undo area refuses, so the fold fails closed before any mutation.
         with (
             patch(
                 "athenaeum.name_collisions.compare_pages",
                 return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
             ),
+            patch("athenaeum.storage.undo._put_entry", side_effect=OSError("undo area full")),
             caplog.at_level(logging.WARNING),
         ):
             result = resolve_name_collisions(
@@ -1516,6 +1524,6 @@ class TestContentComparatorConfidence:
 
         assert result["merged"] == 0
         assert "name-collision-content-auto-apply-failed" in caplog.text
-        assert "no_git_repo" in caplog.text
+        assert "fold_undo_unwritable" in caplog.text
         assert canonical_path.exists()
         assert dup_path.exists()

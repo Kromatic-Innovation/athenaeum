@@ -65,6 +65,7 @@ __all__ = [
     "UndoFiled",
     "find_undo",
     "forget_undo",
+    "forget_undo_for",
     "purge_undo",
     "put_undo",
     "put_undo_file",
@@ -242,6 +243,39 @@ def forget_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
     for undo_id in find_undo(ref, cache_dir=cache_dir):
         area.delete(undo_id + _SUFFIX)
         removed.append(undo_id)
+    return removed
+
+
+def forget_undo_for(
+    ref: Ref | None, path: str, *, cache_dir: Path | str | None = None
+) -> list[str]:
+    """Remove every entry recorded for *ref* (when given) or for the absolute *path*.
+
+    For an erasure of a file a directory view addressed by path (athenaeum#3790): the entry
+    may have been filed with the reference or by path alone.
+    """
+    area = _area(cache_dir)
+    wanted = os.path.realpath(path)
+    removed: list[str] = []
+    for name in sorted(area.list()):
+        if not name.endswith(_SUFFIX) or _ID.match(name[: -len(_SUFFIX)]) is None:
+            continue
+        undo_id = name[: -len(_SUFFIX)]
+        try:
+            header, _data = _read_entry(undo_id, cache_dir)
+        except (UndoError, OSError, local.LocalRefusal):
+            continue
+        same_ref = ref is not None and header["ref"] == {
+            "namespace": ref.namespace,
+            "name": ref.name,
+            "page_type": ref.page_type,
+            "location": ref.location,
+        }
+        recorded = header.get("path")
+        same_path = isinstance(recorded, str) and os.path.realpath(recorded) == wanted
+        if same_ref or same_path:
+            area.delete(name)
+            removed.append(undo_id)
     return removed
 
 

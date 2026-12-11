@@ -1539,3 +1539,21 @@ def remove_file(path: str | os.PathLike[str]) -> bool:
     """``dir_view(parent).files.delete(name)`` for *path*."""
     files, name = _file(path)
     return files.delete(name)
+
+
+def erase_file(path: str | os.PathLike[str]) -> bool:
+    """Erase the file at *path*: remove it with no undo copy, and remove every undo copy
+    an earlier replace or delete of it filed (athenaeum#3790).
+
+    The erasure counterpart of :func:`remove_file`, like
+    :meth:`~athenaeum.storage.facade.StorageFacade.erase` is of ``delete``: an undo copy
+    holds the bytes from before the erasure, so none is taken and none may outlive it.
+    """
+    files, name = _file(path)
+    _checked(name)
+    view = files._view
+    access = view._access("delete", name)
+    removed = access.engine.delete(name, ANY)
+    if access.facade is not None:
+        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+    return bool(removed)

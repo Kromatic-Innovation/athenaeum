@@ -414,11 +414,21 @@ UNDO_EXEMPT_NAMES: tuple[tuple[re.Pattern[str], UndoDecision], ...] = (
         ),
     ),
     (
-        re.compile(r"(?:^|/)_[^/]*$"),
+        re.compile(r"\.jsonl$"),
         UndoDecision(
             UNDO_EXEMPT,
-            "An underscore-named file is a run file (a ledger, a manifest, a pending queue "
-            "or an index) that the run that writes it rebuilds.",
+            "A row file (a ledger, a ledger shard, an observation log) is a run record: "
+            "each row is history in its own right, and a rewrite is the ledger's own "
+            "maintenance, not lost content.",
+        ),
+    ),
+    (
+        re.compile(r"(?:^|/)_[^/]*(?<!\.md)(?<!\.yml)(?<!\.yaml)$"),
+        UndoDecision(
+            UNDO_EXEMPT,
+            "An underscore-named machine file (a manifest, a state file, a key) is a run "
+            "file that the run that writes it rebuilds. Underscore-named Markdown and YAML "
+            "files are queues and settings people edit, and are copied.",
         ),
     ),
 )
@@ -593,10 +603,15 @@ class ArtifactDeclaration:
             derived_placement = placement(cast(str, self.namespace))
         else:
             derived, derived_placement = OPAQUE, PLACEMENT_DEFAULT
+        # A directory row reports its namespace's treatment; the objects inside it are
+        # decided by their own names.
         derived_undo = (
-            undo_treatment(cast(str, self.namespace), self.path.rsplit("/", 1)[-1])
-            if self.face == "store"
-            else UNDO_EXEMPT
+            UNDO_EXEMPT
+            if self.face != "store"
+            else undo_treatment(
+                cast(str, self.namespace),
+                "" if self.shape == "dir" else self.path.rsplit("/", 1)[-1],
+            )
         )
         if not self.undo_treatment:
             object.__setattr__(self, "undo_treatment", derived_undo)
