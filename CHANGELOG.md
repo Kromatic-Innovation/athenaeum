@@ -206,15 +206,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `serve.auth.allowed_identities`, `serve.auth.allowed_clients` and each store's
   `_store/access.yaml`, and plans the block, the storage locations it needs and
   the page moves that fill them: each audience role becomes explicit grants to the
-  mapped principals that hold it (no grant names a directory group, so the check
-  can bound them), a restricted page moves to the location for its audience set, untagged pages in
-  an audience-using install move to an owner-only `unclassified` location (never granted to an identity),
+  mapped principals that hold it (no grant names a directory group, so the chec  can bound them), a restricted page moves to the location for its audience
+  set, untagged pages in an audience-using install move to an owner-only
+  `unclassified` location (never granted to an identity), open pages in an
+  audience-using install move to a `shared` location so the default wiki is
+  owner-only and a page compiled into it later is readable by no identity,
   emails map to registry principals only with `email_verified: true` (unmapped
-  entries are reported), clients become `hosts:`, and store roles become grants.
-  A read-set checker proves for every known principal that the pages readable
-  after are a subset of those readable before; `--apply` refuses a plan that
-  fails it and re-checks the layout it produced. The default is a dry run that
-  changes nothing. The old settings stay in place.
+  entries are reported), clients become `hosts:`, and store roles become
+  grants. A read-set checker proves for every known principal that the pages
+  readable after are a subset of those readable before; `--apply` takes the
+  run lock before it plans, refuses a plan that fails it, and re-reads the
+  written config and the real page layout to check again, rolling back if any
+  read widened. The default is a dry run that changes nothing. The old
+  settings stay in place.
 - Docs: the new guide `docs/guides/access-migration.md` describes the migration,
   what it maps, and what to provision afterwards (athenaeum#3303).
 - `athenaeum.access.decide(ctx, right, resource)` answers an access question

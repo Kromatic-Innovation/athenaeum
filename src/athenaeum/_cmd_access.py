@@ -100,16 +100,15 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
     from athenaeum.access.migrate import MigrationRefused, apply_migration, plan_migration
 
     knowledge_root = _resolve_knowledge_root(args)
-    config = load_config(knowledge_root)
     try:
-        plan = plan_migration(config, knowledge_root)
-        if args.json and not args.apply:
-            sys.stdout.write(json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n")
-            return 0 if plan.check.ok else 1
-        sys.stdout.write(plan.render())
-        if plan.nothing_to_do:
-            return 0
         if not args.apply:
+            plan = plan_migration(load_config(knowledge_root), knowledge_root)
+            if args.json:
+                sys.stdout.write(json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n")
+                return 0 if plan.check.ok else 1
+            sys.stdout.write(plan.render())
+            if plan.nothing_to_do:
+                return 0
             print(
                 "dry run: nothing was changed. Re-run with --apply to write the block and "
                 "move the pages."
@@ -117,18 +116,25 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
                 else "dry run: --apply will refuse this plan."
             )
             return 0 if plan.check.ok else 1
-        if not plan.check.ok:
-            print("refused: the read-set check failed; nothing was changed.", file=sys.stderr)
-            return 1
-        from athenaeum.vault_declaration import refuse_if_undeclared
-
-        refused = refuse_if_undeclared(config, knowledge_root)
-        if refused is not None:
-            return refused
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        # The lock comes first: the config is read, the pages are listed and the check is
+        # run while it is held, so a page written before the lock cannot be missed.
+        lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
         if isinstance(lock, int):
             return lock
         try:
+            config = load_config(knowledge_root)
+            plan = plan_migration(config, knowledge_root)
+            sys.stdout.write(plan.render())
+            if plan.nothing_to_do:
+                return 0
+            if not plan.check.ok:
+                print("refused: the read-set check failed; nothing was changed.", file=sys.stderr)
+                return 1
+            from athenaeum.vault_declaration import refuse_if_undeclared
+
+            refused = refuse_if_undeclared(config, knowledge_root)
+            if refused is not None:
+                return refused
             result = apply_migration(
                 plan, config, knowledge_root, cache_dir=getattr(args, "cache_dir", None)
             )

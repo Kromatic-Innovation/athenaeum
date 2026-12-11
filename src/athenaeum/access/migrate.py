@@ -24,7 +24,10 @@ Mappings
   not understand, moves to the owner-only ``unclassified`` location (audience-using
   installs only). A page an operator marked ``internal``, ``confidential`` or
   ``personal`` with no audience moves to the owner-only ``owner-only`` location.
-  ``access: open`` pages stay where they are.
+  ``access: open`` pages move to the ``shared`` location, which every allow-listed identity
+  reads; the default wiki (``main``) is then owner-only, so a page compiled into it later
+  is readable by no identity until it is routed (a non-audience install keeps identities
+  on ``main``, since it serves the whole corpus today).
 * A ``serve.auth.allowed_identities`` entry maps to a registry principal. An email
   maps only through a registry person that lists it with ``email_verified: true``;
   a ``sub`` value maps through the registry link ``(serve.auth.issuer, sub)``. An
@@ -103,6 +106,8 @@ __all__ = [
 
 #: The location (and store) that keeps the pages already in the default wiki.
 MAIN_STORE = "main"
+#: Where an audience-using install keeps the pages every allow-listed identity reads.
+SHARED = "shared"
 #: The owner-only location for pages nobody classified.
 UNCLASSIFIED = "unclassified"
 #: The owner-only location for pages explicitly restricted without an audience.
@@ -726,8 +731,8 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
                 continue
             kind, roles = _classify(page)
             if kind == "public":
-                continue
-            if kind == "audience":
+                dst = SHARED
+            elif kind == "audience":
                 dst = _audience_location(roles, taken)
                 created[dst] = roles
             elif kind == "restricted":
@@ -742,6 +747,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             moves.append(Move(page.key, page.name, page.surface, dst))
             layout[page.key] = dst
     for name in [
+        SHARED if audience_using else None,
         UNCLASSIFIED if audience_using else None,
         OWNER_ONLY if needs_owner_only else None,
     ]:
@@ -750,7 +756,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     new_adapters: dict[str, dict[str, Any]] = {}
     created_names = sorted(created)
     if audience_using:
-        created_names.append(UNCLASSIFIED)
+        created_names += [SHARED, UNCLASSIFIED]
     if needs_owner_only:
         created_names.append(OWNER_ONLY)
     for name in created_names:
@@ -797,7 +803,10 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
         subjects.append(Subject(label, False, (), rule_for(label, _audience_rule(audience))))
         # every grant names the principal itself: nothing here is resolved against a
         # directory group, so the check below bounds it exactly
-        visible = [store_of[n] for n in [DEFAULT_ADAPTER_NAME] if n not in governed]
+        # In an audience-using install ``main`` is owner-only: a page compiled into it
+        # later is untagged, and no identity may read it until it is routed.
+        home = SHARED if audience_using else MAIN_STORE
+        visible = [home] if DEFAULT_ADAPTER_NAME not in governed else []
         if audience is None:
             # an unset audience serves the whole corpus today; the two owner-only
             # locations stay owner-only, which narrows that read
@@ -807,6 +816,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             visible += [
                 n for n, roles in sorted(created.items()) if roles & audience and n not in governed
             ]
+        visible = list(dict.fromkeys(visible))
         if visible:
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
@@ -1029,7 +1039,7 @@ def apply_migration(
         for move in plan.moves:
             store.move(StoreKey(move.src, move.name), StoreKey(move.dst, move.name))
             done.append(move)
-        _verify_layout(plan, new_config, knowledge_root)
+        _verify_applied(plan, new_config, knowledge_root)
     except BaseException:
         # Put the config back first, then try every reverse move; a page that cannot be
         # moved back is named, never left behind a silent abort.
@@ -1074,24 +1084,43 @@ def apply_migration(
     )
 
 
-def _verify_layout(
+def _verify_applied(
     plan: MigrationPlan, new_config: dict[str, Any] | None, knowledge_root: Path
 ) -> None:
-    """Re-read the pages where they now are and re-run the read-set check on that layout."""
+    """Check what the apply actually produced, not what the plan said it would.
+
+    The config file is read back from disk and its ``access:`` block compiled; every page
+    now present is listed with the location it really sits on; and the read-set check is
+    run with the pre-migration rule (the subjects the plan built from the pre-migration
+    config) as the before set and the written policy over that layout as the after set.
+    Raises :class:`MigrationRefused` when the block does not compile or any page widens.
+    """
+    text = local.read_config(knowledge_root)
+    try:
+        written = yaml.safe_load(text or "")
+    except yaml.YAMLError as exc:
+        raise MigrationRefused(f"the written athenaeum.yaml is not valid YAML: {exc}") from exc
+    block = written.get("access") if isinstance(written, dict) else None
+    if not isinstance(block, Mapping):
+        raise MigrationRefused("the written athenaeum.yaml has no access: block")
+    moved_from = {(m.dst, m.name): m.src for m in plan.moves}
     now = _gather_pages(new_config, knowledge_root)
-    where = {(p.name if p.surface == DEFAULT_ADAPTER_NAME else p.key): p.surface for p in now}
-    expected: dict[str, str] = {}
-    for page in plan.pages:
-        want = plan.layout.get(page.key, page.surface)
-        got = where.get(page.name if want == DEFAULT_ADAPTER_NAME else f"{want}/{page.name}")
-        if got != want:
-            raise MigrationRefused(
-                f"page {page.key} is not on {want!r} after the move; the migration was rolled back"
-            )
-        expected[page.key] = got
-    result = check_read_sets(plan.block, plan.pages, expected, plan.subjects)
+    before_pages: list[PageInfo] = []
+    layout: dict[str, str] = {}
+    for page in now:
+        # a page the plan moved was on its source surface before; any other page, a late
+        # arrival included, was where it is now
+        origin = moved_from.get((page.surface, page.name), page.surface)
+        before_pages.append(PageInfo(page.key, origin, page.name, page.meta))
+        layout[page.key] = page.surface
+    try:
+        result = check_read_sets(block, before_pages, layout, plan.subjects)
+    except MigrationRefused as exc:
+        raise MigrationRefused(f"{exc}; the migration was rolled back") from exc
     if not result.ok:
+        widened = sorted({k for row in result.rows for k in row.widened})
         raise MigrationRefused(
-            "the read-set check failed on the layout the move produced; "
-            "the migration was rolled back"
+            "the read-set check failed on what the migration produced (would become readable: "
+            + ", ".join(widened[:5])
+            + "); the migration was rolled back"
         )

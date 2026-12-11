@@ -32,7 +32,7 @@ declaration has nothing to migrate and says so.
 |---|---|
 | A role in `serve.audience` or a page's `audience:` | Explicit grants to the people and services that hold that role today, on the locations that hold pages tagged with it. No grant names a directory group, so the check can bound exactly who reads what |
 | A page tagged for one or more roles | Moved to the location named for that set of roles, for example `aud-ops` or `aud-finance+ops` |
-| A page with `access: open` | Stays where it is; every allow-listed identity reads it |
+| A page with `access: open` | Audience-using installs: moved to the `shared` location, which every allow-listed identity reads. Other installs: stays where it is |
 | A page marked `internal`, `confidential` or `personal` with no `audience:` | Moved to the owner-only `owner-only` location |
 | A page with no tag, or with a tag the reader does not recognise | Moved to the owner-only `unclassified` location (audience-using installs only) |
 | An entry in `serve.auth.allowed_identities` | A `person:<id>` or `service:<id>` grant to the registry principal it maps to |
@@ -86,8 +86,11 @@ after are a subset of the pages readable before. A page that becomes readable
 fails the check and `--apply` refuses the plan. A page that stops being readable
 is allowed: the migration may narrow a read and never widens one.
 
-`--apply` runs the check again on the layout the move really produced, and puts
-everything back if it fails.
+`--apply` takes the run lock before it reads the configuration and lists the pages,
+so a page written earlier is planned too. When the move is done it reads back the
+config it wrote, lists every page that is now present with the location it really
+sits on, and runs the check again against today's rules; if any page widened it
+puts everything back.
 
 ## I want to apply it
 
@@ -108,6 +111,11 @@ A migration is not run twice: once the file has a versioned `access:` block,
 
 ## What you still have to do
 
+- **New pages land owner-only until routed.** In an audience-using install the
+  default wiki (`main`) is owner-only: the pages everyone reads moved to `shared`,
+  so a page compiled into `main` later is readable by no allow-listed identity until
+  you route it to a location. An install with no audience serves the whole corpus
+  today, so there identities keep their read on `main`; that is not a widening.
 - **New people are granted by name.** The policy names each mapped person, not a
   directory group, so someone added to a group later reads nothing new until you
   add a grant for them.

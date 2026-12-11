@@ -117,7 +117,9 @@ def _layout(root: Path) -> dict[str, str]:
 
 def _tree(root: Path) -> dict[str, bytes]:
     return {
-        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+        str(p.relative_to(root)): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not str(p.relative_to(root)).startswith(".athenaeum")
     }
 
 
@@ -181,14 +183,15 @@ def test_apply_writes_the_block_and_moves_the_pages(
     assert not policy.is_single_owner
     assert written["serve"] == config["serve"]  # the old settings are left alone
     assert set(_layout(root).values()) == {
-        "wiki",
+        "shared",
         "unclassified",
         "owner-only",
         "aud-ops",
         "aud-finance",
         "aud-finance+ops",
     }
-    assert [n for n, loc in _layout(root).items() if loc == "wiki"] == ["open-1.md"]
+    assert [n for n, loc in _layout(root).items() if loc == "shared"] == ["open-1.md"]
+    assert "wiki" not in _layout(root).values()  # main holds nothing: it is owner-only
     assert (root / "locations" / "aud-ops" / "ops-1.md").is_file()
     assert (root / "locations" / "aud-ops" / "ops-2.md").is_file()
     assert (root / "locations" / "aud-finance+ops" / "both-1.md").is_file()
@@ -266,7 +269,7 @@ def test_untagged_pages_land_in_unclassified(tmp_path: Path) -> None:
     assert dst["typo-1.md"] == "unclassified"
     # a deliberate restriction without an audience is owner-only, apart from the untagged
     assert dst["secret-1.md"] == "owner-only"
-    assert "open-1.md" not in dst
+    assert dst["open-1.md"] == "shared"
     apply_migration(plan, config, root, cache_dir=tmp_path / "cache")
     layout = _layout(root)
     assert layout["untagged-1.md"] == layout["untagged-2.md"] == "unclassified"
@@ -543,7 +546,7 @@ def test_audience_roles_become_explicit_grants_never_group_grants(tmp_path: Path
     )
     plan = plan_migration(config, root)
     on = {g["to"]: g["on"] for g in plan.block["grants"]}
-    assert on["person:ada"] == ["main", "aud-finance+ops", "aud-ops"]
+    assert on["person:ada"] == ["shared", "aud-finance+ops", "aud-ops"]
     assert not any(
         g["to"].startswith("group:") or g["to"] == "everyone" for g in plan.block["grants"]
     )
@@ -563,7 +566,7 @@ def test_a_group_grant_is_caught_by_the_directory_subjects(tmp_path: Path) -> No
     row = next(r for r in result.rows if r.subject == "member-of-every-group")
     assert set(row.widened) == {"ops-1.md", "ops-2.md"}
     risky = json.loads(json.dumps(plan.block))
-    risky["grants"].append({"to": "everyone", "role": "reader", "on": ["main"]})
+    risky["grants"].append({"to": "everyone", "role": "reader", "on": ["shared"]})
     result = check_read_sets(risky, plan.pages, plan.layout, plan.subjects)
     assert next(r for r in result.rows if r.subject == "any-other-principal").widened == (
         "open-1.md",
@@ -721,3 +724,131 @@ def test_every_known_principal_is_checked_including_owner(tmp_path: Path) -> Non
     page = PageInfo("x.md", "wiki-markdown-embedded", "x.md", {})
     result = check_read_sets(plan.block, [page], {"x.md": "main"}, [subject])
     assert result.ok and result.rows[0].after == 0
+
+
+# -- apply under the lock, the real post-apply check, and an owner-only main -------
+
+
+def test_apply_plans_under_the_lock_so_a_late_page_is_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import _cmd_access
+
+    root, _ = _audience_root(tmp_path)
+    real = _cmd_access._acquire_or_exit
+
+    def acquire_then_a_page_lands(*args: Any, **kwargs: Any) -> Any:
+        lock = real(*args, **kwargs)
+        _page(root, "late-1.md", audience=["finance"])  # written after any earlier plan
+        return lock
+
+    monkeypatch.setattr(_cmd_access, "_acquire_or_exit", acquire_then_a_page_lands)
+    assert (
+        main(
+            [
+                "access",
+                "migrate",
+                "--path",
+                str(root),
+                "--apply",
+                "--cache-dir",
+                str(tmp_path / "cache"),
+            ]
+        )
+        == 0
+    )
+    assert _layout(root)["late-1.md"] == "aud-finance"
+    assert not (root / "wiki" / "late-1.md").exists()
+
+
+def test_apply_rolls_back_when_the_produced_layout_widens_a_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.filestore import FilesystemStore, StoreKey
+
+    root, config = _audience_root(tmp_path)
+    before = _tree(root)
+    real_move = FilesystemStore.move
+
+    def misplace(self: Any, src: Any, dst: Any) -> None:
+        if src.key == "secret-1.md" and src.surface != "owner-only":
+            dst = StoreKey("aud-ops", dst.key)  # an owner-only page lands where `ops` reads
+        elif src.key == "secret-1.md":
+            src = StoreKey("aud-ops", src.key)  # the rollback finds it where it really is
+        real_move(self, src, dst)
+
+    monkeypatch.setattr(FilesystemStore, "move", misplace)
+    with pytest.raises(
+        MigrationRefused, match="read-set check failed on what the migration produced"
+    ):
+        apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(FilesystemStore, "move", real_move)
+    assert _tree(root) == before
+
+
+def test_apply_rolls_back_when_the_written_config_widens_a_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.access import migrate as migrate_mod
+
+    root, config = _audience_root(tmp_path)
+    before = _tree(root)
+    real_write = migrate_mod.local.write_config
+
+    def widened(root_arg: Any, text: str) -> None:
+        doc = yaml.safe_load(text)
+        if "access" in doc and doc["access"].get("grants"):
+            doc["access"]["grants"].append(
+                {"to": "person:ada", "role": "reader", "on": ["unclassified"]}
+            )
+            text = yaml.safe_dump(doc, sort_keys=False)
+        real_write(root_arg, text)
+
+    monkeypatch.setattr(migrate_mod.local, "write_config", widened)
+    with pytest.raises(MigrationRefused, match="rolled back"):
+        apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(migrate_mod.local, "write_config", real_write)
+    assert _tree(root) == before
+
+
+def test_a_new_untagged_page_in_main_is_readable_by_no_identity(tmp_path: Path) -> None:
+    from athenaeum.access.decision import AccessContext, decide
+    from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
+
+    root, config = _audience_root(tmp_path)
+    apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    _page(root, "new-1.md")  # compiled into the default wiki after the migration
+    policy = load_policy(load_config(root))
+    assert [g.to for g in policy.grants if "main" in g.on] == ["owner"]
+
+    def reads(label: str | None, location: str, *, owner: bool = False) -> bool:
+        ctx = AccessContext(
+            policy=policy,
+            principal_id=label,
+            kind=PrincipalKind.PERSON,
+            known=True,
+            active=True,
+            is_owner=owner,
+            channel=Channel.HTTP,
+            proof=IdentityProof.TOKEN_VERIFIED,
+            host="client-a",
+            client_type="public",
+        )
+        return decide(ctx, Right.READ, f"loc:{location}").allowed
+
+    for who in ("person:ada", "person:bram"):
+        assert not reads(who, "wiki-markdown-embedded")  # where the new page sits
+        assert reads(who, "shared")  # the open pages they read today
+    assert reads(None, "wiki-markdown-embedded", owner=True)
+
+
+def test_a_non_audience_install_keeps_identities_on_main(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "a.md")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    # audience unset and no tagged page: the whole corpus is served today, so main is not a widening
+    ada = next(g for g in plan.block["grants"] if g["to"] == "person:ada")
+    assert "main" in ada["on"]
+    assert plan.check.ok
