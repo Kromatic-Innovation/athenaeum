@@ -4673,8 +4673,11 @@ def create_server(
 
     def _client_name(context: Any) -> str | None:
         """The ``clientInfo.name`` the stdio client declared at initialize, or ``None``."""
-        session = getattr(getattr(context, "fastmcp_context", None), "session", None)
-        params = getattr(session, "client_params", None)
+        try:  # ``session`` raises (not AttributeError) before the session is established
+            session = getattr(getattr(context, "fastmcp_context", None), "session", None)
+            params = getattr(session, "client_params", None)
+        except Exception:  # noqa: BLE001 - no session: the client declared no name
+            return None
         info = getattr(params, "clientInfo", None)
         name = getattr(info, "name", None)
         return name if isinstance(name, str) else None
