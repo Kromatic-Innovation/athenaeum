@@ -388,9 +388,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    import anthropic
+    from athenaeum.provider import build_llm_client
 
-    current = anthropic.Anthropic(api_key=key)
+    # Provider seam (athenaeum#780): never construct the SDK client directly.
+    current = build_llm_client(None, aspect="compile", api_key=key, max_retries=3)
+    if current is None:
+        print("refusing to run: no current-model client could be built", file=sys.stderr)
+        return 1
     open_client = OllamaMessagesClient(args.open_model, args.ollama_url)
 
     ck_mod = _load_script("eval_jev_claim_kind")
