@@ -6303,7 +6303,8 @@ class RunContext:
     provider: str = "api"
     #: Issue athenaeum#3297: the providers the store being compiled may send its
     #: content to (the store's ``llm`` list), set by ``_run_preconditions``.
-    #: ``None`` until then, which is no restriction.
+    #: ``None`` until then; a client built before that resolves the store's list
+    #: itself (``store_allowed_providers``), so an unset value never means "any".
     allowed_providers: tuple[str, ...] | None = None
     head_at_start: str | None = None
     #: Issue athenaeum#2615: per-surface git pull/push bookkeeping (empty and
@@ -6827,7 +6828,13 @@ class RunContext:
                 knob="classify",
                 api_key=self.api_key,
                 max_retries=3,
-                allowed_providers=self.allowed_providers,
+                # Issue athenaeum#3297: resolve the store's list here when this runs
+                # before ``_run_preconditions`` set it, so the default is never "any".
+                allowed_providers=(
+                    self.allowed_providers
+                    if self.allowed_providers is not None
+                    else store_allowed_providers(self.config)
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - mirrors the wiki-dedup degrade
             log.warning(

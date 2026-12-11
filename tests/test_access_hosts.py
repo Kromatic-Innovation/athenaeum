@@ -367,9 +367,11 @@ def test_the_provider_module_imports_no_access_code() -> None:
 #: Call sites that send no store content to a model, with why. Anything else
 #: that calls ``build_llm_client`` / ``get_or_build`` must pass ``allowed_providers=``.
 _EXEMPT_CLIENT_SITES = {
-    # shadow-parity measurement: runs a curated cases file with no config, not a store
+    # shadow-parity measurement: builds with ``config=None`` and runs a curated cases
+    # file, never a store's content
     ("_cmd_measure.py", "build_llm_client"),
-    # reachability probe: builds a client to see if the tier is callable, sends nothing
+    # reachability probe: builds a client only to report whether the tier is callable;
+    # the client is never asked anything
     ("_cmd_calibration.py", "build_llm_client"),
 }
 
@@ -382,8 +384,11 @@ def test_every_client_site_passes_the_allowed_providers() -> None:
     root = Path(athenaeum.__file__).parent
     missing: list[str] = []
     seen = 0
-    for path in sorted(root.glob("*.py")):
-        if path.name == "provider.py":
+    # Every module, subpackages included: a client built anywhere is a place store
+    # content could leave from.
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel == "provider.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
@@ -393,9 +398,29 @@ def test_every_client_site_passes_the_allowed_providers() -> None:
             if name not in ("build_llm_client", "get_or_build"):
                 continue
             seen += 1
-            if (path.name, name) in _EXEMPT_CLIENT_SITES:
+            if (rel, name) in _EXEMPT_CLIENT_SITES:
                 continue
             if not any(k.arg == "allowed_providers" for k in node.keywords):
-                missing.append(f"{path.name}:{node.lineno}")
+                missing.append(f"{rel}:{node.lineno}")
     assert seen > 15
     assert not missing, f"client built without allowed_providers=: {missing}"
+
+
+def test_a_client_built_before_the_preconditions_still_asks_the_store(tmp_path: Path) -> None:
+    """``RunContext.allowed_providers`` unset is not "any provider": the audit-on-touch
+    client resolves the store's list itself when it is built first."""
+    ctx = _make_ctx(tmp_path)
+    ctx.config = {"access": {"stores": {}}}
+    assert ctx.allowed_providers is None
+    seen: list[Any] = []
+
+    def fake_build(*args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs.get("allowed_providers"))
+        return None
+
+    with (
+        patch("athenaeum.librarian.store_allowed_providers", return_value=("claude-cli",)),
+        patch("athenaeum.provider.build_llm_client", side_effect=fake_build),
+    ):
+        ctx.resolve_audit_on_touch_client()
+    assert seen == [("claude-cli",)]
