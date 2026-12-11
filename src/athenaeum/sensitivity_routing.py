@@ -218,10 +218,15 @@ from athenaeum.storage import (
     apply_to_targets,
     available_adapters,
     dir_view,
+    free_or_matching_record_id,
     note_discard,
     route_for,
     route_for_sensitivity_class,
 )
+
+# The vault record body parser lives in storage (athenaeum#3775); the old name stays,
+# read by the writer-parity test in tests/storage/test_screening.py.
+from athenaeum.storage import value_from_vault_body as _value_from_vault_body  # noqa: F401
 
 #: Marker key on a vault record, mirroring :data:`athenaeum.pii.PII_FLAG`'s
 #: belt-and-suspenders pattern — excluded even by the flag, not only by
@@ -436,24 +441,18 @@ def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
 
 
 def _collision_free_record_id(record_id: str, *, value: str, vault: Path) -> str:
-    """The first deterministic id from *record_id* whose record is absent or holds *value*."""
-    candidate = record_id
-    records = dir_view(vault).pages
-    for n in range(_MAX_ID_PROBES):
-        if n:
-            candidate = uuid.uuid5(_RECORD_ID_NAMESPACE, f"{record_id}|{n}").hex
-        try:
-            raw = records.read(f"{candidate}.md")
-        except OSError:
-            return candidate
-        if raw is None:
-            return candidate
-        _meta, body = parse_frontmatter(raw.decode("utf-8"))
-        if _value_from_vault_body(body) == value:
-            return candidate
-    raise SensitivityRoutingError(
-        f"{vault.name}: no free vault record id after {_MAX_ID_PROBES} probes — failing closed"
-    )
+    """The first deterministic id from *record_id* whose record is absent or holds *value*.
+
+    The probe itself runs in the storage package
+    (:func:`athenaeum.storage.free_or_matching_record_id`), so no code outside it reads
+    a vault record (athenaeum#3775).
+    """
+    candidate = free_or_matching_record_id(vault, record_id, value)
+    if candidate is None:
+        raise SensitivityRoutingError(
+            f"{vault.name}: no free vault record id after {_MAX_ID_PROBES} probes — failing closed"
+        )
+    return candidate
 
 
 def _field_class_name(page_type: str) -> str:
@@ -984,29 +983,6 @@ def route_sensitive_values(
     for start, end, _m in sorted(kept, key=lambda t: t[0], reverse=True):
         redacted = redacted[:start] + pointers[(start, end)] + redacted[end:]
     return redacted
-
-
-def _value_from_vault_body(body: str) -> str | None:
-    """Invert :func:`_render_vault_record`'s body shape, or ``None`` if it doesn't match.
-
-    ``_render_vault_record`` always writes ``"<one-line prose>\\n\\n<value>\\n"``
-    as the body (the caller's raw ``value`` is never itself further encoded).
-    Splitting on the FIRST blank line recovers ``value`` exactly, including a
-    value that happens to contain its own blank lines — ``maxsplit=1`` stops
-    after the prose/value boundary, so nothing past it is touched. Stripping
-    exactly one trailing newline undoes exactly the one ``_render_vault_record``
-    appended, no more. A body with no blank line at all (never produced by
-    this module's own writer, but possible if a vault record was hand-edited
-    or truncated) does not match the shape and returns ``None`` rather than
-    guessing.
-    """
-    parts = body.split("\n\n", 1)
-    if len(parts) != 2:
-        return None
-    value_section = parts[1]
-    if value_section.endswith("\n"):
-        value_section = value_section[:-1]
-    return value_section
 
 
 def class_read_authorized(

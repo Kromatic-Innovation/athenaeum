@@ -351,6 +351,7 @@ storage.screen 3 storage
 storage.sync_lease 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
+storage.vault_records 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines
 storage_move 6 routines

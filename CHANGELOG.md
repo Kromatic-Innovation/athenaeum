@@ -81,6 +81,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Removed
+
+- `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
+  `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
+  `attestation_tiebreak`. Nothing called them once attestation stopped
+  deciding equal-rank conflicts, and none of them was in `athenaeum.__all__`
+  (athenaeum#3787).
+
 ### Changed
 
 - The storage layer now takes the undo copy itself (athenaeum#3790). Every
@@ -95,21 +103,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the artifact registry (`undo_treatment`). An erasure (`StorageFacade.erase`
   and the new `athenaeum.storage.erase_file`) or a redaction (the new
   `athenaeum.storage.redact_file`, used by `decisions scrub-pii` and
-  `migrate-pii`) takes no copy and removes any earlier copy of the object. `resolve_merge` no longer refuses a
-  fold with `no_git_repo` on a store with no git repository; the undo copies
-  make it reversible there. New in `athenaeum.storage`: `undo_operation`
-  (one copy per object for a whole operation), `undo_filed` (the ids filed in
-  a block), `UndoCopyError`, `forget_undo`, `erase_file` and `redact_file`;
+  `migrate-pii`) takes no copy and removes any earlier copy of the object.
+  `resolve_merge` no longer refuses a fold with `no_git_repo` on a store with
+  no git repository; the undo copies make it reversible there. New in
+  `athenaeum.storage`: `undo_operation` (one copy per object for a whole
+  operation), `undo_filed` (the ids filed in a block), `UndoCopyError`, `forget_undo`, `erase_file` and `redact_file`;
   on `StorageFacade`, `forget_undo`.
-- Witness attestation no longer decides a field-correction conflict between
-  two sources of equal rank. With `librarian.source_trust_enabled` on, a
-  claim whose page carried a verified `witness_ref` used to beat a newer
-  claim of the same rank; now the newer `observed_at` wins, as it does with
-  the setting off. A witnessed label records how a claim was entered, not
-  whether its value is correct. Rank differences, source-trust edges and
-  behaviour with the setting off are unchanged, and the demotion of a claim
-  whose witness chain is broken goes too, since it only fed this tie-break
-  (athenaeum#2334).
+- When two claims have the same source rank, the newer observation now wins.
+  Attestation is no longer used as a tie-break. Nothing changes when source
+  trust is off.
+- A claim whose witness chain is broken is no longer demoted when it
+  conflicts with a claim of the same source rank (athenaeum#2334).
 - A page description no longer loses dates, year ranges, record ids,
   version strings or decimal numbers. The contact-data strip that runs on
   every description now asks the sensitivity registry
@@ -188,6 +192,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the pages each arm would push, their token counts, and the pages only one
   arm reaches. It calls no language model and writes only under its output
   directory; the live push is unchanged (athenaeum#3791).
+- Internal: `athenaeum.storage.free_or_matching_record_id(vault, base, value)`
+  is the legacy routed-value writer's vault collision probe, moved into the
+  storage package so that no code outside it reads a vault record. It returns
+  the first record id that is free or already holds the value, never the
+  stored value; record ids and written records are unchanged. It lives in the
+  new `athenaeum.storage.vault_records` module with the record body parser,
+  which `athenaeum.storage` now also exports as `value_from_vault_body`
+  (athenaeum#3775).
 
 ## [0.35.0] - 2026-12-10
 
