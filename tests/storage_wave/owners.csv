@@ -343,6 +343,7 @@ wa2-models,tests/test_do_not_email_mark.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
 wx-shared,tests/test_docs_structure.py
 wb26-ops-health,tests/test_doctor.py
+wb26-ops-health,tests/test_doctor_feature_packages.py
 wb24-metrics,tests/test_drain.py
 wx-shared,tests/test_drift_guard_paths.py
 wb15-raw-recovery,tests/test_drops.py
