@@ -147,6 +147,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.access.decide(ctx, right, resource)` answers an access question
+  from a compiled policy and returns a `Decision` (`allowed`, `reason`,
+  `grant`, `policy_version`), in the design's fixed order: policy validity,
+  known and active principal, grants (before the resource is checked), agent
+  intersected with its person, token-scope ceiling, store conditions (host,
+  client type, `identity.min`), then acts needing a local channel. An act over
+  `http` is refused with `act-channel`; an invalid policy leaves only the owner
+  `read` and `manage-policy`; `no-grant` and `unknown-resource` both show as
+  `not-permitted` in `Decision.public_reason`. It is a pure function and
+  nothing calls it yet, so no behaviour changes (athenaeum#3289).
 - Group directories resolve groups and active status from a configured source
   (athenaeum#3288). The new `athenaeum.access.directories` package has the
   built-in `static`, `oidc-claims`, `entra-graph`, `ldap` and `scim` directories
