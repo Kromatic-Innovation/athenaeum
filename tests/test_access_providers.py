@@ -290,9 +290,7 @@ class TestLocalInstallIdentityOnStdio:
     where ``local`` is refused.
     """
 
-    def test_default_lookup_resolves_the_real_installation_key(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    def test_default_lookup_resolves_the_real_installation_key(self, tmp_path, monkeypatch) -> None:
         from athenaeum.access import install_key
 
         expected = install_key.installation_id(tmp_path)
@@ -308,16 +306,14 @@ class TestLocalInstallIdentityOnStdio:
     def test_install_principal_is_not_gated_on_stdio(self, tmp_path) -> None:
         from athenaeum.access import install_key
         from athenaeum.request_context import RequestContext
-        from athenaeum.vault_read_gate import caller_vault_read_check
+        from athenaeum.vault_grant import caller_vault_read_check
 
         principal = install_key.installation_id(tmp_path)
         found = LocalProvider(
             installation_lookup=lambda: install_key.installation_id_if_present(tmp_path)
         ).authenticate(Evidence(claims=None, config=None))
         assert found is not None and found.identity_key == principal
-        check = caller_vault_read_check(
-            enforce=False, config=None, knowledge_root=tmp_path, audit_log_path=None
-        )
+        check = caller_vault_read_check(enforce=False, config=None, knowledge_root=tmp_path)
         assert check(RequestContext(principal=principal, transport="mcp"), "any-vault") is True
 
 
