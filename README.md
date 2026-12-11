@@ -292,6 +292,19 @@ Stated plainly, because you will hit these:
 
 - **Anthropic only.** The provider seam has two backends — the Anthropic API and the
   `claude` CLI. There is no OpenAI, local-model, or Ollama backend. But it's extensible and other providers can be added.
+  If you are weighing whether a local model would be good enough, we measured two on
+  the compile steps where mistakes cost most, on an Apple M2 Max with 96 GB of memory:
+
+  | model | claim-kind (memory-type) accuracy | duplicate-check agreement | wrong merges (of 49) | time per duplicate check |
+  |---|---|---|---|---|
+  | Anthropic (current default) | 0.72 | 0.97 | 1 | about 2 s |
+  | `llama3.3:70b` (local, via Ollama) | 0.70 | 0.955 | 3 | about 37 s |
+  | `gemma3:27b` (local, via Ollama) | 0.62 | 0.92 | 9 | about 16 s |
+
+  The 70B model comes close on accuracy but merges slightly more non-duplicates
+  (3 vs about 1 of 49 pairs, a small sample), and is about 20 times slower. The
+  Anthropic row uses the re-run figures. Method and caveats:
+  [open-weight compile backend eval](docs/measurements/open-weight-compile-backend-eval-2026-12-10.md).
 - **Single-owner, not multi-tenant.** Audience scoping is a read filter the operator pins
   at serve time. It is not a multi-user ACL and there is no per-user memory isolation **yet**.
 - **The librarian is a batch job.** Compilation runs nightly once scheduling is installed (`athenaeum schedule install`); `session-end` closes
