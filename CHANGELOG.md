@@ -210,6 +210,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   can list the store pairs nobody can read together; the count of waiting unreadable
   questions is off unless `cross_queues: {report_unanswerable: true}`. An install with
   no `access:` block behaves exactly as before.
+- `athenaeum doctor` now fails, naming the missing package and the install extra, when an enabled feature cannot import what it needs: an explicit `search_backend: vector` without `chromadb`, the witness ledger on without `athenaeum_witness`, a registered MCP server without `mcp`/`fastmcp`, or a `witness_hook_errors.jsonl` import failure newer than the last ledger write. Features that are off are skipped (athenaeum#3872).
 - A CI job, `extras-resolve`, resolves each extra (`mcp`, `vector`, `witness`
   and the combined set) for Python 3.13, 3.14 and 3.15 and reports every
   (Python, extra) result in its job summary. It is not part of `CI Required`:
