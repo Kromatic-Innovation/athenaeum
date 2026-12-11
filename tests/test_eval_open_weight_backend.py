@@ -110,3 +110,58 @@ def test_verdict_requires_beating_majority_baseline() -> None:
         "open": {"accuracy": 0.9, "false_merges": 0, "non_duplicate_pairs": 10},
     }
     assert list(dict(mod.verdict(ck, cmp, majority=0.6)).values())[0] is False
+
+
+def test_verdict_passes_at_exact_boundaries() -> None:
+    # current - 0.05 is the lowest passing score on both accuracy checks;
+    # 2 of 100 non-duplicates is exactly the 2% false-merge ceiling.
+    ck = {"current": {"accuracy": 0.75}, "open": {"accuracy": 0.70}}
+    cmp = {
+        "current": {"accuracy": 0.975, "false_merges": 2},
+        "open": {"accuracy": 0.925, "false_merges": 2, "non_duplicate_pairs": 100},
+    }
+    checks = mod.verdict(ck, cmp, majority=0.26)
+    assert [ok for _name, ok in checks] == [True, True, True]
+
+
+def test_run_comparator_drives_production_function_with_stub_client() -> None:
+    from athenaeum.comparator import page_from_text
+
+    class _Client:
+        def __init__(self, replies: list[str]) -> None:
+            self._replies = iter(replies)
+            self.messages = self
+
+        def create(self, **_params: Any) -> Any:
+            text = next(self._replies)
+            return mod.SimpleNamespace(
+                content=[mod.SimpleNamespace(type="text", text=text)],
+                usage=mod.SimpleNamespace(
+                    input_tokens=1,
+                    output_tokens=1,
+                    cache_creation_input_tokens=0,
+                    cache_read_input_tokens=0,
+                ),
+                stop_reason="end_turn",
+                model="stub",
+            )
+
+    def _pair(verdict: str) -> Any:
+        return mod.SimpleNamespace(
+            claude_verdict=verdict,
+            page_a=page_from_text("a", "---\nname: a\n---\nalpha"),
+            page_b=page_from_text("b", "---\nname: b\n---\nbeta"),
+        )
+
+    pairs = [_pair("duplicate"), _pair("specialization")]
+    current = _Client(['{"content_relation": "equivalent"}', '{"content_relation": "conflicting"}'])
+    # The open arm merges the `specialization` pair, then returns unparsable text.
+    open_client = _Client(['{"content_relation": "equivalent"}', "not json"])
+    rows = mod.run_comparator(pairs, current, open_client)
+    assert [r.truth for r in rows] == ["equivalent", "other:specialization"]
+    assert [r.current for r in rows] == ["equivalent", "conflicting"]
+    assert [r.open for r in rows] == ["equivalent", "unavailable"]
+    stats = mod.arm_stats(rows, "open")
+    assert stats["failed"] == 1
+    assert stats["non_duplicate_pairs"] == 1
+    assert stats["false_merges"] == 0

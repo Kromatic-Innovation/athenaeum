@@ -27,14 +27,24 @@ the current model called none. It was also 7 to 9 times slower per call.
 Harness: `scripts/eval_open_weight_backend.py`. It calls the real entry
 points (`classify_claim_kind` and `content_relation`) twice per case: once
 with the current default model routing, and once with a small adapter that
-sends the same prompt to a local Ollama server at temperature 0. Cases come
+sends the same prompt to a local Ollama server at temperature 0. The current
+arm ran at the production default (the harness sets no temperature), so the
+two arms did not use the same sampling setting. Cases come
 from a deployment's own labelled memories and recorded Gate-2 verdicts,
 sampled with the selection code of the earlier `claim_kind` and comparator
 evals (seed 42). Only counts are reported here; no case content.
 
 - `claim_kind`: 50 cases, stratified by label. Majority-class baseline 0.26.
-- Comparator: 200 pairs drawn from 15,845 usable recorded verdicts. A
-  verdict counts as a merge when the comparator answers `equivalent`.
+- Comparator: the first 200 of 15,845 usable recorded verdicts, ordered by
+  pair key (not a random sample). The ledger is dominated by duplicates, but
+  the first 200 by key hold 151 duplicates and 49 non-duplicates, so
+  non-duplicates are underrepresented and the false-merge rate rests on 49
+  pairs. A verdict counts as a merge when the comparator answers
+  `equivalent`.
+- Context window: the harness never sets `num_ctx`. The Ollama server log
+  shows it ran the model at its trained maximum of 131,072 tokens. The
+  harness did not record per-call prompt sizes; the server log shows the
+  largest of its 460 logged requests at 2,558 tokens, with none truncated.
 
 ## Results
 
@@ -51,8 +61,12 @@ No call failed or came back unparsable on either side.
 Where the open model went wrong:
 
 - **Comparator.** It never missed a true duplicate (151/151), but it merged
-  7 of 33 compatible pairs and 1 of 15 conflicting ones, and labelled 7 more
-  conflicting pairs merely compatible. Leaning towards "these are the same"
+  7 of 33 compatible pairs, 1 of 15 conflicting ones, and the one pair whose
+  recorded verdict was `specialization` (a label outside the three the
+  answer key maps), for 9 of 49 (33 + 15 + 1). It labelled 7 more
+  conflicting pairs merely compatible. The current model called that
+  `specialization` pair conflicting, not a duplicate, so its false merges
+  stay at 0. Leaning towards "these are the same"
   is the costly direction, because a wrong merge loses information.
 - **`claim_kind`.** It was weakest on decisions (5/11 against 10/11),
   mostly calling them policies. Both models struggled with facts (2/13 and
