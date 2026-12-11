@@ -322,11 +322,14 @@ def quarantine_raw_file(store: Any, raw: Any, *, cache_dir: Path | str | None = 
     after — see that call site's own comment — so that a failure here never leaves the
     ledger claiming a quarantine that did not happen.
     """
-    from athenaeum.storage import dir_view, put_undo
+    from athenaeum.storage import dir_view, put_undo, undo_operation
 
     source = dir_view(raw.path.parent).files
-    undo_id = put_undo(store, store.ref_for_path(str(raw.path)), cache_dir=cache_dir)
-    source.delete(raw.path.name)
+    # One operation: the explicit copy (in the caller's cache directory) is the delete's
+    # undo copy, so the storage layer does not file a second one (athenaeum#3790).
+    with undo_operation():
+        undo_id = put_undo(store, store.ref_for_path(str(raw.path)), cache_dir=cache_dir)
+        source.delete(raw.path.name)
     return undo_id
 
 

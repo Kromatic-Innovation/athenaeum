@@ -58,7 +58,7 @@ from athenaeum.models import (
 )
 from athenaeum.pending_merges import _split_blocks, strip_draft_bodies
 from athenaeum.prior_rulings import ARCHIVE_FILENAME
-from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local, undo_operation
 
 ARCHIVE_NAME = ARCHIVE_FILENAME
 
@@ -192,6 +192,9 @@ def plan_migration(wiki_root: Path) -> Plan:
     )
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def apply_migration(
     wiki_root: Path, *, fingerprint: str | None, cache_dir: Path | None = None
 ) -> ApplyReport:

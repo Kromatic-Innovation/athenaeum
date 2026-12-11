@@ -35,7 +35,9 @@ def facade_over(root: Path) -> StorageFacade:
         locations={DEFAULT_ADAPTER_NAME: location},
         authorizer=DefaultAuthorizer(config, Path(root)),
         stamper=NoStamper(),
-        cache_dir=Path(root) / ".reader-cache",
+        # Beside the root, never inside it: a machine-local area (the undo area a page
+        # replace files its copy in, athenaeum#3790) is refused inside a store location.
+        cache_dir=Path(root).parent / f".reader-cache-{Path(root).name}",
     )
 
 

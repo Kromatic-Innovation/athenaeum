@@ -91,6 +91,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The storage layer now takes the undo copy itself (athenaeum#3790). Every
+  replace or delete of store content through the store facade, a directory
+  view (`write_file`, `remove_file`, `dir_view(...).pages.put`) or a
+  transaction first files the old bytes in the shared undo area, on every
+  medium, so writers outside the earlier per-site list (tier-0 and tier-3
+  page updates, `dedupe`, `merge`, the fold) are restorable with
+  `restore_undo` within `librarian.undo_window_days`. A copy that cannot be
+  filed refuses the write with `UndoCopyError` and changes nothing. Which
+  objects are exempt (ledgers, run state, vault records) is declared once in
+  the artifact registry (`undo_treatment`). An erasure (`StorageFacade.erase`
+  and the new `athenaeum.storage.erase_file`) or a redaction (the new
+  `athenaeum.storage.redact_file`, used by `decisions scrub-pii` and
+  `migrate-pii`) takes no copy and removes any earlier copy of the object.
+  `resolve_merge` no longer refuses a fold with `no_git_repo` on a store with
+  no git repository; the undo copies make it reversible there. New in
+  `athenaeum.storage`: `undo_operation` (one copy per object for a whole
+  operation), `undo_filed` (the ids filed in a block), `UndoCopyError`, `forget_undo`, `erase_file` and `redact_file`;
+  on `StorageFacade`, `forget_undo`.
 - When two claims have the same source rank, the newer observation now wins.
   Attestation is no longer used as a tie-break. Nothing changes when source
   trust is off.
@@ -126,9 +144,65 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   name the witness package as it is now, `athenaeum-witness` (import
   `athenaeum_witness`, ledger directory `athenaeum-witness`), instead of
   `promptwitness` (athenaeum#3785).
+- Docs: a new measurement, [unbound directory-view writes](docs/measurements/unbound-view-writes-2026-12-11.md),
+  lists the 178 writes that go through a directory view no open store owns,
+  found by recording the full test suite and by reading the code, grouped
+  into 19 per-entry-point migrations, each filed as a child of
+  athenaeum#3646 (athenaeum#3846).
 
 ### Added
 
+- `athenaeum.access.decide(ctx, right, resource)` answers an access question
+  from a compiled policy and returns a `Decision` (`allowed`, `reason`,
+  `grant`, `policy_version`), in the design's fixed order: policy validity,
+  known and active principal, grants (before the resource is checked), agent
+  intersected with its person, token-scope ceiling, store conditions (host,
+  client type, `identity.min`), then acts needing a local channel. An act over
+  `http` is refused with `act-channel`; an invalid policy leaves only the owner
+  `read` and `manage-policy`; `no-grant` and `unknown-resource` both show as
+  `not-permitted` in `Decision.public_reason`. It is a pure function and
+  nothing calls it yet, so no behaviour changes (athenaeum#3289).
+- Group directories resolve groups and active status from a configured source
+  (athenaeum#3288). The new `athenaeum.access.directories` package has the
+  built-in `static`, `oidc-claims`, `entra-graph`, `ldap` and `scim` directories
+  behind `groups(key)` and `active(key)`, each returning a value or
+  `DirectoryUnavailable`, selected by `access.directory.source` (`oidc` reads as
+  `oidc-claims`) or the `athenaeum.group_directories` entry-point group.
+  Results are cached for `cache_ttl` and a lookup fails closed once `max_offline`
+  has passed; `oidc-claims` reads the token `groups` claim only when `exp - iat`
+  is within `max_group_staleness` (default 15 minutes). A new
+  `DirectoryConformanceTests` kit tests a third-party directory, and an optional
+  `ldap` extra adds `ldap3` for the LDAP search helper. Nothing calls a
+  directory yet.
+- Identity providers are plug-ins selected in config (athenaeum#3287). The new
+  `athenaeum.access.providers` registry holds the built-in `local` and `oidc`
+  providers behind one `authenticate(evidence) -> Authenticated | None` method,
+  accepts third-party providers through the `athenaeum.identity_providers`
+  entry-point group or `register_provider`, and refuses to replace a built-in
+  name. `access.identity.provider` picks one; unset, the choice is today's
+  (`oidc` as a resource server, else `local`). `athenaeum.access.conformance`
+  ships `ProviderConformanceTests`, a reusable kit a provider author subclasses.
+  `athenaeum.identity_provider` stays as a shim over the registry. With no
+  `access.identity` key the provider *name* chosen is unchanged. `create_server`
+  now hands the provider the same loaded config that selected it (before, a
+  server started without an explicit `config` gave `local` no config, so its
+  `owner.asserter` fallback never saw the file).
+  The `local` provider resolves to the installation identity when the
+  installation has a key, so a stdio/CLI install with an installation key now
+  resolves to `("install", <fingerprint>)` instead of the `owner.asserter` key.
+  Selecting `local` while serving as an HTTP resource server is refused at
+  startup (it ignores token claims; athenaeum#3289 tracks lifting this).
+- `athenaeum resolve-handles` looks up many handles (for example email
+  addresses) in one process. It reads one handle per line from `--file` or
+  stdin and prints one JSON object per handle, in input order:
+  `{"input": ..., "resolution": ...}`, where `resolution` is exactly what
+  `athenaeum recall` prints for that handle alone, or `null` when the line is
+  not handle-shaped. The contact index, the registry, the body-address sidecar
+  and the entity index load once per invocation instead of once per handle.
+  `--audience`, `--include-sensitive` and `--usage-class` behave as they do for
+  `recall`, so withheld values stay redaction markers unless asked for. The
+  library entry point is `athenaeum.identity_resolution.resolve_handles`
+  (athenaeum#3786).
 - `athenaeum.access.principals` evolves the writer registry into the principals
   registry, `principals.yaml` version 2: `people`, `services` (each with a required
   `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,
@@ -174,6 +248,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the pages each arm would push, their token counts, and the pages only one
   arm reaches. It calls no language model and writes only under its output
   directory; the live push is unchanged (athenaeum#3791).
+- Eval harness: `scripts/replay_push_merge.py` now states the id form its
+  input takes (`seen` and `delivered` are index filenames, not the uids most
+  push-ledger ids are) and ships `build-rows`, which turns push-ledger rows into
+  input rows, resolving uid, filename and subdirectory-filename ids against the
+  index and counting those that match nothing or more than one page.
+  `--diagnose-misses` gives each delivered page the baseline does not push again
+  one of seven named reasons (`excluded_by_seen`, `cut_by_budget`,
+  `cut_by_cap`, `below_floor`, `outside_window`, `absent_from_index`,
+  `not_matched`) and puts the counts in `summary.json`; `--wiki` replays the
+  parent names the live push puts in its bullets before the cap and budget
+  (athenaeum#3838).
 - Internal: `athenaeum.storage.free_or_matching_record_id(vault, base, value)`
   is the legacy routed-value writer's vault collision probe, moved into the
   storage package so that no code outside it reads a vault record. It returns
@@ -182,6 +267,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   new `athenaeum.storage.vault_records` module with the record body parser,
   which `athenaeum.storage` now also exports as `value_from_vault_body`
   (athenaeum#3775).
+- `athenaeum doctor` has a `storage_layout` row. It is a `FAIL` when
+  `athenaeum storage migrate` has a pending step that finds something to move
+  (a store `athenaeum run` refuses until it is migrated), and names the
+  command to run. It is OK on a fresh store and on a migrated store, and it
+  only reads: it never moves data or records the layout version. Before, a
+  store with a legacy `_drops.jsonl` in the cache dir passed `doctor` while
+  the nightly run was refused (athenaeum#3674).
 - Docs: the memory-system research and design history is imported as
   historical notes under `docs/design-history/memory-strategy/`
   (athenaeum#3360), with an index page saying the documents predate the

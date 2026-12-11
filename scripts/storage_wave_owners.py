@@ -86,9 +86,13 @@ def all_modules() -> dict[str, Path]:
         rel = path.relative_to(SRC)
         if rel.parts[0] == "storage":
             continue
-        name = rel.parts[0] if rel.name == "__init__.py" and len(rel.parts) > 1 else rel.stem
-        if len(rel.parts) > 2 or (len(rel.parts) == 2 and rel.name != "__init__.py"):
+        if rel.name == "__init__.py" and len(rel.parts) > 1:
+            # A package is named by its directory, at any depth (``access.providers``).
+            name = ".".join(rel.parts[:-1])
+        elif len(rel.parts) > 1:
             name = ".".join([*rel.parts[:-1], rel.stem])
+        else:
+            name = rel.stem
         modules[name] = path
     return modules
 

@@ -42,8 +42,9 @@ def add_doctor_subparser(subparsers: argparse._SubParsersAction) -> None:
         "doctor",
         help="Read-only health check of an athenaeum install — package "
         "version, interpreter, MCP registration, hooks, LLM key mode, "
-        "search index, last compile time. Exits non-zero on any failed "
-        "check.",
+        "search index, last compile time, and (storage_layout) whether "
+        "`athenaeum storage migrate` has data to move before `athenaeum run` "
+        "will start. Exits non-zero on any failed check.",
     )
     doctor_parser.add_argument(
         "--path",

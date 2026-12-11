@@ -120,6 +120,7 @@ from athenaeum.storage import (
     put_undo,
     repository,
     require_writable_paths,
+    undo_operation,
 )
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
 from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path
@@ -853,6 +854,9 @@ def _keep_after_failed_delete(
     report.dispositions.append(FileDisposition(path, SKIP, entry.cluster_id, reason))
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def run_retire_pass(
     entries: list[MergedWikiEntry],
     knowledge_root: Path,

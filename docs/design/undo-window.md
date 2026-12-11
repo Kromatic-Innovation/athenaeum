@@ -63,6 +63,98 @@ The area is implemented in `athenaeum.storage.undo` (tracked in
 - **Every medium alike.** None of these calls asks whether the store is git, a synced folder
   or a plain directory.
 
+## The storage layer files the copy
+
+Since [athenaeum#3790](https://github.com/Kromatic-Innovation/athenaeum/issues/3790) the
+storage module takes the undo copy itself. Callers do not opt in, and no write call takes a
+flag that turns the copy off.
+
+- **Where it happens.** Every write path of the storage module that replaces or removes an
+  object files its current bytes before the backend acts: `StorageFacade.put` over an existing
+  object and `StorageFacade.delete`; a directory view's `put` over an existing file, its
+  `delete` and its overwriting `move` (so `write_file`, `remove_file` and
+  `dir_view(...).pages.put` are covered); and each step of a transaction commit that swaps or
+  deletes an object. A create files nothing. `StorageFacade.move` never overwrites (it
+  refuses an existing destination), so it files nothing either.
+- **Fail closed.** A copy that cannot be filed raises `UndoCopyError` before the backend is
+  called. The write does not happen and the object stays byte for byte as it was.
+- **One copy per logical operation.** A transaction files one copy of each object it replaces,
+  with its bytes from before the commit. A caller with a retry or rollback loop wraps it in
+  `undo_operation()`; inside it, the first replace of an object files its copy and later ones
+  file nothing. A copy filed explicitly with `put_undo` inside the block is the operation's
+  copy.
+- **The id.** `undo_filed()` is the scoped accessor for the ids the storage layer filed inside
+  a block (`for_ref`, `for_path`), for a caller that records the id. `find_undo` finds a copy
+  by the object's reference afterwards.
+- **Which cache.** The copy goes to the undo area under the cache directory of the store that
+  owns the object.
+
+### Exemptions are declared in the registry
+
+Whether an object is copied is decided by what it is, in one place:
+`athenaeum.storage.registry.undo_treatment(namespace, name)`, which returns `copy` or
+`exempt`. Each store namespace has an entry in `UNDO_BY_NAMESPACE`, and the names exempt in
+any namespace are in `UNDO_EXEMPT_NAMES`, each with its reason. Every artifact registry row
+carries the derived `undo_treatment`, and a test fails if a namespace or a row has none.
+
+| Object | Treatment | Why |
+|---|---|---|
+| pages, raw intake, queues, quarantine, store configuration | `copy` | Content or operator input that nothing can recompute. |
+| ledgers and any `.jsonl` row file | `exempt` | A run record: each row is history in its own right. |
+| run state, and underscore-named machine files (manifests, state, keys) | `exempt` | Rebuilt by the run that writes them. Underscore-named Markdown and YAML files are queues and settings people edit, and are copied. |
+| vault records (`sensitivity/<class>/<id>.md`) | `exempt` | A private value. The undo area is outside every vault, so a copy there would keep the value outside its vault and past an erasure. |
+| transaction vault versions (`records/<page type>/<uid>/<hash>`) | `exempt` | Create-only and content addressed: never replaced. |
+
+The undo area itself, the transaction journal and the git backend's crash stash are
+machine-local kinds, not store content, and never pass through these write paths.
+
+### A store with no history
+
+On `storage.history: none` the nightly run takes no pre-run snapshot. Every page and raw file
+the run replaces or removes (tier-0 and tier-3 page updates included) is copied to the undo
+area first and is restorable with `restore_undo` within the window; the run's start-up log
+line says so. Past the window, a plain directory has nothing to recover from.
+
+### Erasure
+
+An erasure must not leave the erased bytes in the undo area. `StorageFacade.erase` and
+`athenaeum.storage.erase_file` (the erasure counterpart of `remove_file`, used by
+`erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
+delete of the same object filed in the store's undo area. An entry is matched by its
+reference or by its file path, so a copy filed by path alone is removed too. If an entry in
+the area cannot be read, the purge raises `UndoError` instead of reporting that no copy is
+left.
+
+Both `erase_file` and `redact_file` require the `erase` authorization on the file's location
+before they change anything, as `StorageFacade.forget_undo` does: removing a file's undo
+history is as destructive as erasing it, so a caller allowed only to write or delete cannot
+use them to opt out of the copy.
+
+One gap remains. A few explicit callers (listed under "Explicit copies that remain" below)
+accept a `cache_dir` argument and file their copy in that directory's undo area. An erasure
+purges the store's own undo area only, so a copy filed under a different cache directory is
+not reached. When those callers are given no `cache_dir`, as in normal operation, their
+copies land in the same default area and are purged.
+
+A redaction is treated the same way. `athenaeum.storage.redact_file` replaces a file with its
+redacted bytes, takes no copy of the bytes it replaces, and removes every earlier copy of the
+file, since those hold the redacted values too. `decisions scrub-pii` and the `migrate-pii`
+apply use it for the origin page, the excluded record and, for an email-shaped name, the
+inbound link rewrites whose old slug is the address; a renamed origin's old page is removed
+with `erase_file`.
+Status rewrites such as `tombstone_repair` redact nothing and keep their copies.
+
+### Explicit copies that remain
+
+A few callers still file their own copy with `put_undo` / `put_undo_for_path`, inside
+`undo_operation()` so the storage layer does not file a second one. Each is listed, with its
+reason, in `EXPLICIT_UNDO_CALLERS` in `tests/storage/test_undo_by_storage.py`, and a test
+fails on any other `put_undo*` call outside `athenaeum/storage/`. The reasons are: the caller
+records the id before the write that needs it (the fold stub, the recompile ledger); it copies
+a whole batch before the first removal so one failed copy removes nothing; a git-history store
+removes the file with `git rm`, which no storage write path sees; or it names its own undo
+area (a caller-chosen cache directory) where the storage layer would use the owning store's.
+
 ## What counts as an undo copy
 
 The test is what the retained thing is for.

@@ -55,6 +55,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ldap = [
+    # athenaeum#3288: only `athenaeum.access.directories.ldap.ldap3_search` imports it,
+    # and only when called; the LDAP directory itself takes any injected search callable.
+    "ldap3>=2.9,<3",
+]
 mcp = [
     # athenaeum#1954: the `<4.0` fastmcp cap athenaeum#1953 added is lifted --
     # the pre-2.0 `mcp` API it was protecting is gone, cli_tool_bridge.py now
@@ -236,6 +241,21 @@ bench = [
     "pytest>=8.0",
     "pytest-benchmark>=4.0,<6.0",
 ]
+
+[project.entry-points."athenaeum.identity_providers"]
+# Identity providers selectable by `access.identity.provider` (athenaeum#3287).
+# A third-party package declares its own in the same group.
+local = "athenaeum.access.providers.local:LocalProvider"
+oidc = "athenaeum.access.providers.oidc:OidcProvider"
+
+[project.entry-points."athenaeum.group_directories"]
+# Group directories selectable by `access.directory.source` (athenaeum#3288).
+# A third-party package declares its own in the same group.
+static = "athenaeum.access.directories.static:StaticDirectory"
+oidc-claims = "athenaeum.access.directories.oidc_claims:OidcClaimsDirectory"
+entra-graph = "athenaeum.access.directories.entra_graph:EntraGraphDirectory"
+ldap = "athenaeum.access.directories.ldap:LdapDirectory"
+scim = "athenaeum.access.directories.scim:ScimDirectory"
 
 [project.scripts]
 athenaeum = "athenaeum.cli:main"

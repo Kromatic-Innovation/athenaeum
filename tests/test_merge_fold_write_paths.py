@@ -336,19 +336,20 @@ class TestGitRecoverability:
         assert "provenance snapshot" not in messages
         assert "fold" in messages[0]
 
-    def test_fold_refuses_outside_git_repo_and_deletes_nothing(
-        self, tmp_path: Path
-    ) -> None:
-        """No ``.git`` anywhere above ``wiki_root`` -> refuse, do not
-        degrade. No page is deleted, the target is untouched, and the
-        checkbox is NOT flipped (mirrors the ``fold_target_missing``
-        shape)."""
+    def test_fold_outside_git_repo_runs_with_undo_copies(self, tmp_path: Path) -> None:
+        """No ``.git`` anywhere above ``wiki_root``: the fold runs (athenaeum#3790 retired
+        the ``no_git_repo`` refusal). The canonical page's pre-image and the folded
+        source's body are both in the shared undo area, so the fold is reversible."""
+        import os
+
         wiki = tmp_path / "wiki"
         wiki.mkdir()  # deliberately NOT a git repo
         target = wiki / "canonical.md"
         _write_wiki_page(target, name="Canonical", body="OLD BODY\n")
+        target_before = target.read_bytes()
         src_a = wiki / "old-a.md"
         _write_wiki_page(src_a, name="Old A", body="a\n")
+        src_before = src_a.read_bytes()
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
@@ -363,20 +364,15 @@ class TestGitRecoverability:
         pm_id = parse_pending_merges(merges_path)[0].id
         result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
 
-        assert result["ok"] is False
-        assert result["error_code"] == "no_git_repo"
-        assert result["resolved_block"] is None
-        # Nothing was deleted.
-        assert src_a.exists()
-        # Target page untouched — the draft body never overwrote it.
-        assert target.read_text(encoding="utf-8") == (
-            "---\nname: Canonical\ntype: concept\n---\nOLD BODY\n"
-        )
-        # Checkbox still unchecked — merge remains pending, exactly like
-        # fold_target_missing.
-        md = merges_path.read_text(encoding="utf-8")
-        assert "- [ ]" in md
-        assert "- [x]" not in md
+        assert result["ok"] is True, result
+        assert "MERGED BODY" in target.read_text(encoding="utf-8")
+        undo_dir = Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo"
+        kept: dict[str, list[bytes]] = {}
+        for entry in undo_dir.glob("*.undo"):
+            head, _, body = entry.read_bytes().partition(b"\n")
+            kept.setdefault(os.path.realpath(json.loads(head)["path"]), []).append(body)
+        assert kept[os.path.realpath(target)] == [target_before]
+        assert src_before in kept[os.path.realpath(src_a)]
 
 
 # ---------------------------------------------------------------------------

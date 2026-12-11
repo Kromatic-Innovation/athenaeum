@@ -126,8 +126,8 @@ from athenaeum.provenance import SourceRef, parse_source
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     available_adapters,
+    erase_file,
     local,
-    remove_file,
     repository,
 )
 
@@ -1375,7 +1375,7 @@ def erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> s
     lines = [erasure_commit_line(uid) for _, uid in pages]  # validate before any delete
     paths = [Path(p) for p, _ in pages]
     for path in paths:
-        remove_file(path)
+        erase_file(path)  # no undo copy, and none filed earlier survives (athenaeum#3790)
     message = "athenaeum: erasure\n\n" + "\n".join(lines) + "\n"
     repo = repository(root)
     return None if repo is None else repo.commit_paths(paths, message)

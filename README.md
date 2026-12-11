@@ -74,6 +74,9 @@ After an upgrade, `doctor` also checks `athenaeum.yaml` for removed and unknown
 keys: a removed key that would stop a stage is a `FAIL`, an ignored or misspelt
 one a `WARN`. See
 [Upgrading](docs/guides/upgrading.md#i-want-to-check-my-config-for-removed-or-unknown-keys-before-an-upgrade-takes-over).
+Its `storage_layout` row is a `FAIL` when the store still holds data in a form
+the release no longer reads; `athenaeum run` refuses such a store until you run
+`athenaeum storage migrate --apply`.
 
 Run it again once you have finished the quick start (through
 `athenaeum session-end`): `search_index` is then OK. `mcp` is OK only after you
