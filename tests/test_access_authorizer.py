@@ -333,6 +333,8 @@ def test_an_http_context_is_an_agent_of_person_and_client() -> None:
     assert ctx.on_behalf_of == "https://idp.example/bob"
     assert ctx.proof == IdentityProof.TOKEN_VERIFIED.value
     assert ctx.delegation_ceiling == ("read",)
+    unverified = access.context.http(person, "client", verified=False)
+    assert unverified.proof == IdentityProof.DECLARED.value
     anonymous = access.context.http(None, None)
     assert anonymous.kind == "anonymous" and anonymous.proof == "none"
     assert access.context.http(person, "c", scopes=["openid"]).delegation_ceiling is None

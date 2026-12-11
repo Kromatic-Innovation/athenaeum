@@ -9,7 +9,9 @@ The authorizer (:mod:`athenaeum.access.authorization`) reads them.
 builder       who                                                         channel / proof
 ============  ==========================================================  ==============
 ``http``      an agent: ``(person, client id)``, acting for the person   http / token-verified
-                                                                          (none without a person)
+                                                                          (declared when no token
+                                                                          was verified, none
+                                                                          without a person)
 ``stdio``     an agent: ``(owner, clientInfo name)``, acting for the      stdio / declared
               install's owner
 ``cli``       the system caller ``cli``: the operator                    cli / local-account
@@ -145,12 +147,15 @@ def http(
     scopes: object = None,
     request_id: str | None = None,
     session: str | None = None,
+    verified: bool = True,
 ) -> RequestContext:
     """A served HTTP request: the agent ``(person, client id)`` acting for *person*.
 
-    *person* is the identity key the identity provider resolved from a verified
-    token (``None``: no verified person, an anonymous request). *scopes* are the
-    token's scopes, the delegation ceiling (``None``: no ceiling).
+    *person* is the identity key the identity provider resolved (``None``: no
+    person, an anonymous request). *verified* says whether it came from a token
+    the server verified: only then is the proof ``token-verified``; otherwise the
+    person is merely ``declared``. *scopes* are the token's scopes, the
+    delegation ceiling (``None``: no ceiling).
     """
     person_key = _key(tuple(person)) if person else None
     client = token(client_id)
@@ -164,7 +169,13 @@ def http(
         identity_key=identity_key,
         host=token(host),
         client_type=token(client_type),
-        proof=(IdentityProof.TOKEN_VERIFIED if person_key else IdentityProof.NONE).value,
+        proof=(
+            IdentityProof.NONE
+            if not person_key
+            else IdentityProof.TOKEN_VERIFIED
+            if verified
+            else IdentityProof.DECLARED
+        ).value,
         delegation_ceiling=_scopes(scopes),
         request_id=token(request_id),
         act_authorship=(Authorship.DECLARED if person_key else Authorship.UNKNOWN).value,

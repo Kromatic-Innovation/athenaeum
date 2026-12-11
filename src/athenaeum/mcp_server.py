@@ -4657,7 +4657,9 @@ def create_server(
                     access_token = None
                 client_id = getattr(access_token, "client_id", None)
                 scopes = getattr(access_token, "scopes", None)
-            return _access.context.http(principal, client_id, scopes=scopes)
+            return _access.context.http(
+                principal, client_id, scopes=scopes, verified=serve_auth is not None
+            )
         return _access.context.stdio(_client_name(context), principal=principal)
 
     def _over_http() -> bool:
