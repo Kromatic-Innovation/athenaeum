@@ -157,6 +157,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `read` and `manage-policy`; `no-grant` and `unknown-resource` both show as
   `not-permitted` in `Decision.public_reason`. It is a pure function and
   nothing calls it yet, so no behaviour changes (athenaeum#3289).
+- Group directories resolve groups and active status from a configured source
+  (athenaeum#3288). The new `athenaeum.access.directories` package has the
+  built-in `static`, `oidc-claims`, `entra-graph`, `ldap` and `scim` directories
+  behind `groups(key)` and `active(key)`, each returning a value or
+  `DirectoryUnavailable`, selected by `access.directory.source` (`oidc` reads as
+  `oidc-claims`) or the `athenaeum.group_directories` entry-point group.
+  Results are cached for `cache_ttl` and a lookup fails closed once `max_offline`
+  has passed; `oidc-claims` reads the token `groups` claim only when `exp - iat`
+  is within `max_group_staleness` (default 15 minutes). A new
+  `DirectoryConformanceTests` kit tests a third-party directory, and an optional
+  `ldap` extra adds `ldap3` for the LDAP search helper. Nothing calls a
+  directory yet.
 - Identity providers are plug-ins selected in config (athenaeum#3287). The new
   `athenaeum.access.providers` registry holds the built-in `local` and `oidc`
   providers behind one `authenticate(evidence) -> Authenticated | None` method,
