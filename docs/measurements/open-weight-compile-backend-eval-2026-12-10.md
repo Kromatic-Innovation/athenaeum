@@ -101,7 +101,9 @@ model was re-run alongside it, so its numbers moved slightly (one
 Notes:
 
 - **The false-merge gap is small in absolute terms**: 3 against 1 out of 49
-  is not strong evidence on its own that the model is worse. It still fails
+  is not strong evidence on its own that the model is worse. The open
+  model's 3 are two compatible pairs and the one `specialization` pair; the
+  current model's 1 is a compatible pair. It still fails
   the bar as written, and the bar was set before either run.
 - **The 2% clause is stricter than the current model's own run-to-run
   noise.** With 49 non-duplicate pairs, 2% allows zero false merges, and the
