@@ -64,6 +64,7 @@ from athenaeum.storage.routing import (
 __all__ = [
     "AccessDenied",
     "AuthorizerFactory",
+    "AuthzDecision",
     "current_authorizer_factory",
     "using_authorizer",
     "VaultReadCheck",
@@ -123,6 +124,10 @@ class Decision:
     @classmethod
     def deny(cls, reason: str) -> Decision:
         return cls(False, reason)
+
+
+#: :class:`Decision` under the name ``athenaeum.storage`` exports it by (athenaeum#3292).
+AuthzDecision = Decision
 
 
 class AccessDenied(PermissionError):
