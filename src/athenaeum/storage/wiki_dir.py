@@ -442,11 +442,15 @@ def _view_write(
     modified: float | None = None,
     src: str | None = None,
     overwrite: bool = False,
+    erasure: bool = False,
 ) -> str | None:
     """Every write of a view: gate, privacy step, then the one backend write.
 
     *op* is ``put``, ``append`` or ``move`` (*src* to *name*; the bytes are the
-    source's). Nothing else in this module calls a backend write.
+    source's). Nothing else in this module calls a backend write. A put over an existing
+    object and an overwriting move first file the replaced bytes in the undo area
+    (:func:`_view_undo`, athenaeum#3790); an append replaces nothing. *erasure* is set
+    only by :func:`redact_file`: a redaction keeps no copy of the bytes it replaces.
     """
     access = view._access("put", name)
     engine = access.engine
@@ -466,17 +470,63 @@ def _view_write(
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
     if op == "put":
+        if not erasure:
+            _view_undo(view, access, name)
         return engine.put(name, stored, expect, mode, modified)
     if op == "append":
         engine.append(name, stored, 0o644 if mode is None else mode)
         return None
     assert src is not None
+    if overwrite:
+        _view_undo(view, access, name)  # the destination is replaced
     if stored == data:
         engine.move(src, name, overwrite)
     else:  # the step changed the bytes: the destination gets them, the source goes
         engine.put(name, stored, ANY if overwrite else None, None, None)
         engine.delete(src, ANY)
     return None
+
+
+def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
+    """File the current bytes of *name* in the undo area before a view replaces or removes it.
+
+    The view's half of the storage undo hook (athenaeum#3790): only store content is
+    copied (a name no facade owns is not), only when the registry declares its object
+    ``copy``, and only when it exists (a create copies nothing). Returns the entry id, or
+    ``None``. A copy that cannot be filed raises
+    :class:`~athenaeum.storage.undo.UndoCopyError`, which refuses the write.
+    """
+    if access.facade is None or access.rel is None:
+        return None
+    namespace, inner = _privacy_object(access.rel, access.layout, _intake_of(access))
+    if _registry.undo_treatment(namespace, inner) != _registry.UNDO_COPY:
+        return None
+    path = os.path.join(os.path.abspath(view.root), name)
+    try:
+        data = access.engine.read(name, None)
+    except OSError as exc:
+        undo = sys.modules["athenaeum.storage.undo"]
+        raise undo.UndoCopyError(
+            f"the undo copy of {path} could not be read ({exc}); the write is refused "
+            "and the object is unchanged"
+        ) from exc
+    if data is None:
+        return None
+    mode: int | None = None
+    if isinstance(access.engine, _Disk):
+        try:
+            st = os.lstat(path)
+            mode = stat_mod.S_IMODE(st.st_mode) if stat_mod.S_ISREG(st.st_mode) else None
+        except OSError:
+            mode = None
+    return str(access.facade._view_undo_copy(path, data, mode))
+
+
+def _view_delete(view: DirView, name: str, expect: str | object) -> bool:
+    """Every delete of a view: gate, the undo copy, then the one backend delete."""
+    access = view._access("delete", name)
+    _view_undo(view, access, name)
+    return access.engine.delete(name, expect)
 
 
 # ---------------------------------------------------------------------------
@@ -978,7 +1028,7 @@ class _Pages:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the page; ``False`` when there was none."""
         _page_name(name)
-        return self._view._access("delete", name).engine.delete(name, expect)
+        return _view_delete(self._view, name, expect)
 
 
 def _read_versioned(view: DirView, name: str) -> tuple[bytes, str] | None:
@@ -1087,7 +1137,7 @@ class _Files:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the file (or the symlink itself); ``False`` when nothing was there."""
         _checked(name)
-        return self._view._access("delete", name).engine.delete(name, expect)
+        return _view_delete(self._view, name, expect)
 
     def move(self, src: str, dst: str, *, overwrite: bool = False) -> None:
         """Rename *src* to *dst* inside the view; an existing *dst* is a
@@ -1492,3 +1542,47 @@ def remove_file(path: str | os.PathLike[str]) -> bool:
     """``dir_view(parent).files.delete(name)`` for *path*."""
     files, name = _file(path)
     return files.delete(name)
+
+
+def redact_file(
+    path: str | os.PathLike[str], data: bytes, *, expect: str | None | object = ANY
+) -> str:
+    """Replace the file at *path* with its redacted *data*: no undo copy of the replaced
+    bytes is taken, and every undo copy an earlier replace or delete of it filed is
+    removed (athenaeum#3790).
+
+    The redaction counterpart of :func:`write_file`, as :func:`erase_file` is of
+    :func:`remove_file`: the bytes a redaction removes must not outlive it in the undo area,
+    and earlier copies of the file hold them too.
+    """
+    files, name = _file(path)
+    view = files._view
+    # Removing the file's undo history is as destructive as an erasure: gated as ``erase``
+    # before anything changes, as :meth:`StorageFacade.forget_undo` is.
+    view._access("erase", _checked(name))
+    version = _view_write(view, "put", name, data, expect=expect, erasure=True)
+    assert version is not None
+    access = view._access("put", name)
+    if access.facade is not None:
+        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+    return version
+
+
+def erase_file(path: str | os.PathLike[str]) -> bool:
+    """Erase the file at *path*: remove it with no undo copy, and remove every undo copy
+    an earlier replace or delete of it filed (athenaeum#3790).
+
+    The erasure counterpart of :func:`remove_file`, like
+    :meth:`~athenaeum.storage.facade.StorageFacade.erase` is of ``delete``: an undo copy
+    holds the bytes from before the erasure, so none is taken and none may outlive it.
+    """
+    files, name = _file(path)
+    _checked(name)
+    view = files._view
+    # Gated as ``erase`` before anything changes: no undo copy is kept and earlier ones go.
+    view._access("erase", name)
+    access = view._access("delete", name)
+    removed = access.engine.delete(name, ANY)
+    if access.facade is not None:
+        access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
+    return bool(removed)

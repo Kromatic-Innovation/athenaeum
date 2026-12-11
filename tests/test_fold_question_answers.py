@@ -166,14 +166,20 @@ class TestFoldApprove:
 
 
 class TestFoldSafetyCheckRefusal:
-    def test_no_git_repo_refuses_and_folds_nothing(
-        self, wiki: Path, raw_root: Path
+    def test_an_unwritable_undo_area_refuses_and_folds_nothing(
+        self, wiki: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _setup_pages(wiki)
-        # Deliberately NOT git-initialized: trips `resolve_merge`'s
-        # `no_git_repo` gate, the SAME safety check any other
-        # fold-into-existing merge is subject to -- reused verbatim, not
-        # reimplemented.
+        # The undo area refuses: trips `resolve_merge`'s `fold_undo_unwritable`
+        # gate, the SAME safety check any other fold-into-existing merge is
+        # subject to -- reused verbatim, not reimplemented. (athenaeum#3790 retired
+        # the `no_git_repo` gate this test used to trip.)
+        from athenaeum.fold_bodies import FoldBodyUndoError
+
+        def _full(*_a: object, **_k: object) -> str:
+            raise FoldBodyUndoError("the undo area is full")
+
+        monkeypatch.setattr("athenaeum.pending_merges._stash_fold_source", _full)
         report = IngestAnswersReport()
         count = _run(wiki, raw_root, answer="approve", report=report)
 
@@ -189,7 +195,7 @@ class TestFoldSafetyCheckRefusal:
 
         archive = (wiki / "_pending_questions_archive.md").read_text(encoding="utf-8")
         assert "**Write-back**: refused" in archive
-        assert "no_git_repo" in archive
+        assert "fold_undo_unwritable" in archive
         assert "held" not in archive.lower()
         assert report.folds_refused == 1
         assert report.held == 0
@@ -205,7 +211,7 @@ class TestFoldSafetyCheckRefusal:
         merges_archive = wiki / "_pending_merges_archive.md"
         assert merges_archive.is_file()
         assert "**Retired**:" in merges_archive.read_text(encoding="utf-8")
-        assert "no_git_repo" in merges_archive.read_text(encoding="utf-8")
+        assert "fold_undo_unwritable" in merges_archive.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

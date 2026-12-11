@@ -18,6 +18,7 @@ from athenaeum.name_structure import propose_qualified_name_merges
 from athenaeum.pending_merges import (
     ingest_resolved_merges,
     list_pending_merges,
+    parse_pending_merges,
     resolve_merge,
     write_pending_merge,
 )
@@ -126,9 +127,7 @@ class TestRejectedPairNotReproposed:
         counts = propose_qualified_name_merges(wiki)
         assert counts["queued"] == 1 and counts["ruled_out"] == 0
 
-    def test_proposal_rationale_names_attach_as_subpage_as_an_option(
-        self, wiki: Path
-    ) -> None:
+    def test_proposal_rationale_names_attach_as_subpage_as_an_option(self, wiki: Path) -> None:
         """Issue athenaeum#2539 AC5: a proposal name_structure raises says,
         in its context, that attaching is an option -- not only merge/reject."""
         propose_qualified_name_merges(wiki)
@@ -506,8 +505,11 @@ class TestQueuedDuplicateNamesEarlierRuling:
 
     def test_auto_apply_on_block_rationale_names_the_lapsed_rejection(self, tmp_path: Path) -> None:
         wiki = self._run(tmp_path, auto_apply=True)
-        rationales = [m["rationale"] for m in list_pending_merges(wiki / "_pending_merges.md")]
-        assert len(rationales) == 1
+        # athenaeum#3790: with no git history the auto-apply is no longer refused
+        # (``no_git_repo``); it folds the pair with undo copies, so the block is resolved.
+        blocks = parse_pending_merges(wiki / "_pending_merges.md")
+        assert [b.resolved for b in blocks] == [True]
+        rationales = [b.rationale for b in blocks]
         assert "athenaeum#716 reversible-verdict auto-apply" in rationales[0]
         self._assert_names_ruling(rationales[0])
 

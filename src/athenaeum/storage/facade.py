@@ -58,6 +58,7 @@ from athenaeum.storage import local
 from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
+from athenaeum.storage import undo as _undo
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
     AccessDenied,
@@ -1842,13 +1843,130 @@ class StorageFacade:
         data = self._screen_apply(caller, ref, data, job)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
-        written = {
-            location: self._locations[location].backend.put(key, data, expect=expect)
-            for location, key in targets
-        }
+        with _undo.undo_operation():
+            for location, key in targets:
+                self._undo_copy(location, key)
+            written = {
+                location: self._locations[location].backend.put(key, data, expect=expect)
+                for location, key in targets
+            }
         if ref.namespace == "raw" and op == "put":
             self._mark_adopted(ref, [loc for loc, _ in targets], data)
         return written
+
+    def _undo_copy(self, location: str, key: Key) -> str | None:
+        """File the current bytes of *key* in the undo area before it is replaced or removed.
+
+        The one undo hook of the facade (athenaeum#3790): ``put`` over an existing
+        object and ``delete`` call it before the backend acts, and so does a transaction
+        commit for each step. (``move`` never overwrites: it refuses an existing
+        destination, so it removes nothing.) Returns the entry id, or ``None``
+        when there is nothing to copy (the object does not exist yet: a create) or the
+        registry declares the object exempt (:func:`athenaeum.storage.registry.undo_treatment`).
+        A copy that cannot be filed raises :class:`~athenaeum.storage.undo.UndoCopyError`,
+        so the write is refused and the object stays as it was.
+        """
+        if _registry.undo_treatment(key.namespace, key.name) != _registry.UNDO_COPY:
+            return None
+        backend = self._locations[location].backend
+        try:
+            data = backend.read(key)
+        except NotFoundError:
+            return None
+        except BackendKeyError:
+            return None
+        except OSError as exc:
+            raise _undo.UndoCopyError(
+                f"the undo copy of {location}:{key.namespace}:{key.name} could not be read "
+                f"({exc}); the write is refused and the object is unchanged"
+            ) from exc
+        physical = self._physical_of(location, key)
+        mode: int | None = None
+        if physical is not None:
+            try:
+                st = os.lstat(physical)
+                mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else None
+            except OSError:
+                mode = None
+        identity = (
+            os.path.realpath(physical)
+            if physical is not None
+            else f"{self._serial}:{location}:{key.namespace}:{key.name}"
+        )
+        return _undo.file_copy(
+            identity,
+            data,
+            ref=Ref(key.namespace, key.name, None, location),
+            path=physical if physical is not None else f"{key.namespace}:{key.name}",
+            mode=mode,
+            cache_dir=self._cache_dir,
+        )
+
+    def _view_undo_copy(self, path: str, data: bytes, mode: int | None) -> str:
+        """File *data*, the current bytes of the file at the absolute *path* that a directory
+        view is about to replace or remove, in the undo area (athenaeum#3790).
+
+        The view's choke point decides whether the object is copied
+        (:func:`athenaeum.storage.registry.undo_treatment`) and reads the bytes; this
+        files them under the store's cache directory, with the reference when a namespace
+        of this store owns *path*, so :func:`~athenaeum.storage.undo.find_undo` finds it
+        whichever path wrote it.
+        """
+        try:
+            ref: Ref | None = self.ref_for_path(path)
+        except ValueError:
+            ref = None
+        return _undo.file_copy(
+            os.path.realpath(path),
+            data,
+            ref=ref,
+            path=path,
+            mode=mode,
+            cache_dir=self._cache_dir,
+        )
+
+    def forget_undo(self, ref: Ref) -> list[str]:
+        """Remove every undo copy this store filed for *ref*; return the removed ids.
+
+        For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
+        the delete files an undo copy like any other, and an erased object's bytes must
+        not outlive the erasure in the undo area (athenaeum#3790). Gated as ``erase`` on the
+        ref's locations: removing a copy is as destructive as an erasure.
+        """
+        plan = self._plan("erase", ref, None)
+        if plan is None:
+            return []
+        removed: list[str] = []
+        for location, key in plan[1]:
+            removed += self._forget_undo_at(location, key)
+        return removed
+
+    def _physical_of(self, location: str, key: Key) -> str | None:
+        """The on-disk path of *key* at *location* when that location is a directory, else
+        ``None`` (an undo entry records it as its ``path``)."""
+        backend = self._locations[location].backend
+        root = getattr(backend, "root", None)
+        rel_path = getattr(backend, "rel_path", None)
+        if not isinstance(root, str) or rel_path is None:
+            return None
+        return os.path.join(root, str(rel_path(key)))
+
+    def _forget_undo_at(self, location: str, key: Key) -> list[str]:
+        """Remove every undo entry filed for *key* at *location*, matched by its reference
+        or by its on-disk path (an entry filed by path alone has no reference)."""
+        return _undo.forget_undo_for(
+            Ref(key.namespace, key.name, None, location),
+            self._physical_of(location, key),
+            cache_dir=self._cache_dir,
+        )
+
+    def _forget_undo_path(self, path: str) -> list[str]:
+        """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
+        try:
+            ref: Ref | None = self.ref_for_path(path)
+        except ValueError:
+            ref = None
+        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir)
 
     def _screen_apply(
         self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
@@ -2364,8 +2482,11 @@ class StorageFacade:
         for location, _ in plan[1]:
             self._require_destructive_ok(location, "delete")
         deleted = False
-        for location, key in plan[1]:
-            deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
+        with _undo.undo_operation():
+            for location, key in plan[1]:
+                self._undo_copy(location, key)
+            for location, key in plan[1]:
+                deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
     def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key | str] | None:
@@ -2605,6 +2726,9 @@ class StorageFacade:
                     count += int(self._locations[name].backend.delete(key))
         finally:
             held.release()
+        # An undo copy holds the bytes from before the erasure: none may outlive it.
+        for location, key in targets:
+            self._forget_undo_at(location, key)
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count
@@ -2794,6 +2918,7 @@ class StorageFacade:
             on_step=on_step,
             screen=lambda location, key, data: self._screen_staged(caller, location, key, data),
             applied=self._mark_applied_raw,
+            undo=self._undo_copy,
         )
 
     def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:

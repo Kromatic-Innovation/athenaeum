@@ -225,17 +225,24 @@ __all__ = [
     "privacy_audit_rows",
     "record_intake_roots",
     "read_file",
+    "redact_file",
     "remove_file",
+    "erase_file",
     "render_privacy_audit_report",
     "write_file",
+    "UndoCopyError",
     "UndoError",
+    "UndoFiled",
     "find_undo",
+    "forget_undo",
     "purge_undo",
     "put_undo",
     "put_undo_file",
     "put_undo_for_path",
     "read_undo",
     "restore_undo",
+    "undo_filed",
+    "undo_operation",
 ]
 
 
@@ -317,7 +324,17 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "run_lock": ("athenaeum.storage.facade", "run_lock"),
     # athenaeum#3517: the directory view, the file sugar and the facade lookup.
     **dict.fromkeys(
-        ("DirView", "Stamp", "append_file", "dir_view", "read_file", "remove_file", "write_file"),
+        (
+            "DirView",
+            "Stamp",
+            "append_file",
+            "dir_view",
+            "erase_file",
+            "read_file",
+            "redact_file",
+            "remove_file",
+            "write_file",
+        ),
         ("athenaeum.storage.wiki_dir", ""),
     ),
     # athenaeum#3522: the view privacy audit's report.
@@ -328,14 +345,19 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3617: the shared rolling undo area.
     **dict.fromkeys(
         (
+            "UndoCopyError",
             "UndoError",
+            "UndoFiled",
             "find_undo",
+            "forget_undo",
             "purge_undo",
             "put_undo",
             "put_undo_file",
             "put_undo_for_path",
             "read_undo",
             "restore_undo",
+            "undo_filed",
+            "undo_operation",
         ),
         ("athenaeum.storage.undo", ""),
     ),

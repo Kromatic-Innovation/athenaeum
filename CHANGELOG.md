@@ -91,6 +91,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The storage layer now takes the undo copy itself (athenaeum#3790). Every
+  replace or delete of store content through the store facade, a directory
+  view (`write_file`, `remove_file`, `dir_view(...).pages.put`) or a
+  transaction first files the old bytes in the shared undo area, on every
+  medium, so writers outside the earlier per-site list (tier-0 and tier-3
+  page updates, `dedupe`, `merge`, the fold) are restorable with
+  `restore_undo` within `librarian.undo_window_days`. A copy that cannot be
+  filed refuses the write with `UndoCopyError` and changes nothing. Which
+  objects are exempt (ledgers, run state, vault records) is declared once in
+  the artifact registry (`undo_treatment`). An erasure (`StorageFacade.erase`
+  and the new `athenaeum.storage.erase_file`) or a redaction (the new
+  `athenaeum.storage.redact_file`, used by `decisions scrub-pii` and
+  `migrate-pii`) takes no copy and removes any earlier copy of the object.
+  `resolve_merge` no longer refuses a fold with `no_git_repo` on a store with
+  no git repository; the undo copies make it reversible there. New in
+  `athenaeum.storage`: `undo_operation` (one copy per object for a whole
+  operation), `undo_filed` (the ids filed in a block), `UndoCopyError`, `forget_undo`, `erase_file` and `redact_file`;
+  on `StorageFacade`, `forget_undo`.
 - When two claims have the same source rank, the newer observation now wins.
   Attestation is no longer used as a tie-break. Nothing changes when source
   trust is off.

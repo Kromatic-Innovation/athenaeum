@@ -788,6 +788,7 @@ wx-shared,tests/test_uid_width_guard.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
+wa2-models,tests/test_undo_history_none_writers_3790.py
 wb11-fold-repair,tests/test_unfold.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb24-metrics,tests/test_usage_report.py

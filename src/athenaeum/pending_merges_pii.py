@@ -74,7 +74,6 @@ from athenaeum.pending_merges import (
     _parse_block,
     _read_text_versioned,
     _split_blocks,
-    _write_text,
 )
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
@@ -84,7 +83,7 @@ from athenaeum.pii import (
     is_service_address,
     load_pii_allowlist,
 )
-from athenaeum.storage import ConflictError
+from athenaeum.storage import ANY, ConflictError, redact_file
 from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
 
 log = logging.getLogger(__name__)
@@ -143,6 +142,14 @@ class PendingMergeScrubResult:
         """True when the sidecar needed no change at all."""
         return not self.scrubbed and not self.residual
 
+
+def _write_text(path: Path, text: str, *, expect: Any = ANY) -> str:
+    """Replace the queue at *path* with its scrubbed *text*.
+
+    A redaction: no undo copy keeps the pre-scrub bytes, and earlier copies of the queue
+    are removed (:func:`athenaeum.storage.redact_file`, athenaeum#3790).
+    """
+    return redact_file(path, text.encode("utf-8"), expect=expect)
 
 def _is_structural(line: str, *, in_sources: bool, first: bool) -> bool:
     """True when *line* carries the proposal's identity rather than content.

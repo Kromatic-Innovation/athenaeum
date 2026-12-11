@@ -175,6 +175,7 @@ from athenaeum.storage import (
     route_for,
     routes_yaml,
     target_root,
+    undo_operation,
     write_file,
 )
 from athenaeum.trust_graph import (
@@ -3823,6 +3824,9 @@ def _put_batch_undo_copy(
     put_undo(facade, facade.ref_for_path(batch_path), cache_dir=cache_dir)
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def _retire_batch(
     knowledge_root: Path,
     batch_path: Path,
