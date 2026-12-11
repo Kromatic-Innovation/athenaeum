@@ -181,9 +181,13 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "interpreter",
         "spend_limits",
         "mcp",
+        "mcp_packages",
         "hooks",
         "key_mode",
         "search_index",
+        "search_backend_package",
+        "witness_package",
+        "witness_hook_errors",
         "index_rebuild",
         "last_compile",
         "schedule",
@@ -1180,7 +1184,7 @@ def test_fresh_install_first_run_checks_are_pending_warn_not_fail(
     monkeypatch.setattr(doctor, "_claude_login_missing", lambda: False)
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
-    (knowledge / "athenaeum.yaml").write_text("search_backend: vector\n", encoding="utf-8")
+    (knowledge / "athenaeum.yaml").write_text("{}\n", encoding="utf-8")  # default backend
     # API provider + no key is the plain missing-key case.
     monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "api")
     results = doctor.run_checks(

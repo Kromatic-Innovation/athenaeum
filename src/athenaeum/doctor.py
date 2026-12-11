@@ -78,6 +78,7 @@ import sqlite3
 import sys
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -923,6 +924,255 @@ def check_search_index(
     )
 
 
+# ---------------------------------------------------------------------------
+# Enabled-feature package checks (issue athenaeum#3872). A feature that is
+# switched ON but whose package does not import degrades silently at run time
+# (one warning per rebuild; a witness failure logged at most once per UTC day,
+# athenaeum#3308), so doctor FAILs instead. A feature that is off is "skip".
+# ---------------------------------------------------------------------------
+
+#: Injectable import probe: module name -> whether it can be imported. Tests
+#: pass a stub (or monkeypatch :func:`_importable`); no package is uninstalled.
+ImportProbe = Callable[[str], bool]
+
+#: Injectable "when did the witness ledger last take a write" lookup (an ISO
+#: timestamp, or ``None`` when unknown / never written).
+LastWriteFn = Callable[[], "str | None"]
+
+
+def _importable(name: str) -> bool:
+    """Whether *name* can be found by the import system (no import is run)."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _install_fix(extra: str) -> str:
+    return f'pip install "athenaeum[{extra}]"'
+
+
+def _explicit_search_backend(knowledge_root: Path) -> str | None:
+    """The ``search_backend`` value written in ``athenaeum.yaml`` itself, or
+    ``None`` when the key is absent (``load_config`` merges the shipped
+    default in, so the merged config cannot tell the two apart)."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(local.read_config(knowledge_root) or "")
+    except (OSError, local.LocalRefusal, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    raw = data.get("search_backend") if isinstance(data, dict) else None
+    return raw if isinstance(raw, str) and raw else None
+
+
+def check_search_backend_package(
+    configured: str | None, *, importable: ImportProbe | None = None
+) -> CheckResult:
+    """FAIL when ``search_backend: vector`` is configured but ``chromadb``
+    (the ``vector`` extra) does not import.
+
+    *configured* is the value written in ``athenaeum.yaml`` (``None`` when
+    unset). Only an EXPLICIT ``vector`` counts: the shipped default is
+    ``vector`` too, and a quick-start ``[mcp]``-only install runs on that
+    default by design (it serves from the fts5 fallback), so a defaulted
+    backend is a "skip", never a failure.
+    """
+    probe = importable or _importable
+    if configured != "vector":
+        return CheckResult(
+            name="search_backend_package",
+            status="skip",
+            detail=(
+                f"search_backend={configured} needs no extra package"
+                if configured
+                else "search_backend is not set explicitly; the default degrades to fts5 "
+                "when chromadb is absent"
+            ),
+        )
+    if probe("chromadb"):
+        return CheckResult(
+            name="search_backend_package",
+            status="ok",
+            detail="search_backend=vector and chromadb imports",
+        )
+    return CheckResult(
+        name="search_backend_package",
+        status="fail",
+        detail=(
+            "search_backend=vector but the `chromadb` package is not installed "
+            "(provided by the `vector` extra); recall silently falls back to fts5"
+        ),
+        fix=_install_fix("vector"),
+    )
+
+
+def _witness_ledger_on(config: dict[str, object] | None, cache_dir: Path) -> bool:
+    """Whether the witness ledger is enabled, resolved like the hook does:
+    process env, else the cached ``config.env`` (read-only), else the yaml
+    ``librarian.witness_ledger_enabled`` key. Default off."""
+    from athenaeum.env_flags import ENV_FALSE_VALUES, ENV_TRUE_VALUES
+
+    name = "ATHENAEUM_WITNESS_LEDGER_ENABLED"
+    raw = os.environ.get(name)
+    if raw is None:
+        raw = _read_cached_config_env(cache_dir).get(name)
+    if raw is not None:
+        value = raw.strip().lower()
+        if value in ENV_TRUE_VALUES:
+            return True
+        if value in ENV_FALSE_VALUES or value == "":
+            return False
+    librarian = config.get("librarian") if isinstance(config, dict) else None
+    if isinstance(librarian, dict):
+        return librarian.get("witness_ledger_enabled") is True
+    return False
+
+
+def check_witness_package(
+    config: dict[str, object] | None,
+    cache_dir: Path,
+    *,
+    importable: ImportProbe | None = None,
+) -> CheckResult:
+    """FAIL when the witness ledger is enabled but ``athenaeum_witness``
+    (the ``witness`` extra) does not import."""
+    probe = importable or _importable
+    if not _witness_ledger_on(config, cache_dir):
+        return CheckResult(
+            name="witness_package", status="skip", detail="witness ledger is off"
+        )
+    if probe("athenaeum_witness"):
+        return CheckResult(
+            name="witness_package",
+            status="ok",
+            detail="witness ledger is on and athenaeum_witness imports",
+        )
+    return CheckResult(
+        name="witness_package",
+        status="fail",
+        detail=(
+            "the witness ledger is enabled but the `athenaeum_witness` package is not "
+            "installed (provided by the `witness` extra); every prompt fails to record"
+        ),
+        fix=_install_fix("witness"),
+    )
+
+
+def check_mcp_packages(
+    mcp_result: CheckResult, *, importable: ImportProbe | None = None
+) -> CheckResult:
+    """FAIL when the MCP server is registered (the ``mcp`` check is "ok") but
+    ``mcp`` or ``fastmcp`` (the ``mcp`` extra) does not import."""
+    probe = importable or _importable
+    if mcp_result.status != "ok":
+        return CheckResult(
+            name="mcp_packages", status="skip", detail="the MCP server is not registered"
+        )
+    missing = [m for m in ("mcp", "fastmcp") if not probe(m)]
+    if not missing:
+        return CheckResult(
+            name="mcp_packages",
+            status="ok",
+            detail="the MCP server is registered and mcp and fastmcp import",
+        )
+    names = " and ".join(f"`{m}`" for m in missing)
+    return CheckResult(
+        name="mcp_packages",
+        status="fail",
+        detail=(
+            f"the MCP server is registered but {names} "
+            f"{'is' if len(missing) == 1 else 'are'} not installed "
+            "(provided by the `mcp` extra); `athenaeum serve` cannot start"
+        ),
+        fix=_install_fix("mcp"),
+    )
+
+
+def _parse_ts(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _default_last_ledger_write() -> str | None:
+    """Timestamp of the newest line in the witness ledger; ``None`` when the
+    package does not import, the ledger is empty, or it cannot be read."""
+    try:
+        from athenaeum import witness_attestation
+
+        if not witness_attestation.witness_available():
+            return None
+        import athenaeum_witness
+
+        newest: str | None = None
+        ledger = athenaeum_witness.open_ledger(witness_attestation.resolve_default_witness_dir())
+        for line in ledger.lines():
+            newest = str(line.ts)
+        return newest
+    except Exception:  # noqa: BLE001 - a diagnostic must not crash on a broken ledger
+        return None
+
+
+def check_witness_hook_errors(
+    config: dict[str, object] | None,
+    cache_dir: Path,
+    *,
+    last_write: LastWriteFn | None = None,
+) -> CheckResult:
+    """FAIL when ``witness_hook_errors.jsonl`` holds an import-failure record
+    newer than the last successful ledger write.
+
+    The hook logs an import failure at most once per UTC day, so the log looks
+    quiet while every prompt fails; the record's presence after the last
+    write is the durable evidence. Skipped when the witness ledger is off.
+    """
+    if not _witness_ledger_on(config, cache_dir):
+        return CheckResult(
+            name="witness_hook_errors", status="skip", detail="witness ledger is off"
+        )
+    records = local.ledger("witness_hook_errors", cache_dir=cache_dir).read(tolerant=True)
+    stamps = [
+        t
+        for r in records
+        if r.get("import_error") is True and (t := _parse_ts(r.get("ts"))) is not None
+    ]
+    if not stamps:
+        return CheckResult(
+            name="witness_hook_errors",
+            status="ok",
+            detail="no witness import failure recorded",
+        )
+    newest_error = max(stamps)
+    written = _parse_ts((last_write or _default_last_ledger_write)())
+    if written is not None and written >= newest_error:
+        return CheckResult(
+            name="witness_hook_errors",
+            status="ok",
+            detail="the last witness import failure predates the last ledger write",
+        )
+    since = (
+        "no ledger write on record"
+        if written is None
+        else f"last ledger write {written.isoformat()}"
+    )
+    return CheckResult(
+        name="witness_hook_errors",
+        status="fail",
+        detail=(
+            f"witness_hook_errors.jsonl records an `athenaeum_witness` import failure at "
+            f"{newest_error.isoformat()}, newer than the last successful ledger write "
+            f"({since}); the package is missing in the hook's interpreter "
+            "(provided by the `witness` extra)"
+        ),
+        fix=_install_fix("witness"),
+    )
+
+
 def check_index_rebuild(cache_dir: Path) -> CheckResult:
     """Whether a full index rebuild is owed, and whether it keeps failing
     (issue athenaeum#3320).
@@ -1735,13 +1985,18 @@ def run_checks(
     ).resolved
     config = load_config(knowledge_root, enforce_spend_ledger=False)
 
+    mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
     return [
         check_package_version(fetch=fetch),
         check_interpreter_version(),
-        check_mcp_registered(resolved_claude_dir, home=home),
+        mcp_result,
+        check_mcp_packages(mcp_result),
         check_hooks_present(resolved_claude_dir),
         check_key_mode(config, resolved_cache_dir),
         check_search_index(resolved_cache_dir, config),
+        check_search_backend_package(_explicit_search_backend(knowledge_root)),
+        check_witness_package(config, resolved_cache_dir),
+        check_witness_hook_errors(config, resolved_cache_dir),
         check_index_rebuild(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),

@@ -189,6 +189,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum doctor` now fails, naming the missing package and the install extra, when an enabled feature cannot import what it needs: an explicit `search_backend: vector` without `chromadb`, the witness ledger on without `athenaeum_witness`, a registered MCP server without `mcp`/`fastmcp`, or a `witness_hook_errors.jsonl` import failure newer than the last ledger write. Features that are off are skipped (athenaeum#3872).
+
 - `athenaeum.access.allowed_providers(store, *more, universe=...)` returns the
   model providers a store's content may be sent to: its `llm` list, or every
   provider in `universe` when it has none, intersected across several stores.
