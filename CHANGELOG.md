@@ -144,6 +144,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   name the witness package as it is now, `athenaeum-witness` (import
   `athenaeum_witness`, ledger directory `athenaeum-witness`), instead of
   `promptwitness` (athenaeum#3785).
+- Docs: a new measurement, [unbound directory-view writes](docs/measurements/unbound-view-writes-2026-12-11.md),
+  lists the 178 writes that go through a directory view no open store owns,
+  found by recording the full test suite and by reading the code, grouped
+  into 19 per-entry-point migrations, each filed as a child of
+  athenaeum#3646 (athenaeum#3846).
 
 ### Added
 
