@@ -15,7 +15,9 @@ hand to find out.
 named in the issue (package version, interpreter version, MCP registration,
 hook presence, LLM key mode, search index, last compile time), plus
 :func:`check_page_relations` (issue athenaeum#2535 AC7: the count of
-one-sided parent/child page relation pairs), each in one of three states:
+one-sided parent/child page relation pairs) and :func:`check_storage_layout`
+(issue athenaeum#3674: a pending ``athenaeum storage migrate``), each in one of
+three states:
 
 - ``"ok"`` -- healthy, or (package version only) nothing to report.
 - ``"fail"`` -- broken; ``detail`` says what is wrong and ``fix`` names the
@@ -1638,6 +1640,73 @@ def check_deferred_journals(
     )
 
 
+def check_storage_layout(knowledge_root: Path, cache_dir: Path | None = None) -> CheckResult:
+    """FAIL when ``athenaeum storage migrate`` has a pending step with something to move.
+
+    The same test ``athenaeum run`` refuses on (athenaeum#3674): the layout stamp in
+    store ``state`` is older than this release's layout version AND a pending step's
+    detector finds a location still in a legacy form. So this row fails exactly when
+    the nightly run would be refused, and names the command that clears it. A fresh
+    store, a migrated store, and a store with nothing to move are "ok". Read-only:
+    it reads the stamp and runs each pending step's ``detect``, which writes nothing
+    (:func:`athenaeum.layout_migrate.plan`); it never stamps or moves.
+    """
+    from athenaeum import layout_migrate
+
+    name = "storage_layout"
+    command = layout_migrate.MIGRATE_COMMAND
+    if not layout_migrate.registered_steps():
+        return CheckResult(name, "ok", "no storage migrate step in this release")
+    from athenaeum.config import resolve_cache_dir
+
+    resolved_cache = resolve_cache_dir(cache_dir)
+    try:
+        inside = local.is_within(resolved_cache, knowledge_root)
+    except local.LocalRefusal:
+        inside = True  # not provably outside the store, as the run check treats it
+    if inside:
+        return CheckResult(
+            name,
+            "fail",
+            f"the cache dir {resolved_cache} is inside the knowledge root {knowledge_root}; "
+            "`athenaeum run` and `athenaeum storage migrate` refuse to start",
+            fix="set ATHENAEUM_CACHE_DIR to a directory outside the knowledge root",
+        )
+    target = layout_migrate.current_layout_version()
+    try:
+        plan = layout_migrate.plan(layout_migrate.open_context(knowledge_root, cache_dir))
+    except layout_migrate.LayoutStampError as exc:
+        return CheckResult(
+            name,
+            "fail",
+            f"{exc}; `athenaeum run` refuses because it cannot tell whether the store "
+            "is migrated",
+            fix=f"inspect wiki/{layout_migrate.LAYOUT_STAMP_NAME} in the knowledge root",
+        )
+    except Exception as exc:  # noqa: BLE001 -- a diagnostic reports, it never crashes
+        # The store could not be opened or read (a broken repository, an invalid
+        # storage config). Other rows name that cause; this one cannot decide.
+        return CheckResult(name, "skip", f"could not read the store to check: {exc}")
+    if plan.moves:
+        steps = ", ".join(step.name for step, _ in plan.steps)
+        return CheckResult(
+            name,
+            "fail",
+            f"layout version {plan.stamped} of {target}: {plan.moves} location(s) still "
+            f"in a form this release no longer reads ({steps}); `athenaeum run` refuses "
+            "until they are moved",
+            fix=f"run `{command}` to see what would move, then `{command} --apply`",
+        )
+    if plan.needs_stamp:
+        return CheckResult(
+            name,
+            "ok",
+            f"nothing to move (layout version {plan.stamped} recorded, this release's is "
+            f"{target}; `{command} --apply` records it)",
+        )
+    return CheckResult(name, "ok", f"layout version {plan.stamped} (current)")
+
+
 def run_checks(
     knowledge_root: Path,
     *,
@@ -1689,6 +1758,7 @@ def run_checks(
         check_raw_values_in_history(config, knowledge_root),
         check_quarantined_journals(knowledge_root),
         check_deferred_journals(knowledge_root),
+        check_storage_layout(knowledge_root, resolved_cache_dir),
     ]
 
 
