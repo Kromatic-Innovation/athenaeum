@@ -109,7 +109,6 @@ from athenaeum.storage_migrate import (
     iter_entity_pages,
     iter_glob_pages,
     plan_pii_migration,
-    write_page_text,
 )
 
 #: Exit code when ``lint-mapping`` finds a completeness gap (a sensitivity
@@ -815,8 +814,9 @@ def _apply_plan(
     function is never reached for a dry run either, by construction (both
     call sites below only call it under ``if args.apply``).
     """
-    write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
-    # A redaction of the origin page: no undo copy keeps its contact data (athenaeum#3790).
+    # Both writes keep no undo copy: the excluded record holds contact data, and the
+    # origin rewrite redacts it (athenaeum#3790).
+    redact_file(plan.excluded_page_path, (plan.excluded_page_text or "").encode("utf-8"))
     redact_file(plan.page_path, (plan.rewritten_page_text or "").encode("utf-8"))
     if attribution_context is not None:
         for token, verdict in plan.attribution_verdicts.items():

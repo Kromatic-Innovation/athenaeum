@@ -1070,7 +1070,9 @@ def apply_name_email_rename(
         wiki_root.parent,
         op="storage migration",
     )
-    write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
+    # The excluded record holds the contact data: no undo copy may keep a duplicate of it
+    # outside the excluded surface (athenaeum#3790).
+    redact_file(plan.excluded_page_path, (plan.excluded_page_text or "").encode("utf-8"))
 
     # The origin's contact data is redacted: no undo copy may keep the pre-redaction
     # page, so the rewrite and the removal of a renamed origin are erasures
@@ -1080,8 +1082,9 @@ def apply_name_email_rename(
         erase_file(plan.page_path)
 
     old_slug = slugify(plan.page_path.stem)
+    # The old slug is the contact datum itself: the link rewrites are redactions too.
     return _rewrite_inbound_wikilinks(
-        wiki_root, [old_slug], plan.new_slug, skip=plan.new_page_path
+        wiki_root, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
     )
 
 

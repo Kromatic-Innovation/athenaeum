@@ -120,12 +120,23 @@ line says so. Past the window, a plain directory has nothing to recover from.
 An erasure must not leave the erased bytes in the undo area. `StorageFacade.erase` and
 `athenaeum.storage.erase_file` (the erasure counterpart of `remove_file`, used by
 `erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
-delete of the same object filed.
+delete of the same object filed in the store's undo area. An entry is matched by its
+reference or by its file path, so a copy filed by path alone is removed too. If an entry in
+the area cannot be read, the purge raises `UndoError` instead of reporting that no copy is
+left.
+
+One gap remains. A few explicit callers (listed under "Explicit copies that remain" below)
+accept a `cache_dir` argument and file their copy in that directory's undo area. An erasure
+purges the store's own undo area only, so a copy filed under a different cache directory is
+not reached. When those callers are given no `cache_dir`, as in normal operation, their
+copies land in the same default area and are purged.
 
 A redaction is treated the same way. `athenaeum.storage.redact_file` replaces a file with its
 redacted bytes, takes no copy of the bytes it replaces, and removes every earlier copy of the
 file, since those hold the redacted values too. `decisions scrub-pii` and the `migrate-pii`
-rewrite of an origin page use it; a renamed origin's old page is removed with `erase_file`.
+apply use it for the origin page, the excluded record and, for an email-shaped name, the
+inbound link rewrites whose old slug is the address; a renamed origin's old page is removed
+with `erase_file`.
 Status rewrites such as `tombstone_repair` redact nothing and keep their copies.
 
 ### Explicit copies that remain

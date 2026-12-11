@@ -259,34 +259,37 @@ def forget_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
     """Remove every entry recorded for *ref*; return the removed ids.
 
     For erasure and redaction (athenaeum#3790): an entry holds the bytes from before the
-    erasure, so it must not outlive it.
+    erasure, so it must not outlive it. Raises :class:`UndoError` when an entry cannot be
+    read, since the erasure could then not confirm that no copy is left.
     """
-    area = _area(cache_dir)
-    removed: list[str] = []
-    for undo_id in find_undo(ref, cache_dir=cache_dir):
-        area.delete(undo_id + _SUFFIX)
-        removed.append(undo_id)
-    return removed
+    return forget_undo_for(ref, None, cache_dir=cache_dir)
 
 
 def forget_undo_for(
-    ref: Ref | None, path: str, *, cache_dir: Path | str | None = None
+    ref: Ref | None, path: str | None, *, cache_dir: Path | str | None = None
 ) -> list[str]:
-    """Remove every entry recorded for *ref* (when given) or for the absolute *path*.
+    """Remove every entry recorded for *ref* (when given) or for the absolute *path* (when
+    given); return the removed ids.
 
-    For an erasure of a file a directory view addressed by path (athenaeum#3790): the entry
-    may have been filed with the reference or by path alone.
+    For an erasure or redaction (athenaeum#3790): an entry may have been filed with the
+    reference or by path alone, so both are matched. An entry that cannot be read raises
+    :class:`UndoError` after the readable matches are removed: the caller must not report
+    that no copy is left.
     """
+    if ref is None and path is None:
+        raise ValueError("forget_undo_for needs a reference or a path")
     area = _area(cache_dir)
-    wanted = os.path.realpath(path)
+    wanted = os.path.realpath(path) if path is not None else None
     removed: list[str] = []
+    unreadable: list[str] = []
     for name in sorted(area.list()):
         if not name.endswith(_SUFFIX) or _ID.match(name[: -len(_SUFFIX)]) is None:
             continue
         undo_id = name[: -len(_SUFFIX)]
         try:
             header, _data = _read_entry(undo_id, cache_dir)
-        except (UndoError, OSError, local.LocalRefusal):
+        except (UndoError, OSError, local.LocalRefusal) as exc:
+            unreadable.append(f"{undo_id} ({exc})")
             continue
         same_ref = ref is not None and header["ref"] == {
             "namespace": ref.namespace,
@@ -295,10 +298,19 @@ def forget_undo_for(
             "location": ref.location,
         }
         recorded = header.get("path")
-        same_path = isinstance(recorded, str) and os.path.realpath(recorded) == wanted
+        same_path = (
+            wanted is not None
+            and isinstance(recorded, str)
+            and os.path.realpath(recorded) == wanted
+        )
         if same_ref or same_path:
             area.delete(name)
             removed.append(undo_id)
+    if unreadable:
+        raise UndoError(
+            "the undo area holds entries that could not be read, so it cannot be confirmed "
+            f"that no copy of the erased object is left: {', '.join(unreadable)}"
+        )
     return removed
 
 

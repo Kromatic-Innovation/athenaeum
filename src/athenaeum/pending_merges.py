@@ -271,8 +271,13 @@ def _cas_rewrite(
     rewrite: Callable[[str | None], str | None],
     *,
     skip_unreadable: bool = False,
+    redact: bool = False,
 ) -> str | None:
     """Replace the text of *path* with ``rewrite(text)``; ``None`` leaves it alone.
+
+    With *redact* the replace is a redaction (:func:`athenaeum.storage.redact_file`): no
+    undo copy keeps the replaced text, and earlier copies of the file are removed
+    (athenaeum#3790).
 
     The write replaces only the version that was read; a file another writer
     changed meanwhile is read again and *rewrite* is applied to that, so a
@@ -291,7 +296,10 @@ def _cas_rewrite(
         if new is None:
             return None
         try:
-            _write_text(path, new, expect=version)
+            if redact:
+                storage.redact_file(path, new.encode("utf-8"), expect=version)
+            else:
+                _write_text(path, new, expect=version)
         except ConflictError:
             if attempt == _CAS_ATTEMPTS - 1:
                 raise
@@ -1881,8 +1889,12 @@ def _rewrite_inbound_wikilinks(
     skip: Path | None = None,
     touched: list[Path] | None = None,
     link_details: list[dict[str, str]] | None = None,
+    redact: bool = False,
 ) -> int:
     """Rewrite every ``[[old-slug]]`` / ``[[old-slug|text]]`` link to canonical.
+
+    With *redact* (an old slug that is itself contact data, the email rename) each rewrite
+    keeps no undo copy of the old link text (athenaeum#3790).
 
     Walks every ``*.md`` directly under ``wiki_root`` (sidecars like
     ``_pending_merges.md`` are skipped — filenames starting with ``_`` are
@@ -1955,7 +1967,7 @@ def _rewrite_inbound_wikilinks(
             new_text = _WIKILINK_REWRITE_RE.sub(_replace, current)
             return None if new_text == current else new_text
 
-        if _cas_rewrite(path, _rewrite, skip_unreadable=True) is not None:
+        if _cas_rewrite(path, _rewrite, skip_unreadable=True, redact=redact) is not None:
             n += 1
             if touched is not None:
                 touched.append(path)

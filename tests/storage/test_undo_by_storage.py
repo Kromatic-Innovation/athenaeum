@@ -430,6 +430,53 @@ def test_scrub_pii_leaves_no_pre_scrub_bytes_in_the_undo_area(tmp_path: Path) ->
     assert not any(b"jane@example.com" in body for _head, body in _entries(cache))
 
 
+def test_erase_removes_an_entry_filed_by_path_alone(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", "person", None)
+    store.put(ref, b"secret v1\n")
+    undo.put_undo_file(_view_path(store, ref), cache_dir=cache)  # no reference recorded
+    assert [head["ref"] for head, _body in _entries(cache)] == [None]
+    store.erase(ref)
+    assert _entries(cache) == []
+
+
+def test_forget_undo_removes_an_entry_filed_by_path_alone(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, b"secret v1\n")
+    undo.put_undo_file(_view_path(store, ref), cache_dir=cache)
+    assert store.forget_undo(ref)
+    assert _entries(cache) == []
+
+
+def test_an_unreadable_entry_fails_the_purge_loudly(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", "person", None)
+    store.put(ref, b"secret v1\n")
+    store.put(ref, b"secret v2\n")  # files a copy of v1
+    (cache / "undo" / "000000000000001-deadbeef.undo").write_bytes(b"not a header\n")
+    with pytest.raises(undo.UndoError, match="could not be read"):
+        undo.forget_undo(ref, cache_dir=cache)
+
+
+def test_a_redacting_link_rewrite_keeps_no_copy_of_the_old_link(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import _rewrite_inbound_wikilinks
+
+    store, root, cache = _open(tmp_path, "files")
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    sibling = wiki / "sibling.md"
+    view = dir_view(wiki).pages
+    view.put("sibling.md", b"---\nname: sibling\n---\nSee [[jane-example-com]].\n")
+    view.put("sibling.md", b"---\nname: sibling\n---\nSee [[jane-example-com]] again.\n")
+    assert any(b"jane-example-com" in body for _head, body in _entries(cache))
+
+    assert _rewrite_inbound_wikilinks(wiki, ["jane-example-com"], "jane-doe", redact=True) == 1
+
+    assert b"[[jane-doe]]" in sibling.read_bytes()
+    assert not any(b"jane-example-com" in body for _head, body in _entries(cache))
+
+
 def test_a_vault_record_is_never_copied(tmp_path: Path) -> None:
     store, root, cache = _open(tmp_path, "files")
     record = root / "wiki" / "sensitivity" / "private" / ("0" * 32 + ".md")

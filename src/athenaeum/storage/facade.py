@@ -1880,13 +1880,7 @@ class StorageFacade:
                 f"the undo copy of {location}:{key.namespace}:{key.name} could not be read "
                 f"({exc}); the write is refused and the object is unchanged"
             ) from exc
-        root = getattr(backend, "root", None)
-        rel_path = getattr(backend, "rel_path", None)
-        physical = (
-            os.path.join(root, str(rel_path(key)))
-            if isinstance(root, str) and rel_path is not None
-            else None
-        )
+        physical = self._physical_of(location, key)
         mode: int | None = None
         if physical is not None:
             try:
@@ -1944,10 +1938,27 @@ class StorageFacade:
             return []
         removed: list[str] = []
         for location, key in plan[1]:
-            removed += _undo.forget_undo(
-                Ref(key.namespace, key.name, None, location), cache_dir=self._cache_dir
-            )
+            removed += self._forget_undo_at(location, key)
         return removed
+
+    def _physical_of(self, location: str, key: Key) -> str | None:
+        """The on-disk path of *key* at *location* when that location is a directory, else
+        ``None`` (an undo entry records it as its ``path``)."""
+        backend = self._locations[location].backend
+        root = getattr(backend, "root", None)
+        rel_path = getattr(backend, "rel_path", None)
+        if not isinstance(root, str) or rel_path is None:
+            return None
+        return os.path.join(root, str(rel_path(key)))
+
+    def _forget_undo_at(self, location: str, key: Key) -> list[str]:
+        """Remove every undo entry filed for *key* at *location*, matched by its reference
+        or by its on-disk path (an entry filed by path alone has no reference)."""
+        return _undo.forget_undo_for(
+            Ref(key.namespace, key.name, None, location),
+            self._physical_of(location, key),
+            cache_dir=self._cache_dir,
+        )
 
     def _forget_undo_path(self, path: str) -> list[str]:
         """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
@@ -2717,9 +2728,7 @@ class StorageFacade:
             held.release()
         # An undo copy holds the bytes from before the erasure: none may outlive it.
         for location, key in targets:
-            _undo.forget_undo(
-                Ref(key.namespace, key.name, None, location), cache_dir=self._cache_dir
-            )
+            self._forget_undo_at(location, key)
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count
