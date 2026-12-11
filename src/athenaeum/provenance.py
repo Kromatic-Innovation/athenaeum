@@ -404,6 +404,30 @@ def resolve_remember_extras(sources: Any) -> dict[str, Any]:
     return extras
 
 
+def declared_claims(meta: Any) -> dict[str, Any]:
+    """The caller-declared claims of a raw item's frontmatter, for the source label.
+
+    A caller of ``remember`` may pass ``_asserter``, ``_on_behalf_of`` and ``_model``
+    (:func:`resolve_remember_extras`); they are written to the frontmatter as
+    ``asserter``, ``on_behalf_of`` and ``model``. The engine-written
+    ``athenaeum_source`` label (athenaeum#3293) records them under ``declared``,
+    never as its own core fields: they are what the caller said, not what the engine
+    knows. Only a well-shaped value is returned (an ``asserter`` mapping, a
+    non-empty string otherwise); anything else is ignored, never raised on.
+    """
+    if not isinstance(meta, dict):
+        return {}
+    claims: dict[str, Any] = {}
+    asserter = meta.get("asserter")
+    if isinstance(asserter, dict) and asserter:
+        claims["asserter"] = dict(asserter)
+    for key in ("on_behalf_of", "model"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            claims[key] = value.strip()
+    return claims
+
+
 # ---------------------------------------------------------------------------
 # Merge provenance ledger (issue athenaeum#425)
 # ---------------------------------------------------------------------------
@@ -708,6 +732,7 @@ __all__ = [
     "validate_field_sources",
     "resolve_remember_sources",
     "resolve_remember_extras",
+    "declared_claims",
     "MERGE_PROVENANCE_VERSION",
     "MERGE_PROVENANCE_FILENAME",
     "default_merge_provenance_path",

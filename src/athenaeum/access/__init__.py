@@ -35,6 +35,9 @@ Exported:
   ``with acting_as(access.context.cli()), access.authorizing():`` (or the
   builder that fits them),
   so every store opened there asks :func:`decide` and logs the decision.
+* :mod:`athenaeum.access.source`, the engine-written source label of every raw item
+  and the stamper that writes it, as ``athenaeum.access.source`` (athenaeum#3293).
+  :func:`authorizing` installs the stamper beside the authorizer.
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
 """
@@ -44,7 +47,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import context, install_key
+    from athenaeum.access import context, install_key, source
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -130,6 +133,7 @@ __all__ = [
     "compile_policy",
     "load_policy",
     "install_key",
+    "source",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -202,6 +206,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.install_key")
+    if name == "source":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.source")
     if name == "context":
         import importlib
 

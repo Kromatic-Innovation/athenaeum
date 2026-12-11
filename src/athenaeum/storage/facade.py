@@ -69,6 +69,7 @@ from athenaeum.storage.authz import (
     SourceStamper,
     VaultReadCheck,
     current_authorizer_factory,
+    current_stamper_factory,
 )
 from athenaeum.storage.backend import (
     ANY,
@@ -210,6 +211,16 @@ class _Location:
     #: The path token of a location that has no root on disk (a memory main store,
     #: athenaeum#3517): paths under it classify to this location, nothing is opened.
     token: str | None = None
+
+
+def _dropped(caller: RequestContext) -> RequestContext:
+    """*caller* as the context of an adopted drop: the file arrived, nobody wrote it here.
+
+    A file dropped into the raw tree by an outside program was not written through the
+    store, so what it claims about itself is not the adopting routine's doing
+    (athenaeum#3293). The transport says so; the rest of the caller is kept.
+    """
+    return dataclasses.replace(caller, transport="file-drop", channel="file-drop")
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -585,6 +596,11 @@ def open_store(
                 if factory is not None
                 else DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
             )
+        if stamper is None:
+            # athenaeum#3293: the entry point's stamper (the access module's), when one
+            # is installed; otherwise raw items are stored as given.
+            stamper_factory = current_stamper_factory()
+            stamper = stamper_factory(config, root) if stamper_factory is not None else NoStamper()
         if classifier is None and _screen.routing_enabled(config):
             routing = importlib.import_module("athenaeum.sensitivity_routing")
             classifier = routing.SensitivityClassifier(config)
@@ -593,7 +609,7 @@ def open_store(
             knowledge_root=root,
             locations=locations,
             authorizer=authorizer,
-            stamper=stamper if stamper is not None else NoStamper(),
+            stamper=stamper,
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
@@ -2352,7 +2368,7 @@ class StorageFacade:
                 if job is not None:
                     self._gate(caller, "put", list(job.vault_locations))
                     screened = job.apply(self._store_vault_record)
-                out = self._stamper.stamp(caller, ref, screened.encode("utf-8"))
+                out = self._stamper.stamp(_dropped(caller), ref, screened.encode("utf-8"))
                 if out != data:
                     backend.put(key, out, expect=meta.version)
                 else:
@@ -2409,10 +2425,14 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         # Each ledger append is whole rows, so the chunk is screened row by row.
         data = self._screen_ledger(caller, ref.namespace, ref.name, data)
-        if ref.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
         for location, key in targets:
-            _backend.append(self._locations[location].backend, key, data)
+            backend = self._locations[location].backend
+            chunk = data
+            if ref.namespace == "raw" and backend.stat(key) is None:
+                # Only the write that creates an item is stamped: a chunk appended to
+                # an existing item is not a new item (athenaeum#3293).
+                chunk = self._stamper.stamp(caller, ref, data)
+            _backend.append(backend, key, chunk)
 
     def _append_screened(
         self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
@@ -2462,7 +2482,13 @@ class StorageFacade:
                 self._gate(caller, "put", list(job.vault_locations))
                 screened = job.apply(self._store_vault_record).encode("utf-8")
             kept = 0 if adopting else len(os.path.commonprefix([current, screened]))
-            out = screened[:kept] + self._stamper.stamp(caller, ref, screened[kept:])
+            # Only the write that creates an item, or adopts a dropped one, is stamped; a
+            # chunk appended to an existing item is not a new item (athenaeum#3293).
+            stamped = adopting or not current
+            tail = screened[kept:]
+            if stamped:
+                tail = self._stamper.stamp(_dropped(caller) if adopting else caller, ref, tail)
+            out = screened[:kept] + tail
             backend.put(key, out, expect=None if meta is None else meta.version)
             if home:
                 self._mark_adopted(Ref("raw", key.name, None, location), [location], out)

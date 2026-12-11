@@ -91,6 +91,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
+  an engine-written `athenaeum_source` label (athenaeum#3293). It is added by
+  the command line, the hooks and every MCP tool call, as the last
+  frontmatter key (the first line's JSON key for a `.jsonl`), and no other
+  byte of the item changes. The core records the request id, signing time,
+  store, transport, submitter, who it was on behalf of, the asserter with its
+  authorship, host, device and a digest of the body. The verified remote
+  principal now reaches the item, and what a caller passed as `_asserter`,
+  `_on_behalf_of` or `_model` is copied under `declared`, not trusted as the
+  engine's own. Authorship is `declared` for an agent, `local-account` for the
+  command line, hooks and scheduled routines and `unknown` for a drop. A
+  caller-supplied `athenaeum_source` is dropped, logged and named in the
+  `remember` reply. A local routine that reads an item back and rewrites it
+  keeps its label when the body still matches the digest, so no routine
+  rewrites a core. Only the write that creates an item is stamped, not an
+  append to one that exists; files starting with `_` and files that are not
+  `.md` or `.jsonl` are not items. Writes through a directory view are not
+  stamped yet.
 - The access module is now the store's authorizer at every entry point
   (athenaeum#3292). The command line, the Claude Code and Codex hooks and
   each MCP tool call open their stores with `athenaeum.access.authorizer()`

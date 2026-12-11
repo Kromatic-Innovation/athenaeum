@@ -1,0 +1,391 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The engine-written source label of a raw item (access epic athenaeum#3282, athenaeum#3293).
+
+Every raw intake item the engine writes or adopts carries ``athenaeum_source``,
+written here and nowhere else. :class:`AccessStamper` is the storage facade's
+``SourceStamper`` (the facade calls it once for each raw item it creates or adopts,
+athenaeum#3239); :func:`stamper` builds one and :func:`athenaeum.access.authorizing`
+installs it for every store an entry point opens.
+
+The label has two parts, and this module writes only the first.
+
+**Core** (immutable once written): ``v``, ``request_id``, ``signed_at``,
+``store_id`` (``intake:<directory>`` for a drop), ``transport``; ``submitter``,
+``on_behalf_of``, ``asserter{principal, kind, authorship}`` and ``originator``;
+``host``, ``model``, ``device``; ``content_digest``. A field with no value is left
+out. ``writer_seq`` is held separately by a store that keeps one and is not written
+here. What a caller used to pass as ``_asserter``, ``_on_behalf_of`` or ``_model``
+is copied from the item's own frontmatter into ``declared``
+(:func:`athenaeum.provenance.declared_claims`): it is what the caller said.
+
+**Envelope** (``filed``, ``arrival``): written by receivers and routing, never here.
+
+Rules:
+
+* A label already on the bytes is a caller's, and is dropped, unless the caller is a
+  local routine of the install (``cli``, ``hook``, ``hand-edit``, ``scheduled``)
+  rewriting an item whose label still matches its body (``content_digest``): the
+  routine read the item back and the engine's own label is kept, so a routine that
+  edits an item's frontmatter never rewrites its core. The digest checks that the
+  body is the one the label was written for; it does not prove who wrote the label.
+* Authorship is ``declared`` for an agent's claim, ``local-account`` for a command
+  line, hook, hand edit or scheduled routine, and ``unknown`` otherwise. The
+  reserved values (``key-signed``, ``confirmed``, ``witnessed``) are never produced.
+* A drop (a file an outside program put in the raw tree, adopted by the engine) is
+  attributed to the install's owner on a single-principal install. On a
+  multi-principal install no service is mapped to an intake root yet, so the drop has
+  no submitter.
+
+Which items are stamped: ``.md`` notes (the label is a frontmatter key, inserted as
+the last key without touching another byte) and ``.jsonl`` files (the label is a key
+of the first line when that is a JSON object, else a first line of its own). A name
+starting with ``_`` is engine state (a ledger), and any other file is not an intake
+item: neither is stamped.
+
+Layering: L3 (access). Imports the data model, provenance, the access vocabularies
+and policy, and the storage seam.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import yaml
+
+from athenaeum.access.policy import Policy, PolicyError, load_policy
+from athenaeum.access.vocab import AsserterKind, Authorship
+from athenaeum.models import asserter_identity_key, parse_frontmatter, render_frontmatter
+from athenaeum.provenance import declared_claims
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import DEFAULT_ADAPTER_NAME
+
+_LOGGER = logging.getLogger(__name__)
+
+__all__ = [
+    "LABEL_KEY",
+    "LABEL_VERSION",
+    "AccessStamper",
+    "read_label",
+    "stamper",
+    "strip_label",
+    "verify_label",
+]
+
+#: The frontmatter key (or first-line JSON key) of the label.
+LABEL_KEY = "athenaeum_source"
+#: The label's own format version, its ``v`` field.
+LABEL_VERSION = 1
+
+#: Local routines of the install: the only callers whose existing label is kept.
+_LOCAL_ROUTINES = frozenset({"cli", "hook", "hand-edit", "scheduled"})
+#: The system callers that are the install's operator at the command line.
+_OPERATOR = frozenset({"cli", "hook", "hand-edit"})
+_LIBRARIAN_ID = "service:librarian"
+_OWNER_ID = "owner"
+#: The authorship values this epic produces. Never a member of ``Authorship.RESERVED``.
+_PRODUCED = (Authorship.UNKNOWN, Authorship.DECLARED, Authorship.LOCAL_ACCOUNT)
+
+_FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
+_LABEL_KEY_LINE = re.compile(
+    r"""\A(?:athenaeum_source|"athenaeum_source"|'athenaeum_source')\s*:"""
+)
+_TOKEN = re.compile(r"[^\x21-\x7e]+")
+
+
+# -- reading and removing a label ---------------------------------------------------
+
+
+def _is_jsonl(name: str) -> bool:
+    return name.endswith(".jsonl")
+
+
+def _first_line(text: str) -> tuple[str, str]:
+    """``(first line, the rest)``: the rest starts after the first newline."""
+    head, _, rest = text.partition("\n")
+    return head, rest
+
+
+def _json_object(line: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def read_label(text: str, *, jsonl: bool = False) -> dict[str, Any] | None:
+    """The label carried by *text*, or ``None``. *jsonl* says it is a JSON Lines file."""
+    if jsonl:
+        obj = _json_object(_first_line(text)[0])
+        found = obj.get(LABEL_KEY) if obj is not None else None
+    else:
+        found = parse_frontmatter(text)[0].get(LABEL_KEY)
+    return found if isinstance(found, dict) else None
+
+
+def _drop_key_lines(fm: str) -> str:
+    """*fm* (a frontmatter block's text) without the lines of its top-level label key."""
+    out: list[str] = []
+    skipping = False
+    for line in fm.split("\n"):
+        bare = line.rstrip("\r")
+        if _LABEL_KEY_LINE.match(bare):
+            skipping = True
+            continue
+        if skipping:
+            if not bare or bare[0] in " \t#" or bare.startswith("- ") or bare == "-":
+                continue
+            skipping = False
+        out.append(line)
+    return "\n".join(out)
+
+
+def _strip_markdown(text: str) -> tuple[str, bool]:
+    match = _FRONTMATTER.match(text)
+    if match is None or LABEL_KEY not in parse_frontmatter(text)[0]:
+        return text, False
+    remaining = _drop_key_lines(match.group(1))
+    if not remaining.strip():
+        # Nothing else in the block: the stamper made it. Take the fence and its separator.
+        rest = text[match.end() :]
+        return (rest[1:] if rest.startswith("\n") else rest), True
+    start, end = match.span(1)
+    candidate = f"{text[:start]}{remaining}{text[end:]}"
+    if LABEL_KEY in parse_frontmatter(candidate)[0]:
+        # An unusual spelling of the key: take it out by parsing instead.
+        meta, body = parse_frontmatter(text)
+        meta.pop(LABEL_KEY, None)
+        return render_frontmatter(meta) + body, True
+    return candidate, True
+
+
+def _strip_jsonl(text: str) -> tuple[str, bool]:
+    head, rest = _first_line(text)
+    obj = _json_object(head)
+    if obj is None or LABEL_KEY not in obj:
+        return text, False
+    del obj[LABEL_KEY]
+    if not obj:
+        return rest, True  # a line of its own, written by the stamper
+    line = json.dumps(obj, ensure_ascii=False)
+    return (f"{line}\n{rest}" if "\n" in text else line), True
+
+
+def strip_label(text: str, *, jsonl: bool = False) -> tuple[str, bool]:
+    """``(text without its label, whether it had one)``.
+
+    What a label was written over: the bytes before it was inserted, up to the
+    first line of a ``.jsonl`` file (which is re-serialised).
+    """
+    return _strip_jsonl(text) if jsonl else _strip_markdown(text)
+
+
+def _body(text: str, jsonl: bool) -> str:
+    """The part of a label-free item its ``content_digest`` covers: everything after the header."""
+    if jsonl:
+        return _first_line(text)[1]
+    match = _FRONTMATTER.match(text)
+    return text[match.end() :] if match else text
+
+
+def _digest(text: str, jsonl: bool) -> str:
+    return "sha256:" + hashlib.sha256(_body(text, jsonl).encode("utf-8")).hexdigest()
+
+
+def verify_label(text: str, *, jsonl: bool = False) -> bool:
+    """Whether *text* carries a label whose ``content_digest`` matches its body."""
+    label = read_label(text, jsonl=jsonl)
+    if label is None:
+        return False
+    clean, _ = strip_label(text, jsonl=jsonl)
+    return label.get("content_digest") == _digest(clean, jsonl)
+
+
+# -- writing a label ----------------------------------------------------------------
+
+
+def _insert_markdown(text: str, label: dict[str, Any]) -> str:
+    block = yaml.safe_dump(
+        {LABEL_KEY: label}, default_flow_style=False, sort_keys=False, allow_unicode=True
+    ).rstrip("\n")
+    match = _FRONTMATTER.match(text)
+    if match is None:
+        return f"---\n{block}\n---\n\n{text}"
+    newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
+    end = match.end(1)
+    return f"{text[:end]}{newline}{block.replace(chr(10), newline)}{text[end:]}"
+
+
+def _insert_jsonl(text: str, label: dict[str, Any]) -> str:
+    head, rest = _first_line(text)
+    obj = _json_object(head)
+    if obj is None:
+        return json.dumps({LABEL_KEY: label}, ensure_ascii=False) + "\n" + text
+    obj[LABEL_KEY] = label
+    line = json.dumps(obj, ensure_ascii=False)
+    return f"{line}\n{rest}" if "\n" in text else line
+
+
+def _token(value: object) -> str | None:
+    if value is None:
+        return None
+    text = _TOKEN.sub("_", str(value)).strip("_")
+    return text[:256] or None
+
+
+def _joined(key: object) -> str | None:
+    if isinstance(key, (tuple, list)):
+        return _token("/".join(str(p) for p in key if p is not None)) if key else None
+    return _token(key)
+
+
+class AccessStamper:
+    """The access module's storage ``SourceStamper``. Build it with :func:`stamper`."""
+
+    def __init__(self, config: dict[str, Any] | None) -> None:
+        try:
+            self._policy: Policy | PolicyError = load_policy(config)
+        except PolicyError as exc:
+            self._policy = exc
+
+    @property
+    def _single_owner(self) -> bool:
+        return isinstance(self._policy, Policy) and self._policy.is_single_owner
+
+    def _operator(self) -> str:
+        policy = self._policy
+        return policy.operator if isinstance(policy, Policy) and policy.operator else _OWNER_ID
+
+    def _store_id(self, location: str) -> str:
+        policy = self._policy
+        if isinstance(policy, Policy):
+            for name, block in policy.stores.items():
+                if block.get("location") == location:
+                    return name
+        return location
+
+    def stamp(self, context: RequestContext, ref: Any, data: bytes) -> bytes:
+        name = str(getattr(ref, "name", ""))
+        base = name.rpartition("/")[2]
+        jsonl = _is_jsonl(base)
+        if base.startswith("_") or not (jsonl or base.endswith(".md")):
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            _LOGGER.warning("raw item %s is not UTF-8 text; it carries no source label", name)
+            return data
+        existing = read_label(text, jsonl=jsonl)
+        if (
+            existing is not None
+            and context.transport == "system"
+            and context.system_name in _LOCAL_ROUTINES
+            and verify_label(text, jsonl=jsonl)
+        ):
+            return data  # an engine-written label read back by a local routine: kept
+        clean, had = strip_label(text, jsonl=jsonl)
+        if had:
+            _LOGGER.warning(
+                "dropped a caller-supplied %s from raw item %s: the engine writes it",
+                LABEL_KEY,
+                name,
+            )
+        label = self._label(context, ref, clean, jsonl)
+        out = _insert_jsonl(clean, label) if jsonl else _insert_markdown(clean, label)
+        return out.encode("utf-8")
+
+    def _label(self, context: RequestContext, ref: Any, clean: str, jsonl: bool) -> dict[str, Any]:
+        location = getattr(ref, "location", None) or DEFAULT_ADAPTER_NAME
+        who = self._who(context, location, str(getattr(ref, "name", "")))
+        declared = {} if jsonl else declared_claims(parse_frontmatter(clean)[0])
+        originator = None
+        if declared.get("asserter"):
+            originator = _joined(asserter_identity_key(declared["asserter"]))
+        authorship = who["authorship"]
+        if authorship in Authorship.RESERVED or authorship not in _PRODUCED:
+            raise AssertionError(f"authorship {authorship!r} is not produced")
+        label: dict[str, Any] = {
+            "v": LABEL_VERSION,
+            "request_id": _token(context.request_id) or "req_" + uuid.uuid4().hex[:20],
+            "signed_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "store_id": who["store_id"],
+            "transport": who["transport"],
+            "submitter": who["submitter"],
+            "on_behalf_of": who["on_behalf_of"],
+            "asserter": {
+                "principal": who["asserter_principal"],
+                "kind": who["asserter_kind"].value,
+                "authorship": authorship.value,
+            },
+            "originator": originator,
+            "host": _token(context.host or context.host_application),
+            "model": _token(context.model),
+            "device": _token(context.device),
+            "declared": declared or None,
+            "content_digest": _digest(clean, jsonl),
+        }
+        return {k: v for k, v in label.items() if v is not None}
+
+    def _who(self, context: RequestContext, location: str, name: str) -> dict[str, Any]:
+        """Who submitted the item and how well that is known, from its caller."""
+        system = context.system_name if context.transport == "system" else None
+        out: dict[str, Any] = {
+            "store_id": self._store_id(location),
+            "transport": context.transport or "unknown",
+            "submitter": None,
+            "on_behalf_of": None,
+            "asserter_principal": None,
+            "asserter_kind": AsserterKind.UNKNOWN,
+            "authorship": Authorship.UNKNOWN,
+        }
+        if context.transport == "file-drop":
+            directory = name.partition("/")[0] if "/" in name else DEFAULT_ADAPTER_NAME
+            out["store_id"] = f"intake:{_token(directory) or 'unknown'}"
+            if self._single_owner:
+                owner = self._operator()
+                out["submitter"] = owner
+                out["asserter_principal"] = owner
+            return out
+        if system is not None:
+            out["transport"] = context.channel or system
+            if system in _OPERATOR:
+                owner = self._operator()
+                out.update(
+                    submitter=owner,
+                    asserter_principal=owner,
+                    asserter_kind=AsserterKind.SELF,
+                    authorship=Authorship.LOCAL_ACCOUNT,
+                )
+            elif system in ("scheduled", "librarian"):
+                out.update(
+                    submitter=_LIBRARIAN_ID,
+                    asserter_principal=_LIBRARIAN_ID,
+                    authorship=Authorship.LOCAL_ACCOUNT,
+                )
+            return out
+        key = context.identity_key or (
+            context.principal if isinstance(context.principal, tuple) else None
+        )
+        submitter = _joined(key) or (
+            _token(context.principal) if isinstance(context.principal, str) else None
+        )
+        behalf = _token(context.on_behalf_of)
+        out["submitter"] = submitter
+        out["on_behalf_of"] = behalf
+        if submitter is not None:
+            out["asserter_principal"] = behalf or submitter
+            out["asserter_kind"] = AsserterKind.AGENT_INFERENCE
+            out["authorship"] = Authorship.DECLARED
+        return out
+
+
+def stamper(config: dict[str, Any] | None, knowledge_root: Any = None) -> AccessStamper:
+    """The stamper to pass to ``open_store(stamper=...)`` for *config*."""
+    del knowledge_root  # the label is decided by the caller and the policy, not the root
+    return AccessStamper(config)

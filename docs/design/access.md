@@ -252,8 +252,11 @@ uses the intersection of the two lists.
 
 ## 6. The source label: an immutable core plus a receiver envelope
 
-*Planned* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
-part that also reaches the zero-config install.
+*Shipped* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
+part that also reaches the zero-config install. The stamper is
+`athenaeum.access.source`; `access.authorizing()` installs it beside the
+authorizer. Writes through a directory view and the envelope fields (`filed`,
+`arrival`) are not covered yet.
 
 Every raw write and every adopted drop carries `athenaeum_source`, written by
 the engine only. It has two parts.
@@ -281,8 +284,8 @@ Rules:
 - Compile copies the core by `request_id`. A test asserts that no routine
   rewrites it.
 
-Today (shipped) a remote `remember` is authenticated but the verified identity
-never reaches the raw file, and host and device are recorded nowhere. The label
+Before the label, a remote `remember` was authenticated but the verified identity
+never reached the raw file, and host and device were recorded nowhere. The label
 closes that gap.
 
 ## 7. What a statement is worth in single-principal versus multi-principal stores

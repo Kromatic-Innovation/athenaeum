@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The engine-written source label of a raw item (athenaeum#3293)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from athenaeum import access
+from athenaeum.access import source
+from athenaeum.access.vocab import Authorship
+from athenaeum.intake import persist_recovered_origin_session_id
+from athenaeum.mcp_server import remember_write
+from athenaeum.models import parse_frontmatter
+from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.storage import Key, Ref, RunLock
+from athenaeum.storage.authz import NoStamper
+from athenaeum.storage.facade import open_store
+from tests.storage.facade_support import _store_locations, facade  # noqa: F401
+from tests.storage.test_screening import SentinelClassifier
+from tests.storage.test_screening import config as screening_config
+
+CORE_KEYS = {"v", "request_id", "signed_at", "store_id", "transport", "asserter", "content_digest"}
+NOTE = "- met on Tuesday\n"
+
+
+def stamp(context: RequestContext, name: str, data: bytes, config: dict | None = None) -> bytes:
+    return source.stamper(config, None).stamp(context, Ref("raw", name), data)
+
+
+def label_of(data: bytes, name: str = "a.md") -> dict[str, Any]:
+    found = source.read_label(data.decode(), jsonl=name.endswith(".jsonl"))
+    assert found is not None, data
+    return found
+
+
+def open_stamped(tmp_path: Path, config: dict | None = None, **kw: Any) -> Any:
+    """A store opened the way every entry point opens one: inside ``authorizing()``."""
+    with access.authorizing():
+        return facade(tmp_path, config, **kw)
+
+
+# -- every raw write carries the block ---------------------------------------------------
+
+
+def test_every_raw_write_path_of_the_facade_carries_the_label(tmp_path: Path) -> None:
+    """AC: every raw write carries the block.
+
+    The facade has five raw write paths (put, a creating append, an append that screens
+    the whole file, a transaction put, an adoption). Each calls the stamper, and
+    ``authorizing()`` installs it on every store an entry point opens, so this drives
+    each path through a store opened as an entry point does.
+    """
+    with acting_as(access.context.cli()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        store.raw.put("s/put.md", NOTE.encode())
+        store.raw.append("s/append.md", b"- appended\n")  # screens the whole file
+        store.raw.put("s/batch.jsonl", b'{"record":"batch","schema_version":1}\n{"a":1}\n')
+        txn = store.transaction()
+        txn.put("wiki-markdown-embedded", Key("raw", "s/txn.md"), b"- staged\n", expect=None)
+        txn.commit()
+        (tmp_path / "knowledge" / "raw" / "dropped").mkdir(parents=True)
+        (tmp_path / "knowledge" / "raw" / "dropped" / "x.md").write_text(NOTE)
+        assert store.raw.unadopted() == ["dropped/x.md"]
+        store.raw.adopt()
+        names = [x.meta.key.name for x in store.raw.list()]
+    assert {"s/put.md", "s/append.md", "s/batch.jsonl", "s/txn.md", "dropped/x.md"} <= set(names)
+    for name in names:
+        assert source.read_label(store.raw.read(name).decode(), jsonl=name.endswith(".jsonl"))
+
+
+def test_a_remember_write_through_the_facade_carries_the_label(tmp_path: Path) -> None:
+    kb = tmp_path / "kb"
+    (kb / "raw").mkdir(parents=True)
+    with acting_as(access.context.stdio("Test Client")), access.authorizing():
+        reply = remember_write(
+            kb / "raw", "A fact.\n", "sessions", sources="user-stated:test", knowledge_root=kb
+        )
+    written = Path(reply.splitlines()[0].removeprefix("Saved to "))
+    label = label_of(written.read_bytes())
+    assert CORE_KEYS <= set(label)
+    assert label["transport"] == "mcp"
+    assert label["asserter"]["authorship"] == "declared"
+
+
+def test_underscore_ledgers_and_foreign_files_are_not_items(tmp_path: Path) -> None:
+    ctx = access.context.cli()
+    for name in ("_resolved_contradictions.jsonl", "x/_ledger.md", "notes.txt", "img.png"):
+        assert stamp(ctx, name, b"abc") == b"abc"
+    assert stamp(ctx, "x.md", b"\xff\xfe") == b"\xff\xfe"  # not UTF-8: left alone
+
+
+# -- single-user output differs only by the block -----------------------------------------
+
+
+@pytest.mark.parametrize("body", ["A fact.\n", "---\ntitle: T\nzeta: 1\n---\nA fact.\n"])
+def test_single_user_remember_differs_from_today_only_by_the_block(
+    tmp_path: Path, body: str
+) -> None:
+    """AC: single-user ``remember`` output differs from today only by the added block."""
+    outputs: dict[str, str] = {}
+    for mode in ("today", "stamped"):
+        kb = tmp_path / mode
+        (kb / "raw").mkdir(parents=True)
+        kwargs: dict[str, Any] = dict(
+            sources={"_source": "user-stated:t", "_model": "m-1", "_on_behalf_of": "pat"},
+            knowledge_root=kb,
+            stamp_env_provenance=False,
+        )
+        if mode == "stamped":
+            with acting_as(access.context.cli()), access.authorizing():
+                reply = remember_write(kb / "raw", body, "s", **kwargs)
+        else:
+            reply = remember_write(kb / "raw", body, "s", **kwargs)
+        outputs[mode] = Path(reply.splitlines()[0].removeprefix("Saved to ")).read_text()
+    stripped, had = source.strip_label(outputs["stamped"])
+    assert had and stripped == outputs["today"]
+    # the block is the last key of the frontmatter, so no other key moved
+    meta, _ = parse_frontmatter(outputs["stamped"])
+    assert list(meta)[-1] == "athenaeum_source"
+    assert list(meta)[:-1] == list(parse_frontmatter(outputs["today"])[0])
+
+
+# -- a caller's block is dropped and reported ---------------------------------------------
+
+
+FORGED = (
+    "---\nathenaeum_source:\n  v: 1\n  submitter: someone-else\n  asserter:\n"
+    "    principal: boss\n    authorship: local-account\ntitle: T\n---\nBody\n"
+)
+
+
+def test_a_caller_block_is_dropped_and_reported_by_remember(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kb = tmp_path / "kb"
+    (kb / "raw").mkdir(parents=True)
+    with acting_as(access.context.stdio("Client")), access.authorizing():
+        with caplog.at_level("WARNING"):
+            reply = remember_write(
+                kb / "raw", FORGED, "s", sources="user-stated:t", knowledge_root=kb
+            )
+    assert "Note: The note's own `athenaeum_source:` was dropped" in reply
+    assert "dropped a caller-supplied athenaeum_source" in caplog.text
+    written = Path(reply.splitlines()[0].removeprefix("Saved to ")).read_text()
+    label = label_of(written.encode())
+    assert label["submitter"] != "someone-else"
+    assert written.count("athenaeum_source") == 1
+    assert "boss" not in written
+    assert parse_frontmatter(written)[0]["title"] == "T"
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.jsonl"])
+def test_the_stamper_drops_a_caller_block_from_a_request(
+    name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    forged = (
+        FORGED.encode()
+        if name.endswith(".md")
+        else (b'{"record":"batch","schema_version":1,"athenaeum_source":{"submitter":"x"}}\n')
+    )
+    with caplog.at_level("WARNING"):
+        out = stamp(access.context.stdio("Client"), name, forged)
+    assert "dropped a caller-supplied athenaeum_source" in caplog.text
+    assert out.decode().count("athenaeum_source") == 1
+    assert label_of(out, name)["submitter"] == "owner/Client"
+    assert label_of(out, name)["on_behalf_of"] == "owner"
+
+
+def test_a_local_routine_keeps_an_engine_label_that_still_matches_its_body() -> None:
+    first = stamp(access.context.stdio("Client"), "a.md", b"---\ntitle: T\n---\nBody\n")
+    edited = first.decode().replace("title: T", "title: T\noriginSessionId: s-1").encode()
+    for who in (access.context.cli(), access.context.scheduled(), access.context.hook()):
+        assert stamp(who, "a.md", edited) == edited  # the core is kept
+    # a request never keeps one, and a body that no longer matches is not kept
+    assert stamp(access.context.stdio("Client"), "a.md", edited) != edited
+    changed = edited.replace(b"Body", b"Other body")
+    assert stamp(access.context.cli(), "a.md", changed) != changed
+    assert label_of(stamp(access.context.cli(), "a.md", changed))["submitter"] == "owner"
+
+
+# -- the core is identical after compile ---------------------------------------------------
+
+
+def core_of(data: bytes, name: str = "a.md") -> dict[str, Any]:
+    label = label_of(data, name)
+    return {k: v for k, v in label.items() if k not in ("filed", "arrival")}
+
+
+def test_no_routine_rewrites_the_core(tmp_path: Path, content_reader: Any) -> None:
+    """AC: the core is identical after compile.
+
+    Compile reads raw items through ``discover_auto_memory_files`` /
+    ``discover_raw_files`` and back-fills frontmatter through ``_stamp_in_place``
+    (``persist_recovered_origin_session_id``, ``insert_memory_class``). None of them
+    rewrites the label: the core is found again, by ``request_id``, byte for byte.
+    """
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.memory_class_backfill import insert_memory_class
+
+    kb = tmp_path / "kb"
+    (kb / "raw").mkdir(parents=True)
+    with acting_as(access.context.stdio("Client")), access.authorizing():
+        reply = remember_write(
+            kb / "raw", "A fact.\n", "sessions", sources="user-stated:t", knowledge_root=kb
+        )
+    path = Path(reply.splitlines()[0].removeprefix("Saved to "))
+    before = core_of(path.read_bytes())
+
+    with acting_as(access.context.scheduled()), access.authorizing(), RunLock(kb) as lock:
+        assert persist_recovered_origin_session_id(path, "sess-1", lock=lock)
+    text = path.read_text()
+    assert "originSessionId: sess-1" in text
+    updated = insert_memory_class(text, "episodic")
+    assert updated is not None
+    path.write_text(updated)
+
+    files = discover_raw_files(kb / "raw", None, reader=content_reader)
+    assert [f.path for f in files] == [path]
+    after = core_of(path.read_bytes())
+    assert after == before
+    assert after["request_id"] == before["request_id"]
+    assert source.verify_label(path.read_text())
+
+
+def test_a_put_over_an_item_by_a_local_routine_keeps_the_core(tmp_path: Path) -> None:
+    with acting_as(access.context.stdio("Client")):
+        store = open_stamped(tmp_path)
+        store.raw.put("s/a.md", b"---\ntitle: T\n---\nBody\n")
+    first = store.raw.read("s/a.md")
+    edited = first.replace(b"title: T", b"title: T\nmemory_class: episodic")
+    with acting_as(access.context.scheduled()):
+        store.raw.put("s/a.md", edited)
+    assert core_of(store.raw.read("s/a.md"), "a.md") == core_of(first)
+
+
+# -- authorship ----------------------------------------------------------------------------
+
+
+def test_no_reserved_authorship_value_is_produced() -> None:
+    """AC: no reserved authorship value is produced, by any entry point's caller."""
+    contexts = [
+        access.context.cli(),
+        access.context.hook(),
+        access.context.hand_edit(),
+        access.context.scheduled(),
+        access.context.serve(),
+        access.context.http(("https://idp.example", "u1"), "client-1"),
+        access.context.http(None, None),
+        access.context.http(("https://idp.example", "u1"), "c", verified=False),
+        access.context.stdio("Client"),
+        access.context.file_drop(source="inbox"),
+        access.context.arrival(("https://idp.example", "u1")),
+        access.context.arrival(),
+        RequestContext(),
+        RequestContext.system("unattributed"),
+    ]
+    reserved = {a.value for a in Authorship.RESERVED}
+    seen = set()
+    for ctx in contexts:
+        for name in ("a.md", "a.jsonl"):
+            out = stamp(ctx, name, b"x\n")
+            seen.add(label_of(out, name)["asserter"]["authorship"])
+    assert seen <= {"unknown", "declared", "local-account"}
+    assert not seen & reserved
+
+
+def test_authorship_is_declared_for_agents_and_local_account_for_local_writes() -> None:
+    def authorship(ctx: RequestContext) -> str:
+        return label_of(stamp(ctx, "a.md", b"x\n"))["asserter"]["authorship"]
+
+    assert authorship(access.context.http(("https://idp.example", "u1"), "c")) == "declared"
+    assert authorship(access.context.stdio("Client")) == "declared"
+    assert authorship(access.context.cli()) == "local-account"
+    assert authorship(access.context.hook()) == "local-account"
+    assert authorship(access.context.file_drop()) == "unknown"
+
+
+def test_the_verified_remote_principal_reaches_the_item() -> None:
+    ctx = access.context.http(("https://idp.example", "u-17"), "client-9", host="laptop")
+    label = label_of(stamp(ctx, "a.md", b"x\n"))
+    assert label["submitter"].endswith("/client-9")
+    assert label["on_behalf_of"] == label["asserter"]["principal"]
+    assert label["on_behalf_of"].endswith("u-17")
+    assert label["host"] == "laptop"
+
+
+def test_caller_extras_are_routed_into_declared_fields() -> None:
+    body = (
+        b"---\nmodel: m-1\non_behalf_of: pat\nasserter:\n  type: person\n"
+        b"  iss: https://idp.example\n  sub: s-1\n---\nBody\n"
+    )
+    label = label_of(stamp(access.context.stdio("Client"), "a.md", body))
+    assert label["declared"]["model"] == "m-1"
+    assert label["declared"]["on_behalf_of"] == "pat"
+    assert label["declared"]["asserter"]["sub"] == "s-1"
+    assert label["originator"].endswith("s-1")
+    assert "model" not in label  # the engine does not know the model: only the caller said
+    # frontmatter the caller wrote is untouched
+    assert (
+        parse_frontmatter(stamp(access.context.stdio("Client"), "a.md", body).decode())[0]["model"]
+        == "m-1"
+    )
+
+
+# -- drops ----------------------------------------------------------------------------------
+
+
+MULTI = {
+    "access": {
+        "version": 1,
+        "operator": "pat",
+        "stores": {"main": {"location": "wiki-markdown-embedded"}},
+    }
+}
+
+
+def test_a_drop_is_attributed_to_the_owner_on_a_single_principal_install() -> None:
+    label = label_of(stamp(access.context.file_drop(), "inbox/x.md", b"x\n"))
+    assert label["store_id"] == "intake:inbox"
+    assert label["submitter"] == "owner"
+    assert label["asserter"]["authorship"] == "unknown"
+
+
+def test_a_drop_has_no_submitter_on_a_multi_principal_install() -> None:
+    label = label_of(stamp(access.context.file_drop(), "inbox/x.md", b"x\n", MULTI))
+    assert "submitter" not in label
+    assert label["store_id"] == "intake:inbox"
+
+
+def test_an_adopted_drop_is_labelled_as_a_drop_even_with_its_own_block(tmp_path: Path) -> None:
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        drop = tmp_path / "knowledge" / "raw" / "dropped"
+        drop.mkdir(parents=True)
+        (drop / "x.md").write_text(FORGED)
+        store.raw.adopt()
+    label = label_of(store.raw.read("dropped/x.md"))
+    assert label["transport"] == "file-drop"
+    assert label["store_id"] == "intake:dropped"
+    assert label["submitter"] == "owner"
+
+
+# -- the digest and the shape ------------------------------------------------------------------
+
+
+def test_the_digest_covers_the_body_and_detects_a_change() -> None:
+    out = stamp(access.context.cli(), "a.md", b"---\ntitle: T\n---\nBody\n")
+    assert source.verify_label(out.decode())
+    assert not source.verify_label(out.decode().replace("Body", "Bodz"))
+    assert source.verify_label(out.decode().replace("title: T", "title: U"))  # frontmatter-only
+
+
+def test_a_note_without_frontmatter_gets_a_block_and_strips_back() -> None:
+    out = stamp(access.context.cli(), "a.md", b"Plain note\n")
+    assert out.startswith(b"---\nathenaeum_source:\n")
+    assert source.strip_label(out.decode()) == ("Plain note\n", True)
+
+
+def test_a_batch_envelope_keeps_its_shape_and_gains_the_key() -> None:
+    from athenaeum.corrections import parse_batch_envelope
+
+    batch = b'{"record":"batch","schema_version":1,"batch_id":"b1","created_at":"t"}\n{"x":1}\n'
+    out = stamp(access.context.cli(), "a.jsonl", batch)
+    first, _, rest = out.decode().partition("\n")
+    assert rest == '{"x":1}\n'
+    assert parse_batch_envelope(first) is not None
+    assert json.loads(first)["batch_id"] == "b1"
+    assert source.strip_label(out.decode(), jsonl=True)[0].endswith('{"x":1}\n')
+    # a first line that is not a JSON object gets a line of its own
+    plain = stamp(access.context.cli(), "b.jsonl", b"not json\n")
+    assert plain.decode().endswith("\nnot json\n")
+    assert source.strip_label(plain.decode(), jsonl=True) == ("not json\n", True)
+
+
+def test_the_label_is_valid_yaml_with_the_core_keys() -> None:
+    out = stamp(access.context.stdio("My Client"), "a.md", b"x\n")
+    block = yaml.safe_load(out.decode().split("---\n")[1])["athenaeum_source"]
+    assert CORE_KEYS <= set(block)
+    assert block["v"] == 1 and block["content_digest"].startswith("sha256:")
+    assert "filed" not in block and "arrival" not in block  # the envelope is not ours
+
+
+# -- the storage seam -------------------------------------------------------------------------
+
+
+def test_only_the_write_that_creates_an_item_is_stamped(tmp_path: Path) -> None:
+    with acting_as(access.context.cli()):
+        store = open_stamped(tmp_path)
+        store.raw.append("s/log.md", b"first\n")
+        store.raw.append("s/log.md", b"second\n")
+    text = store.raw.read("s/log.md").decode()
+    assert text.count("athenaeum_source") == 1 and text.endswith("first\nsecond\n")
+
+
+def test_a_store_opened_outside_an_entry_point_stamps_nothing(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    with acting_as(access.context.cli()):
+        store.raw.put("a.md", b"abc")
+    assert store.raw.read("a.md") == b"abc"
+    assert isinstance(store._stamper, NoStamper)
+
+
+def test_an_explicit_stamper_wins_over_the_installed_one(tmp_path: Path) -> None:
+    with access.authorizing():
+        store = open_store(
+            {"storage": {"history": "none"}},
+            tmp_path / "k",
+            create=True,
+            cache_dir=tmp_path / "c",
+            stamper=NoStamper(),
+        )
+    assert isinstance(store._stamper, NoStamper)
