@@ -78,10 +78,10 @@ import sqlite3
 import sys
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
 from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
 
@@ -1089,16 +1089,6 @@ def check_mcp_packages(
     )
 
 
-def _parse_ts(raw: object) -> datetime | None:
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
 def _default_last_ledger_write() -> str | None:
     """Timestamp of the newest line in the witness ledger; ``None`` when the
     package does not import, the ledger is empty, or it cannot be read."""
@@ -1139,7 +1129,7 @@ def check_witness_hook_errors(
     stamps = [
         t
         for r in records
-        if r.get("import_error") is True and (t := _parse_ts(r.get("ts"))) is not None
+        if r.get("import_error") is True and (t := parse_ts_utc(r.get("ts"))) is not None
     ]
     if not stamps:
         return CheckResult(
@@ -1148,7 +1138,7 @@ def check_witness_hook_errors(
             detail="no witness import failure recorded",
         )
     newest_error = max(stamps)
-    written = _parse_ts((last_write or _default_last_ledger_write)())
+    written = parse_ts_utc((last_write or _default_last_ledger_write)())
     if written is not None and written >= newest_error:
         return CheckResult(
             name="witness_hook_errors",
