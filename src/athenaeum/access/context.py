@@ -163,6 +163,7 @@ def http(
     return RequestContext(
         principal=tuple(person) if person else None,
         on_behalf_of="/".join(person_key) if person_key else None,
+        host_application=client,
         transport="mcp",
         session=token(session),
         kind=(PrincipalKind.AGENT if person_key else PrincipalKind.ANONYMOUS).value,

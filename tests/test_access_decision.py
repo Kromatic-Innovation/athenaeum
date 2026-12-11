@@ -158,7 +158,9 @@ def test_internal_reason_keeps_the_precise_code(policy: Policy) -> None:
 
 
 def test_other_denials_are_not_collapsed(policy: Policy) -> None:
-    d = decide(_ctx(policy, "bram", host="web-public"), Right.READ, "store:company")
+    d = decide(
+        _ctx(policy, "bram", host="web-public", channel=Channel.HTTP), Right.READ, "store:company"
+    )
     assert d.public_reason == "host-not-allowed"
 
 
@@ -222,7 +224,9 @@ def test_agent_of_bram_is_held_to_the_delegation_ceiling(policy: Policy) -> None
 def test_agent_conditions_and_act_channel_still_apply(policy: Policy) -> None:
     assert (
         decide(
-            _agent(policy, "bram", groups=(), host="web-public"), Right.READ, "store:company"
+            _agent(policy, "bram", groups=(), host="web-public", channel=Channel.HTTP),
+            Right.READ,
+            "store:company",
         ).reason
         is Reason.HOST_NOT_ALLOWED
     )
@@ -386,6 +390,8 @@ def test_delegation_ceiling(policy: Policy) -> None:
     ],
 )
 def test_company_store_conditions(policy: Policy, over: dict[str, Any], reason: Reason) -> None:
+    if reason in (Reason.HOST_NOT_ALLOWED, Reason.CLIENT_TYPE):
+        over = {"channel": Channel.HTTP, **over}  # host conditions apply over HTTP
     d = decide(_ctx(policy, "bram", **over), Right.READ, "store:company")
     assert (d.allowed, d.reason) == (False, reason)
 

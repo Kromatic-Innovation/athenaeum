@@ -1922,6 +1922,7 @@ class LLMClientCache:
         api_key: str | None = None,
         max_retries: int | None = None,
         timeout: float | None = None,
+        allowed_providers: Sequence[str] | None = None,
     ) -> Any | None:
         """Resolve *knob*'s provider and return a memoized client for it.
 
@@ -1937,6 +1938,7 @@ class LLMClientCache:
             max_retries=max_retries,
             timeout=timeout,
             cache=self,
+            allowed_providers=allowed_providers,
         )
 
 
@@ -1949,6 +1951,7 @@ def build_llm_client(
     max_retries: int | None = None,
     timeout: float | None = None,
     cache: LLMClientCache | None = None,
+    allowed_providers: Sequence[str] | None = None,
 ) -> Any | None:
     """Construct the LLM client for the resolved provider (issue athenaeum#330).
 
@@ -1990,11 +1993,24 @@ def build_llm_client(
             constructs one client per DISTINCT provider, not one per knob.
             ``None`` (the default, every pre-athenaeum#786 caller) never memoizes —
             byte-identical to the pre-athenaeum#786 factory.
+        allowed_providers: the providers the content this client will see may
+            be sent to (issue athenaeum#3297), as the caller asked the access
+            module; this module imports no access code. ``None`` (the default)
+            is no restriction. When the resolved provider is not in the list,
+            no client is built and ``None`` is returned, exactly as for an
+            unconfigured ``api`` backend, so the caller skips its LLM step; no
+            other provider is ever substituted.
 
-    Returns the backend client, or ``None`` (api backend, no key).
+    Returns the backend client, or ``None`` (api backend, no key, or a provider
+    the caller is not allowed to use).
     """
     require_enabled(aspect)
     provider = resolve_provider(config, knob=knob)
+    if allowed_providers is not None and provider not in allowed_providers:
+        log.info(
+            "LLM provider %r is not allowed for this content; skipping its LLM step", provider
+        )
+        return None
 
     if cache is not None:
         cache_key = (provider, api_key, max_retries, timeout)
