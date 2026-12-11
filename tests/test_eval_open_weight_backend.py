@@ -56,7 +56,9 @@ def test_adapter_sends_system_and_user_and_shapes_response() -> None:
 def test_adapter_reports_truncation() -> None:
     post, _ = _fake_post("{", done_reason="length")
     client = mod.OllamaMessagesClient("m", post=post)
-    resp = client.messages.create(max_tokens=1, system="s", messages=[{"role": "user", "content": "x"}])
+    resp = client.messages.create(
+        max_tokens=1, system="s", messages=[{"role": "user", "content": "x"}]
+    )
     assert resp.stop_reason == "max_tokens"
 
 

@@ -112,7 +112,7 @@ def _http_post(url: str, payload: dict[str, Any], timeout: float) -> dict[str, A
         data=json.dumps(payload).encode("utf-8"),
         headers={"content-type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- local server URL from the CLI
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -216,7 +216,9 @@ def run_comparator(pairs: Sequence[Any], current: Any, open_client: Any) -> list
     rows = []
     for i, pair in enumerate(pairs):
         truth = VERDICT_TO_RELATION.get(pair.claude_verdict, f"other:{pair.claude_verdict}")
-        cur, cur_s = _timed(lambda: content_relation(pair.page_a, pair.page_b, current, None).relation)
+        cur, cur_s = _timed(
+            lambda: content_relation(pair.page_a, pair.page_b, current, None).relation
+        )
         opn, opn_s = _timed(
             lambda: content_relation(pair.page_a, pair.page_b, open_client, None).relation
         )
@@ -252,7 +254,9 @@ def confusion(rows: Sequence[CaseRow], arm: str) -> Counter[tuple[str, str]]:
     return Counter((r.truth, getattr(r, arm) or "(none)") for r in rows)
 
 
-def verdict(ck: dict[str, dict[str, Any]], cmp: dict[str, dict[str, Any]], majority: float) -> list[tuple[str, bool]]:
+def verdict(
+    ck: dict[str, dict[str, Any]], cmp: dict[str, dict[str, Any]], majority: float
+) -> list[tuple[str, bool]]:
     """The three pre-registered pass-bar checks (athenaeum#2314 comment of 2026-12-10)."""
     checks = [
         (
@@ -325,7 +329,8 @@ def render(
     for arm, label in (("current", "current model"), ("open", open_model)):
         s = ck[arm]
         lines.append(
-            f"| {label} | {s['accuracy']:.3f} | {s['correct']}/{s['n']} | {s['failed']} | {s['median_s']:.2f} | {s['total_s']:.0f} |"
+            f"| {label} | {s['accuracy']:.3f} | {s['correct']}/{s['n']} | {s['failed']} | "
+            f"{s['median_s']:.2f} | {s['total_s']:.0f} |"
         )
     kinds = ("fact", "observation", "opinion", "decision", "policy", "definition")
     for arm, label in (("current", "current model"), ("open", open_model)):
@@ -336,14 +341,16 @@ def render(
         "",
         "Pair selection: " + ", ".join(f"{k}={v}" for k, v in cmp_selection.items()) + ".",
         "",
-        "| arm | agreement with recorded verdict | correct | unavailable | false merges | median s/call | total s |",
+        "| arm | agreement with recorded verdict | correct | unavailable | false merges | "
+        "median s/call | total s |",
         "|---|---|---|---|---|---|---|",
     ]
     for arm, label in (("current", "current model (re-run)"), ("open", open_model)):
         s = cmp[arm]
         lines.append(
             f"| {label} | {s['accuracy']:.3f} | {s['correct']}/{s['n']} | {s['failed']} | "
-            f"{s.get('false_merges', 0)}/{s.get('non_duplicate_pairs', 0)} | {s['median_s']:.2f} | {s['total_s']:.0f} |"
+            f"{s.get('false_merges', 0)}/{s.get('non_duplicate_pairs', 0)} | "
+            f"{s['median_s']:.2f} | {s['total_s']:.0f} |"
         )
     rels = ("equivalent", "compatible", "conflicting")
     for arm, label in (("current", "current model (re-run)"), ("open", open_model)):
@@ -376,7 +383,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
-        print("refusing to run: ANTHROPIC_API_KEY is unset (the current-model arm needs it)", file=sys.stderr)
+        print(
+            "refusing to run: ANTHROPIC_API_KEY is unset (the current-model arm needs it)",
+            file=sys.stderr,
+        )
         return 1
     import anthropic
 
@@ -392,7 +402,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     pairs = pairs[: args.max_pairs]
 
     if not cases or not pairs:
-        print(f"refusing to run: {len(cases)} claim_kind cases, {len(pairs)} comparator pairs", file=sys.stderr)
+        print(
+            f"refusing to run: {len(cases)} claim_kind cases, {len(pairs)} comparator pairs",
+            file=sys.stderr,
+        )
         return 2
 
     ck_rows = run_claim_kind(cases, current, open_client)
