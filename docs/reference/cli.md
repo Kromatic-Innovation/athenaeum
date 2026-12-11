@@ -71,7 +71,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum dimensions compare`](#athenaeum-dimensions-compare) (command) — Compare two wiki pages' coordinates axis-by-axis, one relation per dimension.
 - [`athenaeum dimensions show`](#athenaeum-dimensions-show) (command) — Show one wiki page's coordinates across every registered dimension.
 - [`athenaeum disable`](#athenaeum-disable) (command) — Turn athenaeum's background work off (compile, detectors, recall, notifications). Reversible with 'athenaeum enable'.
-- [`athenaeum doctor`](#athenaeum-doctor) (command) — Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time. Exits non-zero on any failed check.
+- [`athenaeum doctor`](#athenaeum-doctor) (command) — Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time, and (storage_layout) whether [`athenaeum storage migrate`](#athenaeum-storage-migrate) has data to move before [`athenaeum run`](#athenaeum-run) will start. Exits non-zero on any failed check.
 - [`athenaeum drain`](#athenaeum-drain) (command) — Supervised API+batch drain of the raw-intake backlog (cost-guarded)
 - [`athenaeum drops`](#athenaeum-drops) (group) — Inspect and recover from the drop ledger -- raw files the last run consumed without creating or updating anything. 'list' shows recent drops; 'restore <ref>' re-queues one as raw intake.
 - [`athenaeum drops list`](#athenaeum-drops-list) (command) — List recorded drops, newest first.
@@ -938,7 +938,7 @@ Turn athenaeum's background work off (compile, detectors, recall, notifications)
 
 ## `athenaeum doctor`
 
-Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time. Exits non-zero on any failed check.
+Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time, and (storage_layout) whether [`athenaeum storage migrate`](#athenaeum-storage-migrate) has data to move before [`athenaeum run`](#athenaeum-run) will start. Exits non-zero on any failed check.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
