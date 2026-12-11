@@ -146,8 +146,9 @@ def _as_hook(fn: Callable[..., int]) -> Callable[..., int]:
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> int:
         from athenaeum import access
+        from athenaeum.request_context import acting_as
 
-        with access.entry(access.context.hook()):
+        with acting_as(access.context.hook()), access.authorizing():
             return fn(*args, **kwargs)
 
     return wrapper

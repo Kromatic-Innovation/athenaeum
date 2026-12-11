@@ -938,8 +938,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     from athenaeum import access
+    from athenaeum.request_context import acting_as
 
-    with access.entry(access.context.hook()):
+    with acting_as(access.context.hook()), access.authorizing():
         return _run_hook(argv)
 
 

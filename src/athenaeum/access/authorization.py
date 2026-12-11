@@ -3,8 +3,8 @@
 
 :func:`authorizer` builds an :class:`AccessAuthorizer`, the object
 :func:`athenaeum.storage.open_store` is given as ``authorizer=`` (directly, or
-through :func:`entry`, which installs :func:`authorizer` as the factory for every
-store opened inside an entry point). Storage never imports this module.
+through :func:`authorizing`, which installs :func:`authorizer` as the factory for
+every store opened inside an entry point). Storage never imports this module.
 
 One check, in order
 -------------------
@@ -52,21 +52,22 @@ from athenaeum.access.decision import AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
-from athenaeum.request_context import RequestContext, acting_as
-from athenaeum.storage.authz import (
-    Decision,
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import AuthzDecision as Decision
+from athenaeum.storage import (
     DefaultAuthorizer,
+    StorageAdapter,
     VaultReadCheck,
+    available_adapters,
     using_authorizer,
 )
-from athenaeum.storage.routing import StorageAdapter, available_adapters
 
 __all__ = [
     "OP_RIGHTS",
     "SYSTEM_PRINCIPALS",
     "AccessAuthorizer",
     "authorizer",
-    "entry",
+    "authorizing",
 ]
 
 #: The right each storage operation needs. The dotted names are the issue's
@@ -224,12 +225,12 @@ class AccessAuthorizer:
         if registry is None or not key:
             return None, None
         try:
-            found = registry.resolve(tuple(key))
+            found = registry._resolve_at(tuple(key))
         except (TypeError, ValueError):
             return None, None
         return (found.id, found.kind) if found is not None else (None, None)
 
-    def resolve(self, caller: RequestContext) -> _Resolved | None:
+    def resolve_caller(self, caller: RequestContext) -> _Resolved | None:
         """Resolve *caller*; ``None`` for a system caller whose name is unknown."""
         policy = self.policy
         name = caller.system_name if caller.transport == "system" else None
@@ -310,7 +311,7 @@ class AccessAuthorizer:
         right = OP_RIGHTS.get(op)
         if right is None:
             return Decision.deny(f"unknown operation {op!r}")
-        resolved = self.resolve(caller)
+        resolved = self.resolve_caller(caller)
         if resolved is None:
             decision = Decision.deny(f"unknown system caller {caller.system_name!r}")
             return self._logged(caller, None, right, location, decision, Reason.UNKNOWN_PRINCIPAL)
@@ -437,7 +438,12 @@ def authorizer(
 
 
 @contextmanager
-def entry(caller: RequestContext) -> Iterator[RequestContext]:
-    """Run an entry point's work as *caller*, with :func:`authorizer` for every store it opens."""
-    with acting_as(caller), using_authorizer(authorizer):
-        yield caller
+def authorizing() -> Iterator[None]:
+    """Give every store opened in the block, unless given ``authorizer=``, :func:`authorizer`.
+
+    An entry point runs its work as ``with acting_as(caller), access.authorizing():``;
+    the caller comes from :mod:`athenaeum.access.context`. Running as a caller stays
+    in the entry point (a surface), never in the access package.
+    """
+    with using_authorizer(authorizer):
+        yield

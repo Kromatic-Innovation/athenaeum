@@ -709,9 +709,10 @@ def main(argv: list[str] | None = None) -> int:
         # athenaeum#3292: the access module is the authorizer of every store the
         # command opens, and the caller carries the full command-line context.
         from athenaeum import access
+        from athenaeum.request_context import acting_as
 
         caller = access.context.serve() if args.command == "serve" else access.context.cli()
-        with access.entry(caller):
+        with acting_as(caller), access.authorizing():
             return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry

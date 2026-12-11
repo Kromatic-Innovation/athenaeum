@@ -227,7 +227,7 @@ def test_system_callers_resolve_to_operator_librarian_or_anonymous(
     tmp_path: Path, name: str, kind: PrincipalKind, owner: bool, channel: Channel
 ) -> None:
     authz = access.authorizer(_config(policy=True), tmp_path, cache_dir=tmp_path / "cache")
-    resolved = authz.resolve(RequestContext.system(name))
+    resolved = authz.resolve_caller(RequestContext.system(name))
     assert resolved is not None
     assert resolved.kind is kind
     assert resolved.ctx.is_owner is owner

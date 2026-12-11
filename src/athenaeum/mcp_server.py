@@ -4612,6 +4612,7 @@ def create_server(
     from fastmcp.server.middleware import Middleware as _FastMCPMiddleware
 
     from athenaeum.request_context import RequestContext as _RequestContext
+    from athenaeum.request_context import acting_as as _acting_as
     from athenaeum.request_context import current_caller as _current_caller
 
     # Athenaeum#3449: a provider that raises must fail only the calls that need
@@ -4632,7 +4633,7 @@ def create_server(
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
             try:
-                with _access.entry(_request_context(context, principal)):
+                with _acting_as(_request_context(context, principal)), _access.authorizing():
                     return await call_next(context)
             finally:
                 _PRINCIPAL_ERROR.reset(token)

@@ -37,11 +37,10 @@ Layering: L3 (access). Imports the tier-0 request context and vocabularies only.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Right
-from athenaeum.request_context import RequestContext
+from athenaeum.request_context import SYSTEM_PREFIX, RequestContext
 
 __all__ = [
     "BUILDERS",
@@ -93,9 +92,11 @@ def _scopes(scopes: object) -> tuple[str, ...] | None:
 
 def system(name: str, channel: Channel, *, request_id: str | None = None) -> RequestContext:
     """A system caller *name* arriving by *channel*: a local routine of the install."""
-    base = RequestContext.system(name)
-    return dataclasses.replace(
-        base,
+    # The record of a system caller, as ``RequestContext.system`` makes it. Only an
+    # entry point (a surface) runs work as it, with ``acting_as``.
+    return RequestContext(
+        principal=f"{SYSTEM_PREFIX}{name}",
+        transport="system",
         kind=(PrincipalKind.LIBRARIAN if name == "scheduled" else PrincipalKind.PERSON).value,
         channel=channel.value,
         proof=IdentityProof.LOCAL_ACCOUNT.value,
@@ -106,8 +107,9 @@ def system(name: str, channel: Channel, *, request_id: str | None = None) -> Req
 
 def serve() -> RequestContext:
     """A server process outside any one request: anonymous, never the owner."""
-    return dataclasses.replace(
-        RequestContext.system("serve"),
+    return RequestContext(
+        principal=f"{SYSTEM_PREFIX}serve",
+        transport="system",
         kind=PrincipalKind.ANONYMOUS.value,
         proof=IdentityProof.NONE.value,
         act_authorship=Authorship.UNKNOWN.value,
