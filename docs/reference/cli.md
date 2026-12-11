@@ -148,6 +148,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum relevance-policy report`](#athenaeum-relevance-policy-report) (command) — List existing wiki pages that match each `never` rule (read-only; a new `never` rule applies forward only) and how many live pages each `always` rule protects from retirement.
 - [`athenaeum repair`](#athenaeum-repair) (command) — Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum reresolve-questions`](#athenaeum-reresolve-questions) (command) — Re-resolve open proposal-less pending questions (self-heal transient cap/offline escalations)
+- [`athenaeum resolve-handles`](#athenaeum-resolve-handles) (command) — Look up many handles (for example email addresses) in one process
 - [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 - [`athenaeum run`](#athenaeum-run) (command) — Run the librarian pipeline
 - [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
@@ -1920,6 +1921,19 @@ Re-resolve open proposal-less pending questions (self-heal transient cap/offline
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
+
+## `athenaeum resolve-handles`
+
+Look up many handles (for example email addresses) in one process
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--audience` | — | — | Run the lookups under a restricted read scope, as `recall --audience` does: a page not tagged for one of these comma-separated roles reports as not found. Unset = owner = full access. |
+| `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
+| `--file` | — | — | Read handles from this file, one per line (default: stdin) |
+| `--include-sensitive` | off (flag absent) | — | Include each resolved entity's sensitive values (with their facts), as `recall --include-sensitive` does for one handle. Default off: each withheld field is reported as a redaction marker naming how many values exist, so withheld never looks like absent. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--usage-class` | `[]` | observed, provider, unclassified | With --include-sensitive, return only sensitive values of this usage class (repeatable; one of observed, provider, unclassified). Default: every value. |
 
 ## `athenaeum retire`
 
