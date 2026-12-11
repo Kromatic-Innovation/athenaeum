@@ -96,7 +96,7 @@ On claude 2.1.326, Linux:
 | Queued prompts fire the hook with their own `prompt_id` | **false**: the queued prompt reuses the id of the prompt it queued behind |
 | Slash-command stdin carries `<command-args>` inline | **false**: raw `/name args` line (see above) |
 | A slash command's transcript record carries `promptSource` | **false**: absent, so intake cannot attest it today |
-| claude.ai bridge sessions expose `CLAUDE_CODE_BRIDGE_SESSION_ID` | still assumed, not observable here |
+| claude.ai bridge sessions expose `CLAUDE_CODE_BRIDGE_SESSION_ID` | still assumed, not observable here (settled 2026-12-10: see claude-entry-paths-bridge-row-2026-12-10.md) |
 | `CLAUDE_CODE_SESSION_ATTENDED` semantics are stable | consistent across this run (`1` interactive, `0` headless) |
 | The first prompt of a `claude "<prompt>"` launch is distinguishable | **confirmed live for a single-line prompt** once the `ps` matching was fixed. Multi-line and very long prompts are covered by unit tests only; they were not run live |
 
