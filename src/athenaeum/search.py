@@ -61,6 +61,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -2547,6 +2548,29 @@ def _hits_from_query_results(
     return hits
 
 
+# athenaeum#3873: the first CPython the `vector` extra's `chromadb` dependency is
+# NOT installed on (pyproject.toml marks it `python_version < "3.15"`): chromadb
+# needs onnxruntime, which has no wheel for it yet.
+_VECTOR_EXTRA_FIRST_UNSUPPORTED_PYTHON = (3, 15)
+
+
+def _vector_unavailable_reason(version: tuple[int, int] | None = None) -> str:
+    """Say why chromadb is missing and what to do, for the running Python.
+
+    On a Python the ``vector`` extra does not cover, ``pip install
+    athenaeum[vector]`` succeeds without chromadb (environment marker), so the
+    only place an installer can be told why is here, when the backend is used.
+    """
+    major_minor = version or (sys.version_info[0], sys.version_info[1])
+    if major_minor >= _VECTOR_EXTRA_FIRST_UNSUPPORTED_PYTHON:
+        return (
+            f"The vector extra is not available on Python "
+            f"{major_minor[0]}.{major_minor[1]} yet (onnxruntime has no wheel for "
+            "it); use Python 3.13/3.14 or set search_backend: fts5."
+        )
+    return "Install with: pip install athenaeum[vector]"
+
+
 class VectorBackend:
     """Semantic search via chromadb with local embeddings.
 
@@ -2723,7 +2747,7 @@ class VectorBackend:
         except ImportError as exc:
             raise ImportError(
                 "Vector backend requires chromadb. "
-                "Install with: pip install athenaeum[vector]"
+                + _vector_unavailable_reason()
             ) from exc
 
     def _embedding_function(self) -> Any | None:
@@ -3193,9 +3217,9 @@ class VectorBackend:
 
                 logging.getLogger(__name__).warning(
                     "search: search_backend=\"vector\" is configured but chromadb "
-                    "is not installed -- install the vector extra "
-                    "(pip install athenaeum[vector]) for semantic search; "
-                    "falling back to the fts5 backend for this query."
+                    "is not installed -- %s "
+                    "Falling back to the fts5 backend for this query.",
+                    _vector_unavailable_reason(),
                 )
             return FTS5Backend().query(
                 query,

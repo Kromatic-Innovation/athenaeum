@@ -91,6 +91,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- `chromadb` in the `vector` extra is now marked `python_version < "3.15"`, so
+  `pip install athenaeum[vector]` succeeds on Python 3.15 (where `onnxruntime`
+  has no wheel) instead of failing with `ResolutionImpossible`. Selecting
+  `search_backend: vector` there now says the vector extra is not available on
+  that Python yet and to use 3.13/3.14 or `fts5`, in both the fallback warning
+  and the `ImportError` (athenaeum#3873; unblocking path athenaeum#3345).
+
 - The access module is now the store's authorizer at every entry point
   (athenaeum#3292). The command line, the Claude Code and Codex hooks and
   each MCP tool call open their stores with `athenaeum.access.authorizer()`
@@ -186,10 +193,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   found by recording the full test suite and by reading the code, grouped
   into 19 per-entry-point migrations, each filed as a child of
   athenaeum#3646 (athenaeum#3846).
+- Docs: the tracker-citation rule in `AGENTS.md` and `CONTRIBUTING.md`
+  now says to write `Kromatic-Innovation/athenaeum#NNN` after a closing
+  keyword, because GitHub does not close an issue on `athenaeum#NNN`
+  (athenaeum#3876).
 
 ### Added
 
 - `athenaeum doctor` now fails, naming the missing package and the install extra, when an enabled feature cannot import what it needs: an explicit `search_backend: vector` without `chromadb`, the witness ledger on without `athenaeum_witness`, a registered MCP server without `mcp`/`fastmcp`, or a `witness_hook_errors.jsonl` import failure newer than the last ledger write. Features that are off are skipped (athenaeum#3872).
+- A CI job, `extras-resolve`, resolves each extra (`mcp`, `vector`, `witness`
+  and the combined set) for Python 3.13, 3.14 and 3.15 and reports every
+  (Python, extra) result in its job summary. It is not part of `CI Required`:
+  a newer Python that fails is reported, not blocking. CONTRIBUTING.md and the
+  install guide now state which Python each extra works on (athenaeum#3873).
 
 - `athenaeum.access.allowed_providers(store, *more, universe=...)` returns the
   model providers a store's content may be sent to: its `llm` list, or every
