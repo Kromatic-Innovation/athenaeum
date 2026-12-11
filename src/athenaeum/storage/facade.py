@@ -119,6 +119,7 @@ __all__ = [
     "SourceStamper",
     "StorageFacade",
     "UnclassifiedPathError",
+    "VaultReadAsked",
     "acting_as",
     "content_reader_for",
     "facade_for",
@@ -172,6 +173,9 @@ _Names = list[str]
 CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
+#: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
+#: as stored and are never handed a value, whatever they are entitled to (athenaeum#3524).
+_PIPELINE_SYSTEM_CALLERS = frozenset({"scheduled", "librarian"})
 
 
 @dataclass(frozen=True)
@@ -1350,12 +1354,19 @@ class RawSpace(Space):
 
 
 class VaultSpace:
-    """The vault read join: a pointer's ``(class, record id)`` back to its value.
+    """The one place a pointer becomes a value again (athenaeum#3524).
 
-    Every read passes the authorizer for the vault location (which audits a
-    sensitive one) before the backend is touched. A refusal, an unknown class or
-    record, a record that is not what the pointer named: all answer ``None``
-    alike, so a failure cannot be used to probe the vault.
+    Text leaves the store with its pointers in place. :meth:`resolve` reveals or withholds
+    each pointer for the ambient caller. Only the two delivery edges call it (an entity
+    read that asks for sensitive values, and the command-line query); recall never
+    reveals a value, it only asks whether the caller may read a record. A pipeline caller
+    (``system:scheduled``, ``system:librarian``) is never handed a value, whatever it may
+    otherwise read, so compile, merge and index builds see pointers only.
+
+    Every read passes the class ``read_policy`` and then the authorizer for the vault
+    location (which audits a sensitive one in ``access_audit``) before the backend is
+    touched. A refusal, an unknown class or record, a record that is not what the pointer
+    named: all answer ``None`` alike, so a failure cannot be used to probe the vault.
     """
 
     def __init__(self, facade: StorageFacade) -> None:
@@ -1364,6 +1375,26 @@ class VaultSpace:
     def locations(self, sensitivity_class: str) -> tuple[str, ...]:
         """The locations *sensitivity_class* is stored in, primary first."""
         return _screen.vault_read_targets(sensitivity_class, self._facade._config)
+
+    def may_read(self, location: str, caller: RequestContext | None = None) -> bool:
+        """Whether *caller* (the ambient one by default) may read the vault *location*.
+
+        The authorizer's answer, with the same ``access_audit`` row as a read of a record in it.
+        """
+        facade = self._facade
+        try:
+            facade._gate(facade._caller() if caller is None else caller, "read", [location])
+        except AccessDenied:
+            return False
+        return True
+
+    def read_check(self) -> VaultReadAsked:
+        """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
+
+        For the places that gate a page's values on a vault grant (``vault_read_allowed``
+        in the entity and decision reads). ``denied`` says whether any vault refused.
+        """
+        return VaultReadAsked(self, self._facade._caller())
 
     def read(
         self,
@@ -1377,6 +1408,8 @@ class VaultSpace:
         The class's ``read_policy`` is always applied, for the caller's audience
         (see ``open_store(caller_audience=...)``), then any *authorized* check
         (``class -> bool``) the caller adds; both run before any location is asked.
+        A pipeline caller is refused alike. The value is returned as stored: text built
+        from it for delivery goes through :meth:`resolve`, which marks it.
         """
         facade = self._facade
         if not isinstance(record_id, str) or not isinstance(sensitivity_class, str):
@@ -1387,6 +1420,8 @@ class VaultSpace:
         ):
             return None
         caller = facade._caller()
+        if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
+            return None
         # The class's own ``read_policy`` runs first, before any location is asked or
         # audited (the legacy read's order), and is not optional: *authorized* can only
         # narrow it further.
@@ -1418,13 +1453,40 @@ class VaultSpace:
         return _screen.value_from_vault_body(body)
 
     def resolve(self, text: str, *, authorized: Callable[[str], bool] | None = None) -> str:
-        """Replace each resolvable pointer in *text* with its value; leave the rest."""
+        """Replace each resolvable pointer in *text* with its value; leave the rest.
+
+        A pointer that is withheld, missing or mismatched stays exactly as it was, so the
+        three cannot be told apart. Each revealed value is prefixed with
+        :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
+        carries it, so revealed text is never stored back.
+        """
 
         def sub(match: re.Match[str]) -> str:
             value = self.read(match.group(1), match.group(2), authorized=authorized)
-            return match.group(0) if value is None else value
+            return match.group(0) if value is None else _screen.REVEALED_MARK + value
 
         return _screen._POINTER_RE.sub(sub, text)
+
+
+class VaultReadAsked:
+    """A ``vault -> bool`` read check for one caller, asking the facade's authorizer once per vault.
+
+    Built by :meth:`VaultSpace.read_check` for the caller ambient at that moment, so the
+    one decision (and its audit row) is the facade's, not a second gate's.
+    """
+
+    def __init__(self, vault: VaultSpace, caller: RequestContext) -> None:
+        self._vault = vault
+        self._caller = caller
+        self._answers: dict[str, bool] = {}
+        self.denied = False
+
+    def __call__(self, location: str) -> bool:
+        if location not in self._answers:
+            allowed = self._vault.may_read(location, self._caller)
+            self._answers[location] = allowed
+            self.denied = self.denied or not allowed
+        return self._answers[location]
 
 
 #: Namespaces whose objects are screened on the way in, and those whose
@@ -1839,6 +1901,12 @@ class StorageFacade:
             )
         return data
 
+    @staticmethod
+    def _refuse_revealed(namespace: str, name: str, data: bytes) -> None:
+        """Refuse *data* that carries a revealed value's mark (athenaeum#3524)."""
+        if _screen.REVEALED_MARK.encode("utf-8") in data:
+            _screen.refuse_revealed(data.decode("utf-8", "replace"), f"{namespace}:{name}")
+
     def _screen_job(
         self, ref: Ref, data: bytes, locations: Sequence[str]
     ) -> _screen.ScreenJob | None:
@@ -1846,6 +1914,7 @@ class StorageFacade:
         namespace = ref.namespace
         if _registry.privacy_treatment(namespace, ref.name) != _registry.ROUTE:
             return None
+        self._refuse_revealed(namespace, ref.name, data)
         if namespace not in _SCREENED_NAMESPACES:
             return None  # a ledger's declared fields are screened by _screen_ledger
         if namespace == "pages" and any(
@@ -1903,6 +1972,7 @@ class StorageFacade:
             # Rows are JSON lines; the namespace also holds binary proofs (``.ots``,
             # ``.tsr`` under ``_witness_anchors/``) that carry no text to screen.
             return data
+        self._refuse_revealed(namespace, name, data)
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:

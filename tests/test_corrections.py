@@ -43,7 +43,7 @@ from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
 from athenaeum.storage import content_reader_for, facade_for, has_raw_hold, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
-from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
+from athenaeum.trust_graph import TrustGraphConfigError, parse_edge
 from tests.reader_support import reader_over
 
 # ---------------------------------------------------------------------------
@@ -5213,24 +5213,20 @@ class TestTrustDryRunReport:
 
 
 # ---------------------------------------------------------------------------
-# TG6 (issue athenaeum#2334): attestation tie-break and demote-on-broken-
-# chain, wired into the tier-0 seam TG3 established. Two layers:
+# Witness attestation and equal-rank conflicts (issue athenaeum#2334 added an
+# attestation tie-break to `decide_verdict`; it has been removed). Two layers:
 #
-# - `TestDecideVerdictAttestation*`: `decide_verdict` directly, with a
-#   caller-supplied `attestation=(incoming, existing)` pair -- no ledger,
-#   no receipt, proving the tie-break's PLACEMENT (before observed_at,
-#   never overriding rank) in isolation.
+# - `TestDecideVerdictHasNoAttestationInput`: `decide_verdict` directly --
+#   it takes no attestation input, so equal rank is ordered by observed_at.
 # - `TestAttestationEndToEnd`: through `process_correction_record` against
-#   a real fixture witness ledger + receipt, proving the actual join
-#   (`corrections._claim_attestation`) and the demotion re-check are wired,
-#   not just the pure decide_verdict plumbing.
+#   a real fixture witness ledger + receipt, with the source-trust and
+#   witness-attestation flags on -- a `witness_ref` on the incumbent page
+#   never changes the verdict.
 # ---------------------------------------------------------------------------
 
 
-class TestDecideVerdictAttestationPlacement:
-    """`attestation` is consulted ONLY in the `incoming_rank ==
-    existing_rank` branch, and BEFORE the `observed_at` tie-break
-    (operator ruling OQ1)."""
+class TestDecideVerdictHasNoAttestationInput:
+    """Equal-rank conflicts are ordered by `observed_at` alone."""
 
     def _kwargs(self, **overrides) -> dict:
         base = dict(
@@ -5246,109 +5242,24 @@ class TestDecideVerdictAttestationPlacement:
         base.update(overrides)
         return base
 
-    def test_attestation_omitted_is_byte_identical_to_pre_tg6(self) -> None:
-        """AC1/AC5: every pre-existing caller omits `attestation` --
-        `None` must reproduce exactly today's observed_at tie-break."""
+    def test_decide_verdict_takes_no_attestation_parameter(self) -> None:
+        import inspect
+
+        assert "attestation" not in inspect.signature(decide_verdict).parameters
+        with pytest.raises(TypeError):
+            decide_verdict(**self._kwargs(attestation=None))
+
+    def test_equal_rank_newer_incoming_applies(self) -> None:
         verdict, reason = decide_verdict(**self._kwargs())
         assert verdict == "apply"
-        assert "newer" in reason
+        assert reason == "equal rank, newer observed_at wins"
 
-    def test_incoming_attestation_outranks_wins_even_though_observed_at_would_say_otherwise(
-        self,
-    ) -> None:
-        """Places attestation strictly BEFORE observed_at: incoming is
-        OLDER (would defer on dates alone) but more strongly attested."""
+    def test_equal_rank_older_incoming_defers(self) -> None:
         verdict, reason = decide_verdict(
-            **self._kwargs(
-                observed_at="2026-08-01",
-                existing_updated="2026-08-06",
-                attestation=(
-                    AttestedClaim(effective_strength="hardware"),
-                    NO_ATTESTATION,
-                ),
-            )
-        )
-        assert verdict == "apply"
-        assert "attestation tie-break" in reason
-
-    def test_existing_attestation_outranks_defers_even_though_observed_at_would_say_otherwise(
-        self,
-    ) -> None:
-        """Mirror of the above: existing is NEWER (would also defer on
-        dates alone, so this alone wouldn't distinguish the two code
-        paths) -- made unambiguous by starting from a date pair that
-        favors INCOMING, so only the attestation tie-break can produce
-        "defer" here."""
-        verdict, reason = decide_verdict(
-            **self._kwargs(
-                observed_at="2026-08-06",
-                existing_updated="2026-08-01",
-                attestation=(
-                    NO_ATTESTATION,
-                    AttestedClaim(effective_strength="hardware"),
-                ),
-            )
+            **self._kwargs(observed_at="2026-08-01", existing_updated="2026-08-06")
         )
         assert verdict == "defer"
-        assert "attestation tie-break" in reason
-
-    def test_equal_attestation_falls_through_to_observed_at(self) -> None:
-        """AC1: neither side attested (the common case) -- behaves exactly
-        as if `attestation` were omitted."""
-        verdict, reason = decide_verdict(
-            **self._kwargs(
-                observed_at="2026-08-06",
-                existing_updated="2026-08-01",
-                attestation=(NO_ATTESTATION, NO_ATTESTATION),
-            )
-        )
-        assert verdict == "apply"
-        assert "newer" in reason
-        assert "attestation" not in reason
-
-    def test_attestation_never_consulted_for_a_rank_difference(self) -> None:
-        """AC3: a strongly attested LOWER-ranked claim must not win. Here
-        incoming (`api:govdb`, rank 3) carries the strongest possible
-        attestation and existing (`user:`, rank 1) carries none at all --
-        existing still wins outright, because this branch is never
-        reached once a rank difference has already decided the verdict."""
-        verdict, reason = decide_verdict(
-            existing_source="user:self-report",
-            incoming_source="api:govdb",
-            existing_value="100",
-            incoming_value="999999",
-            observed_at="2026-08-06",
-            monotone=False,
-            op="set",
-            existing_updated="2020-01-01",
-            attestation=(
-                AttestedClaim(effective_strength="hardware"),
-                NO_ATTESTATION,
-            ),
-        )
-        assert verdict == "defer"
-        assert "rank" in reason
-        assert "attestation" not in reason
-
-    def test_attestation_never_consulted_for_a_monotone_op(self) -> None:
-        """F9 (shared with the edge layer): attestation is an edge-
-        adjacent override and must never grant monotone unset either."""
-        verdict, reason = decide_verdict(
-            existing_source="api:govdb",
-            incoming_source="api:govdb",
-            existing_value=True,
-            incoming_value=None,
-            observed_at="2026-08-06",
-            monotone=True,
-            op="set",
-            existing_updated="2026-08-01",
-            attestation=(
-                AttestedClaim(effective_strength="hardware"),
-                NO_ATTESTATION,
-            ),
-        )
-        assert verdict == "defer"
-        assert "monotone" in reason
+        assert reason == "equal rank, existing is newer"
 
 
 def _append_witness_line(d: Path, **overrides: object) -> Any:
@@ -5413,13 +5324,16 @@ def _write_receipt(wiki: Path, **overrides: object) -> ReceiptEntry:
 
 
 class TestAttestationEndToEnd:
-    """The real join (`corrections._claim_attestation`), through
-    `process_correction_record` against a fixture witness ledger +
-    receipt -- not just `decide_verdict`'s own plumbing."""
+    """Through `process_correction_record` against a fixture witness ledger
+    + receipt, with source trust on: an attested incumbent page is ordered
+    against an equal-rank incoming claim by `observed_at` alone."""
 
-    def _config(self) -> dict:
+    def _config(self, *, witness_attestation: bool = False) -> dict:
         cfg = _fields_config(payout_amount={"shape": "scalar", "writers": ["govdb-feed"]})
-        return _with_trust(cfg, enabled=True, edges=[])
+        cfg = _with_trust(cfg, enabled=True, edges=[])
+        if witness_attestation:
+            cfg["librarian"]["witness_attestation_enabled"] = True
+        return cfg
 
     def _record(self, **overrides: object) -> dict:
         record = {
@@ -5434,13 +5348,12 @@ class TestAttestationEndToEnd:
         record.update(overrides)
         return record
 
-    def test_verified_anchored_intact_attestation_beats_a_newer_incoming_date(
+    def test_verified_anchored_intact_attestation_loses_to_a_newer_incoming_date(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """AC (OQ1 tie-break): the EXISTING claim is `witnessed:`, strongly
-        attested, chain-intact -- it wins the tie against an incoming
-        claim of the SAME rank with a NEWER `observed_at`, which the
-        pre-TG6 observed_at tie-break alone would have applied."""
+        """The EXISTING claim is `witnessed:`, strongly attested and
+        chain-intact. An incoming claim of the SAME rank with a NEWER
+        `observed_at` still applies: attestation is not a tie-break."""
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
@@ -5458,6 +5371,7 @@ class TestAttestationEndToEnd:
                 "source": "witnessed:s1#turn1",
                 "source_type": "witnessed",
                 "witness_ref": witness_ref,
+                "updated": "2026-08-01",
             },
         )
         _write_receipt(
@@ -5475,15 +5389,14 @@ class TestAttestationEndToEnd:
             registry_entities={},
             config=self._config(),
         )
-        assert result.disposition == "deferred-lower-precedence"
-        assert "attestation tie-break" in result.reason
+        assert result.disposition == "applied"
+        assert result.reason == "equal rank, newer observed_at wins"
 
     def test_unverified_attestation_has_no_effect_observed_at_decides(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """AC1: the SAME setup, but the receipt's strength is `"none"`
-        (unverified) -- the newer incoming date wins exactly as it would
-        with the flag off."""
+        """The SAME setup, but the receipt's strength is `"none"`
+        (unverified) -- the newer incoming date wins."""
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
@@ -5522,13 +5435,12 @@ class TestAttestationEndToEnd:
         assert result.disposition == "applied"
         assert "newer observed_at wins" in result.reason
 
-    def test_broken_chain_demotes_exactly_like_unverified(
+    def test_broken_chain_incumbent_loses_to_a_newer_incoming_date(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """AC2: same strong receipt as the first test, but the ledger's
-        chain has since broken -- the demotion must be re-derived FRESH at
-        decision time (failure class F6), not read off whatever the
-        receipt said when it was written."""
+        """Same strong receipt as the first test, but the ledger's chain
+        has since broken -- observed_at decides, as it does for every
+        equal-rank conflict."""
         witness_dir = tmp_path / "witness"
         line0 = _append_witness_line(witness_dir, prompt_id="p0", turn=0)
         line1 = _append_witness_line(witness_dir, prompt_id="p1", turn=1)
@@ -5574,10 +5486,9 @@ class TestAttestationEndToEnd:
     def test_no_ledger_at_all_is_byte_identical_to_flag_off(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """AC5: today's host state -- no ledger directory exists at all.
-        No claim ever carries a `witness_ref`, so this must behave
-        identically to the flag being off, with zero crashes from the
-        missing ledger dir."""
+        """No ledger directory exists at all and no claim carries a
+        `witness_ref`: rank decides, with no crash from the missing
+        ledger dir."""
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
 
         wiki = tmp_path / "wiki"
@@ -5606,15 +5517,9 @@ class TestAttestationEndToEnd:
     def test_witness_ref_with_no_live_ledger_is_byte_identical_to_flag_off(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """Seer finding on PR athenaeum#2410 (issue athenaeum#2334): a claim
-        carries a `witness_ref` and a receipt exists for it (an orphaned
-        receipt from a ledger that was later deleted, or never enabled on
-        this host after the claim was written), but the LOCAL ledger
-        directory has no partitions at all. `chain_intact_through` is
-        vacuously `True` on an absent ledger (nothing to find a break in) --
-        that vacuous truth must never be read as "verified". AC1/AC5: this
-        must stay byte-identical to the flag-off / unwitnessed path, exactly
-        like the broken-chain and unverified-strength cases above."""
+        """A claim carries a `witness_ref` and a receipt exists for it, but
+        the LOCAL ledger directory has no partitions at all. The newer
+        incoming date wins, as on the unwitnessed path."""
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
         witness_ref = "pw-0000000000000000:1"
 
@@ -5655,15 +5560,9 @@ class TestAttestationEndToEnd:
     def test_witness_ref_naming_a_foreign_ledger_is_byte_identical_to_flag_off(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
-        """Seer finding on PR athenaeum#2410 (issue athenaeum#2334): the
-        LOCAL ledger is present with its own fully intact chain, but the
-        claim's `witness_ref` names a DIFFERENT ledger_id entirely (a store
-        migrated from elsewhere, or a receipt copied in from another host).
-        `chain_intact_through` has no notion of which ledger its `seq`
-        argument came from, so a `seq` that merely collides with the local
-        ledger's own numbering must not be trusted as verifying a chain it
-        never actually named. AC1: unverified attestation has no effect on
-        any comparison."""
+        """The LOCAL ledger is present and intact, but the claim's
+        `witness_ref` names a DIFFERENT ledger_id. The newer incoming date
+        wins, as on the unwitnessed path."""
         local_witness_dir = tmp_path / "witness-local"
         _append_witness_line(local_witness_dir)  # local ledger: present, intact
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(local_witness_dir))
@@ -5706,20 +5605,12 @@ class TestAttestationEndToEnd:
         assert "newer observed_at wins" in result.reason
         assert "attestation" not in result.reason
 
-    def test_nothing_persisted_when_attestation_decides_the_verdict(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
-    ) -> None:
-        """AC4: in this seam, a compiled correction's own record never
-        carries a `witness_ref` (`docs/design/trust-graph.md` §2.3.1 --
-        seam 1's compiled dict has no evidence-kind/attestation-shaped
-        field), so the ONLY claim the tie-break can ever make effectively
-        attested is the EXISTING page -- and the only observable outcome
-        of that is "defer" (this test's own first scenario, reused here
-        with the stronger REAL-write assertion): the page is written to
-        disk with `dry_run=False` and must come back byte-for-byte
-        unchanged, and in particular must gain no new
-        `witness_strength_verified`/`witness_anchor_source`/`attestation`-
-        shaped key anywhere."""
+    def _attested_incumbent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, updated: str
+    ) -> Path:
+        """A `witnessed:` incumbent page with the strongest attestation the
+        fixtures can give it: verified `hardware` strength, a third-party
+        anchor, and an intact local chain naming the same ledger."""
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
@@ -5737,6 +5628,7 @@ class TestAttestationEndToEnd:
                 "source": "witnessed:s1#turn1",
                 "source_type": "witnessed",
                 "witness_ref": witness_ref,
+                "updated": updated,
             },
         )
         _write_receipt(
@@ -5745,26 +5637,45 @@ class TestAttestationEndToEnd:
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
+        return wiki
 
-        before = (wiki / "p.md").read_bytes()
+    def test_newer_equal_rank_claim_applies_over_attested_incumbent_with_both_flags_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        """Regression: with source trust AND witness attestation both on, a
+        newer claim of the same rank replaces a strongly attested incumbent,
+        and the page is written."""
+        wiki = self._attested_incumbent(tmp_path, monkeypatch, updated="2026-08-01")
+
         result = process_correction_record(
-            self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
+            self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
-            config=self._config(),
+            config=self._config(witness_attestation=True),
             dry_run=False,
         )
+        assert result.disposition == "applied"
+        assert result.reason == "equal rank, newer observed_at wins"
+        meta, _body = parse_frontmatter((wiki / "p.md").read_text(encoding="utf-8"))
+        assert str(meta["payout_amount"]) == "999"
+
+    def test_older_equal_rank_claim_defers_on_date_not_attestation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        """The mirror case: an OLDER claim of the same rank defers to the
+        attested incumbent because the incumbent is newer -- the reason
+        names the date, never attestation."""
+        wiki = self._attested_incumbent(tmp_path, monkeypatch, updated="2026-10-01")
+
+        result = process_correction_record(
+            self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
+            _envelope(submitter="govdb-feed"),
+            index=load_entity_index(wiki, reader=content_reader),
+            knowledge_root=tmp_path,
+            registry_entities={},
+            config=self._config(witness_attestation=True),
+        )
         assert result.disposition == "deferred-lower-precedence"
-        assert "attestation tie-break" in result.reason
-        after = (wiki / "p.md").read_bytes()
-        assert after == before
-        after_text = after.decode("utf-8")
-        for forbidden in (
-            "witness_strength_verified",
-            "witness_anchor_source",
-            "effective_strength",
-            "chain_intact",
-        ):
-            assert forbidden not in after_text
+        assert result.reason == "equal rank, existing is newer"

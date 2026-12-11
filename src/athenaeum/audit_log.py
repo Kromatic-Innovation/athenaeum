@@ -187,6 +187,7 @@ def build_audit_record(
     kwargs: Mapping[str, Any] | None = None,
     result: Any = None,
     reason: str | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """Build one audit record dict (pure — no I/O; split out for testing).
 
@@ -197,7 +198,10 @@ def build_audit_record(
     call's own positional/keyword arguments; ``None`` for a refusal that
     never reached a tool body, so there is nothing to hash. *result* is the
     tool's return value, scanned only by :func:`extract_page_uids` — never
-    stored itself.
+    stored itself. *request_id* (athenaeum#3291) is the id of the request the
+    call belongs to, the same one the access decision log carries, so the two
+    records join; it is always present in the row and ``None`` when the caller
+    has none.
     """
     from athenaeum.clock import now_iso
 
@@ -210,6 +214,7 @@ def build_audit_record(
         "sub": claims.get("sub"),
         "client_id": claims.get("azp") or claims.get("client_id"),
         "tool": tool_name,
+        "request_id": request_id,
         "outcome": outcome,
         "result_count": 0,
         "page_uids": [],
@@ -238,6 +243,7 @@ def record_tool_call(
     kwargs: Mapping[str, Any] | None = None,
     result: Any = None,
     reason: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     """Build and append one audit record. The one entrypoint both call sites use."""
     record = build_audit_record(
@@ -248,54 +254,6 @@ def record_tool_call(
         kwargs=kwargs,
         result=result,
         reason=reason,
+        request_id=request_id,
     )
     append_audit_record(path, record)
-
-
-#: Outcomes of a sensitive read's vault check (athenaeum#3176).
-SENSITIVE_READ_OUTCOMES: frozenset[str] = frozenset({"granted", "denied"})
-
-
-def build_sensitive_read_record(
-    *,
-    principal: Sequence[str] | None,
-    vault: str,
-    outcome: str,
-    tool_name: str | None = None,
-) -> dict[str, Any]:
-    """One audit record for the read-grant check on a vault (athenaeum#3176).
-
-    Names the principal (its identity key), the vault and the outcome
-    (``granted`` / ``denied``). It carries no value, no field name and no
-    page text: the check happens before any value is read, so there is none to
-    leave out by accident.
-    """
-    from athenaeum.clock import now_iso
-
-    if outcome not in SENSITIVE_READ_OUTCOMES:
-        raise ValueError(f"outcome={outcome!r} must be one of {sorted(SENSITIVE_READ_OUTCOMES)}")
-    return {
-        "ts": now_iso(),
-        "event": "sensitive_read",
-        "tool": tool_name,
-        "principal": list(principal) if principal else None,
-        "vault": vault,
-        "outcome": outcome,
-    }
-
-
-def record_sensitive_read(
-    path: Path,
-    *,
-    principal: Sequence[str] | None,
-    vault: str,
-    outcome: str,
-    tool_name: str | None = None,
-) -> None:
-    """Build and append one sensitive-read record (athenaeum#3176)."""
-    append_audit_record(
-        path,
-        build_sensitive_read_record(
-            principal=principal, vault=vault, outcome=outcome, tool_name=tool_name
-        ),
-    )

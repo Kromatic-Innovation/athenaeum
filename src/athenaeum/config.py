@@ -399,6 +399,7 @@ def find_refusing_removed_config_keys(config: dict[str, Any]) -> list[tuple[str,
 # reference and the default config stay inside this set, so it cannot rot.
 KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
     {
+        "access",
         "audit",
         "auto_recall",
         "contradiction",
@@ -8809,6 +8810,59 @@ def resolve_writer_registry_path(
                 return candidate
 
     return knowledge_root / "writer-registry.yaml"
+
+
+def resolve_principals_path(
+    knowledge_root: Path,
+    config: dict[str, Any] | None = None,
+) -> Path:
+    """Resolve the principals registry path (issue athenaeum#3286).
+
+    ``principals.yaml`` names the people, services and installations an install
+    knows (:mod:`athenaeum.access.principals`). It labels and links; it never
+    confers a right. Precedence, highest first:
+
+    - ``ATHENAEUM_PRINCIPALS`` env -- explicit path.
+    - ``access.principals`` yaml -- relative values resolve against
+      ``knowledge_root``; absolute values pass through.
+    - the legacy writer-registry location (``ATHENAEUM_WRITER_REGISTRY`` env, or
+      ``librarian.writer_registry_path`` yaml), when set: the old key is read as a
+      fallback, and the loader upgrades a version-1 file in memory.
+    - default: ``<knowledge_root>/principals.yaml``, or the legacy
+      ``<knowledge_root>/writer-registry.yaml`` when only that file exists.
+
+    Does not check the explicit forms for existence: a missing file is an empty
+    registry. No seed in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    env = os.environ.get("ATHENAEUM_PRINCIPALS")
+    if env is not None and env.strip():
+        return Path(env).expanduser()
+
+    if isinstance(config, dict):
+        section = config.get("access")
+        if isinstance(section, dict):
+            raw = section.get("principals")
+            if isinstance(raw, str) and raw.strip():
+                candidate = Path(raw.strip()).expanduser()
+                if not candidate.is_absolute():
+                    candidate = knowledge_root / candidate
+                return candidate
+
+    legacy_env = os.environ.get("ATHENAEUM_WRITER_REGISTRY")
+    legacy_configured = (
+        isinstance(config, dict)
+        and isinstance(config.get("librarian"), dict)
+        and isinstance(config["librarian"].get("writer_registry_path"), str)
+        and bool(config["librarian"]["writer_registry_path"].strip())
+    )
+    if (legacy_env is not None and legacy_env.strip()) or legacy_configured:
+        return resolve_writer_registry_path(knowledge_root, config)
+
+    default = knowledge_root / "principals.yaml"
+    legacy_default = knowledge_root / "writer-registry.yaml"
+    if not local.probe(default).exists and local.probe(legacy_default).exists:
+        return legacy_default
+    return default
 
 
 def resolve_signal_mining_threshold(config: dict[str, Any] | None) -> int:

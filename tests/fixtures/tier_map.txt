@@ -17,6 +17,7 @@
 
 __init__ 8 surfaces
 _cli_shared 8 surfaces
+_cmd_access 8 surfaces
 _cmd_attribution 8 surfaces
 _cmd_audit 8 surfaces
 _cmd_authority 8 surfaces
@@ -89,8 +90,11 @@ _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
+access.audit 3 access
 access.install_key 3 access
+access.policy 3 access
 access.predicate 3 access
+access.principals 3 access
 access.vocab 0 foundation
 adapter_provenance 4 records
 answers 4 records
@@ -347,6 +351,7 @@ storage.screen 3 storage
 storage.sync_lease 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
+storage.vault_records 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
@@ -386,7 +391,7 @@ uid_collision_lint 7 orchestration
 unfold 6 routines
 usage_report 4 records
 vault_declaration 4 records
-vault_read_gate 3 access
+vault_grant 3 access
 vecmath 0 foundation
 verdict_effects 6 routines
 verdicts 4 records
@@ -397,6 +402,6 @@ wiki_write_guard 4 records
 witness_anchor 6 routines
 witness_attestation 4 records
 witness_readout 7 orchestration
-writer_registry 0 foundation
+writer_registry 3 access
 yesno 3 provider
 zero_yield 4 records

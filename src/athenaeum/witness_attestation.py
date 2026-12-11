@@ -408,8 +408,8 @@ class AttestationIndex:
         #: issue athenaeum#2334/TG6 review follow-up). ``chain_intact_through``
         #: answers "is THIS index's chain unbroken up to seq N" with no
         #: notion of which ledger a caller's ``seq`` came from -- a caller
-        #: holding a ``<ledger_id>:<seq>`` witness_ref (the only shape TG6
-        #: ever reads one in) MUST compare the ref's own ``ledger_id``
+        #: holding a ``<ledger_id>:<seq>`` witness_ref (the shape a page's
+        #: frontmatter carries) MUST compare the ref's own ``ledger_id``
         #: against this before trusting ``chain_intact_through``'s answer,
         #: or a `seq` that collides with a different, foreign ledger's
         #: numbering reads as "intact" against a chain it never named.

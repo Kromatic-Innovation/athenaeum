@@ -302,6 +302,16 @@ class _Scanner(ast.NodeVisitor):
             return True
         return False
 
+    @staticmethod
+    def _is_vault_join(func: ast.Attribute) -> bool:
+        """``<store>.vault.resolve``: the storage facade's one pointer reveal, not a path call."""
+        receiver = func.value
+        return (
+            func.attr == "resolve"
+            and isinstance(receiver, ast.Attribute)
+            and receiver.attr == "vault"
+        )
+
     def _receiver_is_module(self, node: ast.AST) -> bool:
         """True when *node* is a module itself, not an attribute of one."""
         if isinstance(node, ast.Name):
@@ -386,6 +396,7 @@ class _Scanner(ast.NodeVisitor):
                 method in _R2_METHODS
                 and not self._receiver_is_module(func.value)
                 and not (dotted and self._io_rule(dotted))
+                and not self._is_vault_join(func)
             ):
                 if method != "replace" or (len(node.args) == 1 and not node.keywords):
                     self._add("R2", node, f".{method}()")
@@ -1013,6 +1024,8 @@ def test_every_public_name_of_the_local_face_is_clean_in_every_call_shape() -> N
 def test_storage_api_name_scan_would_catch_a_path_method_name() -> None:
     assert [h.rule for h in scan_source("x.glob('*')")] == ["R2"]
     assert [h.rule for h in scan_source("local.ledger('a').read_text()")] == ["R2"]
+    assert scan_source("store.vault.resolve(text)") == []  # the vault join, athenaeum#3524
+    assert [h.rule for h in scan_source("vault.resolve()")] == ["R2"]
     assert scan_source("local.ledger('a').read_all()") == []
     assert scan_source("host.find('*/x')") == []
 

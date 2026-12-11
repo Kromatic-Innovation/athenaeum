@@ -26,7 +26,7 @@ today (removed by athenaeum#3225):
   ``system:unattributed`` refused: an anonymous caller holds no read grant
   ``system:serve``        refused: a server outside any request is not the owner
   any other caller        asked of the per-caller predicate the entry point
-                          supplies (``vault_read_gate.caller_vault_read_check``
+                          supplies (``vault_grant.caller_vault_read_check``
                           for a served request); refused when none was supplied
   ======================  =====================================================
 

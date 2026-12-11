@@ -81,8 +81,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Removed
+
+- `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
+  `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
+  `attestation_tiebreak`. Nothing called them once attestation stopped
+  deciding equal-rank conflicts, and none of them was in `athenaeum.__all__`
+  (athenaeum#3787).
+
 ### Changed
 
+- When two claims have the same source rank, the newer observation now wins.
+  Attestation is no longer used as a tie-break. Nothing changes when source
+  trust is off.
+- A claim whose witness chain is broken is no longer demoted when it
+  conflicts with a claim of the same source rank (athenaeum#2334).
 - A page description no longer loses dates, year ranges, record ids,
   version strings or decimal numbers. The contact-data strip that runs on
   every description now asks the sensitivity registry
@@ -92,6 +105,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   removed. Recall's email-handle detection and the body-address index used
   the registry's email definition already and match exactly as before; they
   now call it instead of carrying a copy (athenaeum#3525).
+- A pointer to a withheld value now becomes a value again in one place only,
+  `store.vault.resolve`, applied where an entity read or the command-line
+  query hands text to the caller who asked for sensitive values
+  (athenaeum#3524). Recall does not reveal values: it only checks whether the
+  caller may read a record. The second resolver (`resolve_pointers_in_text`,
+  `resolve_sensitive_record`) and the second gate (`vault_read_gate`) are gone:
+  a served request's grant on a vault is one decision of the store's authorizer,
+  and the store's `access_audit` ledger is the one audit record of it, so the
+  server's audit log no longer carries a separate `sensitive_read` line. A
+  scheduled or compile run is never handed a value. Each revealed value is marked
+  with an invisible separator, and a write refuses text that carries it, so
+  revealed text cannot be stored back.
 - Docs: the upgrading guide and the Claude Code example README now give the
   install step for the bundled `resolve-decisions` skill (copy it from the
   installed package into `~/.claude/skills/`; the example plugin does not
@@ -104,6 +129,30 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.access.principals` evolves the writer registry into the principals
+  registry, `principals.yaml` version 2: `people`, `services` (each with a required
+  `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,
+  `valid_from`, `revoked_at`). Identity keys add `("install", "SHA256:<base64>")` and
+  `("ldap", base, uid)` to the existing `(iss, sub)` and Entra shapes. Links
+  carry `valid_from`, and `PrincipalRegistry.resolve(key, at)` answers as of a time. A
+  link added through `with_link` cannot start before now nor before an existing link
+  for the key, so it never changes an earlier answer; a hand edit of the principals
+  file is a local manage-identities act on the machine that holds the store and can
+  change history. A version-1
+  `writer-registry.yaml` is read and upgraded in memory; `athenaeum.writer_registry` is
+  now a deprecated re-export shim. New `access.principals` config key and
+  `ATHENAEUM_PRINCIPALS` env (the old writer-registry path keys still work as a
+  fallback). The `iss` values `install` and `ldap` are reserved: a registry identity
+  that claims one is refused at load, and a self-declared `asserter` with one never
+  resolves. It labels and links only and never confers a right (athenaeum#3286).
+- The access decision log (`athenaeum.access.audit`, athenaeum#3291): an append-only, hash-chained local ledger of access decisions (principal, right, resource, outcome, reason) that holds identifiers and vocabulary values only, never content. Writes, acts, refusals, break-glass, and vault and sensitive reads are always logged; other reads follow the store's `audit_reads`. A row that cannot be written raises `AuditUnwritable` so the caller denies. `athenaeum access log verify` names the seq where the chain first breaks (a row edited but left in canonical form shows at the row after it), `athenaeum access log export-head` and `export_head()` verify the chain before returning the head hash (`ChainBroken` when it does not verify), and `--chain` keeps a separate chain per cross-queue pair. Remote tool-call audit rows gain a `request_id` field.
+- `athenaeum.access.compile_policy` parses and validates the deployment's
+  `access:` block (schema version 2) into an immutable `Policy` with a
+  `version_hash` that does not depend on key order. An invalid block raises
+  `PolicyError` naming the key path; `approval.mode` accepts only
+  `local-channels`. A missing block gives `Policy.single_owner()`, and
+  `load_policy(config)` reads the block from the loaded config, never from a
+  store. Nothing enforces it yet (athenaeum#3285).
 - Every installation now has an Ed25519 key, made on first use with no configuration (`athenaeum init` creates it; a second init keeps it). Its `SHA256:` fingerprint is the installation id (athenaeum#3290). The key lives in a machine-local private file, never in a store; two first runs racing make one key. `athenaeum keys show` prints the fingerprint, `athenaeum keys rotate` writes a rotation record signed by both the old and the new key, and `athenaeum keys revoke --self` revokes the key locally. `cryptography` moves from the `signing` extra to a core dependency (the `signing` extra still installs).
 - `athenaeum.access` is now a package. Its tier-0 `athenaeum.access.vocab`
   module holds the access module's closed vocabularies as string enums, each
@@ -118,6 +167,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   phone number, for code that needs it without a class decision. A test now
   fails on an address or phone-number pattern written anywhere else in the
   package (athenaeum#3525).
+- Eval harness: `scripts/replay_push_merge.py` replays frozen push rows
+  through the current per-turn merge (FTS5 hits first, then vector hits) and
+  through one variant that fuses the two legs with
+  `reciprocal_rank_fusion` at the shipped hybrid-recall settings, then reports
+  the pages each arm would push, their token counts, and the pages only one
+  arm reaches. It calls no language model and writes only under its output
+  directory; the live push is unchanged (athenaeum#3791).
+- Internal: `athenaeum.storage.free_or_matching_record_id(vault, base, value)`
+  is the legacy routed-value writer's vault collision probe, moved into the
+  storage package so that no code outside it reads a vault record. It returns
+  the first record id that is free or already holds the value, never the
+  stored value; record ids and written records are unchanged. It lives in the
+  new `athenaeum.storage.vault_records` module with the record body parser,
+  which `athenaeum.storage` now also exports as `value_from_vault_body`
+  (athenaeum#3775).
 - `athenaeum doctor` has a `storage_layout` row. It is a `FAIL` when
   `athenaeum storage migrate` has a pending step that finds something to move
   (a store `athenaeum run` refuses until it is migrated), and names the

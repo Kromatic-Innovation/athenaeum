@@ -32,7 +32,6 @@ from athenaeum.sensitivity_routing import (
     SensitivityRoutingError,
     _render_vault_record,
     refuse_unrouted_value_classes,
-    resolve_sensitive_record,
     route_sensitive_values,
 )
 from athenaeum.storage import (
@@ -46,6 +45,7 @@ from athenaeum.storage import (
     routed_storage_mapping,
 )
 from tests.reader_support import reader_over
+from tests.storage.facade_support import resolve_record
 from tests.test_correspondent_contact_record import (
     EXCLUDED_CONFIG,
     _compile,
@@ -483,7 +483,7 @@ def test_discarded_class_in_free_text_becomes_a_fixed_marker(tmp_path: Path) -> 
     assert list(tmp_path.rglob("*")) == []
     assert discard_counts() == {"storage.routes[0]": 2}
     # Nothing to resolve a discarded value from.
-    assert resolve_sensitive_record("pii", "0" * 32, cfg, tmp_path) is None
+    assert resolve_record("pii", "0" * 32, cfg, tmp_path) is None
 
 
 # --- AC9: no rule is refused at load --------------------------------------------------
@@ -752,7 +752,7 @@ def test_legacy_record_in_the_excluded_location_resolves_with_no_rule(tmp_path: 
         ),
         encoding="utf-8",
     )
-    resolved = resolve_sensitive_record("pii", record_id, cfg, tmp_path)
+    resolved = resolve_record("pii", record_id, cfg, tmp_path)
     assert resolved == SENTINEL_EMAIL
     # Writes stay refused.
     with pytest.raises(SensitivityRoutingError):
