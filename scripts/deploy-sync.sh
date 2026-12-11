@@ -254,11 +254,12 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
   # `.venv/bin/python -m pip`, never `.venv/bin/pip` (athenaeum#3870): a bin/pip
   # shebang can name a different interpreter than bin/python, and whatever it
   # names becomes the interpreter the deploy runs on.
+  athenaeum_venv_restore_parked "$dir" || exit 1  # an interrupted guard rebuild
   venv_py="$dir/.venv/bin/python"
   if [ -x "$venv_py" ]; then
     floor="$(athenaeum_requires_python_floor "$dir")" || floor=""
     if [ -n "$floor" ] && ! athenaeum_python_satisfies "$venv_py" "$floor"; then
-      echo "deploy-sync: ${venv_py} no longer satisfies requires-python >=${floor}; refusing to re-point the venv in place. Recovery: run scripts/deploy-guard.sh, which rebuilds the venv beside the old one and swaps it in only after the extras install." >&2
+      echo "deploy-sync: ${venv_py} no longer satisfies requires-python >=${floor}; refusing to re-point the venv in place. Recovery: run scripts/deploy-guard.sh, which parks the old venv as .venv.old, builds the new one at .venv and puts the old one back if the extras install or the check fails." >&2
       exit 1
     fi
     extras="${ATHENAEUM_DEPLOY_EXTRAS:-$(athenaeum_default_deploy_extras)}"
