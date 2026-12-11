@@ -292,14 +292,15 @@ Stated plainly, because you will hit these:
   If you are weighing whether a local model would be good enough, we measured two on
   the compile steps where mistakes cost most, on an Apple M2 Max with 96 GB of memory:
 
-  | model | memory-type accuracy | duplicate-check agreement | wrong merges (of 49) | time per duplicate check |
+  | model | claim-kind (memory-type) accuracy | duplicate-check agreement | wrong merges (of 49) | time per duplicate check |
   |---|---|---|---|---|
-  | Anthropic (current default) | 0.72 | 0.97 | 0 to 1 | about 2 s |
+  | Anthropic (current default) | 0.72 | 0.97 | 1 | about 2 s |
   | `llama3.3:70b` (local, via Ollama) | 0.70 | 0.955 | 3 | about 37 s |
   | `gemma3:27b` (local, via Ollama) | 0.62 | 0.92 | 9 | about 16 s |
 
-  The 70B model comes close on accuracy but merges more memories that are not
-  duplicates, and is about 20 times slower. Method and caveats:
+  The 70B model comes close on accuracy but merges slightly more non-duplicates
+  (3 vs about 1 of 49 pairs, a small sample), and is about 20 times slower. The
+  Anthropic row uses the re-run figures. Method and caveats:
   [open-weight compile backend eval](docs/measurements/open-weight-compile-backend-eval-2026-12-10.md).
 - **Single-owner, not multi-tenant.** Audience scoping is a read filter the operator pins
   at serve time. It is not a multi-user ACL and there is no per-user memory isolation **yet**.
