@@ -305,7 +305,13 @@ def test_checker_passes_on_an_audience_deployment(tmp_path: Path) -> None:
     root, config = _audience_root(tmp_path)
     plan = _check_deployment(config, root)
     rows = {r.subject: r for r in plan.check.rows}
-    assert set(rows) == {"owner", "person:ada", "person:bram"}
+    assert set(rows) == {
+        "owner",
+        "person:ada",
+        "person:bram",
+        "any-other-principal",
+        "member-of-every-group",
+    }
     # the owner keeps every page
     assert rows["owner"].before == rows["owner"].after == 9
     # an identity pinned to `ops` reads open + ops pages + the shared ops/finance page
@@ -316,7 +322,6 @@ def test_checker_passes_on_an_audience_deployment(tmp_path: Path) -> None:
     }
     assert rows["person:ada"].before == len(ada) == rows["person:ada"].after
     assert not rows["person:ada"].widened and not rows["person:ada"].narrowed
-    assert plan.memberships == {"person:ada": ("ops",), "person:bram": ("ops",)}
 
 
 def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
@@ -328,7 +333,8 @@ def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
     plan = _check_deployment(config, root)
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
-    assert ada.before == ada.after == 3  # today an unset audience serves the whole corpus
+    assert ada.before == 3 and ada.after == 2  # the untagged page stays owner-only: narrowed
+    assert not ada.widened
 
 
 def test_checker_passes_for_a_service_identity(tmp_path: Path) -> None:
@@ -356,7 +362,7 @@ def test_checker_passes_for_a_service_identity(tmp_path: Path) -> None:
         serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["svc-sync"]}},
     )
     plan = _check_deployment(config, root)
-    assert plan.memberships == {"service:sync-bot": ("ops",)}
+    assert "person:ada" not in {g["to"] for g in plan.block["grants"]}
 
 
 def test_checker_catches_a_widened_read(tmp_path: Path) -> None:
@@ -374,7 +380,7 @@ def test_checker_counts_a_narrowed_read_as_safe(tmp_path: Path) -> None:
     root, config = _audience_root(tmp_path)
     plan = plan_migration(config, root)
     narrowed = json.loads(json.dumps(plan.block))
-    narrowed["grants"] = [g for g in narrowed["grants"] if g["to"] != "group:ops"]
+    narrowed["grants"] = [g for g in narrowed["grants"] if g["to"] != "person:ada"]
     result = check_read_sets(narrowed, plan.pages, plan.layout, plan.subjects)
     assert result.ok
     assert next(r for r in result.rows if r.subject == "person:ada").narrowed
@@ -441,10 +447,10 @@ def test_checker_on_a_declared_store(tmp_path: Path) -> None:
     rows = {r.subject: r for r in plan.check.rows}
     assert rows["person:ada"].before == rows["person:ada"].after == 1  # through the group
     assert rows["person:bram"].after == 1
-    assert plan.memberships["person:ada"] == ("leads",)
     grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
     assert ("person:bram", ("read",)) in grants
-    assert ("group:leads", ("propose", "read")) in grants
+    assert ("person:ada", ("propose", "read")) in grants
+    assert not any(g["to"].startswith("group:") for g in plan.block["grants"])
     # the answer right has no equivalent and is dropped, and said so
     assert any("answer" in note for note in plan.notes)
     # a declared identity the registry does not know is reported, not granted
@@ -522,10 +528,11 @@ def test_allowed_clients_become_hosts(tmp_path: Path) -> None:
     assert compile_policy(plan.block).hosts
 
 
-def test_audience_roles_become_group_grants(tmp_path: Path) -> None:
+def test_audience_roles_become_explicit_grants_never_group_grants(tmp_path: Path) -> None:
     root = tmp_path / "kb"
     _page(root, "a.md", audience=["ops", "finance"])
     _page(root, "b.md", audience=["ops"])
+    _page(root, "c.md", audience=["legal"])
     _principals(root)
     config = _config(
         root,
@@ -535,12 +542,126 @@ def test_audience_roles_become_group_grants(tmp_path: Path) -> None:
         },
     )
     plan = plan_migration(config, root)
-    on = {g["to"]: g["on"] for g in plan.block["grants"] if g["to"].startswith("group:")}
-    assert on == {
-        "group:finance": ["aud-finance+ops"],
-        "group:ops": ["aud-finance+ops", "aud-ops"],
-    }
-    assert plan.memberships == {"person:ada": ("finance", "ops")}
+    on = {g["to"]: g["on"] for g in plan.block["grants"]}
+    assert on["person:ada"] == ["main", "aud-finance+ops", "aud-ops"]
+    assert not any(
+        g["to"].startswith("group:") or g["to"] == "everyone" for g in plan.block["grants"]
+    )
+    # the synthetic subjects prove a stranger and a member of every group read nothing extra
+    rows = {r.subject: r for r in plan.check.rows}
+    assert rows["any-other-principal"].after == 0 == rows["member-of-every-group"].after
+    assert plan.check.ok
+
+
+def test_a_group_grant_is_caught_by_the_directory_subjects(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    risky = json.loads(json.dumps(plan.block))
+    risky["grants"].append({"to": "group:ops", "role": "reader", "on": ["aud-ops"]})
+    result = check_read_sets(risky, plan.pages, plan.layout, plan.subjects)
+    assert not result.ok
+    row = next(r for r in result.rows if r.subject == "member-of-every-group")
+    assert set(row.widened) == {"ops-1.md", "ops-2.md"}
+    risky = json.loads(json.dumps(plan.block))
+    risky["grants"].append({"to": "everyone", "role": "reader", "on": ["main"]})
+    result = check_read_sets(risky, plan.pages, plan.layout, plan.subjects)
+    assert next(r for r in result.rows if r.subject == "any-other-principal").widened == (
+        "open-1.md",
+    )
+
+
+def test_everyone_is_proved_harmless_where_a_declaration_opens_a_store(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    team = root / "team"
+    (team / "_store").mkdir(parents=True)
+    (team / "t-1.md").write_text(
+        "---\nuid: t-1\ntype: note\nname: t\n---\n\nB.\n", encoding="utf-8"
+    )
+    (team / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "directory": "static",
+                "groups": {"leads": [{"iss": ISS, "sub": "u-ada"}, {"iss": ISS, "sub": "u-gone"}]},
+                "roles": {
+                    "all": {"rights": ["read"], "members": ["*"]},
+                    "owners": {"rights": ["read"], "members": [{"iss": ISS, "sub": "u-owner"}]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _principals(root)
+    config = _config(
+        root,
+        owner={"asserter": {"iss": ISS, "sub": "u-owner"}},
+        storage={
+            "adapters": {
+                "team": {
+                    "backing_store": "markdown",
+                    "surface_root": "team",
+                    "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+                }
+            }
+        },
+    )
+    plan = plan_migration(config, root)
+    assert plan.check.ok
+    rows = {r.subject: r for r in plan.check.rows}
+    assert rows["any-other-principal"].before == rows["any-other-principal"].after == 1
+    assert {"to": "everyone", "rights": ["read"], "on": ["team"]} in plan.block["grants"]
+    assert any(u.entry == f"{ISS}/u-gone" for u in plan.unmapped)  # a group member nobody maps
+
+
+def test_unclassified_and_owner_only_stay_owner_only_when_the_audience_is_unset(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "ops-1.md", audience=["ops"])
+    _page(root, "secret-1.md", access="confidential")
+    _page(root, "plain.md")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    assert plan.check.ok
+    for store in ("unclassified", "owner-only"):
+        assert [g["to"] for g in plan.block["grants"] if store in g["on"]] == ["owner"]
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert ada.before == 4 and ada.after == 2  # open + the ops page
+    assert set(ada.narrowed) == {"secret-1.md", "plain.md"}
+    assert any("narrows" in n for n in plan.notes)
+    assert not ada.widened
+
+
+def test_a_failing_reverse_move_still_restores_the_config_and_names_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.filestore import FilesystemStore
+
+    root, config = _audience_root(tmp_path)
+    before_config = (root / "athenaeum.yaml").read_bytes()
+    real_move = FilesystemStore.move
+    state = {"n": 0}
+
+    def flaky(self: Any, src: Any, dst: Any) -> None:
+        state["n"] += 1
+        if state["n"] == 4:
+            raise OSError("forward failure")
+        if state["n"] == 5:  # the first reverse move
+            raise OSError("reverse failure")
+        real_move(self, src, dst)
+
+    monkeypatch.setattr(FilesystemStore, "move", flaky)
+    with pytest.raises(MigrationRefused, match="not restored") as caught:
+        apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(FilesystemStore, "move", real_move)
+    assert (root / "athenaeum.yaml").read_bytes() == before_config
+    assert "reverse failure" in str(caught.value) and ".md" in str(caught.value)
+    # every other page that moved was moved back
+    assert sum(1 for p in (root / "locations").rglob("*.md")) == 1
 
 
 def test_the_written_block_round_trips_through_compile_policy(tmp_path: Path) -> None:
@@ -590,7 +711,12 @@ def test_every_known_principal_is_checked_including_owner(tmp_path: Path) -> Non
     root, config = _audience_root(tmp_path)
     plan = plan_migration(config, root)
     labels = [s.label for s in plan.subjects]
-    assert labels[0] == "owner" and set(labels[1:]) == {"person:ada", "person:bram"}
+    assert labels[0] == "owner" and set(labels[1:]) == {
+        "person:ada",
+        "person:bram",
+        "any-other-principal",
+        "member-of-every-group",
+    }
     subject = Subject("person:zed", False, (), lambda page: False)
     page = PageInfo("x.md", "wiki-markdown-embedded", "x.md", {})
     result = check_read_sets(plan.block, [page], {"x.md": "main"}, [subject])

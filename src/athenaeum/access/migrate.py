@@ -16,12 +16,14 @@ writes the block and moves the pages.
 
 Mappings
 --------
-* Each audience role becomes a ``group:<role>`` grant on the locations that hold
-  pages tagged with it. A restricted page moves to the location named for its
-  audience set. A page with no tag, or a tag the reader does not understand, moves
-  to the owner-only ``unclassified`` location (audience-using installs only). A page
-  an operator marked ``internal``, ``confidential`` or ``personal`` with no audience
-  moves to the owner-only ``owner-only`` location. ``access: open`` pages stay where
+* Each audience role becomes explicit ``person:<id>`` / ``service:<id>`` grants, to the
+  mapped principals that hold that role today, on the locations that hold pages tagged
+  with it. No grant names a directory group, because a group is resolved against the
+  live directory and the check could not bound who is in it. A restricted page moves to
+  the location named for its audience set. A page with no tag, or a tag the reader does
+  not understand, moves to the owner-only ``unclassified`` location (audience-using
+  installs only). A page an operator marked ``internal``, ``confidential`` or
+  ``personal`` with no audience moves to the owner-only ``owner-only`` location. ``access: open`` pages stay where
   they are.
 * A ``serve.auth.allowed_identities`` entry maps to a registry principal. An email
   maps only through a registry person that lists it with ``email_verified: true``;
@@ -206,7 +208,6 @@ class MigrationPlan:
     moves: tuple[Move, ...]
     unmapped: tuple[Unmapped, ...]
     notes: tuple[str, ...]
-    memberships: Mapping[str, tuple[str, ...]]
     check: CheckResult
     #: Page key to the location the plan puts it on.
     layout: Mapping[str, str] = field(default_factory=dict)
@@ -228,7 +229,6 @@ class MigrationPlan:
             "unmapped": [
                 {"entry": u.entry, "source": u.source, "reason": u.reason} for u in self.unmapped
             ],
-            "directory_memberships_to_provision": {k: list(v) for k, v in self.memberships.items()},
             "notes": list(self.notes),
             "read_set_check": {
                 "ok": self.check.ok,
@@ -273,11 +273,6 @@ class MigrationPlan:
         lines += [
             "  " + line for line in yaml.safe_dump(_plain(self.block), sort_keys=False).splitlines()
         ]
-        if self.memberships:
-            lines.append("directory memberships to provision (the policy grants these groups):")
-            lines += [
-                f"  {who}: {', '.join(groups)}" for who, groups in sorted(self.memberships.items())
-            ]
         if self.unmapped:
             lines.append(f"unmapped entries ({len(self.unmapped)}; they get no grant):")
             lines += [f"  {u.entry}  [{u.source}]: {u.reason}" for u in self.unmapped]
@@ -699,7 +694,6 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             moves=(),
             unmapped=(),
             notes=(),
-            memberships={},
             check=CheckResult(()),
         )
     if audience == frozenset({"owner"}):
@@ -783,11 +777,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
 
     # -- grants
     grants: list[dict[str, Any]] = [{"to": "owner", "role": _FULL_ROLE, "on": list(stores)}]
-    memberships: dict[str, tuple[str, ...]] = {}
-    declared = _declaration_grants(
-        declarations, directory, store_of, grants, unmapped, notes, memberships
-    )
-    declared_groups = declared.groups
+    declared = _declaration_grants(declarations, directory, store_of, grants, unmapped, notes)
 
     def rule_for(label: str, base: Callable[[PageInfo], bool]) -> Callable[[PageInfo], bool]:
         readable = declared.read.get(label, {})
@@ -801,39 +791,42 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
 
     subjects: list[Subject] = [Subject("owner", True, (), lambda _page: True)]
     seen_labels: set[str] = set()
+    owner_only_stores = {UNCLASSIFIED, OWNER_ONLY}
     for label in identities:
         seen_labels.add(label)
-        groups = tuple(sorted(audience)) if audience is not None else ()
-        subjects.append(
-            Subject(
-                label,
-                False,
-                tuple(sorted({*groups, *declared_groups.get(label, ())})),
-                rule_for(label, _audience_rule(audience)),
-            )
-        )
+        subjects.append(Subject(label, False, (), rule_for(label, _audience_rule(audience))))
+        # every grant names the principal itself: nothing here is resolved against a
+        # directory group, so the check below bounds it exactly
         visible = [store_of[n] for n in [DEFAULT_ADAPTER_NAME] if n not in governed]
         if audience is None:
-            visible += [n for n in created_names if n not in governed]
+            # an unset audience serves the whole corpus today; the two owner-only
+            # locations stay owner-only, which narrows that read
+            visible += [n for n in created_names if n not in governed | owner_only_stores]
             visible += [store_of[n] for n in surface_names if n not in governed]
         else:
-            memberships[label] = tuple(sorted({*memberships.get(label, ()), *audience}))
+            visible += [
+                n for n, roles in sorted(created.items()) if roles & audience and n not in governed
+            ]
         if visible:
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
-        subjects.append(
-            Subject(
-                label,
-                False,
-                tuple(sorted(declared_groups.get(label, ()))),
-                rule_for(label, lambda _page: False),
-            )
+        subjects.append(Subject(label, False, (), rule_for(label, lambda _page: False)))
+    if audience is None and audience_using and identities:
+        notes.append(
+            "serve.audience is unset, so today every allow-listed identity reads the whole "
+            "corpus; unclassified and owner-only stay owner-only, which narrows that read"
         )
-    if audience is not None and identities:
-        for role in sorted(audience):
-            on = [n for n, roles in sorted(created.items()) if role in roles]
-            if on:
-                grants.append({"to": f"group:{role}", "role": _READER_ROLE, "on": on})
+    # Subjects no grant names: they prove `everyone` and group grants add nothing. Any
+    # other principal reads only what a caller outside the allow-list reads today
+    # (what a declaration opens to everyone); a member of every group the policy or
+    # the audience mentions has no grant of its own, so it reads no more.
+    group_names = sorted(
+        {f"group:{r}" for r in (audience or ())}
+        | {g for gr in grants for g in [gr["to"]] if str(g).startswith("group:")}
+    )
+    stranger = rule_for("", lambda _page: False)
+    subjects.append(Subject("any-other-principal", False, (), stranger))
+    subjects.append(Subject("member-of-every-group", False, tuple(group_names), stranger))
 
     # -- the block
     roles_block = {
@@ -858,7 +851,6 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
         moves=tuple(moves),
         unmapped=tuple(unmapped),
         notes=tuple(notes),
-        memberships=memberships,
         check=check,
         layout=layout,
         pages=tuple(pages),
@@ -872,8 +864,6 @@ class _Declared:
 
     #: principal label -> {surface: may read}
     read: dict[str, dict[str, bool]] = field(default_factory=dict)
-    #: principal label -> groups the declarations place it in
-    groups: dict[str, set[str]] = field(default_factory=dict)
     #: surfaces on which every known principal may read
     everyone: set[str] = field(default_factory=set)
 
@@ -885,7 +875,6 @@ def _declaration_grants(
     grants: list[dict[str, Any]],
     unmapped: list[Unmapped],
     notes: list[str],
-    memberships: dict[str, tuple[str, ...]],
 ) -> _Declared:
     """Turn each valid declaration's roles into grants and say who may read where.
 
@@ -894,7 +883,6 @@ def _declaration_grants(
     """
     out = _Declared()
     held = out.read
-    groups_of = out.groups
     for surface, found in declarations.items():
         if isinstance(found, StoreDeclarationInvalid):
             notes.append(f"the declaration of {surface} is invalid; {surface} stays owner-only")
@@ -902,13 +890,23 @@ def _declaration_grants(
         store = store_of.get(surface)
         if store is None:
             continue
-        member_groups: dict[str, set[str]] = {}
+        # a declared group is a static member list: each member is granted by name, never
+        # through a directory group of the same name, which may hold other people
+        group_members: dict[str, list[str]] = {}
         for group in found.groups:
             for principal in group.members:
                 found_principal = directory.principal_for(principal.key)
                 label = directory.principal_label(found_principal.id) if found_principal else None
-                if label is not None:
-                    member_groups.setdefault(label, set()).add(group.name)
+                if label is None:
+                    unmapped.append(
+                        Unmapped(
+                            "/".join(principal.key),
+                            f"{surface}/_store/access.yaml group {group.name}",
+                            "no registry principal is linked to this identity",
+                        )
+                    )
+                else:
+                    group_members.setdefault(group.name, []).append(label)
         for role in found.roles:
             rights = sorted(
                 {_DECLARATION_RIGHTS[r].value for r in role.rights if r in _DECLARATION_RIGHTS}
@@ -933,14 +931,10 @@ def _declaration_grants(
                         out.everyone.add(surface)
                     continue
                 if member.kind == "group" and member.group:
-                    grants.append({"to": f"group:{member.group}", "rights": rights, "on": [store]})
-                    for label, joined in member_groups.items():
-                        if member.group in joined and "read" in rights:
+                    for label in sorted(set(group_members.get(member.group, ()))):
+                        grants.append({"to": label, "rights": rights, "on": [store]})
+                        if "read" in rights:
                             held.setdefault(label, {})[surface] = True
-                            groups_of.setdefault(label, set()).add(member.group)
-                            memberships[label] = tuple(
-                                sorted({*memberships.get(label, ()), member.group})
-                            )
                     continue
                 if member.principal is None:
                     continue
@@ -1037,9 +1031,24 @@ def apply_migration(
             done.append(move)
         _verify_layout(plan, new_config, knowledge_root)
     except BaseException:
+        # Put the config back first, then try every reverse move; a page that cannot be
+        # moved back is named, never left behind a silent abort.
+        failed: list[str] = []
+        try:
+            local.write_config(knowledge_root, previous or "")
+        except Exception as exc:  # noqa: BLE001 - reported below, with the pages
+            failed.append(f"athenaeum.yaml ({exc})")
         for move in reversed(done):
-            store.move(StoreKey(move.dst, move.name), StoreKey(move.src, move.name))
-        local.write_config(knowledge_root, previous or "")
+            try:
+                store.move(StoreKey(move.dst, move.name), StoreKey(move.src, move.name))
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{move.key} ({exc})")
+        if failed:
+            raise MigrationRefused(
+                "the migration failed and could not be fully rolled back; not restored: "
+                + "; ".join(failed)
+                + f". The previous config is kept as {record_id}.athenaeum.yaml.before"
+            ) from None
         raise
     if (sha := store.snapshot("athenaeum: access migrate")) is not None:
         snapshots.append(sha)

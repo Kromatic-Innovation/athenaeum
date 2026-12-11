@@ -30,7 +30,7 @@ declaration has nothing to migrate and says so.
 
 | Today | After |
 |---|---|
-| A role in `serve.audience` or a page's `audience:` | A `group:<role>` grant on the locations that hold pages tagged with it |
+| A role in `serve.audience` or a page's `audience:` | Explicit grants to the people and services that hold that role today, on the locations that hold pages tagged with it. No grant names a directory group, so the check can bound exactly who reads what |
 | A page tagged for one or more roles | Moved to the location named for that set of roles, for example `aud-ops` or `aud-finance+ops` |
 | A page with `access: open` | Stays where it is; every allow-listed identity reads it |
 | A page marked `internal`, `confidential` or `personal` with no `audience:` | Moved to the owner-only `owner-only` location |
@@ -77,8 +77,9 @@ the plan again.
 
 ## The read-set check
 
-For every known principal (the owner, and each person or service an allow-list
-entry mapped to) the migration works out which pages that principal could read
+For every known principal (the owner, each person or service an allow-list
+entry mapped to, a stranger who is in no list, and a member of every group the
+policy mentions that holds no grant of its own) the migration works out which pages that principal could read
 before, using today's rules, and which pages it could read after, by asking the
 new policy about each page's location. It then requires that the pages readable
 after are a subset of the pages readable before. A page that becomes readable
@@ -107,10 +108,13 @@ A migration is not run twice: once the file has a versioned `access:` block,
 
 ## What you still have to do
 
-- **Provision the directory.** The policy grants the roles as groups, but the
-  groups hold no one until your directory says so. The plan prints, per person,
-  the groups they have to be in to read what they read before. Until then they
-  read the open pages and nothing more.
+- **New people are granted by name.** The policy names each mapped person, not a
+  directory group, so someone added to a group later reads nothing new until you
+  add a grant for them.
+- **The owner-only locations stay owner-only.** `unclassified` and `owner-only`
+  are never granted to anyone but the owner, even when `serve.audience` is unset
+  and today every allow-listed identity reads the whole corpus. That narrows the
+  read, which the plan reports; grant them by hand once the pages are triaged.
 - **Attach hosts by hand.** `allowed_clients` becomes `hosts:`, registered as
   public clients, but is not attached to any store: a store's host condition
   applies to every caller, including the command line, which names no host.

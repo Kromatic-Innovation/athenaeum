@@ -180,9 +180,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `serve.audience`, each page's `access:` and `audience:`,
   `serve.auth.allowed_identities`, `serve.auth.allowed_clients` and each store's
   `_store/access.yaml`, and plans the block, the storage locations it needs and
-  the page moves that fill them: each audience role becomes a group grant, a
-  restricted page moves to the location for its audience set, untagged pages in
-  an audience-using install move to an owner-only `unclassified` location,
+  the page moves that fill them: each audience role becomes explicit grants to the
+  mapped principals that hold it (no grant names a directory group, so the check
+  can bound them), a restricted page moves to the location for its audience set, untagged pages in
+  an audience-using install move to an owner-only `unclassified` location (never granted to an identity),
   emails map to registry principals only with `email_verified: true` (unmapped
   entries are reported), clients become `hosts:`, and store roles become grants.
   A read-set checker proves for every known principal that the pages readable
