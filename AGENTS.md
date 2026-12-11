@@ -177,4 +177,7 @@ markdown or in `athenaeum decisions` JSON output.
   into `CI Required`) flags a bare `#NNN` as `bare-issue-ref`. Writing the
   qualifier keeps your CHANGELOG line and doc/code comments green on their
   first commit — the check is not a formality, and a lane that writes a bare
-  `#NNN` reds it.
+  `#NNN` reds it. **After a closing keyword** (`Closes`, `Fixes`, `Resolves`
+  and their variants) write `Kromatic-Innovation/athenaeum#NNN` instead:
+  GitHub does not close an issue on `athenaeum#NNN`, so a PR body that says
+  `Closes athenaeum#NNN` merges and leaves the issue open.

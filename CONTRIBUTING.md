@@ -321,6 +321,29 @@ every red leg has to be triaged even when the others are green. Read a
 single-version matrix as intentional, not an oversight — do not re-add legs
 to "restore compatibility" or "save CI cost" (there is none to save).
 
+**What works on which Python.** Only 3.13 is supported, and it is the only
+version the test suite runs on. Newer releases are watched, not supported: the
+`extras-resolve` job in `ci.yml` resolves each extra (`mcp`, `vector`,
+`witness`, and the combined `mcp,vector,witness`) for 3.13, 3.14 and 3.15 and
+reports the result per version in its job summary. It is not part of
+`CI Required`, so a red leg on a newer Python is a report, not a blocker. As
+resolved with uv on 2026-12-11:
+
+| Python | `mcp` | `witness` | `vector` |
+|--------|-------|-----------|----------|
+| 3.13 (supported, CI-tested) | resolves | resolves | resolves |
+| 3.14 | resolves | resolves | resolves (resolve-only; the suite is not run) |
+| 3.15 | resolves | resolves | installs **without** `chromadb` |
+
+On 3.15 `chromadb` needs `onnxruntime`, which has no 3.15 wheel yet, so
+`pyproject.toml` marks it `python_version < "3.15"`. `pip install
+"athenaeum[vector]"` then succeeds instead of failing with
+`ResolutionImpossible`, and selecting `search_backend: vector` logs why the
+backend is unavailable and falls back to `fts5`. The unblocking path is
+athenaeum#3345 (moving text embedding into the provider seam): once
+embedding no longer needs `onnxruntime` locally, drop the marker. An
+`onnxruntime` 3.15 wheel would do the same.
+
 Bumping the supported version is one change, not three independent ones —
 update these together, in the same PR:
 
@@ -330,6 +353,7 @@ update these together, in the same PR:
 - `requires-python` in `pyproject.toml`
 - the `Programming Language :: Python :: 3.*` trove classifiers in
   `pyproject.toml`
+- the `extras-resolve` matrix in `ci.yml` and the table above
 
 ## Pull requests
 
@@ -339,7 +363,7 @@ update these together, in the same PR:
 - Ensure all existing tests pass
 - Follow the existing code style (enforced by ruff)
 - Keep mechanical reformat commits separate from behavior changes — a reviewer (or release gate) should never have to dig a logic change out of a formatting diff
-- **Write tracker citations as `athenaeum#NNN`, never bare `#NNN`.** Athenaeum is periodically re-exported to a public tree, where a bare `#NNN` (in a CHANGELOG entry, a doc, or a code comment) ties public text back to a private issue tracker with no context. The required `public-safe-lint` check (folded into `CI Required`) flags a bare `#NNN` as `bare-issue-ref`, so qualifying it keeps your first commit green. A reference to another repo's tracker uses that repo's qualifier instead (e.g. `hestia#123`); an already-qualified GitHub link `[#123](https://github.com/owner/repo/issues/123)` is fine as-is.
+- **Write tracker citations as `athenaeum#NNN`, never bare `#NNN`.** Athenaeum is periodically re-exported to a public tree, where a bare `#NNN` (in a CHANGELOG entry, a doc, or a code comment) ties public text back to a private issue tracker with no context. The required `public-safe-lint` check (folded into `CI Required`) flags a bare `#NNN` as `bare-issue-ref`, so qualifying it keeps your first commit green. A reference to another repo's tracker uses that repo's qualifier instead (e.g. `hestia#123`); an already-qualified GitHub link `[#123](https://github.com/owner/repo/issues/123)` is fine as-is. After a closing keyword (`Closes`, `Fixes`, `Resolves` and their variants), write `Kromatic-Innovation/athenaeum#NNN` instead: GitHub does not close an issue on `athenaeum#NNN`, so a pull request whose body says `Closes athenaeum#NNN` merges and leaves the issue open.
   Only the prefixes in the allow-list in `tests/test_tracker_citation_prefixes.py` are accepted: a `<prefix>#<number>` naming a tracker a reader of this repository cannot open fails that test.
 
 ## Inbound contribution licensing
