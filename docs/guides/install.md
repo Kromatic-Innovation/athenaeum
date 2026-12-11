@@ -299,6 +299,12 @@ hooks](sidecar.md) and the module reference for the exact predicate.
 pip install 'athenaeum[vector]'
 ```
 
+This needs Python 3.13 or 3.14. On Python 3.15 the extra installs without
+`chromadb` (it depends on `onnxruntime`, which has no 3.15 wheel yet): select
+`search_backend: fts5`, or use 3.13/3.14 for semantic recall. A
+`search_backend: vector` config on 3.15 logs that reason and falls back to
+`fts5`.
+
 See [Vector search](vector-search.md) for enabling it and what it buys you.
 
 ## I want the erasure key in the macOS Keychain
@@ -439,7 +445,7 @@ the only way to find out is to notice that recall feels stale, or to run
 
 | Component | Supported range |
 |-----------|-----------------|
-| Python | 3.13 and newer (`requires-python = ">=3.13"`) |
+| Python | 3.13 is supported and the only version CI tests. 3.14 resolves every extra but is not tested. On 3.15 the `vector` extra is unavailable until `onnxruntime` ships a 3.15 wheel (`pip install 'athenaeum[vector]'` succeeds there but installs without `chromadb`, and the vector backend says why and falls back to `fts5`); `mcp` and `witness` resolve. `requires-python = ">=3.13"` sets a floor, not a ceiling. |
 | `fastmcp` (`[mcp]` extra) | `>=4.0.0,<5.0` -- 4.0.0 is the oldest release that installs alongside `mcp` 2.x (the 3.x releases declare `mcp<2.0`) |
 | `mcp` (`[mcp]` extra) | `>=2.0,<3.0` |
 | `anthropic` | `>=0.50.0,<3.0` -- older releases lack the `OverloadedError` class the retry layer classifies |
