@@ -73,11 +73,20 @@ from athenaeum.storage.routing import (
     route_for,
     route_for_sensitivity_class,
 )
+from athenaeum.storage.vault_records import (
+    MAX_ID_PROBES,
+    RECORD_ID_NAMESPACE,
+    candidate_record_id,
+)
+from athenaeum.storage.vault_records import (  # re-exported: facade reads it from here
+    value_from_vault_body as value_from_vault_body,
+)
 
 __all__ = [
     "AdoptionReport",
     "Classifier",
     "OFF_CORPUS_LEDGER_DIR",
+    "REVEALED_MARK",
     "RawScreening",
     "ScreenJob",
     "ScreeningError",
@@ -90,6 +99,7 @@ __all__ = [
     "needs_processing",
     "off_corpus_ledger_key",
     "out_of_scope_sources",
+    "refuse_revealed",
     "routing_enabled",
     "rules_configured",
     "screen_ledger",
@@ -113,15 +123,32 @@ STATE_PROCESSED = "processed"
 #: output byte for byte; this module may not import it).
 SENSITIVITY_ROUTED_FLAG = "sensitivity_routed"
 POINTER_PREFIX = "sensitive"
-_RECORD_ID_NAMESPACE = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")
+_RECORD_ID_NAMESPACE = RECORD_ID_NAMESPACE
 _POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\]]*\]")
 RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 CLASS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_MAX_ID_PROBES = 64
+_MAX_ID_PROBES = MAX_ID_PROBES
 
 
 class ScreeningError(Exception):
     """A value could not be screened safely. Never carries a value or raw content."""
+
+
+#: Prefixed to each value :meth:`~athenaeum.storage.facade.VaultSpace.resolve` reveals
+#: (an invisible separator, so the delivered text reads the same). The write seam
+#: refuses any text that carries it (:func:`refuse_revealed`): a revealed value that
+#: was edited and written back would be routed to a new record by its offsets and
+#: orphan the old one (athenaeum#3524).
+REVEALED_MARK = "\u2063"
+
+
+def refuse_revealed(text: str, what: str) -> None:
+    """Raise :class:`ScreeningError` when *text* carries a revealed value's mark."""
+    if REVEALED_MARK in text:
+        raise ScreeningError(
+            f"{what} carries a value revealed from a vault; revealed text is never "
+            "written back (write the text as delivered, pointers in place)"
+        )
 
 
 @dataclass(frozen=True)
@@ -283,20 +310,11 @@ def render_vault_record(
     return render_frontmatter(meta) + "\n" + body
 
 
-def value_from_vault_body(body: str) -> str | None:
-    """Invert :func:`render_vault_record`'s body shape, or ``None`` if it does not match."""
-    parts = body.split("\n\n", 1)
-    if len(parts) != 2:
-        return None
-    value_section = parts[1]
-    return value_section[:-1] if value_section.endswith("\n") else value_section
-
-
 def next_record_id(base: str, probe: int) -> str:
     """The deterministic id after *base* for collision probe *probe* (0 is *base*)."""
     if probe >= _MAX_ID_PROBES:
         raise ScreeningError("no free vault record id after 64 probes -- failing closed")
-    return base if not probe else uuid.uuid5(_RECORD_ID_NAMESPACE, f"{base}|{probe}").hex
+    return candidate_record_id(base, probe)
 
 
 def vault_read_targets(sensitivity_class: str, config: dict[str, Any] | None) -> tuple[str, ...]:

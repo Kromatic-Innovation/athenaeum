@@ -94,10 +94,12 @@ from athenaeum.config import (
 )
 from athenaeum.storage import (
     FilesystemStore,
+    Ref,
     StorageAdapter,
     Store,
     StoreKey,
     available_adapters,
+    forget_undo,
     local,
 )
 
@@ -238,9 +240,7 @@ def build_off_corpus_index(
         "fts5": build_fts5_index(root, oc_cache, incremental=incremental, config=None),
     }
     try:
-        counts["vector"] = build_vector_index(
-            root, oc_cache, incremental=incremental, config=None
-        )
+        counts["vector"] = build_vector_index(root, oc_cache, incremental=incremental, config=None)
     except ImportError:
         log.info(
             "off_corpus: vector backend unavailable (install athenaeum[vector]) — "
@@ -360,10 +360,20 @@ def erase_off_corpus_record(
     if store is not None:
         off_corpus_root(config, knowledge_root)  # still refuses a root inside the knowledge root
         deleted = store.pages.delete(relpath, location=adapter.name)
+        # An erasure: the delete's undo copy must not outlive it (athenaeum#3790).
+        store.forget_undo(store.pages.ref(relpath, location=adapter.name))
     else:
         legacy = off_corpus_store(config, knowledge_root)
         assert legacy is not None
         deleted = legacy.delete(StoreKey(surface=adapter.name, key=relpath))
+        # An erasure: no undo copy an earlier replace filed may outlive it (athenaeum#3790).
+        # Matched by reference and by path: a copy filed by path alone has no reference.
+        surface = off_corpus_root(config, knowledge_root)
+        forget_undo(
+            Ref("pages", relpath, None, adapter.name),
+            cache_dir=cache_dir,
+            path=None if surface is None else surface / relpath,
+        )
     build_off_corpus_index(config, knowledge_root, cache_dir, incremental=True)
     return deleted
 

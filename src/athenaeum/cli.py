@@ -101,6 +101,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "query-topics": ("athenaeum._cmd_query", "add_query_subparsers"),
     "stopwords": ("athenaeum._cmd_query", "add_query_subparsers"),
     "recall": ("athenaeum._cmd_query", "add_query_subparsers"),
+    "resolve-handles": ("athenaeum._cmd_query", "add_query_subparsers"),
     "enumerate": ("athenaeum._cmd_enumerate", "add_enumerate_subparser"),
     "explain-routing": (
         "athenaeum._cmd_explain_routing",
@@ -142,6 +143,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
         "add_store_link_lint_subparser",
     ),
     "store": ("athenaeum._cmd_store", "add_store_subparser"),
+    "access": ("athenaeum._cmd_access", "add_access_subparser"),
     "machine-local-check": (
         "athenaeum._cmd_machine_local_check",
         "add_machine_local_check_subparser",
@@ -232,7 +234,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Everyday",
-        ("run", "status", "recall", "entity", "enumerate", "session-end",
+        ("run", "status", "recall", "resolve-handles", "entity", "enumerate", "session-end",
          "reindex", "compile", "ingest", "spend", "usage-report", "drops"),
     ),
     (
@@ -252,7 +254,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Audit and verification",
         ("audit", "attribution", "provenance", "receipts", "contact-surface-lint", "intake",
-         "outbound-lint", "surface-divergence", "bounce-contract", "store", "keys"),
+         "outbound-lint", "surface-divergence", "bounce-contract", "store", "access", "keys"),
     ),
     (
         "Hook and integration helpers",
@@ -338,6 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
     ``func`` default) without going through argv parsing + dispatch. ``main``
     is the only intended caller in production code.
     """
+    from athenaeum._cmd_access import add_access_subparser
     from athenaeum._cmd_attribution import add_attribution_subparser
     from athenaeum._cmd_audit import add_audit_subparser
     from athenaeum._cmd_authority import add_authority_subparser
@@ -440,6 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_fold_migrate_subparser(subparsers)  # fold-migrate (athenaeum#3619)
     add_store_link_lint_subparser(subparsers)  # store-link-lint (athenaeum#2619)
     add_store_subparser(subparsers)  # store access check (athenaeum#2991)
+    add_access_subparser(subparsers)  # access log verify|export-head (athenaeum#3291)
     add_machine_local_check_subparser(subparsers)  # machine-local-check (athenaeum#2994)
     add_raised_from_lint_subparser(subparsers)  # raised-from-lint (athenaeum#2799)
     add_uid_collision_lint_subparser(subparsers)  # uid-collision-lint (athenaeum#2993)

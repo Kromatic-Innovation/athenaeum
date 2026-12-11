@@ -4,9 +4,9 @@
 Slices 2/4 and 3/4 of athenaeum#949's design note
 (`docs/design/sensitivity-value-routing.md`):
 :func:`athenaeum.sensitivity_routing.route_sensitive_values` (write path,
-athenaeum#1023) and :func:`athenaeum.sensitivity_routing.resolve_sensitive_record`
-(read path, athenaeum#1024) — kept in one file because the read tests share
-the write path's fixtures (a routed record must exist before it can be
+athenaeum#1023) and ``store.vault.read`` on the storage facade (read path,
+athenaeum#1024; the one read seam, athenaeum#3524) — kept in one file because
+the read tests share the write path's fixtures (a routed record must exist before it can be
 resolved), per the issue's own "Plan" section.
 
 ``TestRouteSensitiveValues`` covers the pointer contract (AC2), fail-closed
@@ -36,9 +36,9 @@ from athenaeum import sensitivity
 from athenaeum.models import is_page_authorized
 from athenaeum.sensitivity_routing import (
     SensitivityRoutingError,
-    resolve_sensitive_record,
     route_sensitive_values,
 )
+from tests.storage.facade_support import resolve_record
 
 SYNTHETIC_EMAIL = "test.user.demo@example.invalid"
 SYNTHETIC_EMAIL_2 = "second.user.demo@example.invalid"
@@ -546,22 +546,22 @@ class TestResolveSensitiveRecord:
         match = _POINTER_RE.search(out)
         assert match is not None
         sensitivity_class, record_id = match.group(1), match.group(2)
-        resolved = resolve_sensitive_record(sensitivity_class, record_id, ROUTING_ON, tmp_path)
+        resolved = resolve_record(sensitivity_class, record_id, ROUTING_ON, tmp_path)
         assert resolved == SYNTHETIC_EMAIL
 
     def test_round_trips_a_custom_class_value(self, tmp_path: Path) -> None:
         """AC5 against a non-built-in class, sharing the write path's own fixture."""
         cls, record_id, cfg = _route_secret(tmp_path)
-        assert resolve_sensitive_record(cls, record_id, cfg, tmp_path) == SYNTHETIC_SECRET
+        assert resolve_record(cls, record_id, cfg, tmp_path) == SYNTHETIC_SECRET
 
     def test_malformed_record_id_returns_none(self, tmp_path: Path) -> None:
         for bad_id in ("", "not-a-valid-id", "a" * 31, "A" * 32, "a" * 33, "1234"):
-            assert resolve_sensitive_record("pii", bad_id, ROUTING_ON, tmp_path) is None
+            assert resolve_record("pii", bad_id, ROUTING_ON, tmp_path) is None
 
     def test_malformed_sensitivity_class_returns_none(self, tmp_path: Path) -> None:
         valid_id = "a" * 32
         for bad_class in ("", "  ", "pii\x00", "pii class", "pii/secret"):
-            assert resolve_sensitive_record(bad_class, valid_id, ROUTING_ON, tmp_path) is None
+            assert resolve_record(bad_class, valid_id, ROUTING_ON, tmp_path) is None
 
     def test_path_traversal_shaped_inputs_never_read_outside_the_vault_root(
         self, tmp_path: Path
@@ -582,7 +582,7 @@ class TestResolveSensitiveRecord:
             "....//....//outside-the-vault",
         ]
         for bad_id in traversal_record_ids:
-            assert resolve_sensitive_record("pii", bad_id, ROUTING_ON, tmp_path) is None
+            assert resolve_record("pii", bad_id, ROUTING_ON, tmp_path) is None
 
         traversal_classes = [
             "../../../..",
@@ -593,14 +593,14 @@ class TestResolveSensitiveRecord:
             "..\\..\\outside",
         ]
         for bad_class in traversal_classes:
-            assert resolve_sensitive_record(bad_class, valid_id, ROUTING_ON, tmp_path) is None
+            assert resolve_record(bad_class, valid_id, ROUTING_ON, tmp_path) is None
 
     def test_unknown_record_id_returns_none(self, tmp_path: Path) -> None:
         """Valid shape, valid class, but no such record on disk."""
-        assert resolve_sensitive_record("pii", "a" * 32, ROUTING_ON, tmp_path) is None
+        assert resolve_record("pii", "a" * 32, ROUTING_ON, tmp_path) is None
 
     def test_unknown_class_returns_none(self, tmp_path: Path) -> None:
-        assert resolve_sensitive_record("not-a-real-class", "a" * 32, ROUTING_ON, tmp_path) is None
+        assert resolve_record("not-a-real-class", "a" * 32, ROUTING_ON, tmp_path) is None
 
     def test_record_under_a_different_class_is_not_resolvable(self, tmp_path: Path) -> None:
         """AC3: a record_id that resolves under a DIFFERENT class than requested."""
@@ -624,7 +624,7 @@ class TestResolveSensitiveRecord:
         # The record physically lives under "pii"'s vault directory — asking
         # for it under a different (but otherwise valid/known) class must
         # fail, never silently return pii's value.
-        assert resolve_sensitive_record("other", record_id, cfg, tmp_path) is None
+        assert resolve_record("other", record_id, cfg, tmp_path) is None
 
     def test_frontmatter_class_mismatch_is_refused_even_under_the_matching_directory(
         self, tmp_path: Path
@@ -651,7 +651,7 @@ class TestResolveSensitiveRecord:
         assert "sensitivity_class: not-pii" in tampered
         record_path.write_text(tampered, encoding="utf-8")
         record_id = record_path.stem
-        assert resolve_sensitive_record("pii", record_id, ROUTING_ON, tmp_path) is None
+        assert resolve_record("pii", record_id, ROUTING_ON, tmp_path) is None
 
     def test_missing_sensitivity_routed_flag_is_refused(self, tmp_path: Path) -> None:
         """Belt-and-suspenders: a file at the right path with the right id
@@ -672,26 +672,26 @@ class TestResolveSensitiveRecord:
         )
         record_path.write_text(tampered, encoding="utf-8")
         record_id = record_path.stem
-        assert resolve_sensitive_record("pii", record_id, ROUTING_ON, tmp_path) is None
+        assert resolve_record("pii", record_id, ROUTING_ON, tmp_path) is None
 
     def test_malformed_class_config_returns_none_rather_than_raising(self, tmp_path: Path) -> None:
         cfg = {
             "sensitivity": {"classes": {"pii": {"read_policy": {"access": "not-a-real-level"}}}}
         }
-        assert resolve_sensitive_record("pii", "a" * 32, cfg, tmp_path) is None
+        assert resolve_record("pii", "a" * 32, cfg, tmp_path) is None
 
     def test_never_raises_on_odd_shaped_input(self, tmp_path: Path) -> None:
         """Contract: resolves to a value or to nothing — never raises."""
         assert (
-            resolve_sensitive_record(None, "a" * 32, ROUTING_ON, tmp_path)  # type: ignore[arg-type]
+            resolve_record(None, "a" * 32, ROUTING_ON, tmp_path)  # type: ignore[arg-type]
             is None
         )
         assert (
-            resolve_sensitive_record("pii", None, ROUTING_ON, tmp_path)  # type: ignore[arg-type]
+            resolve_record("pii", None, ROUTING_ON, tmp_path)  # type: ignore[arg-type]
             is None
         )
         assert (
-            resolve_sensitive_record(
+            resolve_record(
                 "pii", "a" * 32, ROUTING_ON, tmp_path / "does" / "not" / "exist"
             )
             is None
@@ -702,14 +702,14 @@ class TestResolveSensitiveRecord:
         athenaeum#312/#538 convention) — authorized for everything."""
         cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
         assert (
-            resolve_sensitive_record(cls, record_id, cfg, tmp_path, caller_audience=None)
+            resolve_record(cls, record_id, cfg, tmp_path, caller_audience=None)
             == SYNTHETIC_SECRET
         )
 
     def test_restricted_caller_with_granted_role_resolves(self, tmp_path: Path) -> None:
         cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
         assert (
-            resolve_sensitive_record(cls, record_id, cfg, tmp_path, caller_audience={"ops"})
+            resolve_record(cls, record_id, cfg, tmp_path, caller_audience={"ops"})
             == SYNTHETIC_SECRET
         )
 
@@ -718,20 +718,20 @@ class TestResolveSensitiveRecord:
         not merely existence."""
         cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
         assert (
-            resolve_sensitive_record(
+            resolve_record(
                 cls, record_id, cfg, tmp_path, caller_audience={"someone-else"}
             )
             is None
         )
         assert (
-            resolve_sensitive_record(cls, record_id, cfg, tmp_path, caller_audience=set())
+            resolve_record(cls, record_id, cfg, tmp_path, caller_audience=set())
             is None
         )
 
     def test_open_access_class_resolves_for_any_restricted_caller(self, tmp_path: Path) -> None:
         cls, record_id, cfg = _route_secret(tmp_path, access="open", audience=None)
         assert (
-            resolve_sensitive_record(cls, record_id, cfg, tmp_path, caller_audience={"anyone"})
+            resolve_record(cls, record_id, cfg, tmp_path, caller_audience={"anyone"})
             == SYNTHETIC_SECRET
         )
 
@@ -768,7 +768,7 @@ class TestResolveSensitiveRecord:
             expected_allowed = is_page_authorized(
                 {"access": access, "audience": audience}, caller_audience
             )
-            resolved = resolve_sensitive_record(
+            resolved = resolve_record(
                 cls, record_id, cfg, tmp_path, caller_audience=caller_audience
             )
             assert (resolved == SYNTHETIC_SECRET) == expected_allowed, (

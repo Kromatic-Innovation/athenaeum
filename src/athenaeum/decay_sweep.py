@@ -116,6 +116,7 @@ from athenaeum.storage import (
     put_undo_for_path,
     read_file,
     repository,
+    undo_operation,
 )
 
 log = logging.getLogger(__name__)
@@ -476,6 +477,9 @@ class TwoCommitArchiveResult:
     errors: list[str] = field(default_factory=list)
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def archive_via_two_commit_git_rm(
     knowledge_root: Path,
     rel_paths: list[str],

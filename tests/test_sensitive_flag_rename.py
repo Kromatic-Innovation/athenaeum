@@ -27,7 +27,7 @@ from athenaeum.config import (
     resolve_serve_sensitive_reads,
 )
 from athenaeum.remote_policy import RemotePolicyError
-from athenaeum.sensitivity_routing import resolve_pointers_in_text, route_sensitive_values
+from athenaeum.sensitivity_routing import route_sensitive_values
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -403,6 +403,17 @@ class TestPointerResolution:
         )
         assert EMAIL not in pinned["body"]
 
+    def _resolve(self, text: str, knowledge: Path) -> str:
+        import tempfile
+
+        from athenaeum.request_context import Caller, acting_as
+        from athenaeum.storage.facade import open_store
+
+        with tempfile.TemporaryDirectory() as cache:
+            store = open_store(self.ROUTING, knowledge, cache_dir=cache)
+            with acting_as(Caller.system("cli")):
+                return store.vault.resolve(text)
+
     def test_legacy_pointer_wording_still_resolves(self, tmp_path: Path) -> None:
         pointered = self._page_with_pointer(tmp_path)
         legacy = pointered.replace(
@@ -410,14 +421,14 @@ class TestPointerResolution:
             "resolve via athenaeum.sensitivity_routing.resolve_sensitive_record()",
         )
         assert legacy != pointered
-        assert EMAIL in resolve_pointers_in_text(legacy, self.ROUTING, tmp_path)
+        assert EMAIL in self._resolve(legacy, tmp_path)
 
     def test_unresolvable_pointer_is_left_in_place(self, tmp_path: Path) -> None:
         bogus = (
             f"[sensitive:pii:{'a' * 32} — value withheld; "
             "read this page with include_sensitive=true to resolve]"
         )
-        assert resolve_pointers_in_text(bogus, self.ROUTING, tmp_path) == bogus
+        assert self._resolve(bogus, tmp_path) == bogus
 
 
 class TestEvalHarnessFlag:

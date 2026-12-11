@@ -33,12 +33,18 @@ storage surface) and replaced in the body with a resolvable pointer:
 
 ```
 [sensitive:<class>:<record_id> — value withheld; resolve via
-athenaeum.sensitivity_routing.resolve_sensitive_record()]
+store.vault.resolve()]
 ```
 
-`resolve_sensitive_record` is the read half: given a pointer's `(sensitivity_class,
-record_id)`, it looks up the vault record and returns the original value only if
-the caller's audience clears the matched class's `read_policy`.
+`store.vault.resolve` on the storage facade is the read half and the only place a
+pointer becomes a value again: for each pointer it looks up the vault record and
+returns the original value only if the caller's audience clears the matched class's
+`read_policy` and the caller holds the vault. Only the two delivery edges call it: an
+entity read that asks for sensitive values, and the command-line query. Recall never
+reveals a value; it only asks whether the caller may read a record. The pipeline never
+calls it, so compile, merge and index builds see pointers only. Each revealed value is
+marked, and a write refuses text that carries the mark, so revealed text is never
+stored back.
 
 ## What it reads
 
@@ -157,17 +163,20 @@ silently unredacted string:
 | Any exception while writing a vault record (disk full, permission error, …) | `SensitivityRoutingError` — the file is left untouched, retried on the next sweep, same as any other Tier-processing failure. |
 | A malformed `sensitivity.*` config | `SensitivityRoutingError`, not the lower-level config-error type — every failure in this stage is one exception family. |
 
-`resolve_sensitive_record` (the read path) never raises — every failure mode
-below returns `None`, indistinguishably from every other one, so a caller can never
-probe the vault by distinguishing "wrong class" from "doesn't exist" from "not
-authorized":
+`store.vault.read` (the read path) answers every failure mode below with `None`,
+and `resolve` leaves the pointer in place, indistinguishably from every other one,
+so a caller can never probe the vault by distinguishing "wrong class" from "doesn't
+exist" from "not authorized". The one exception fails closed rather than open: when
+the authorizer's `access_audit` row for a sensitive vault cannot be written, the read
+raises and no value is returned, because a read that cannot be audited is not made.
 
 | Condition | Result |
 |---|---|
 | Malformed `record_id` (not exactly 32 lowercase hex chars) or `sensitivity_class` (outside the identifier charset) | `None`. |
 | Class not found in `available_classes` | `None`. |
 | Caller's audience fails `is_page_authorized` against the class's `read_policy` | `None` — checked before any record file is even read. |
-| Resolved record path escapes the vault root | `None` — a `Path.is_relative_to` containment check, defense-in-depth over the charset validation. |
+| The caller holds no grant on the vault, or is a pipeline caller | `None` — the authorizer's one decision, audited in `access_audit`. |
+| A record path outside the vault location | Cannot occur: the key is built from the validated class and id, a storage `Key` refuses an empty, `.` or `..` segment, and the files backend resolves the path beneath the location's root one `O_NOFOLLOW` component at a time and refuses a key that reaches outside it. This replaces the old resolver's `Path.is_relative_to` containment check. |
 | Record file missing, unreadable, or its stored `sensitivity_class` doesn't match the class the pointer named | `None`. |
 
 Entity routing refuses on a separate set of name-quality and collision gates:

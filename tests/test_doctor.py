@@ -199,6 +199,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "raw_values_in_history",
         "quarantined_journals",
         "deferred_journals",
+        "storage_layout",
     }
     failed = [r for r in results if r.status == "fail"]
     assert not failed, failed
@@ -1209,3 +1210,135 @@ def test_corrupt_fts5_index_still_fails_search_index(healthy_install: dict) -> N
     assert "unreadable" in index.detail
     assert "reindex" in index.fix
     assert doctor.exit_code(results) == 1
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3674: the storage_layout row fails exactly when `athenaeum run`
+# would refuse for a pending `athenaeum storage migrate`.
+# ---------------------------------------------------------------------------
+
+
+def _write_legacy_drop_ledger(cache_dir: Path) -> None:
+    """A cache-dir drop ledger from before athenaeum#3661, with no layout stamp in the store."""
+    from athenaeum.drops import DROP_LEDGER_FILENAME
+
+    row = {
+        "ts": "2026-11-10T09:30:00Z",
+        "run_id": "run-0",
+        "raw_ref": "sessions/0.md",
+        "stage": "classify",
+        "reason": None,
+        "excerpt": "an excerpt",
+    }
+    (cache_dir / DROP_LEDGER_FILENAME).write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+
+def _storage_layout(results: list[doctor.CheckResult]) -> doctor.CheckResult:
+    return next(r for r in results if r.name == "storage_layout")
+
+
+@pytest.fixture
+def layout_install(healthy_install: dict) -> dict:
+    """``healthy_install`` with a real git repository, so the store opens."""
+    import subprocess
+
+    root = healthy_install["knowledge_root"]
+    (root / ".git").rmdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    return healthy_install
+
+
+def test_storage_layout_ok_on_a_fresh_store(layout_install: dict) -> None:
+    row = _storage_layout(_run_healthy(layout_install))
+    assert row.status == "ok", row
+    assert "nothing to move" in row.detail
+
+
+def test_storage_layout_fails_on_a_pending_migrate_and_writes_nothing(
+    layout_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy_drop_ledger(layout_install["cache_dir"])
+    before_knowledge = _snapshot(layout_install["knowledge_root"])
+    before_cache = _snapshot(layout_install["cache_dir"])
+
+    results = _run_healthy(layout_install)
+    row = _storage_layout(results)
+    assert row.status == "fail", row
+    assert "drops" in row.detail
+    assert "athenaeum run" in row.detail
+    assert "athenaeum storage migrate" in row.fix
+    assert "--apply" in row.fix
+    assert doctor.exit_code(results) == 1
+    text = doctor.format_report(results)
+    assert "[FAIL] storage_layout" in text
+    assert "fix: run `athenaeum storage migrate`" in text
+
+    # The row only detects: nothing is moved, stamped or created.
+    assert _snapshot(layout_install["knowledge_root"]) == before_knowledge
+    assert _snapshot(layout_install["cache_dir"]) == before_cache
+
+    # And it agrees with the run check it mirrors.
+    from athenaeum import layout_migrate
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(layout_install["cache_dir"]))
+    assert (
+        layout_migrate.refuse_if_migration_pending(layout_install["knowledge_root"])
+        == layout_migrate.EXIT_MIGRATION_PENDING
+    )
+
+
+def test_storage_layout_ok_after_storage_migrate_apply(
+    layout_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy_drop_ledger(layout_install["cache_dir"])
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(layout_install["cache_dir"]))
+    rc, _out = _run_cli(
+        ["storage", "migrate", "--apply", "--path", str(layout_install["knowledge_root"])]
+    )
+    assert rc == 0
+
+    from athenaeum import layout_migrate
+
+    row = _storage_layout(_run_healthy(layout_install))
+    assert row.status == "ok", row
+    assert row.detail == f"layout version {layout_migrate.current_layout_version()} (current)"
+
+
+def test_storage_layout_fails_on_an_unreadable_stamp(layout_install: dict) -> None:
+    from athenaeum import layout_migrate
+
+    stamp = layout_install["knowledge_root"] / "wiki" / layout_migrate.LAYOUT_STAMP_NAME
+    stamp.write_text("not json\n", encoding="utf-8")
+    row = _storage_layout(_run_healthy(layout_install))
+    assert row.status == "fail", row
+    assert layout_migrate.LAYOUT_STAMP_NAME in row.fix
+
+
+def test_storage_layout_fails_when_the_cache_dir_is_inside_the_store(
+    layout_install: dict,
+) -> None:
+    inside = layout_install["knowledge_root"] / "cache"
+    inside.mkdir()
+    row = doctor.check_storage_layout(layout_install["knowledge_root"], inside)
+    assert row.status == "fail", row
+    assert "ATHENAEUM_CACHE_DIR" in row.fix
+
+
+def test_storage_layout_ok_with_no_migrate_step(
+    layout_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import layout_migrate
+
+    monkeypatch.setattr(layout_migrate, "production_steps", lambda: ())
+    _write_legacy_drop_ledger(layout_install["cache_dir"])
+    row = _storage_layout(_run_healthy(layout_install))
+    assert row.status == "ok", row
+    assert "no storage migrate step" in row.detail
+
+
+def test_storage_layout_skips_when_the_store_cannot_be_opened(healthy_install: dict) -> None:
+    """The fixture's bare ``.git`` directory is no repository: the row skips, never crashes."""
+    results = _run_healthy(healthy_install)
+    row = _storage_layout(results)
+    assert row.status == "skip", row
+    assert doctor.exit_code(results) == 0

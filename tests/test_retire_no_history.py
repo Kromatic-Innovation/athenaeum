@@ -10,6 +10,7 @@ no git call is made; under ``git`` with a repository the existing snapshot commi
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -68,9 +69,24 @@ def _undo_entries() -> list[Path]:
     return sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
 
 
+def _entries_for(path: Path) -> list[Path]:
+    """The undo entries recorded for the file at *path*.
+
+    Since athenaeum#3790 the storage layer also copies every page an operation replaces,
+    so the area can hold entries for other objects of the same run.
+    """
+    wanted = os.path.abspath(path)
+    found = []
+    for entry in _undo_entries():
+        header = json.loads(entry.read_bytes().partition(b"\n")[0])
+        if os.path.abspath(header["path"]) == wanted:
+            found.append(entry)
+    return found
+
+
 def _assert_undo_restores(root: Path, path: Path, expected: bytes) -> None:
     """One undo entry holds *expected*, and ``restore_undo`` writes exactly those bytes back."""
-    entries = _undo_entries()
+    entries = _entries_for(path)
     assert len(entries) == 1, entries
     assert entries[0].read_bytes().endswith(expected)
     assert not path.exists()
@@ -148,7 +164,7 @@ class TestHistoryNone:
         assert not _raw_file(root).exists()
         assert len(report.moved) == 1
         assert not git_calls.exists()
-        assert len(_undo_entries()) == 1
+        assert len(_entries_for(_raw_file(root))) == 1
 
 
 class TestPlainDirectoryNoLongerRefuses:

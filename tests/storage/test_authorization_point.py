@@ -304,7 +304,6 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
     access_modules = {
         "athenaeum.access",
         "athenaeum.audit_log",
-        "athenaeum.vault_read_gate",
         "athenaeum.store_rights",
         "athenaeum.store_access",
         "athenaeum.serve_auth",
@@ -397,6 +396,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "remove_empty_dir",
         "discard_created_root",
         "erase",
+        "forget_undo",
         "read_many",
         "recall",
         "history",
@@ -430,6 +430,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.ensure_dir(store.pages.ref("d", page_type="secret")),
         lambda: store.remove_empty_dir(store.pages.ref("d", page_type="secret")),
         lambda: store.erase(ref),
+        lambda: store.forget_undo(ref),
         lambda: store.read_many([ref]),
         lambda: store.pages.read_many(["s.md"], page_type="secret"),
         lambda: store.history("vault").head(),

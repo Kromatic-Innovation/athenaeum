@@ -6,10 +6,14 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
+- [`athenaeum access`](#athenaeum-access) (group) — Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+- [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
+- [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's head hash.
+- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
 - [`athenaeum attribution ack-observe-report`](#athenaeum-attribution-ack-observe-report) (command) — Acknowledge one contact-surface-lint --attribution observe report as clean, for the `auto` preflight (design §9.3).
 - [`athenaeum attribution place`](#athenaeum-attribution-place) (command) — File a human answer for one parked suspect through the placement executor, with decided_by: human and no calibrated probability.
@@ -67,7 +71,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum dimensions compare`](#athenaeum-dimensions-compare) (command) — Compare two wiki pages' coordinates axis-by-axis, one relation per dimension.
 - [`athenaeum dimensions show`](#athenaeum-dimensions-show) (command) — Show one wiki page's coordinates across every registered dimension.
 - [`athenaeum disable`](#athenaeum-disable) (command) — Turn athenaeum's background work off (compile, detectors, recall, notifications). Reversible with 'athenaeum enable'.
-- [`athenaeum doctor`](#athenaeum-doctor) (command) — Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time. Exits non-zero on any failed check.
+- [`athenaeum doctor`](#athenaeum-doctor) (command) — Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time, and (storage_layout) whether [`athenaeum storage migrate`](#athenaeum-storage-migrate) has data to move before [`athenaeum run`](#athenaeum-run) will start. Exits non-zero on any failed check.
 - [`athenaeum drain`](#athenaeum-drain) (command) — Supervised API+batch drain of the raw-intake backlog (cost-guarded)
 - [`athenaeum drops`](#athenaeum-drops) (group) — Inspect and recover from the drop ledger -- raw files the last run consumed without creating or updating anything. 'list' shows recent drops; 'restore <ref>' re-queues one as raw intake.
 - [`athenaeum drops list`](#athenaeum-drops-list) (command) — List recorded drops, newest first.
@@ -144,6 +148,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum relevance-policy report`](#athenaeum-relevance-policy-report) (command) — List existing wiki pages that match each `never` rule (read-only; a new `never` rule applies forward only) and how many live pages each `always` rule protects from retirement.
 - [`athenaeum repair`](#athenaeum-repair) (command) — Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum reresolve-questions`](#athenaeum-reresolve-questions) (command) — Re-resolve open proposal-less pending questions (self-heal transient cap/offline escalations)
+- [`athenaeum resolve-handles`](#athenaeum-resolve-handles) (command) — Look up many handles (for example email addresses) in one process
 - [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 - [`athenaeum run`](#athenaeum-run) (command) — Run the librarian pipeline
 - [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
@@ -182,6 +187,42 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum verdicts show-one-pair`](#athenaeum-verdicts-show-one-pair) (command) — Show the current live verdict for one pair.
 - [`athenaeum verdicts show-stale`](#athenaeum-verdicts-show-stale) (command) — List every live verdict currently flagged stale.
 - [`athenaeum viewer`](#athenaeum-viewer) (command) — Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-deliberately vs. overlap recall for one session.
+
+## `athenaeum access`
+
+Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+
+Subcommands:
+
+- `athenaeum access log` — The hash-chained access decision log.
+
+## `athenaeum access log`
+
+The hash-chained access decision log.
+
+Subcommands:
+
+- `athenaeum access log export-head` — Print the chain's head hash.
+- `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+
+## `athenaeum access log export-head`
+
+Print the chain's head hash.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
+
+## `athenaeum access log verify`
+
+Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
+| `--expect-head` | — | — | A head hash saved earlier; also fails if the tail was changed or dropped. |
 
 ## `athenaeum attribution`
 
@@ -898,7 +939,7 @@ Turn athenaeum's background work off (compile, detectors, recall, notifications)
 
 ## `athenaeum doctor`
 
-Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time. Exits non-zero on any failed check.
+Read-only health check of an athenaeum install — package version, interpreter, MCP registration, hooks, LLM key mode, search index, last compile time, and (storage_layout) whether [`athenaeum storage migrate`](#athenaeum-storage-migrate) has data to move before [`athenaeum run`](#athenaeum-run) will start. Exits non-zero on any failed check.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1880,6 +1921,19 @@ Re-resolve open proposal-less pending questions (self-heal transient cap/offline
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
+
+## `athenaeum resolve-handles`
+
+Look up many handles (for example email addresses) in one process
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--audience` | — | — | Run the lookups under a restricted read scope, as `recall --audience` does: a page not tagged for one of these comma-separated roles reports as not found. Unset = owner = full access. |
+| `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
+| `--file` | — | — | Read handles from this file, one per line (default: stdin) |
+| `--include-sensitive` | off (flag absent) | — | Include each resolved entity's sensitive values (with their facts), as `recall --include-sensitive` does for one handle. Default off: each withheld field is reported as a redaction marker naming how many values exist, so withheld never looks like absent. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--usage-class` | `[]` | observed, provider, unclassified | With --include-sensitive, return only sensitive values of this usage class (repeatable; one of observed, provider, unclassified). Default: every value. |
 
 ## `athenaeum retire`
 

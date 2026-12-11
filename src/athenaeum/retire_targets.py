@@ -107,6 +107,7 @@ from athenaeum.storage import (
     available_adapters,
     configured_routes,
     dir_view,
+    erase_file,
     local,
     target_root,
 )
@@ -802,7 +803,8 @@ def _erase_secondary_targets(
                 if path.suffix not in (".md", ".json"):
                     continue
                 if path.stem in uids or _frontmatter_uid(path) in uids:
-                    view.files.delete(found.key.name)
+                    # An erasure: no undo copy is taken (athenaeum#3790).
+                    erase_file(path)
                     report.secondary_erased += 1
         except (OSError, StorageConfigError, local.LocalRefusal, BackendKeyError) as exc:
             report.errors.append(

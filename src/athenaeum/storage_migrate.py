@@ -98,7 +98,9 @@ from athenaeum.pii import (
 from athenaeum.sensitivity import classify
 from athenaeum.storage import (
     dir_view,
+    erase_file,
     read_file,
+    redact_file,
     require_writable_paths,
     surface_root_for_class,
 )
@@ -110,18 +112,6 @@ def _read_page_text(path: Path) -> str:
     if raw is None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
     return raw.decode("utf-8")
-
-
-def write_page_text(path: Path, text: str) -> None:
-    """Replace the file at *path* with *text* (atomic; parents are created).
-
-    A ``.md`` file whose name does not start with ``_`` is a page and goes through
-    the page door; any other name an operator may have given (an archive such as
-    ``_x_archive.md``) goes through the file door.
-    """
-    view = dir_view(path.parent)
-    is_page = path.name.endswith(".md") and not path.name.startswith("_")
-    (view.pages if is_page else view.files).put(path.name, text.encode("utf-8"))
 
 
 def _classified_values(
@@ -1068,15 +1058,21 @@ def apply_name_email_rename(
         wiki_root.parent,
         op="storage migration",
     )
-    write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
+    # The excluded record holds the contact data: no undo copy may keep a duplicate of it
+    # outside the excluded surface (athenaeum#3790).
+    redact_file(plan.excluded_page_path, (plan.excluded_page_text or "").encode("utf-8"))
 
-    write_page_text(plan.new_page_path, plan.rewritten_page_text or "")
+    # The origin's contact data is redacted: no undo copy may keep the pre-redaction
+    # page, so the rewrite and the removal of a renamed origin are erasures
+    # (athenaeum#3790).
+    redact_file(plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8"))
     if plan.new_page_path != plan.page_path:
-        dir_view(plan.page_path.parent).files.delete(plan.page_path.name)
+        erase_file(plan.page_path)
 
     old_slug = slugify(plan.page_path.stem)
+    # The old slug is the contact datum itself: the link rewrites are redactions too.
     return _rewrite_inbound_wikilinks(
-        wiki_root, [old_slug], plan.new_slug, skip=plan.new_page_path
+        wiki_root, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
     )
 
 

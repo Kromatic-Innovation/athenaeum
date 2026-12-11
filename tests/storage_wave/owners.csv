@@ -155,7 +155,9 @@ wa1-config,tests/test_3460_removed_key_compile.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
+wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_policy.py
+wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
 wb19-sync-federation,tests/test_access_vocab.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
@@ -641,6 +643,7 @@ wa2-models,tests/test_reresolve_open_questions.py
 wb07-decisions-verdicts,tests/test_resolution_claims.py
 wb07-decisions-verdicts,tests/test_resolutions.py
 wb07-decisions-verdicts,tests/test_resolutions_jev.py
+wb17-recall-surfaces,tests/test_resolve_handles.py
 wa2-models,tests/test_resolved_semantic_match.py
 wa2-models,tests/test_resolver_inputs.py
 wa2-models,tests/test_resolver_trust_overrides.py
@@ -787,6 +790,7 @@ wx-shared,tests/test_uid_width_guard.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
+wa2-models,tests/test_undo_history_none_writers_3790.py
 wb11-fold-repair,tests/test_unfold.py
 wx-shared,tests/test_unreferenced_definitions.py
 wb24-metrics,tests/test_usage_report.py

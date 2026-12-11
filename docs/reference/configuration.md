@@ -24,6 +24,34 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 | Reasoning tier 2 | `ATHENAEUM_REASONING_T2_MODEL` | `models.reasoning_t2` | `claude-opus-4-8` | Escalation model for the reasoning-tier chain. |
 | Rule proposals | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `models.rule_proposals` | `claude-opus-4-8` | Rule-proposal drafting call. |
 
+## `access`
+
+### `resolve_principals_path`
+
+- **YAML path:** `access.principals`
+- **Environment variable:** `ATHENAEUM_PRINCIPALS`
+- **CLI flag:** —
+- **Default:** `<knowledge_root>/principals.yaml`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve the principals registry path.
+
+``principals.yaml`` names the people, services and installations an install
+knows (`athenaeum.access.principals`). It labels and links; it never
+confers a right. Precedence, highest first:
+
+- ``ATHENAEUM_PRINCIPALS`` env -- explicit path.
+- ``access.principals`` yaml -- relative values resolve against
+ ``knowledge_root``; absolute values pass through.
+- the legacy writer-registry location (``ATHENAEUM_WRITER_REGISTRY`` env, or
+ ``librarian.writer_registry_path`` yaml), when set: the old key is read as a
+ fallback, and the loader upgrades a version-1 file in memory.
+- default: ``<knowledge_root>/principals.yaml``, or the legacy
+ ``<knowledge_root>/writer-registry.yaml`` when only that file exists.
+
+Does not check the explicit forms for existence: a missing file is an empty
+registry. No seed in ``_DEFAULTS``.
+
 ## `audit`
 
 ### `resolve_audit_date_fill`
@@ -6441,6 +6469,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
+| `ATHENAEUM_PRINCIPALS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/librarian.py` |
@@ -6486,5 +6515,6 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TOPIC_THINKING` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
+| `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py`, `src/athenaeum/writer_registry.py` |
 | `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/drain_advisor.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
 | `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |

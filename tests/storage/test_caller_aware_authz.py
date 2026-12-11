@@ -14,7 +14,7 @@ from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.storage.authz import AccessDenied, DefaultAuthorizer
 from athenaeum.storage.facade import NoCallerError, open_store
 from athenaeum.storage.filestore import StoreCapabilityError
-from athenaeum.vault_read_gate import caller_vault_read_check
+from athenaeum.vault_grant import caller_vault_read_check
 from tests.storage.facade_support import (  # noqa: F401
     VAULT_CONFIG,
     _store_locations,
@@ -157,7 +157,7 @@ def test_a_thread_started_inside_a_call_has_no_caller_and_is_refused(tmp_path: P
         assert outcome["read"] == "allowed"  # copy_context().run carries it (documented)
 
 
-# -- the caller-aware predicate over today's VaultReadGate ---------------------------
+# -- the caller-aware predicate over the grant check ---------------------------
 
 
 def _two_vault_world(root: Path) -> tuple[dict[str, Any], Path]:
@@ -166,33 +166,24 @@ def _two_vault_world(root: Path) -> tuple[dict[str, Any], Path]:
     return CONFIG, seed_two_vaults(root)
 
 
-def test_the_gate_predicate_answers_per_caller_and_audits_every_decision(tmp_path: Path) -> None:
+def test_the_gate_predicate_answers_per_caller_and_audits_nothing_itself(tmp_path: Path) -> None:
     config, knowledge = _two_vault_world(tmp_path / "knowledge")
     from tests.test_vault_read_grant import ALICE as A
     from tests.test_vault_read_grant import BOB as B
 
-    audit = tmp_path / "audit.jsonl"
-    check = caller_vault_read_check(
-        enforce=True, config=config, knowledge_root=knowledge, audit_log_path=audit
-    )
+    check = caller_vault_read_check(enforce=True, config=config, knowledge_root=knowledge)
     alice, bob = RequestContext(principal=A), RequestContext(principal=B)
     assert check(alice, "vault_a") and not check(alice, "vault_b")
     assert check(bob, "vault_b") and not check(bob, "vault_a")
     assert not check(RequestContext(), "vault_a")  # no principal holds nothing
     assert not check(RequestContext(principal="alice"), "vault_a")  # a bare string is no identity
     assert not check(alice, "no-such-vault")
-    # no answer is cached: asking Alice again asks again (and audits again)
-    before = len(audit.read_text(encoding="utf-8").splitlines())
-    assert check(alice, "vault_a")
-    assert check(alice, "vault_a")
-    assert len(audit.read_text(encoding="utf-8").splitlines()) == before + 2
-    assert "sentinel" not in audit.read_text(encoding="utf-8")
+    # the predicate writes no audit row of its own: the facade writes the one ledger
+    assert not (tmp_path / "audit.jsonl").exists()
 
 
 def test_an_unenforced_process_allows_every_vault_read_as_today(tmp_path: Path) -> None:
-    check = caller_vault_read_check(
-        enforce=False, config=VAULT_CONFIG, knowledge_root=tmp_path, audit_log_path=None
-    )
+    check = caller_vault_read_check(enforce=False, config=VAULT_CONFIG, knowledge_root=tmp_path)
     assert check(RequestContext(), "vault")
 
 

@@ -58,6 +58,7 @@ from athenaeum.storage import local
 from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
+from athenaeum.storage import undo as _undo
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
     AccessDenied,
@@ -119,6 +120,7 @@ __all__ = [
     "SourceStamper",
     "StorageFacade",
     "UnclassifiedPathError",
+    "VaultReadAsked",
     "acting_as",
     "content_reader_for",
     "facade_for",
@@ -172,6 +174,9 @@ _Names = list[str]
 CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
+#: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
+#: as stored and are never handed a value, whatever they are entitled to (athenaeum#3524).
+_PIPELINE_SYSTEM_CALLERS = frozenset({"scheduled", "librarian"})
 
 
 @dataclass(frozen=True)
@@ -1350,12 +1355,19 @@ class RawSpace(Space):
 
 
 class VaultSpace:
-    """The vault read join: a pointer's ``(class, record id)`` back to its value.
+    """The one place a pointer becomes a value again (athenaeum#3524).
 
-    Every read passes the authorizer for the vault location (which audits a
-    sensitive one) before the backend is touched. A refusal, an unknown class or
-    record, a record that is not what the pointer named: all answer ``None``
-    alike, so a failure cannot be used to probe the vault.
+    Text leaves the store with its pointers in place. :meth:`resolve` reveals or withholds
+    each pointer for the ambient caller. Only the two delivery edges call it (an entity
+    read that asks for sensitive values, and the command-line query); recall never
+    reveals a value, it only asks whether the caller may read a record. A pipeline caller
+    (``system:scheduled``, ``system:librarian``) is never handed a value, whatever it may
+    otherwise read, so compile, merge and index builds see pointers only.
+
+    Every read passes the class ``read_policy`` and then the authorizer for the vault
+    location (which audits a sensitive one in ``access_audit``) before the backend is
+    touched. A refusal, an unknown class or record, a record that is not what the pointer
+    named: all answer ``None`` alike, so a failure cannot be used to probe the vault.
     """
 
     def __init__(self, facade: StorageFacade) -> None:
@@ -1364,6 +1376,26 @@ class VaultSpace:
     def locations(self, sensitivity_class: str) -> tuple[str, ...]:
         """The locations *sensitivity_class* is stored in, primary first."""
         return _screen.vault_read_targets(sensitivity_class, self._facade._config)
+
+    def may_read(self, location: str, caller: RequestContext | None = None) -> bool:
+        """Whether *caller* (the ambient one by default) may read the vault *location*.
+
+        The authorizer's answer, with the same ``access_audit`` row as a read of a record in it.
+        """
+        facade = self._facade
+        try:
+            facade._gate(facade._caller() if caller is None else caller, "read", [location])
+        except AccessDenied:
+            return False
+        return True
+
+    def read_check(self) -> VaultReadAsked:
+        """A ``vault -> bool`` check for the ambient caller, asking the authorizer once per vault.
+
+        For the places that gate a page's values on a vault grant (``vault_read_allowed``
+        in the entity and decision reads). ``denied`` says whether any vault refused.
+        """
+        return VaultReadAsked(self, self._facade._caller())
 
     def read(
         self,
@@ -1377,6 +1409,8 @@ class VaultSpace:
         The class's ``read_policy`` is always applied, for the caller's audience
         (see ``open_store(caller_audience=...)``), then any *authorized* check
         (``class -> bool``) the caller adds; both run before any location is asked.
+        A pipeline caller is refused alike. The value is returned as stored: text built
+        from it for delivery goes through :meth:`resolve`, which marks it.
         """
         facade = self._facade
         if not isinstance(record_id, str) or not isinstance(sensitivity_class, str):
@@ -1387,6 +1421,8 @@ class VaultSpace:
         ):
             return None
         caller = facade._caller()
+        if caller.transport == "system" and caller.system_name in _PIPELINE_SYSTEM_CALLERS:
+            return None
         # The class's own ``read_policy`` runs first, before any location is asked or
         # audited (the legacy read's order), and is not optional: *authorized* can only
         # narrow it further.
@@ -1418,13 +1454,40 @@ class VaultSpace:
         return _screen.value_from_vault_body(body)
 
     def resolve(self, text: str, *, authorized: Callable[[str], bool] | None = None) -> str:
-        """Replace each resolvable pointer in *text* with its value; leave the rest."""
+        """Replace each resolvable pointer in *text* with its value; leave the rest.
+
+        A pointer that is withheld, missing or mismatched stays exactly as it was, so the
+        three cannot be told apart. Each revealed value is prefixed with
+        :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
+        carries it, so revealed text is never stored back.
+        """
 
         def sub(match: re.Match[str]) -> str:
             value = self.read(match.group(1), match.group(2), authorized=authorized)
-            return match.group(0) if value is None else value
+            return match.group(0) if value is None else _screen.REVEALED_MARK + value
 
         return _screen._POINTER_RE.sub(sub, text)
+
+
+class VaultReadAsked:
+    """A ``vault -> bool`` read check for one caller, asking the facade's authorizer once per vault.
+
+    Built by :meth:`VaultSpace.read_check` for the caller ambient at that moment, so the
+    one decision (and its audit row) is the facade's, not a second gate's.
+    """
+
+    def __init__(self, vault: VaultSpace, caller: RequestContext) -> None:
+        self._vault = vault
+        self._caller = caller
+        self._answers: dict[str, bool] = {}
+        self.denied = False
+
+    def __call__(self, location: str) -> bool:
+        if location not in self._answers:
+            allowed = self._vault.may_read(location, self._caller)
+            self._answers[location] = allowed
+            self.denied = self.denied or not allowed
+        return self._answers[location]
 
 
 #: Namespaces whose objects are screened on the way in, and those whose
@@ -1780,13 +1843,130 @@ class StorageFacade:
         data = self._screen_apply(caller, ref, data, job)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
-        written = {
-            location: self._locations[location].backend.put(key, data, expect=expect)
-            for location, key in targets
-        }
+        with _undo.undo_operation():
+            for location, key in targets:
+                self._undo_copy(location, key)
+            written = {
+                location: self._locations[location].backend.put(key, data, expect=expect)
+                for location, key in targets
+            }
         if ref.namespace == "raw" and op == "put":
             self._mark_adopted(ref, [loc for loc, _ in targets], data)
         return written
+
+    def _undo_copy(self, location: str, key: Key) -> str | None:
+        """File the current bytes of *key* in the undo area before it is replaced or removed.
+
+        The one undo hook of the facade (athenaeum#3790): ``put`` over an existing
+        object and ``delete`` call it before the backend acts, and so does a transaction
+        commit for each step. (``move`` never overwrites: it refuses an existing
+        destination, so it removes nothing.) Returns the entry id, or ``None``
+        when there is nothing to copy (the object does not exist yet: a create) or the
+        registry declares the object exempt (:func:`athenaeum.storage.registry.undo_treatment`).
+        A copy that cannot be filed raises :class:`~athenaeum.storage.undo.UndoCopyError`,
+        so the write is refused and the object stays as it was.
+        """
+        if _registry.undo_treatment(key.namespace, key.name) != _registry.UNDO_COPY:
+            return None
+        backend = self._locations[location].backend
+        try:
+            data = backend.read(key)
+        except NotFoundError:
+            return None
+        except BackendKeyError:
+            return None
+        except OSError as exc:
+            raise _undo.UndoCopyError(
+                f"the undo copy of {location}:{key.namespace}:{key.name} could not be read "
+                f"({exc}); the write is refused and the object is unchanged"
+            ) from exc
+        physical = self._physical_of(location, key)
+        mode: int | None = None
+        if physical is not None:
+            try:
+                st = os.lstat(physical)
+                mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else None
+            except OSError:
+                mode = None
+        identity = (
+            os.path.realpath(physical)
+            if physical is not None
+            else f"{self._serial}:{location}:{key.namespace}:{key.name}"
+        )
+        return _undo.file_copy(
+            identity,
+            data,
+            ref=Ref(key.namespace, key.name, None, location),
+            path=physical if physical is not None else f"{key.namespace}:{key.name}",
+            mode=mode,
+            cache_dir=self._cache_dir,
+        )
+
+    def _view_undo_copy(self, path: str, data: bytes, mode: int | None) -> str:
+        """File *data*, the current bytes of the file at the absolute *path* that a directory
+        view is about to replace or remove, in the undo area (athenaeum#3790).
+
+        The view's choke point decides whether the object is copied
+        (:func:`athenaeum.storage.registry.undo_treatment`) and reads the bytes; this
+        files them under the store's cache directory, with the reference when a namespace
+        of this store owns *path*, so :func:`~athenaeum.storage.undo.find_undo` finds it
+        whichever path wrote it.
+        """
+        try:
+            ref: Ref | None = self.ref_for_path(path)
+        except ValueError:
+            ref = None
+        return _undo.file_copy(
+            os.path.realpath(path),
+            data,
+            ref=ref,
+            path=path,
+            mode=mode,
+            cache_dir=self._cache_dir,
+        )
+
+    def forget_undo(self, ref: Ref) -> list[str]:
+        """Remove every undo copy this store filed for *ref*; return the removed ids.
+
+        For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
+        the delete files an undo copy like any other, and an erased object's bytes must
+        not outlive the erasure in the undo area (athenaeum#3790). Gated as ``erase`` on the
+        ref's locations: removing a copy is as destructive as an erasure.
+        """
+        plan = self._plan("erase", ref, None)
+        if plan is None:
+            return []
+        removed: list[str] = []
+        for location, key in plan[1]:
+            removed += self._forget_undo_at(location, key)
+        return removed
+
+    def _physical_of(self, location: str, key: Key) -> str | None:
+        """The on-disk path of *key* at *location* when that location is a directory, else
+        ``None`` (an undo entry records it as its ``path``)."""
+        backend = self._locations[location].backend
+        root = getattr(backend, "root", None)
+        rel_path = getattr(backend, "rel_path", None)
+        if not isinstance(root, str) or rel_path is None:
+            return None
+        return os.path.join(root, str(rel_path(key)))
+
+    def _forget_undo_at(self, location: str, key: Key) -> list[str]:
+        """Remove every undo entry filed for *key* at *location*, matched by its reference
+        or by its on-disk path (an entry filed by path alone has no reference)."""
+        return _undo.forget_undo_for(
+            Ref(key.namespace, key.name, None, location),
+            self._physical_of(location, key),
+            cache_dir=self._cache_dir,
+        )
+
+    def _forget_undo_path(self, path: str) -> list[str]:
+        """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
+        try:
+            ref: Ref | None = self.ref_for_path(path)
+        except ValueError:
+            ref = None
+        return _undo.forget_undo_for(ref, path, cache_dir=self._cache_dir)
 
     def _screen_apply(
         self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
@@ -1839,6 +2019,12 @@ class StorageFacade:
             )
         return data
 
+    @staticmethod
+    def _refuse_revealed(namespace: str, name: str, data: bytes) -> None:
+        """Refuse *data* that carries a revealed value's mark (athenaeum#3524)."""
+        if _screen.REVEALED_MARK.encode("utf-8") in data:
+            _screen.refuse_revealed(data.decode("utf-8", "replace"), f"{namespace}:{name}")
+
     def _screen_job(
         self, ref: Ref, data: bytes, locations: Sequence[str]
     ) -> _screen.ScreenJob | None:
@@ -1846,6 +2032,7 @@ class StorageFacade:
         namespace = ref.namespace
         if _registry.privacy_treatment(namespace, ref.name) != _registry.ROUTE:
             return None
+        self._refuse_revealed(namespace, ref.name, data)
         if namespace not in _SCREENED_NAMESPACES:
             return None  # a ledger's declared fields are screened by _screen_ledger
         if namespace == "pages" and any(
@@ -1903,6 +2090,7 @@ class StorageFacade:
             # Rows are JSON lines; the namespace also holds binary proofs (``.ots``,
             # ``.tsr`` under ``_witness_anchors/``) that carry no text to screen.
             return data
+        self._refuse_revealed(namespace, name, data)
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -2294,8 +2482,11 @@ class StorageFacade:
         for location, _ in plan[1]:
             self._require_destructive_ok(location, "delete")
         deleted = False
-        for location, key in plan[1]:
-            deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
+        with _undo.undo_operation():
+            for location, key in plan[1]:
+                self._undo_copy(location, key)
+            for location, key in plan[1]:
+                deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
     def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key | str] | None:
@@ -2535,6 +2726,9 @@ class StorageFacade:
                     count += int(self._locations[name].backend.delete(key))
         finally:
             held.release()
+        # An undo copy holds the bytes from before the erasure: none may outlive it.
+        for location, key in targets:
+            self._forget_undo_at(location, key)
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count
@@ -2724,6 +2918,7 @@ class StorageFacade:
             on_step=on_step,
             screen=lambda location, key, data: self._screen_staged(caller, location, key, data),
             applied=self._mark_applied_raw,
+            undo=self._undo_copy,
         )
 
     def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:

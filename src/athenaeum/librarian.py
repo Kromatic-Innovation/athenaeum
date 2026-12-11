@@ -476,6 +476,10 @@ def _remove_path(path: Path) -> None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
 
 
+# One undo copy per object: the explicit copy below (filed in the caller's cache
+# directory) is the operation's copy, so the storage layer does not file a second one
+# (athenaeum#3790).
+@_storage.undo_operation()
 def _remove_raw_with_undo(
     store: _storage.StorageFacade, path: Path, cache_dir: Path | None
 ) -> None:
@@ -7678,8 +7682,10 @@ def _run_preconditions(ctx: RunContext) -> int | None:
             return 1
         if caps.declares_no_history:
             log.info(
-                "storage.history is none at %s: no pre-run snapshot on this store, "
-                "so raw-file recovery from a snapshot is not available for this run.",
+                "storage.history is none at %s: no pre-run snapshot on this store. "
+                "Every page or raw file this run replaces or removes is copied to the "
+                "undo area first and can be restored within the undo window "
+                "(librarian.undo_window_days); older changes cannot be recovered.",
                 ctx.knowledge_root,
             )
         elif not caps.versioned:

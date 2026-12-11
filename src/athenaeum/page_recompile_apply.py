@@ -262,6 +262,7 @@ from athenaeum.storage import (
     refuse_read_only_write,
     remove_file,
     resolve_locator_surfaces,
+    undo_operation,
     vault_for_path,
     write_file,
 )
@@ -2509,6 +2510,9 @@ def _archive_oversize_notices_for_applied_plan(
     )
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def write_apply(
     wiki_root: Path,
     *,
