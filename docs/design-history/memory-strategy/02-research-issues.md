@@ -22,7 +22,7 @@ Retrospectives accumulate without consolidation. No canonical storage location, 
 ## Sandbox self-improvement: skill-change PRs
 **Status then:** open
 
-The sandbox's skills directory is read-only by design. Recommended approach: the sandbox creates pull requests against the workspace configuration repo for skill changes, and a daily retro reviews them. **Depends on retro consolidation** (the source of skill-change proposals) and on containment.
+The sandbox's skills directory is read-only by design. Recommended approach: the sandbox opens pull requests against a configuration repository for skill changes, and a daily retro reviews them. **Depends on retro consolidation** (the source of skill-change proposals) and on containment.
 
 ## Container cleanup: dump unmapped memories instead of silently destroying them
 **Status then:** merged

@@ -17,7 +17,7 @@
 
 **Why rejected:** Every evaluated system (mem0, Letta, Zep, Cognee) requires an opaque storage backend. No git diff, no human readability, hard dependency on a running service, no simple backup. If the DB corrupts, knowledge is inaccessible. The user values portability and low operational burden above all.
 
-**Steelman for pure plaintext:** Most durable format possible. Survives tool churn, works on any machine, zero dependencies. At current scale (~100 files), grep + good indexes is sufficient.
+**Steelman for pure plaintext:** Most durable format possible. Survives tool churn, works on any machine, zero dependencies. At small scale, grep + good indexes is sufficient.
 
 **Why insufficient:** Fails at "relevant recall without asking." Claude Code's current model (load MEMORY.md, maybe grep) misses knowledge the model doesn't think to search for. At hundreds of pages, this compounds fatally.
 
@@ -105,11 +105,9 @@
 
 ## Decision 7: Build for Replacement — The Vendor May Ship
 
-**Chosen:** Assume the model vendor ships native hybrid retrieval, cross-agent memory sharing and background consolidation soon. Don't build anything expensive that duplicates what they are building. DO build the knowledge layer they are unlikely to build. (The original entry named specific unreleased vendor features; those details are omitted from this import.)
+**Chosen:** Design for replacement. The model vendor's own tooling may gain memory features of its own; don't build anything expensive that would duplicate them, and stay compatible with whatever memory consolidation it offers. DO build the knowledge layer a general-purpose tool is unlikely to provide.
 
 **Key insight from the user:** don't build something that is a waste of time if the vendor is going to build it, unless it can be done cheaply.
-
-**What the vendor is likely to build:** Hybrid retrieval, cross-agent memory sharing, an autonomous daemon mode, consolidation improvements.
 
 **What the vendor is unlikely to build:** Entity-centric wiki structure, footnoted trust model, access classification for personal knowledge, document-drive knowledge compilation, controlled vocabulary enforcement. This is our unique layer.
 

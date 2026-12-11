@@ -49,7 +49,7 @@ Fintech startup, Series B.[^1] Engaged for lean startup coaching 2016-2017.[^2]
 ## Open Questions
 - [ ] Is Bob still at Newco? (last checked 2024)
 
-[^1]: [[web-acme-about|acme.com/about]] (retrieved 2026-01-15)
+[^1]: [[web-acme-about|example.com/about]] (retrieved 2026-01-15)
 [^2]: [[src-owner|The owner]] engagement notes, 2016-03
 [^3]: [[src-bob-smith|Bob Smith]] final review call, 2017-06
 ```

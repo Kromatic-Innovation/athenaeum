@@ -21,7 +21,7 @@ This fragmentation blocks the self-improvement loop: a sandboxed autonomous sess
 ### The Broader Vision
 
 Beyond fixing scope fragmentation, the user needs a **personal knowledge base** that:
-- Stores consulting client history, personal strategy, reference articles, CRM-like contact info, project summaries, best practices, and more
+- Stores professional and personal information: personal strategy, reference articles, CRM-like contact info, project summaries, best practices, and more
 - Is accessible to Claude (host sessions), sandboxed autonomous Claude sessions, and a personal assistant agent
 - Ingests knowledge from multiple sources: Claude sessions, retrospectives, a shared document drive (large existing corpus), web articles, email/calendar
 - Supports selective publishing to a public knowledge store
@@ -44,7 +44,7 @@ Vector stores excel at the hardest problem — semantic retrieval. "Find everyth
 **Why we rejected it:** Every evaluated vector store (mem0, Letta, Zep, Cognee) requires its own opaque storage backend. None can use a directory of markdown files as canonical store. This means: no human readability without export, no `git diff` for change review, no simple backup (must snapshot a database), no portability (tied to specific DB engine), and a hard dependency on a running service. If the vector DB corrupts or the service dies, knowledge is inaccessible until recovery. The user values portability, git-friendliness, and low operational burden. An opaque store violates all three.
 
 **The case for a pure plaintext wiki (no vector layer):**
-Markdown files in a git repo are the most durable, portable, human-readable storage possible. They survive tool churn, work on any machine, diff cleanly, and require no running services. For the current scale (~50-100 memory files), grep and structured indexes are sufficient for retrieval. Adding a vector layer introduces complexity, operational burden, and a failure mode (index out of sync) for marginal retrieval improvement at small scale.
+Markdown files in a git repo are the most durable, portable, human-readable storage possible. They survive tool churn, work on any machine, diff cleanly, and require no running services. At small scale, grep and structured indexes are sufficient for retrieval. Adding a vector layer introduces complexity, operational burden, and a failure mode (index out of sync) for marginal retrieval improvement at small scale.
 
 **Why we chose it for phase 1 but not as the final answer:** Pure plaintext fails at the user's top requirement: "relevant recall without having to explicitly ask." Claude Code's current retrieval is: load MEMORY.md index → maybe read a topic file if something triggers it. If the right keywords aren't in the index or the model doesn't think to search, knowledge is effectively lost. At hundreds of pages, this problem compounds. The "I know it but didn't know I know it" problem cannot be solved by grep alone — it requires semantic retrieval.
 
@@ -66,7 +66,7 @@ PARA is action-oriented and simple. Four folders, clear lifecycle semantics (act
 **The case for project-based folders:**
 The simplest possible organization. One folder per project, one folder per client. Mirrors how people think about their work. Easy to set up, easy to explain.
 
-**Why we rejected it:** The user explicitly rejected this: project-based organization is not a good long-term solution for a mix of consulting information, personal information and a very large number of articles, which project folders alone cannot hold. Knowledge is inherently cross-cutting. An example contact (call him Bob Smith) spans three projects. A coaching framework applies to ten clients. Folders force a single hierarchy; knowledge is a graph.
+**Why we rejected it:** The user explicitly rejected this: project-based organization is not a good long-term solution for a mix of professional and personal information and a very large number of articles, which project folders alone cannot hold. Knowledge is inherently cross-cutting. An example contact (call him Bob Smith) spans three projects. A coaching framework applies to ten clients. Folders force a single hierarchy; knowledge is a graph.
 
 **Our choice: Entity-centric wiki with LLM compilation (Karpathy-inspired).**
 One canonical page per distinct entity (person, company, project, concept, tool, etc.). Cross-cutting knowledge is represented through typed links and footnoted sources. Lightweight topic indexes provide entry points without folder hierarchies. Tags (controlled vocabulary) provide faceted discovery. An LLM compilation step ingests raw sources and merges them into entity pages, enforcing consistency. This structure is optimized for both human reading and LLM navigation, scales to thousands of entities, and supports the trust/provenance model through footnoted source citations.
@@ -271,7 +271,7 @@ Claims cite sources via Wikipedia-style footnotes. Sources are entities with the
 - Client scheduling constraints (active project context)
 
 ## Short-term (decay after 30 days unless reinforced)
-- Party planning details for a family member's birthday (2026-05-15)
+- Short-lived event-planning details
 ```
 
 **Four observation mechanisms (layered):**
@@ -483,25 +483,12 @@ Phase 1 adds a knowledge-root mount to the container alongside the existing work
 
 ---
 
-## 10. Vendor-Native Memory Features — Integration Opportunity
+## 10. Vendor-Native Memory Features — Design for Replacement
 
-The original draft of this section analysed unreleased memory features of the model vendor's own tooling, derived from material that is not public. That analysis is omitted from this import (see the [index](README.md)). What survives is the design conclusion, which does not depend on those details:
+The model vendor's own tooling may gain memory features of its own. The design does not depend on what those turn out to be:
 
-- **Be compatible with vendor-native consolidation, not a replacement for it.** If the vendor's tooling consolidates memory files within one project scope, unifying scopes (phase 1) is what lets that consolidation work across all sessions.
-- **Supplement, don't replace, vendor memory selection.** Semantic retrieval (phase 2) adds recall that heuristic file selection does not provide.
-- **Extend consolidation with structure.** Wiki compilation (phase 3) adds entity-centric organisation, contradiction classification and controlled-vocabulary enforcement on top of whatever the vendor ships.
-- **Memory poisoning is a known concern.** Vendors have added safeguards against memory writes acting as unauthorized permission grants. This validates the trust-is-contextual model: a constrained sandboxed session's trust comes from its constraints.
-
-### 10.2 Hybrid Retrieval — Strategy If the Vendor Ships It
-
-**Our strategy: build phase 1 now, design phase 2 to be replaceable.**
-- Phase 1 (symlink unification) is urgent and independent of any vendor roadmap
-- Phase 2 (MCP server + vector index) should be a thin wrapper that can be swapped for a vendor-native retrieval feature if one ships
-- The plaintext wiki structure is compatible with any tool that reads plain markdown
-- If a native feature ships before phase 2 is complete, adopt it instead of building our own
-- If it is delayed indefinitely, our MCP server fills the gap
-
-A vendor-native autonomous daemon mode, if one ships, would validate the overnight-maintenance architecture; the scheduled consolidation runs could migrate to it, while the knowledge store and compilation logic stay the same.
+- **Design for replacement.** Phase 1 (scope unification) is cheap and needed regardless. Phase 2 (MCP server + vector index) should be a thin wrapper that can be swapped for a vendor-native retrieval feature if one ships; if one ships first, adopt it instead of building our own.
+- **Stay compatible with vendor-native consolidation.** The store stays plain markdown that any tool can read, so whatever memory consolidation the vendor's tooling offers can work on it, while wiki compilation (phase 3) adds entity-centric structure on top.
 
 ---
 
