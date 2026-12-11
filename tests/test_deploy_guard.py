@@ -1022,6 +1022,7 @@ if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
   fi
   exit 0
 fi
+[ "$1" = "-I" ] && shift
 case "$2" in
   *sys.version_info*) echo "$VERSION" ;;
   *sys.version.split*) echo "$VERSION.0" ;;
@@ -1093,6 +1094,72 @@ def test_rebuild_restores_a_venv_parked_aside_by_a_crashed_run(tmp_path: Path) -
     r = _rebuild_beside(tree, new_py, {"FAKE_PIP_FAIL": "1"})
     assert r.returncode != 0
     assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
+
+
+def _guard_rebuild_repo(tmp_path: Path, old_version: str) -> tuple[Path, Path]:
+    """A deploy checkout declaring requires-python >=3.13 with a fake old venv."""
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "athenaeum"\nrequires-python = ">=3.13"\n'
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "declare requires-python")
+    old = _fake_interpreter(repo / ".venv" / "bin" / "python", old_version)
+    (repo / ".venv" / "marker").write_text("old\n")
+    return repo, old
+
+
+def _guard_env(repo: Path, new_py: Path) -> dict[str, str]:
+    return {
+        "ATHENAEUM_DEPLOY_DIR": str(repo),
+        "ATHENAEUM_GUARD_REF_SHA": _head(repo),
+        "ATHENAEUM_GUARD_PYTHON": str(new_py),
+        "ATHENAEUM_GUARD_STAMP_CMD": "true",
+        "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        "ATHENAEUM_VERIFY_FN": "true",  # the install check has its own tests
+    }
+
+
+def test_guard_end_to_end_rebuilds_beside_and_swaps(tmp_path: Path) -> None:
+    # athenaeum#3870: run the real guard as a subprocess (the default install
+    # command is a shell FUNCTION call, so this proves the guard's
+    # `eval` runs it in the shell that sourced lib/deploy-venv.sh). A venv
+    # below the floor is replaced by a fresh one built beside it.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.11")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _run([], _guard_env(repo, new_py))
+    assert r.returncode == 0, r.stderr
+    assert "command not found" not in r.stderr
+    assert "VERSION=3.13" in (repo / ".venv" / "bin" / "python").read_text()
+    assert not (repo / ".venv" / "marker").exists()
+    assert not (repo / ".venv.new").exists()
+    assert not (repo / ".venv.old").exists()
+    assert "refreshed .venv" in r.stderr
+
+
+def test_guard_end_to_end_forced_switch_rebuilds_beside(tmp_path: Path) -> None:
+    # A venv that still satisfies the floor but differs from an explicitly
+    # forced interpreter is switched through the same build-beside path.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    r = _run([], _guard_env(repo, new_py))
+    assert r.returncode == 0, r.stderr
+    assert "VERSION=3.14" in (repo / ".venv" / "bin" / "python").read_text()
+    assert not (repo / ".venv.old").exists()
+
+
+def test_guard_end_to_end_failed_extras_install_keeps_old_venv(tmp_path: Path) -> None:
+    repo, old = _guard_rebuild_repo(tmp_path, "3.11")
+    before = old.read_text()
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _run([], {**_guard_env(repo, new_py), "FAKE_PIP_FAIL": "1"})
+    assert r.returncode != 0
+    assert "extras install failed" in r.stderr
+    assert "venv refresh failed" in r.stderr
+    assert old.read_text() == before
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert not (repo / ".venv.new").exists()
+    assert not (repo / ".venv.old").exists()
 
 
 def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
@@ -1333,6 +1400,7 @@ def test_default_config_check_reads_live_config_with_incoming_code(
 
 _FAKE_VENV_PY = """#!/bin/sh
 # Fake venv interpreter: `import <mod>` fails for each module in MISSING_MODULES.
+[ "$1" = "-I" ] && shift
 if [ "$1" = "-c" ]; then
   for m in $MISSING_MODULES; do
     [ "$2" = "import $m" ] && { echo "ModuleNotFoundError: $m" >&2; exit 1; }

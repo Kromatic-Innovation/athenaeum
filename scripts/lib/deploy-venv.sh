@@ -14,8 +14,9 @@
 #     build `.venv.new`, install the extras into it, check it, swap it in, and
 #     remove the old venv only after the swap held. A failed build leaves the
 #     old venv untouched.
-#   * Never run `-m venv` over an existing venv without `--clear`: a fresh
-#     venv is only ever created into a directory that does not exist yet.
+#   * Never run `-m venv` over an existing venv, with or without `--clear`: a
+#     venv is only ever created into a directory that does not exist yet
+#     (`.venv` when there is none, otherwise the fresh `.venv.new`).
 #   * Install through `<venv>/bin/python -m pip`, never `bin/pip`.
 #
 # Only bash builtins plus sed/tr/head are used on the decision path, so a test

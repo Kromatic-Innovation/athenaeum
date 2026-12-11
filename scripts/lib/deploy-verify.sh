@@ -64,13 +64,14 @@ athenaeum_verify_venv() {
     return 1
   fi
 
-  # 2. every module the configured extras provide imports under that interpreter.
+  # 2. every module the configured extras provide imports under that interpreter
+  # (-I: isolated, so a module in the cwd/checkout cannot mask a broken install).
   IFS=',' read -r -a parts <<<"$extras"
   for extra in "${parts[@]}"; do
     extra="${extra#"${extra%%[![:space:]]*}"}"
     extra="${extra%"${extra##*[![:space:]]}"}"
     mod="$(athenaeum_extra_module "$extra")" || continue
-    if ! "$interp" -c "import ${mod}" >/dev/null 2>&1; then
+    if ! "$interp" -I -c "import ${mod}" >/dev/null 2>&1; then
       echo "deploy-verify: FAIL module '${mod}' (extra '${extra}') does not import under ${interp}" >&2
       rc=1
     fi
