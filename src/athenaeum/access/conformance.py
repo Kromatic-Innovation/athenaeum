@@ -30,10 +30,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from athenaeum.access.directories.base import DirectoryUnavailable, GroupDirectory
 from athenaeum.access.providers.base import Authenticated, Evidence, IdentityProvider
 from athenaeum.access.vocab import IdentityProof
 
-__all__ = ["ProviderConformanceTests"]
+__all__ = ["DirectoryConformanceTests", "ProviderConformanceTests"]
 
 
 class ProviderConformanceTests:
@@ -89,3 +90,59 @@ class ProviderConformanceTests:
         provider = self.make_provider()
         for raw in ("a-raw-bearer-token", b"bytes", {"iss": "x", "sub": "y"}, None):
             assert provider.authenticate(raw) is None  # type: ignore[arg-type]
+
+
+class DirectoryConformanceTests:
+    """A kit for group directories (athenaeum#3288). Subclass and fill in four members::
+
+        class TestMyDirectory(DirectoryConformanceTests):
+            expected_groups = frozenset({"staff"})
+
+            def make_directory(self):
+                return MyDirectory(...)
+
+            def known_key(self):
+                return ("https://idp.example.org", "u1")
+
+            def unknown_key(self):
+                return ("https://idp.example.org", "nobody")
+
+    The kit checks the protocol, the shape of both answers, that a known
+    identity gets its groups and is active, and that an unknown one is never
+    active and has no groups (or the directory says it is unavailable).
+    """
+
+    #: The groups ``known_key()`` resolves to.
+    expected_groups: frozenset[str]
+
+    def make_directory(self) -> GroupDirectory:
+        raise NotImplementedError("override make_directory()")
+
+    def known_key(self) -> tuple[str, ...]:
+        raise NotImplementedError("override known_key()")
+
+    def unknown_key(self) -> tuple[str, ...]:
+        raise NotImplementedError("override unknown_key()")
+
+    def test_conforms_to_the_protocol(self) -> None:
+        assert isinstance(self.make_directory(), GroupDirectory)
+
+    def test_known_identity_groups(self) -> None:
+        got = self.make_directory().groups(self.known_key())
+        assert isinstance(got, frozenset), f"expected a frozenset, got {got!r}"
+        assert all(isinstance(g, str) and g for g in got)
+        assert got == self.expected_groups
+
+    def test_known_identity_is_active(self) -> None:
+        assert self.make_directory().active(self.known_key()) is True
+
+    def test_unknown_identity_has_no_groups(self) -> None:
+        got = self.make_directory().groups(self.unknown_key())
+        assert got == frozenset() or isinstance(got, DirectoryUnavailable)
+
+    def test_unknown_identity_is_never_active(self) -> None:
+        got = self.make_directory().active(self.unknown_key())
+        assert got is False or isinstance(got, DirectoryUnavailable)
+
+    def test_unavailable_is_falsy(self) -> None:
+        assert not DirectoryUnavailable("x")

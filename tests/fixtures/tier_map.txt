@@ -92,6 +92,13 @@ _yesno_worker 3 provider
 access 3 access
 access.audit 3 access
 access.conformance 3 access
+access.directories 3 access
+access.directories.base 3 access
+access.directories.entra_graph 3 access
+access.directories.ldap 3 access
+access.directories.oidc_claims 3 access
+access.directories.scim 3 access
+access.directories.static 3 access
 access.install_key 3 access
 access.policy 3 access
 access.predicate 3 access
