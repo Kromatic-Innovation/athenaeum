@@ -43,7 +43,12 @@ SYSTEM_PREFIX = "system:"
 
 @dataclass(frozen=True)
 class RequestContext:
-    """The caller of one piece of work. No field is required."""
+    """The caller of one piece of work. No field is required.
+
+    ``delegation_ceiling`` is ``None`` for no ceiling, else the right names a
+    delegated token allows. The access module's builders
+    (:mod:`athenaeum.access.context`) fill these fields for each entry point.
+    """
 
     principal: str | tuple[str, ...] | None = None
     on_behalf_of: str | None = None
@@ -52,6 +57,19 @@ class RequestContext:
     device: str | None = None
     session: str | None = None
     transport: str | None = None
+    # athenaeum#3292: what the access module needs to decide and to log. Plain
+    # strings here (tier 0); the access module reads them as its own vocabularies:
+    # ``kind`` a PrincipalKind value, ``proof`` an IdentityProof value,
+    # ``act_authorship`` an Authorship value and ``channel`` a Channel value.
+    kind: str | None = None
+    identity_key: tuple[str, ...] | None = None
+    host: str | None = None
+    client_type: str | None = None
+    proof: str | None = None
+    delegation_ceiling: tuple[str, ...] | None = None
+    request_id: str | None = None
+    act_authorship: str | None = None
+    channel: str | None = None
 
     @classmethod
     def system(cls, name: str) -> RequestContext:

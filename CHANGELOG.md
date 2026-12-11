@@ -91,6 +91,29 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The access module is now the store's authorizer at every entry point
+  (athenaeum#3292). The command line, the Claude Code and Codex hooks and
+  each MCP tool call open their stores with `athenaeum.access.authorizer()`
+  and run as a full request context: an HTTP call is the agent `(person,
+  client id)`, a stdio call is the agent `(owner, clientInfo name)` with a
+  declared proof, and the command line and hooks are the operator. With an
+  `access:` block, every store call must also be allowed by the access
+  decision function; without one, a single-user install keeps every right it
+  has today. Each decision that the decision log's rule covers (every write,
+  act and refusal, and every vault or sensitive read) is now written to the
+  access decision log in the cache directory before any data is touched.
+  Under an `access:` block a row that cannot be written refuses the call
+  (`audit-unwritable`); a single-user install keeps its answer and logs a
+  warning instead. An agent is known exactly when its person resolves: a
+  client the principal registry does not list acts as its person's agent,
+  and an agent of an unresolved person is an unknown principal. The
+  `hand-edit` system caller (an edit of a file on the machine that holds the
+  store) is the operator, as the command line is.
+  Unknown system caller names are refused. `RequestContext` gains the
+  fields the decision needs (`kind`, `identity_key`, `host`, `client_type`,
+  `proof`, `delegation_ceiling`, `request_id`, `act_authorship`,
+  `channel`), and `athenaeum.access.context` builds them for each entry
+  point.
 - The storage layer now takes the undo copy itself (athenaeum#3790). Every
   replace or delete of store content through the store facade, a directory
   view (`write_file`, `remove_file`, `dir_view(...).pages.put`) or a

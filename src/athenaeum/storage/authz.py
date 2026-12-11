@@ -21,6 +21,7 @@ today (removed by athenaeum#3225):
   caller                  vault read
   ======================  =====================================================
   ``system:cli``/``hook`` allowed: the install's owner, as today's command line
+  ``system:hand-edit``    allowed: the owner editing a file on this machine
   ``system:scheduled``    allowed: the system itself, as today's ungated jobs
   ``system:librarian``    allowed: the compile run reads every vault, as it always has
   ``system:unattributed`` refused: an anonymous caller holds no read grant
@@ -34,12 +35,21 @@ today (removed by athenaeum#3225):
   request's answers (or per-vault cache) reach another;
 * a system caller must have a known name.
 
+**The entry point's authorizer (athenaeum#3292).** An entry point that opens no
+store itself still decides which authorizer every store opened under it uses:
+:func:`using_authorizer` installs a factory, and :func:`~athenaeum.storage.open_store`
+called without ``authorizer=`` builds its authorizer with that factory instead of
+:class:`DefaultAuthorizer`. The factory lives in a :mod:`contextvars` variable,
+so storage still imports no access module: the access module hands its factory in.
+
 Layering: the storage seam (tier 3). It must not import an access module.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextvars
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -53,6 +63,10 @@ from athenaeum.storage.routing import (
 
 __all__ = [
     "AccessDenied",
+    "AuthorizerFactory",
+    "AuthzDecision",
+    "current_authorizer_factory",
+    "using_authorizer",
     "VaultReadCheck",
     "Authorizer",
     "DefaultAuthorizer",
@@ -70,7 +84,7 @@ __all__ = [
 VaultReadCheck = Callable[[RequestContext, str], bool]
 
 #: System callers that are the install itself and read vaults as the command line does.
-OWNER_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled", "librarian"})
+OWNER_CALLERS: frozenset[str] = frozenset({"cli", "hook", "hand-edit", "scheduled", "librarian"})
 
 #: Operations that return data from a location.
 READ_OPERATIONS: frozenset[str] = frozenset(
@@ -84,14 +98,15 @@ WRITE_OPERATIONS: frozenset[str] = frozenset(
 OPERATIONS: frozenset[str] = READ_OPERATIONS | WRITE_OPERATIONS
 
 #: The names :class:`DefaultAuthorizer` resolves for ``Caller.system(name)``:
-#: ``cli`` and ``hook`` are the install's owner, ``scheduled`` is the system
+#: ``cli``, ``hook`` and ``hand-edit`` (an edit of a file on the machine that holds
+#: the store, athenaeum#3292) are the install's owner, ``scheduled`` is the system
 #: itself, ``serve`` is a server process outside any one request (never the
 #: owner), ``librarian`` is the nightly compile run (``librarian.run``: the install's owner,
 #: because the run reads and rewrites every vault today and a narrower grant would stop it
 #: compiling a restricted page; its audit rows name ``system:librarian``) and
 #: ``unattributed`` is an anonymous caller. Any other name is refused.
 SYSTEM_CALLERS: frozenset[str] = frozenset(
-    {"cli", "hook", "scheduled", "librarian", "serve", "unattributed"}
+    {"cli", "hook", "hand-edit", "scheduled", "librarian", "serve", "unattributed"}
 )
 
 
@@ -109,6 +124,10 @@ class Decision:
     @classmethod
     def deny(cls, reason: str) -> Decision:
         return cls(False, reason)
+
+
+#: :class:`Decision` under the name ``athenaeum.storage`` exports it by (athenaeum#3292).
+AuthzDecision = Decision
 
 
 class AccessDenied(PermissionError):
@@ -192,3 +211,30 @@ class DefaultAuthorizer:
         if self._vault_read_allowed is None:
             return False
         return bool(self._vault_read_allowed(caller, location))
+
+
+#: Builds the authorizer of a store opened with no ``authorizer=``:
+#: ``factory(config, knowledge_root, *, vault_read_allowed=..., cache_dir=...)``.
+AuthorizerFactory = Callable[..., Authorizer]
+
+_FACTORY: contextvars.ContextVar[AuthorizerFactory | None] = contextvars.ContextVar(
+    "athenaeum_authorizer_factory", default=None
+)
+
+
+def current_authorizer_factory() -> AuthorizerFactory | None:
+    """The factory set by the innermost :func:`using_authorizer`, or ``None``."""
+    return _FACTORY.get()
+
+
+@contextmanager
+def using_authorizer(factory: AuthorizerFactory | None) -> Iterator[AuthorizerFactory | None]:
+    """Open every store in the block, unless given ``authorizer=``, with *factory*'s authorizer.
+
+    ``None`` restores :class:`DefaultAuthorizer` for the block.
+    """
+    token = _FACTORY.set(factory)
+    try:
+        yield factory
+    finally:
+        _FACTORY.reset(token)

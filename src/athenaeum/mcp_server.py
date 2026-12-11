@@ -4156,15 +4156,25 @@ def create_server(
     # the server object below so it outlives this call.
     _knowledge_root = wiki_root.parent
     _store_config = config if config is not None else load_config(_knowledge_root)
+    from athenaeum import access as _access
+
+    _server_vault_read = caller_vault_read_check(
+        enforce=serve_auth is not None,
+        config=_store_config,
+        knowledge_root=_knowledge_root,
+    )
+    # athenaeum#3292: the access module is the server store's authorizer.
     _server_store = open_facade(
         _store_config,
         _knowledge_root,
         cache_dir=cache_dir,
-        vault_read_allowed=caller_vault_read_check(
-            enforce=serve_auth is not None,
-            config=_store_config,
-            knowledge_root=_knowledge_root,
+        authorizer=_access.authorizer(
+            _store_config,
+            _knowledge_root,
+            vault_read_allowed=_server_vault_read,
+            cache_dir=cache_dir,
         ),
+        vault_read_allowed=_server_vault_read,
         caller_audience=lambda _request: caller_audience,
     )
 
@@ -4623,10 +4633,57 @@ def create_server(
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
             try:
-                with _acting_as(_RequestContext(principal=principal, transport="mcp")):
+                with _acting_as(_request_context(context, principal)), _access.authorizing():
                     return await call_next(context)
             finally:
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _request_context(context: Any, principal: tuple[str, ...] | None) -> _RequestContext:
+        """The full caller of one tool call (athenaeum#3292).
+
+        Over HTTP the caller is the agent ``(person, client id)``: the person the
+        verified token resolved to, and the token's OAuth client. Over stdio it is
+        the agent ``(owner, clientInfo name)``, with a declared host proof.
+        """
+        if _over_http():
+            client_id: str | None = None
+            scopes: Any = None
+            if serve_auth is not None:
+                try:
+                    from fastmcp.server.dependencies import get_access_token
+
+                    access_token = get_access_token()
+                except Exception:  # noqa: BLE001 - no token: no client id, no ceiling
+                    access_token = None
+                client_id = getattr(access_token, "client_id", None)
+                scopes = getattr(access_token, "scopes", None)
+            return _access.context.http(
+                principal, client_id, scopes=scopes, verified=serve_auth is not None
+            )
+        return _access.context.stdio(_client_name(context), principal=principal)
+
+    def _over_http() -> bool:
+        """Whether this tool call arrived over HTTP (served with auth, or any HTTP request)."""
+        if transport == "http" or serve_auth is not None:
+            return True
+        try:
+            from fastmcp.server.dependencies import get_http_request
+
+            get_http_request()
+        except Exception:  # noqa: BLE001 - no HTTP request: a stdio call
+            return False
+        return True
+
+    def _client_name(context: Any) -> str | None:
+        """The ``clientInfo.name`` the stdio client declared at initialize, or ``None``."""
+        try:  # ``session`` raises (not AttributeError) before the session is established
+            session = getattr(getattr(context, "fastmcp_context", None), "session", None)
+            params = getattr(session, "client_params", None)
+        except Exception:  # noqa: BLE001 - no session: the client declared no name
+            return None
+        info = getattr(params, "clientInfo", None)
+        name = getattr(info, "name", None)
+        return name if isinstance(name, str) else None
 
     mcp.add_middleware(_ActingAsRequestPrincipal())
 

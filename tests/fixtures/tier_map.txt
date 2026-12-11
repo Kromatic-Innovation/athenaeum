@@ -91,7 +91,9 @@ _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
 access.audit 3 access
+access.authorization 3 access
 access.conformance 3 access
+access.context 3 access
 access.decision 3 access
 access.directories 3 access
 access.directories.base 3 access

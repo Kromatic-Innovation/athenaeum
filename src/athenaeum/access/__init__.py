@@ -28,6 +28,15 @@ Exported:
   :func:`can`, which is unchanged.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
+* :func:`authorizer`, :class:`AccessAuthorizer` and :func:`authorizing` from
+  :mod:`athenaeum.access.authorization` (named so that it does not shadow the
+  facade function ``athenaeum.access.authorizer``): the access module as the
+  storage facade's authorizer (athenaeum#3292). Entry points run their work inside
+  ``with acting_as(access.context.cli()), access.authorizing():`` (or the
+  builder that fits them),
+  so every store opened there asks :func:`decide` and logs the decision.
+* :mod:`athenaeum.access.context`, the request-context builders for each entry
+  point, as ``athenaeum.access.context`` (athenaeum#3292).
 """
 
 from __future__ import annotations
@@ -35,7 +44,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import install_key
+    from athenaeum.access import context, install_key
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -47,6 +56,7 @@ if TYPE_CHECKING:
         should_log,
         verify_chain,
     )
+    from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, decide
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
@@ -77,6 +87,10 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "AccessAuthorizer",
+    "authorizer",
+    "authorizing",
+    "context",
     "AccessContext",
     "Decision",
     "decide",
@@ -154,6 +168,7 @@ _AUDIT_NAMES = frozenset(
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
+_AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "decide"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
@@ -179,10 +194,18 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import policy
 
         return getattr(policy, name)
+    if name in _AUTHORIZER_NAMES:
+        from athenaeum.access import authorization
+
+        return getattr(authorization, name)
     if name == "install_key":
         import importlib
 
         return importlib.import_module("athenaeum.access.install_key")
+    if name == "context":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.context")
     if name == "can":
         from athenaeum.access import predicate
 

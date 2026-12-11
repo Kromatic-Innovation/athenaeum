@@ -45,7 +45,6 @@ from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.context import build_context
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import parse_audience_index_string
-from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import load_config, local
 
 RENDER_VERSION = "v1"
@@ -146,7 +145,10 @@ def _as_hook(fn: Callable[..., int]) -> Callable[..., int]:
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> int:
-        with acting_as(RequestContext.system("hook")):
+        from athenaeum import access
+        from athenaeum.request_context import acting_as
+
+        with acting_as(access.context.hook()), access.authorizing():
             return fn(*args, **kwargs)
 
     return wrapper
