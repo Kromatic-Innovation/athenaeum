@@ -642,6 +642,7 @@ wa2-models,tests/test_reresolve_open_questions.py
 wb07-decisions-verdicts,tests/test_resolution_claims.py
 wb07-decisions-verdicts,tests/test_resolutions.py
 wb07-decisions-verdicts,tests/test_resolutions_jev.py
+wb17-recall-surfaces,tests/test_resolve_handles.py
 wa2-models,tests/test_resolved_semantic_match.py
 wa2-models,tests/test_resolver_inputs.py
 wa2-models,tests/test_resolver_trust_overrides.py

@@ -129,6 +129,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum resolve-handles` looks up many handles (for example email
+  addresses) in one process. It reads one handle per line from `--file` or
+  stdin and prints one JSON object per handle, in input order:
+  `{"input": ..., "resolution": ...}`, where `resolution` is exactly what
+  `athenaeum recall` prints for that handle alone, or `null` when the line is
+  not handle-shaped. The contact index, the registry, the body-address sidecar
+  and the entity index load once per invocation instead of once per handle.
+  `--audience`, `--include-sensitive` and `--usage-class` behave as they do for
+  `recall`, so withheld values stay redaction markers unless asked for. The
+  library entry point is `athenaeum.identity_resolution.resolve_handles`
+  (athenaeum#3786).
 - `athenaeum.access.principals` evolves the writer registry into the principals
   registry, `principals.yaml` version 2: `people`, `services` (each with a required
   `owner`) and `installations` (`fingerprint`, `label`, `person`, `accepted_by`,

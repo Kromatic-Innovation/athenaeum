@@ -82,7 +82,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     # Annotation-only, mirroring the lazy-import convention every module in
     # this read path already follows (`mcp_server.py`, `_cmd_query.py`) — the
     # real import stays local to each function that needs it.
-    from athenaeum.models import EntityIndex, RawFile
+    from athenaeum.models import ContentReader, EntityIndex, RawFile
     from athenaeum.person_registry import PersonRegistry, PersonRegistryEntry
     from athenaeum.pii import (
         DoNotEmailState,
@@ -256,6 +256,8 @@ def _walk_email_handle(
     *,
     config: dict[str, Any] | None,
     excluded_index: ExcludedRecordIndex | None = None,
+    registry_entities: dict[str, Any] | None = None,
+    body_email_cache: dict[str, Any] | None = None,
 ) -> _Walk:
     """``email -> contact record(s) -> uid(s)`` (D3), mirroring `_resolve_email_handle`.
 
@@ -288,7 +290,12 @@ def _walk_email_handle(
             if uid is not None and uid not in uids:
                 uids.append(uid)
     if not records:
-        return _walk_email_fallback(knowledge_root, value)
+        return _walk_email_fallback(
+            knowledge_root,
+            value,
+            registry_entities=registry_entities,
+            body_email_cache=body_email_cache,
+        )
 
     if not uids:
         return _Walk(kind="unresolvable", reason="record-without-uid")
@@ -297,7 +304,13 @@ def _walk_email_handle(
     return _Walk(kind="resolved", uid=uids[0])
 
 
-def _walk_email_fallback(knowledge_root: Path, value: str) -> _Walk:
+def _walk_email_fallback(
+    knowledge_root: Path,
+    value: str,
+    *,
+    registry_entities: dict[str, Any] | None = None,
+    body_email_cache: dict[str, Any] | None = None,
+) -> _Walk:
     """Contact store had no match: registry handles, then page-body addresses.
 
     Registry handles first (``registry.json``, any source-handle key), then
@@ -307,13 +320,19 @@ def _walk_email_fallback(knowledge_root: Path, value: str) -> _Walk:
     ``candidate_uids``; neither source matching keeps ``no-match`` (athenaeum#2714).
     The caller's ``_finish`` then gates audience/``recallable``/``with_pii``
     exactly as for a contact-store hit.
+
+    *registry_entities* and *body_email_cache* (issue athenaeum#3786) let a
+    batch caller load the registry and the sidecar once; ``None`` loads each
+    on this call.
     """
     from athenaeum import corrections
     from athenaeum.registry import lookup_body_email
 
-    uids = _registry_handle_matches(corrections.load_registry(knowledge_root), value)
+    if registry_entities is None:
+        registry_entities = corrections.load_registry(knowledge_root)
+    uids = _registry_handle_matches(registry_entities, value)
     if not uids:
-        uids = lookup_body_email(knowledge_root, value)
+        uids = lookup_body_email(knowledge_root, value, sidecar_cache=body_email_cache)
     if not uids:
         return _Walk(kind="unresolvable", reason="no-match")
     return _walk_registry_handle(uids)
@@ -712,6 +731,50 @@ def _finish(
     )
 
 
+def prepare_excluded_index(
+    knowledge_root: Path,
+    *,
+    config: dict[str, Any] | None,
+    cache_dir: Path | None,
+) -> ExcludedRecordIndex:
+    """The contacts-surface index a handle lookup resolves email handles through.
+
+    The one place both :func:`resolve_handle_query` (when not handed an index)
+    and :func:`resolve_handles` (once per batch, issue athenaeum#3786) build
+    it, so the two never drift.
+
+    *cache_dir* given (issue athenaeum#2182): answer from the persisted,
+    HMAC-keyed cache in :mod:`athenaeum.contact_index_cache` instead of a
+    fresh ``iter_contact_records`` scan + frontmatter parse of every record.
+    ``None`` keeps the fresh, lazy, uncached build.
+    """
+    from athenaeum import pii
+
+    contacts_root = pii.contacts_surface_root(knowledge_root, config)
+    if cache_dir is None:
+        return pii.ExcludedRecordIndex(contacts_root)
+
+    from athenaeum.config import StorageConfigError
+    from athenaeum.contact_index_cache import load_with_stats
+    from athenaeum.erasure import key_source_from_config
+    from athenaeum.request_context import internal_listing
+
+    try:
+        # athenaeum#3477: the configured erasure key source, the same one the
+        # retire path invalidates with. A refused configuration reads no key
+        # and answers uncached; it never falls back to another key.
+        key_source = key_source_from_config(
+            config, knowledge_root=knowledge_root, cache_dir=cache_dir
+        )
+    except StorageConfigError as exc:
+        log.warning("contact index cache: %s; answering uncached", exc)
+        return pii.ExcludedRecordIndex(contacts_root)
+    # athenaeum#3486 disposition: an internal listing, run as the owner; the
+    # tool's per-vault gate decides which values leave.
+    with internal_listing():
+        return load_with_stats(contacts_root, cache_dir, key_source=key_source)[0]
+
+
 def resolve_handle_query(
     knowledge_root: Path,
     wiki_root: Path,
@@ -725,6 +788,8 @@ def resolve_handle_query(
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    registry_entities: dict[str, Any] | None = None,
+    body_email_cache: dict[str, Any] | None = None,
 ) -> HandleResolution | None:
     """The one entry point both ``recall`` implementations call (D7).
 
@@ -792,6 +857,15 @@ def resolve_handle_query(
             caller does not — that caller's own ``ExcludedRecordIndex`` stays
             exactly as built at `librarian.py`'s entity phase, unaffected by
             this parameter.
+        registry_entities: The already-loaded ``registry.json`` entities
+            (:func:`athenaeum.corrections.load_registry`), for a caller
+            resolving many handles in one process (issue athenaeum#3786).
+            ``None`` (the default) loads the registry on this call, as before.
+        body_email_cache: A dict kept across calls in one read-only window, so
+            the body-address sidecar
+            (:func:`athenaeum.registry.lookup_body_email`) loads once for many
+            unmatched email handles (issue athenaeum#3786). ``None`` (the
+            default) loads it on each call that needs it, as before.
 
     Gating is unaffected either way: :func:`_finish`'s audience and
     ``recallable`` checks run against frontmatter parsed fresh from disk on
@@ -819,43 +893,17 @@ def resolve_handle_query(
             # so a second scan would only repeat the first. The index loads
             # lazily, and `_assemble_contact_values` still builds its own for
             # a page class mapped to a different surface.
-            #
-            # cache_dir given (issue athenaeum#2182): answer from the
-            # persisted, HMAC-keyed cache in `athenaeum.contact_index_cache`
-            # instead of a fresh `iter_contact_records` scan + frontmatter
-            # parse of every record. `None` (the default) keeps the fresh,
-            # lazy, uncached build exactly as before.
-            if cache_dir is not None:
-                from athenaeum.config import StorageConfigError
-                from athenaeum.contact_index_cache import load_with_stats
-                from athenaeum.erasure import key_source_from_config
-                from athenaeum.request_context import internal_listing
-
-                contacts_root = pii.contacts_surface_root(knowledge_root, config)
-                try:
-                    # athenaeum#3477: the configured erasure key source, the same one the
-                    # retire path invalidates with. A refused configuration reads no key
-                    # and answers uncached; it never falls back to another key.
-                    key_source = key_source_from_config(
-                        config, knowledge_root=knowledge_root, cache_dir=cache_dir
-                    )
-                except StorageConfigError as exc:
-                    log.warning("contact index cache: %s; answering uncached", exc)
-                    excluded_index = pii.ExcludedRecordIndex(contacts_root)
-                else:
-                    # athenaeum#3486 disposition: an internal listing, run as the
-                    # owner; the tool's per-vault gate decides which values leave.
-                    with internal_listing():
-                        excluded_index = load_with_stats(
-                            contacts_root, cache_dir, key_source=key_source
-                        )[0]
-            else:
-                excluded_index = pii.ExcludedRecordIndex(
-                    pii.contacts_surface_root(knowledge_root, config)
-                )
+            excluded_index = prepare_excluded_index(
+                knowledge_root, config=config, cache_dir=cache_dir
+            )
         normalized = pii.normalize_identifier(email_handle)
         walk = _walk_email_handle(
-            knowledge_root, normalized, config=config, excluded_index=excluded_index
+            knowledge_root,
+            normalized,
+            config=config,
+            excluded_index=excluded_index,
+            registry_entities=registry_entities,
+            body_email_cache=body_email_cache,
         )
         return _finish(
             knowledge_root,
@@ -876,7 +924,8 @@ def resolve_handle_query(
     if not stripped:
         return None
 
-    registry_entities = corrections.load_registry(knowledge_root)
+    if registry_entities is None:
+        registry_entities = corrections.load_registry(knowledge_root)
     uids = _registry_handle_matches(registry_entities, stripped)
     if not uids:
         # Not handle-shaped: nothing in the registry matches this text, so it
@@ -898,6 +947,99 @@ def resolve_handle_query(
         cache_dir=cache_dir,
         vault_read_allowed=vault_read_allowed,
     )
+
+
+def _batch_entity_index(
+    wiki_root: Path, cache_dir: Path | None, *, reader: ContentReader
+) -> EntityIndex:
+    """The wiki entity index for one batch (issue athenaeum#3786).
+
+    The persisted, stat-validated index when *cache_dir* is given (the index
+    the single-handle path falls back to when a uid's filename does not settle
+    it), a full scan otherwise.
+    """
+    if cache_dir is not None:
+        from athenaeum.entity_index_cache import load_entity_index
+
+        return load_entity_index(wiki_root, cache_dir, reader=reader)
+    from athenaeum.storage import load_entity_index as scan_entity_index
+
+    return scan_entity_index(wiki_root, reader=reader)
+
+
+def resolve_handles(
+    knowledge_root: Path,
+    wiki_root: Path,
+    handles: Iterable[str],
+    *,
+    caller_audience: set[str] | None = None,
+    config: dict[str, Any] | None = None,
+    with_pii: bool = False,
+    usage_classes: Collection[str] | None = None,
+    cache_dir: Path | None = None,
+) -> Iterator[tuple[str, HandleResolution | None]]:
+    """Resolve many handles in one process (issue athenaeum#3786).
+
+    Yields ``(handle, resolution)`` per input, in input order, where
+    *resolution* is exactly what :func:`resolve_handle_query` returns for that
+    same input on its own: a :class:`HandleResolution` (resolved or not), or
+    ``None`` when the input is not handle-shaped.
+
+    The indexes a lookup reads are loaded at most once for the whole batch,
+    never once per handle: the contacts-surface index
+    (:func:`prepare_excluded_index`), the ``registry.json`` entities, the
+    body-address sidecar (on the first email handle with no contact record),
+    and the wiki entity index
+    (:func:`athenaeum.entity_index_cache.load_entity_index` when *cache_dir*
+    is given, a full :class:`~athenaeum.models.EntityIndex` otherwise). The
+    contacts, registry and entity indexes load on the first handle; an empty
+    batch loads nothing.
+
+    Gating is the single-handle path's, unchanged: every handle goes through
+    :func:`resolve_handle_query`, whose audience, ``recallable`` and
+    ``with_pii`` checks read each page's frontmatter fresh from disk, strictly
+    before any excluded-surface lookup. A prepared index changes what a lookup
+    costs, never what it may see.
+
+    **Staleness (athenaeum#850):** the batch is one read-only window. A caller
+    that interleaves writes with this generator must start a new batch at
+    that boundary.
+    """
+    from athenaeum import corrections
+    from athenaeum.storage import content_reader_for
+
+    reader = content_reader_for(wiki_root.parent)
+    excluded_index: ExcludedRecordIndex | None = None
+    registry_entities: dict[str, Any] | None = None
+    entity_index: EntityIndex | None = None
+    body_email_cache: dict[str, Any] = {}
+
+    for handle in handles:
+        if excluded_index is None:
+            excluded_index = prepare_excluded_index(
+                knowledge_root, config=config, cache_dir=cache_dir
+            )
+        if registry_entities is None:
+            registry_entities = corrections.load_registry(knowledge_root)
+        if entity_index is None:
+            entity_index = _batch_entity_index(wiki_root, cache_dir, reader=reader)
+        yield (
+            handle,
+            resolve_handle_query(
+                knowledge_root,
+                wiki_root,
+                handle,
+                caller_audience=caller_audience,
+                config=config,
+                with_pii=with_pii,
+                usage_classes=usage_classes,
+                excluded_index=excluded_index,
+                entity_index=entity_index,
+                cache_dir=cache_dir,
+                registry_entities=registry_entities,
+                body_email_cache=body_email_cache,
+            ),
+        )
 
 
 def resolve_person_mention(

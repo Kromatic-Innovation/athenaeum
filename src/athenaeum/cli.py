@@ -101,6 +101,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "query-topics": ("athenaeum._cmd_query", "add_query_subparsers"),
     "stopwords": ("athenaeum._cmd_query", "add_query_subparsers"),
     "recall": ("athenaeum._cmd_query", "add_query_subparsers"),
+    "resolve-handles": ("athenaeum._cmd_query", "add_query_subparsers"),
     "enumerate": ("athenaeum._cmd_enumerate", "add_enumerate_subparser"),
     "explain-routing": (
         "athenaeum._cmd_explain_routing",
@@ -233,7 +234,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Everyday",
-        ("run", "status", "recall", "entity", "enumerate", "session-end",
+        ("run", "status", "recall", "resolve-handles", "entity", "enumerate", "session-end",
          "reindex", "compile", "ingest", "spend", "usage-report", "drops"),
     ),
     (

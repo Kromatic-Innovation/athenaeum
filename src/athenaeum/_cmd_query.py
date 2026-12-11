@@ -53,7 +53,8 @@ if TYPE_CHECKING:
 
 
 def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``recall``, ``entity``, ``query-topics``, ``stopwords``, ``test-mcp``."""
+    """Register ``recall``, ``resolve-handles``, ``entity``, ``query-topics``,
+    ``stopwords``, ``test-mcp``."""
     # Local, not module-level: keeps this module's import cost off `cli.py`'s
     # top-level path (see the module docstring's factoring rule). Needed here
     # because `--usage-class` pins its `choices` to the canonical tuple rather
@@ -379,6 +380,135 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "joined into the array.",
     )
     recall_parser.set_defaults(func=cmd_recall)
+
+    # resolve-handles command — many handle lookups in one process (athenaeum#3786)
+    resolve_handles_parser = subparsers.add_parser(
+        "resolve-handles",
+        help="Look up many handles (for example email addresses) in one process",
+        description="Read one handle per line from a file or stdin and print one "
+        "JSON object per handle, in input order: {\"input\": <the line>, "
+        "\"resolution\": <object or null>}. `resolution` is exactly the JSON "
+        "`athenaeum recall` prints for that handle on its own (resolved, uid, "
+        "display_name, entity_class, reason, candidate_uids, contact_values, "
+        "redactions, with_pii), or null when the line is not handle-shaped (for "
+        "a bare token, one that matches no registry handle), where `recall` "
+        "would run a similarity search instead. The contact and entity indexes "
+        "are loaded once for the whole batch, not once per handle. Blank lines "
+        "are skipped.",
+    )
+    resolve_handles_parser.add_argument(
+        "--file",
+        type=Path,
+        default=None,
+        help="Read handles from this file, one per line (default: stdin)",
+    )
+    resolve_handles_parser.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
+    resolve_handles_parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory (default: ~/.cache/athenaeum)",
+    )
+    resolve_handles_parser.add_argument(
+        "--audience",
+        type=str,
+        default=None,
+        help="Run the lookups under a restricted read scope, as `recall --audience` "
+        "does: a page not tagged for one of these comma-separated roles reports "
+        "as not found. Unset = owner = full access.",
+    )
+    resolve_handles_parser.add_argument(
+        "--include-sensitive",
+        dest="include_sensitive",
+        action="store_true",
+        help="Include each resolved entity's sensitive values (with their facts), as "
+        "`recall --include-sensitive` does for one handle. Default off: each "
+        "withheld field is reported as a redaction marker naming how many values "
+        "exist, so withheld never looks like absent.",
+    )
+    resolve_handles_parser.add_argument(
+        "--usage-class",
+        action="append",
+        choices=list(USAGE_CLASSES),
+        default=[],
+        metavar="CLASS",
+        help="With --include-sensitive, return only sensitive values of this usage class "
+        f"(repeatable; one of {', '.join(USAGE_CLASSES)}). Default: every value.",
+    )
+    resolve_handles_parser.set_defaults(func=cmd_resolve_handles)
+
+
+def cmd_resolve_handles(args: argparse.Namespace) -> int:
+    """Resolve many handles in one process — one JSON object per line.
+
+    Issue athenaeum#3786. Each input line is answered by
+    :func:`athenaeum.identity_resolution.resolve_handles`, which runs the same
+    :func:`~athenaeum.identity_resolution.resolve_handle_query` that
+    :func:`cmd_recall` runs for one handle, with the same audience,
+    ``--include-sensitive`` and ``--usage-class`` arguments, so each
+    ``resolution`` equals what ``recall`` prints for that handle alone. The
+    indexes are loaded once for the batch instead of once per process.
+    """
+    from athenaeum import identity_resolution, pii
+    from athenaeum.config import resolve_audience
+    from athenaeum.storage import load_config, undeclared_vault_mappings, undeclared_vault_summary
+
+    knowledge_root = local.probe(args.path.expanduser()).resolved
+    wiki_root = knowledge_root / "wiki"
+
+    if not local.probe(wiki_root).exists:
+        print(f"Wiki directory not found: {wiki_root}", file=sys.stderr)
+        return 1
+
+    if args.file is not None:
+        from athenaeum.storage import AccessDenied
+
+        try:
+            # The operator-named file, read through the storage seam.
+            text = local.export(args.file).read().decode("utf-8")
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Cannot read handles from {args.file}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        text = sys.stdin.read()
+    handles = [line.strip() for line in text.splitlines()]
+    handles = [handle for handle in handles if handle]
+
+    cfg = load_config(knowledge_root)
+    _undeclared = undeclared_vault_mappings(cfg)
+    if _undeclared:
+        print(f"warning: {undeclared_vault_summary(_undeclared)}", file=sys.stderr)
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
+    caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
+
+    for handle, resolution in identity_resolution.resolve_handles(
+        knowledge_root,
+        wiki_root,
+        handles,
+        caller_audience=caller_audience,
+        config=cfg,
+        with_pii=bool(getattr(args, "include_sensitive", False)),
+        usage_classes=getattr(args, "usage_class", None) or None,
+        cache_dir=cache_dir,
+    ):
+        print(
+            json.dumps(
+                {
+                    "input": handle,
+                    "resolution": None if resolution is None else resolution.to_dict(),
+                },
+                sort_keys=True,
+                default=pii.json_date_default,
+            )
+        )
+    return 0
 
 
 def cmd_recall(args: argparse.Namespace) -> int:
