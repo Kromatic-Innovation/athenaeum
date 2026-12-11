@@ -151,7 +151,7 @@ def test_a_policy_denial_stops_the_call_before_any_backend(tmp_path: Path) -> No
 def test_the_log_row_is_written_before_the_backend_and_an_unwritable_log_denies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = _store(tmp_path, _config(policy=False))
+    store = _store(tmp_path, _config(policy=True))
     calls = _spy(store)
     order: list[str] = []
     real = authorization.log_decision
@@ -176,6 +176,72 @@ def test_the_log_row_is_written_before_the_backend_and_an_unwritable_log_denies(
             store.pages.put("b.md", b"y")
     assert caught.value.reason == "audit-unwritable"
     assert calls == []
+
+
+def test_a_single_user_install_keeps_its_writes_when_the_log_is_unwritable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _store(tmp_path, _config(policy=False))
+    calls = _spy(store)
+
+    def unwritable(**_fields: Any) -> Any:
+        raise AuditUnwritable("the access decision log is unwritable: test")
+
+    monkeypatch.setattr(authorization, "log_decision", unwritable)
+    with caplog.at_level("WARNING", logger=authorization.__name__):
+        with acting_as(access.context.cli()):
+            store.pages.put("a.md", b"x")  # today's answer: the owner writes
+        with acting_as(RequestContext.system("nobody")):
+            with pytest.raises(AccessDenied) as caught:  # today's refusal stands too
+                store.pages.put("b.md", b"y")
+    assert "unknown system caller" in str(caught.value)
+    assert calls.count("put") == 1
+    assert "access decision not logged" in caplog.text
+
+
+def _registry_with_bob() -> Any:
+    from athenaeum.access.principals import Link, Principal, PrincipalRegistry
+
+    return PrincipalRegistry(
+        version=2,
+        principals=(Principal(id="person:bob", label="Bob", kind="person"),),
+        links=(Link(identity_key=("https://idp.example", "bob"), principal_id="person:bob"),),
+    )
+
+
+def test_an_agent_is_known_exactly_when_its_person_resolves(tmp_path: Path) -> None:
+    authz = authorization.AccessAuthorizer(
+        _config(policy=True),
+        tmp_path,
+        cache_dir=tmp_path / "cache",
+        principals=_registry_with_bob(),
+    )
+    # An unlisted client of a registered person is that person's agent.
+    of_bob = authz.resolve_caller(access.context.http(("https://idp.example", "bob"), "app"))
+    assert of_bob is not None
+    assert of_bob.ctx.known and of_bob.ctx.active
+    assert of_bob.ctx.person_id == "person:bob" and of_bob.ctx.person_known
+    # A client of nobody the registry knows is an unknown principal, not a known agent.
+    of_nobody = authz.resolve_caller(access.context.http(("https://idp.example", "zed"), "app"))
+    assert of_nobody is not None
+    assert not of_nobody.ctx.known and not of_nobody.ctx.active
+    assert of_nobody.ctx.person_id is None
+    assert not authz.check(
+        access.context.http(("https://idp.example", "zed"), "app"), "put", MAIN
+    ).allowed
+    rows = _rows(tmp_path)
+    assert rows[-1]["reason"] == "unknown-principal"
+    # Bob holds no compile grant, so neither does his agent; anyone may read.
+    bob_app = access.context.http(("https://idp.example", "bob"), "app")
+    assert not authz.check(bob_app, "put", MAIN).allowed
+    assert authz.check(bob_app, "read", MAIN).allowed
+
+
+def test_a_policy_write_is_logged_on_the_resource_it_was_decided_on(tmp_path: Path) -> None:
+    authz = access.authorizer(_config(policy=True), tmp_path, cache_dir=tmp_path / "cache")
+    authz.check(access.context.cli(), "config.put", MAIN)
+    rows = _rows(tmp_path)
+    assert rows[-1]["right"] == "manage-policy" and rows[-1]["resource"] == "policy"
 
 
 def test_the_owner_and_the_local_agent_hold_what_the_policy_grants(tmp_path: Path) -> None:

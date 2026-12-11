@@ -21,8 +21,17 @@ One check, in order
    the right on ``loc:<location>``. Without one (a single-user install) step 3
    is the whole answer, so every right is kept unchanged.
 5. The decision is logged (:func:`athenaeum.access.log_decision`) before the
-   answer is returned, so before any backend is touched. A row that cannot be
-   written denies (``audit-unwritable``).
+   answer is returned, so before any backend is touched. Under an ``access:``
+   block a row that cannot be written denies (``audit-unwritable``). A
+   single-user install keeps today's answer when its log is unwritable, and a
+   warning names the failure: no right it holds today depends on the log.
+
+An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
+and active exactly when its person resolves. A client the principal registry
+does not list is still its person's agent and never holds more than that
+person; a host allow-list that refuses unregistered clients is a planned
+condition (athenaeum#3297). An agent whose person does not resolve is an
+unknown principal.
 
 Which decisions are logged is :func:`athenaeum.access.should_log`'s rule:
 every write, act and refusal, and every read of a vault (a sensitive location
@@ -40,6 +49,7 @@ the access package's own modules.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -60,6 +70,8 @@ from athenaeum.storage import (
     available_adapters,
     using_authorizer,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -227,7 +239,7 @@ class AccessAuthorizer:
         if registry is None or not key:
             return None, None
         try:
-            found = registry._resolve_at(tuple(key))
+            found = registry.resolve(tuple(key))
         except (TypeError, ValueError):
             return None, None
         return (found.id, found.kind) if found is not None else (None, None)
@@ -280,11 +292,14 @@ class AccessAuthorizer:
                 person_owner = person_id is not None and person_id == self._operator_id()
             own_id, _ = self._lookup(caller.identity_key)
             agent_id = own_id or "agent:" + "/".join(caller.identity_key or ("unknown",))
+            # Known exactly when its person is: an unlisted client is that
+            # person's agent, an agent of nobody resolved is unknown.
+            known = person_id is not None
             ctx = AccessContext(
                 principal_id=agent_id,
                 kind=PrincipalKind.AGENT,
-                known=True,
-                active=True,
+                known=known,
+                active=known,
                 person_id=person_id,
                 person_known=person_id is not None,
                 person_active=person_id is not None,
@@ -317,6 +332,7 @@ class AccessAuthorizer:
         if resolved is None:
             decision = Decision.deny(f"unknown system caller {caller.system_name!r}")
             return self._logged(caller, None, right, location, decision, Reason.UNKNOWN_PRINCIPAL)
+        resource = "policy" if op == "config.put" else f"loc:{location}"
         base = self._base.check(caller, _BASE_OP.get(op, op), location)
         grant: str | None = None
         if not base.allowed:
@@ -326,13 +342,12 @@ class AccessAuthorizer:
             reason, decision = Reason.GRANTED, base
             grant = "owner" if resolved.ctx.is_owner else None
         else:
-            resource = "policy" if op == "config.put" else f"loc:{location}"
             verdict = decide(resolved.ctx, right, resource)
             reason, grant = verdict.reason, verdict.grant
-            decision = (
-                Decision.allow() if verdict.allowed else Decision.deny(verdict.public_reason)
-            )
-        return self._logged(caller, resolved, right, location, decision, reason, grant)
+            decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.public_reason)
+        return self._logged(
+            caller, resolved, right, location, decision, reason, grant, resource=resource
+        )
 
     def _logged(
         self,
@@ -343,10 +358,16 @@ class AccessAuthorizer:
         decision: Decision,
         reason: Reason,
         grant: str | None = None,
+        *,
+        resource: str | None = None,
     ) -> Decision:
         try:
-            self._log(caller, resolved, right, location, decision, reason, grant)
-        except AuditUnwritable:
+            self._log(caller, resolved, right, location, decision, reason, grant, resource)
+        except AuditUnwritable as exc:
+            if self.single_user:
+                # Today's answer stands: a single-user install keeps every right.
+                _LOGGER.warning("access decision not logged: %s", exc)
+                return decision
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
 
@@ -378,6 +399,7 @@ class AccessAuthorizer:
         decision: Decision,
         reason: Reason,
         grant: str | None,
+        resource: str | None = None,
     ) -> None:
         adapter = self._adapters.get(location)
         sensitive = bool(adapter is not None and adapter.sensitive)
@@ -402,7 +424,7 @@ class AccessAuthorizer:
             kind=kind,
             on_behalf_of=_key(caller.on_behalf_of),
             host=_ident(caller.host),
-            resource=_ident(f"loc:{location}", 256),
+            resource=_ident(resource or f"loc:{location}", 256),
             store_id=_ident(store or location),
             request_id=_ident(caller.request_id),
             policy_version=policy.version_hash if isinstance(policy, Policy) else None,

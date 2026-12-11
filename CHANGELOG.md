@@ -101,8 +101,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   decision function; without one, a single-user install keeps every right it
   has today. Each decision that the decision log's rule covers (every write,
   act and refusal, and every vault or sensitive read) is now written to the
-  access decision log in the cache directory before any data is touched, and
-  a row that cannot be written refuses the call (`audit-unwritable`).
+  access decision log in the cache directory before any data is touched.
+  Under an `access:` block a row that cannot be written refuses the call
+  (`audit-unwritable`); a single-user install keeps its answer and logs a
+  warning instead. An agent is known exactly when its person resolves: a
+  client the principal registry does not list acts as its person's agent,
+  and an agent of an unresolved person is an unknown principal. The
+  `hand-edit` system caller (an edit of a file on the machine that holds the
+  store) is the operator, as the command line is.
   Unknown system caller names are refused. `RequestContext` gains the
   fields the decision needs (`kind`, `identity_key`, `host`, `client_type`,
   `proof`, `delegation_ceiling`, `request_id`, `act_authorship`,
