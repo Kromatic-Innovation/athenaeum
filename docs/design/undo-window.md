@@ -125,6 +125,11 @@ reference or by its file path, so a copy filed by path alone is removed too. If 
 the area cannot be read, the purge raises `UndoError` instead of reporting that no copy is
 left.
 
+Both `erase_file` and `redact_file` require the `erase` authorization on the file's location
+before they change anything, as `StorageFacade.forget_undo` does: removing a file's undo
+history is as destructive as erasing it, so a caller allowed only to write or delete cannot
+use them to opt out of the copy.
+
 One gap remains. A few explicit callers (listed under "Explicit copies that remain" below)
 accept a `cache_dir` argument and file their copy in that directory's undo area. An erasure
 purges the store's own undo area only, so a copy filed under a different cache directory is

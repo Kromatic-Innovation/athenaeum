@@ -477,6 +477,32 @@ def test_a_redacting_link_rewrite_keeps_no_copy_of_the_old_link(tmp_path: Path) 
     assert not any(b"jane-example-com" in body for _head, body in _entries(cache))
 
 
+@pytest.mark.parametrize("helper", ["erase_file", "redact_file"])
+def test_a_caller_without_erase_cannot_purge_undo_history(tmp_path: Path, helper: str) -> None:
+    from athenaeum.storage.authz import AccessDenied
+    from tests.storage.facade_support import RecordingAuthorizer
+
+    root = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    authorizer = RecordingAuthorizer(deny={("erase", "wiki-markdown-embedded")})
+    store = open_store(
+        {"storage": {"history": "none"}}, root, create=True, cache_dir=cache, authorizer=authorizer
+    )
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, b"v1\n")
+    path = _view_path(store, ref)
+    dir_view(path.parent).files.put(path.name, b"v2\n")  # put is allowed: copies v1
+    before = _entries(cache)
+    assert before
+    with pytest.raises(AccessDenied):
+        if helper == "erase_file":
+            erase_file(path)
+        else:
+            redact_file(path, b"[redacted]\n")
+    assert path.read_bytes() == b"v2\n"
+    assert _entries(cache) == before
+
+
 def test_a_vault_record_is_never_copied(tmp_path: Path) -> None:
     store, root, cache = _open(tmp_path, "files")
     record = root / "wiki" / "sensitivity" / "private" / ("0" * 32 + ".md")

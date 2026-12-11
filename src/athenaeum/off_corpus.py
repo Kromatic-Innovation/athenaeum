@@ -367,7 +367,13 @@ def erase_off_corpus_record(
         assert legacy is not None
         deleted = legacy.delete(StoreKey(surface=adapter.name, key=relpath))
         # An erasure: no undo copy an earlier replace filed may outlive it (athenaeum#3790).
-        forget_undo(Ref("pages", relpath, None, adapter.name), cache_dir=cache_dir)
+        # Matched by reference and by path: a copy filed by path alone has no reference.
+        surface = off_corpus_root(config, knowledge_root)
+        forget_undo(
+            Ref("pages", relpath, None, adapter.name),
+            cache_dir=cache_dir,
+            path=None if surface is None else surface / relpath,
+        )
     build_off_corpus_index(config, knowledge_root, cache_dir, incremental=True)
     return deleted
 

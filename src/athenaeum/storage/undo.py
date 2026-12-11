@@ -255,14 +255,18 @@ def file_copy(
     return undo_id
 
 
-def forget_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
-    """Remove every entry recorded for *ref*; return the removed ids.
+def forget_undo(
+    ref: Ref, *, cache_dir: Path | str | None = None, path: str | os.PathLike[str] | None = None
+) -> list[str]:
+    """Remove every entry recorded for *ref*, or for the on-disk *path* when given; return
+    the removed ids.
 
     For erasure and redaction (athenaeum#3790): an entry holds the bytes from before the
-    erasure, so it must not outlive it. Raises :class:`UndoError` when an entry cannot be
-    read, since the erasure could then not confirm that no copy is left.
+    erasure, so it must not outlive it, and one filed by path alone has no reference.
+    Raises :class:`UndoError` when an entry cannot be read, since the erasure could then
+    not confirm that no copy is left.
     """
-    return forget_undo_for(ref, None, cache_dir=cache_dir)
+    return forget_undo_for(ref, None if path is None else os.fspath(path), cache_dir=cache_dir)
 
 
 def forget_undo_for(
