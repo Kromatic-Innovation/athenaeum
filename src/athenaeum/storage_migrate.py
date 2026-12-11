@@ -98,7 +98,9 @@ from athenaeum.pii import (
 from athenaeum.sensitivity import classify
 from athenaeum.storage import (
     dir_view,
+    erase_file,
     read_file,
+    redact_file,
     require_writable_paths,
     surface_root_for_class,
 )
@@ -1070,9 +1072,12 @@ def apply_name_email_rename(
     )
     write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
 
-    write_page_text(plan.new_page_path, plan.rewritten_page_text or "")
+    # The origin's contact data is redacted: no undo copy may keep the pre-redaction
+    # page, so the rewrite and the removal of a renamed origin are erasures
+    # (athenaeum#3790).
+    redact_file(plan.new_page_path, (plan.rewritten_page_text or "").encode("utf-8"))
     if plan.new_page_path != plan.page_path:
-        dir_view(plan.page_path.parent).files.delete(plan.page_path.name)
+        erase_file(plan.page_path)
 
     old_slug = slugify(plan.page_path.stem)
     return _rewrite_inbound_wikilinks(

@@ -708,7 +708,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 @pytest.fixture(autouse=True)
 def _isolate_cache_dir(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> Path:
+) -> Iterator[Path]:
     """Point ``resolve_cache_dir(cache_dir=None)`` at a per-test tmp dir (athenaeum#750).
 
     Without this, any test that resolves the cache dir with no explicit
@@ -745,11 +745,20 @@ def _isolate_cache_dir(
     audited directory-view write fail once a facade over ``tmp_path`` was alive,
     a state no deployment is in (the cache defaults to ``~/.cache/athenaeum``,
     outside every knowledge root).
+
+    A sibling is not far enough either (athenaeum#3790). A test that uses ``tmp_path`` itself
+    as the wiki opens a facade whose knowledge root is ``tmp_path``'s parent, the directory
+    ``mktemp`` siblings live in. Since every replace or delete of store content files an undo
+    copy in the cache's undo area, such a write would be refused. The directory is therefore
+    created outside pytest's temporary tree altogether and removed after the test.
     """
-    cache_dir = tmp_path_factory.mktemp("cache-athenaeum")
+    cache_dir = Path(tempfile.mkdtemp(prefix="athenaeum-test-cache-"))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
     monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(cache_dir / "spend.jsonl"))
-    return cache_dir
+    try:
+        yield cache_dir
+    finally:
+        shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import dir_view, erase_file, registry, undo
+from athenaeum.storage import dir_view, erase_file, redact_file, registry, undo
 from athenaeum.storage.backend import Key
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.registry import (
@@ -386,6 +386,48 @@ def test_erase_file_takes_no_copy_and_forgets_earlier_ones(tmp_path: Path) -> No
     assert erase_file(path)
     assert not path.exists()
     assert _entries(cache) == []
+
+
+def test_redact_file_takes_no_copy_and_forgets_earlier_ones(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "files")
+    ref = Ref("pages", "people/alice.md", None, None)
+    store.put(ref, b"jane@example.com v1\n")
+    path = _view_path(store, ref)
+    dir_view(path.parent).files.put(path.name, b"jane@example.com v2\n")  # copies v1
+    assert _entries(cache)
+    redact_file(path, b"[redacted]\n")
+    assert path.read_bytes() == b"[redacted]\n"
+    assert _entries(cache) == []
+
+
+def test_scrub_pii_leaves_no_pre_scrub_bytes_in_the_undo_area(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import write_pending_merge
+    from athenaeum.pending_merges_pii import scrub_pending_merges
+
+    store, root, cache = _open(tmp_path, "files")
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    sources = []
+    for stem in ("a", "b"):
+        page = wiki / f"src-{stem}.md"
+        page.write_text(f"---\nname: src {stem}\n---\nbody\n", encoding="utf-8")
+        sources.append(str(page))
+    merges = wiki / "_pending_merges.md"
+    for target in ("first", "second"):  # the second write copies the first queue
+        write_pending_merge(
+            merges,
+            merge_target_name=target,
+            sources=sources,
+            rationale="duplicates",
+            draft_merged_body="Reach Jane at jane@example.com today.",
+            confidence=0.9,
+        )
+    assert any(b"jane@example.com" in body for _head, body in _entries(cache))
+
+    assert scrub_pending_merges(merges, apply=True).applied is True
+
+    assert b"jane@example.com" not in merges.read_bytes()
+    assert not any(b"jane@example.com" in body for _head, body in _entries(cache))
 
 
 def test_a_vault_record_is_never_copied(tmp_path: Path) -> None:

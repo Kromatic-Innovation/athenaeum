@@ -122,6 +122,12 @@ An erasure must not leave the erased bytes in the undo area. `StorageFacade.eras
 `erasure.erase_pages_and_commit`) take no copy, and remove every copy an earlier replace or
 delete of the same object filed.
 
+A redaction is treated the same way. `athenaeum.storage.redact_file` replaces a file with its
+redacted bytes, takes no copy of the bytes it replaces, and removes every earlier copy of the
+file, since those hold the redacted values too. `decisions scrub-pii` and the `migrate-pii`
+rewrite of an origin page use it; a renamed origin's old page is removed with `erase_file`.
+Status rewrites such as `tombstone_repair` redact nothing and keep their copies.
+
 ### Explicit copies that remain
 
 A few callers still file their own copy with `put_undo` / `put_undo_for_path`, inside

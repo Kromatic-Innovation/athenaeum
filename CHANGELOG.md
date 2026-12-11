@@ -93,12 +93,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   filed refuses the write with `UndoCopyError` and changes nothing. Which
   objects are exempt (ledgers, run state, vault records) is declared once in
   the artifact registry (`undo_treatment`). An erasure (`StorageFacade.erase`
-  and the new `athenaeum.storage.erase_file`) takes no copy and removes any
-  earlier copy of the erased object. `resolve_merge` no longer refuses a
+  and the new `athenaeum.storage.erase_file`) or a redaction (the new
+  `athenaeum.storage.redact_file`, used by `decisions scrub-pii` and
+  `migrate-pii`) takes no copy and removes any earlier copy of the object. `resolve_merge` no longer refuses a
   fold with `no_git_repo` on a store with no git repository; the undo copies
   make it reversible there. New in `athenaeum.storage`: `undo_operation`
   (one copy per object for a whole operation), `undo_filed` (the ids filed in
-  a block), `UndoCopyError`, `forget_undo` and `erase_file`.
+  a block), `UndoCopyError`, `forget_undo`, `erase_file` and `redact_file`;
+  on `StorageFacade`, `forget_undo`.
 - Witness attestation no longer decides a field-correction conflict between
   two sources of equal rank. With `librarian.source_trust_enabled` on, a
   claim whose page carried a verified `witness_ref` used to beat a newer

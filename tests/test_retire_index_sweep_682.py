@@ -18,6 +18,7 @@ git-backed up before modification, and the prune count rides the run-summary.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -253,7 +254,12 @@ class TestRetireNeverCommitsWhatHistoryDoesNotHold:
         # athenaeum#3618: a held member is not refused; its undo copy is taken, then it is
         # removed. The hold keeps it out of history: the edit is in no commit.
         assert len(report.moved) == 1 and not member.exists()
-        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        # athenaeum#3790: the MEMORY.md index rewrite files its own copy; the member's is one.
+        entries = [
+            e
+            for e in sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+            if json.loads(e.read_bytes().split(b"\n", 1)[0])["path"] == str(member)
+        ]
         assert len(entries) == 1
         assert entries[0].read_bytes().endswith(b"Edited since the seed.\n")
         assert "Edited since the seed" not in _git(kr, "log", "--all", "-p").stdout

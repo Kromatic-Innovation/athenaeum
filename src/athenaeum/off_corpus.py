@@ -94,6 +94,7 @@ from athenaeum.config import (
 )
 from athenaeum.storage import (
     FilesystemStore,
+    Ref,
     StorageAdapter,
     Store,
     StoreKey,
@@ -101,7 +102,6 @@ from athenaeum.storage import (
     forget_undo,
     local,
 )
-from athenaeum.storage.routing import Ref
 
 log = logging.getLogger(__name__)
 
@@ -240,9 +240,7 @@ def build_off_corpus_index(
         "fts5": build_fts5_index(root, oc_cache, incremental=incremental, config=None),
     }
     try:
-        counts["vector"] = build_vector_index(
-            root, oc_cache, incremental=incremental, config=None
-        )
+        counts["vector"] = build_vector_index(root, oc_cache, incremental=incremental, config=None)
     except ImportError:
         log.info(
             "off_corpus: vector backend unavailable (install athenaeum[vector]) — "

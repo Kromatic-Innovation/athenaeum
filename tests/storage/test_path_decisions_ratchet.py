@@ -186,6 +186,34 @@ ALLOWED: dict[Site, tuple[str, str, int]] = {
         "hash input naming a ledger file",
         1,
     ),
+    # athenaeum#3790: the storage undo hook. Each realpath is an identity key (one copy per
+    # physical object per operation) or an equality match on a recorded header path; none
+    # decides containment.
+    ("facade.py", "_undo_copy", "os.path.realpath"): (
+        KEY,
+        "the per-operation dedupe identity of the object about to be replaced",
+        1,
+    ),
+    ("facade.py", "_view_undo_copy", "os.path.realpath"): (
+        KEY,
+        "the per-operation dedupe identity of a directory-view object",
+        1,
+    ),
+    ("undo.py", "_identity", "os.path.realpath"): (
+        KEY,
+        "the per-operation dedupe identity of an explicit put_undo copy",
+        1,
+    ),
+    ("undo.py", "put_undo_file", "os.path.realpath"): (
+        KEY,
+        "the dedupe identity recorded for an explicit put_undo_file copy",
+        1,
+    ),
+    ("undo.py", "forget_undo_for", "os.path.realpath"): (
+        KEY,
+        "equality of a recorded header path with the erased path; no containment verdict",
+        2,
+    ),
 }
 
 
