@@ -147,6 +147,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Identity providers are plug-ins selected in config (athenaeum#3287). The new
+  `athenaeum.access.providers` registry holds the built-in `local` and `oidc`
+  providers behind one `authenticate(evidence) -> Authenticated | None` method,
+  accepts third-party providers through the `athenaeum.identity_providers`
+  entry-point group or `register_provider`, and refuses to replace a built-in
+  name. `access.identity.provider` picks one; unset, the choice is today's
+  (`oidc` as a resource server, else `local`). `athenaeum.access.conformance`
+  ships `ProviderConformanceTests`, a reusable kit a provider author subclasses.
+  `athenaeum.identity_provider` stays as a shim over the registry. With no
+  `access.identity` key the provider *name* chosen is unchanged. `create_server`
+  now hands the provider the same loaded config that selected it (before, a
+  server started without an explicit `config` gave `local` no config, so its
+  `owner.asserter` fallback never saw the file).
+  The `local` provider resolves to the installation identity when the
+  installation has a key, so a stdio/CLI install with an installation key now
+  resolves to `("install", <fingerprint>)` instead of the `owner.asserter` key.
+  Selecting `local` while serving as an HTTP resource server is refused at
+  startup (it ignores token claims; athenaeum#3289 tracks lifting this).
 - `athenaeum resolve-handles` looks up many handles (for example email
   addresses) in one process. It reads one handle per line from `--file` or
   stdin and prints one JSON object per handle, in input order:

@@ -237,6 +237,12 @@ bench = [
     "pytest-benchmark>=4.0,<6.0",
 ]
 
+[project.entry-points."athenaeum.identity_providers"]
+# Identity providers selectable by `access.identity.provider` (athenaeum#3287).
+# A third-party package declares its own in the same group.
+local = "athenaeum.access.providers.local:LocalProvider"
+oidc = "athenaeum.access.providers.oidc:OidcProvider"
+
 [project.scripts]
 athenaeum = "athenaeum.cli:main"
 # Claude Code `UserPromptSubmit` hook adapter (issue athenaeum#1621). A
