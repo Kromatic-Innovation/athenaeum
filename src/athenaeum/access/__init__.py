@@ -22,6 +22,10 @@ Exported:
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
+* :func:`decide`, :class:`AccessContext` and :class:`Decision` from
+  :mod:`athenaeum.access.decide`: the pure, policy-based decision function
+  (athenaeum#3289). Not called from storage yet. It is separate from
+  :func:`can`, which is unchanged.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 """
@@ -43,6 +47,7 @@ if TYPE_CHECKING:
         should_log,
         verify_chain,
     )
+    from athenaeum.access.decide import AccessContext, Decision, decide
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -72,6 +77,9 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "AccessContext",
+    "Decision",
+    "decide",
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
@@ -146,6 +154,7 @@ _AUDIT_NAMES = frozenset(
 _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
+_DECIDE_NAMES = frozenset({"AccessContext", "Decision", "decide"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
@@ -162,6 +171,14 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import audit
 
         return getattr(audit, name)
+    if name in _DECIDE_NAMES:
+        import importlib
+
+        module = importlib.import_module("athenaeum.access.decide")
+        # ``athenaeum.access.decide`` is both the submodule and the function. The
+        # import system rebinds the package attribute to the submodule, so the
+        # submodule is itself callable (see ``decide.py``) and either spelling works.
+        return module if name == "decide" else getattr(module, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 
