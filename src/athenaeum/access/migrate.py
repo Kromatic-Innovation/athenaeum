@@ -67,7 +67,7 @@ from athenaeum.access.principals import (
     load_configured_principals,
 )
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
-from athenaeum.config import resolve_principals_path
+from athenaeum.config import resolve_audience, resolve_principals_path, resolve_serve_profile
 from athenaeum.models import (
     OWNER_ONLY_ACCESS_LEVELS,
     effective_audience,
@@ -342,6 +342,23 @@ def _audience_roles(config: Mapping[str, Any] | None) -> frozenset[str] | None:
         return None
     roles = frozenset(v.strip().lower() for v in raw if isinstance(v, str) and v.strip())
     return roles or None
+
+
+def _pin_outside_the_file(config: Mapping[str, Any] | None) -> str | None:
+    """Why the served audience may differ from ``serve.audience`` in the file, or ``None``.
+
+    The server resolves its audience from ``--audience``, then ``ATHENAEUM_AUDIENCE``, then
+    the file. A flag cannot be seen from here. An ``ATHENAEUM_AUDIENCE`` that names roles
+    other than the file's is refused by the caller; a remote profile with no file pin can
+    only be serving under a pin set somewhere else, because it refuses to start without one.
+    """
+    try:
+        profile = resolve_serve_profile(dict(config) if isinstance(config, Mapping) else None)
+    except ValueError:
+        return "serve.profile does not resolve, so the served audience cannot be read"
+    if profile == "remote":
+        return "the remote serve profile refuses to start without an audience pin"
+    return None
 
 
 def _slug(text: str) -> str:
@@ -665,6 +682,16 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
 
     notes: list[str] = []
     audience = _audience_roles(config)
+    served = resolve_audience(dict(config) if isinstance(config, Mapping) else None)
+    if served is not None and frozenset(served) != audience:
+        raise MigrationRefused(
+            "ATHENAEUM_AUDIENCE pins this process to "
+            + ",".join(sorted(served))
+            + " but serve.audience in athenaeum.yaml says "
+            + (",".join(sorted(audience)) if audience else "nothing")
+            + "; a policy written from the environment would depend on where the command "
+            "ran. Write the audience the server runs with to serve.audience and re-run"
+        )
     directory = _load_directory(config, knowledge_root)
     identities, unmapped = _map_identities(config, directory)
     hosts, read_only_clients = _hosts(config)
@@ -683,7 +710,13 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             declarations[name] = found
 
     audience_tagged = any(effective_audience(dict(p.meta))[0] for p in pages)
-    audience_using = audience is not None or audience_tagged
+    # With no pin in the file, the audience the server runs with is unknown when pages
+    # carry audience tags (an operator who tags pages pins a served process somewhere) or
+    # when something else shows a pin is set outside the file. The plan then takes the
+    # reading every possible pin allows: only the pages every audience reads.
+    elsewhere = _pin_outside_the_file(config) if audience is None else None
+    pin_unknown = audience is None and (audience_tagged or elsewhere is not None)
+    audience_using = audience is not None or audience_tagged or pin_unknown
     if not (
         audience_using
         or identities
@@ -800,14 +833,19 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     owner_only_stores = {UNCLASSIFIED, OWNER_ONLY}
     for label in identities:
         seen_labels.add(label)
-        subjects.append(Subject(label, False, (), rule_for(label, _audience_rule(audience))))
+        # an unknown pin is bounded by a pin no page names: the pages every audience reads
+        today = _audience_rule(frozenset() if pin_unknown else audience)
+        subjects.append(Subject(label, False, (), rule_for(label, today)))
         # every grant names the principal itself: nothing here is resolved against a
         # directory group, so the check below bounds it exactly
         # In an audience-using install ``main`` is owner-only: a page compiled into it
         # later is untagged, and no identity may read it until it is routed.
         home = SHARED if audience_using else MAIN_STORE
         visible = [home] if DEFAULT_ADAPTER_NAME not in governed else []
-        if audience is None:
+        # an unknown served audience gets no audience location and no other surface
+        if pin_unknown:
+            pass
+        elif audience is None:
             # an unset audience serves the whole corpus today; the two owner-only
             # locations stay owner-only, which narrows that read
             visible += [n for n in created_names if n not in governed | owner_only_stores]
@@ -821,10 +859,20 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
         subjects.append(Subject(label, False, (), rule_for(label, lambda _page: False)))
-    if audience is None and audience_using and identities:
+    if pin_unknown and identities:
+        reason = elsewhere or "pages carry audience: tags"
+        notes.append(
+            f"serve.audience is not set in athenaeum.yaml, but {reason}, so the audience the "
+            "server runs with is unknown here. Identities are granted only the shared "
+            "location (the pages every audience reads), which narrows their read. Write the "
+            "served audience to serve.audience and re-run to grant its audience locations"
+        )
+    elif audience is None and identities:
         notes.append(
             "serve.audience is unset, so today every allow-listed identity reads the whole "
-            "corpus; unclassified and owner-only stay owner-only, which narrows that read"
+            "corpus. The plan assumes no served process pins an audience with --audience or "
+            "with ATHENAEUM_AUDIENCE set only in its own environment; if one does, write that "
+            "pin to serve.audience and re-run"
         )
     # Subjects no grant names: they prove `everyone` and group grants add nothing. Any
     # other principal reads only what a caller outside the allow-list reads today
@@ -1045,7 +1093,10 @@ def apply_migration(
         # moved back is named, never left behind a silent abort.
         failed: list[str] = []
         try:
-            local.write_config(knowledge_root, previous or "")
+            if previous is None:
+                local.remove_config(knowledge_root)
+            else:
+                local.write_config(knowledge_root, previous)
         except Exception as exc:  # noqa: BLE001 - reported below, with the pages
             failed.append(f"athenaeum.yaml ({exc})")
         for move in reversed(done):

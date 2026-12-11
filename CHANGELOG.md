@@ -218,8 +218,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   readable after are a subset of those readable before; `--apply` takes the
   run lock before it plans, refuses a plan that fails it, and re-reads the
   written config and the real page layout to check again, rolling back if any
-  read widened. The default is a dry run that changes nothing. The old
-  settings stay in place.
+  read widened. The audience pin is read from `athenaeum.yaml`: an
+  `ATHENAEUM_AUDIENCE` naming other roles is refused, and when the file sets
+  no pin but pages carry `audience:` tags or `serve.profile` is `remote`, the
+  served audience is unknown, so identities are granted only the `shared`
+  location and the check proves against the pages every audience reads. A
+  rollback removes an `athenaeum.yaml` the migration created. The default is
+  a dry run that changes nothing. The old settings stay in place.
 - Docs: the new guide `docs/guides/access-migration.md` describes the migration,
   what it maps, and what to provision afterwards (athenaeum#3303).
 - `athenaeum.access.decide(ctx, right, resource)` answers an access question

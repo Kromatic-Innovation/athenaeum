@@ -336,7 +336,9 @@ def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
     plan = _check_deployment(config, root)
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
-    assert ada.before == 3 and ada.after == 2  # the untagged page stays owner-only: narrowed
+    # pages carry audience tags but the file pins nothing, so the served audience is
+    # unknown: the proof is against the pages every audience reads, the open page
+    assert ada.before == 1 and ada.after == 1
     assert not ada.widened
 
 
@@ -633,8 +635,7 @@ def test_unclassified_and_owner_only_stay_owner_only_when_the_audience_is_unset(
     for store in ("unclassified", "owner-only"):
         assert [g["to"] for g in plan.block["grants"] if store in g["on"]] == ["owner"]
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
-    assert ada.before == 4 and ada.after == 2  # open + the ops page
-    assert set(ada.narrowed) == {"secret-1.md", "plain.md"}
+    assert ada.before == 1 and ada.after == 1  # the open page: the served audience is unknown
     assert any("narrows" in n for n in plan.notes)
     assert not ada.widened
 
@@ -852,3 +853,126 @@ def test_a_non_audience_install_keeps_identities_on_main(tmp_path: Path) -> None
     ada = next(g for g in plan.block["grants"] if g["to"] == "person:ada")
     assert "main" in ada["on"]
     assert plan.check.ok
+
+
+# -- an audience pinned somewhere other than the file ------------------------------
+
+
+def _ada_grants(plan: Any) -> list[str]:
+    return [store for g in plan.block["grants"] if g["to"] == "person:ada" for store in g["on"]]
+
+
+def test_tagged_pages_without_a_file_pin_grant_no_audience_location(tmp_path: Path) -> None:
+    # A server pinned to `ops` by a flag would serve ops-1 but not finance-1. The file does
+    # not say which pin is in use, so no identity may gain either audience location.
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "ops-1.md", audience=["ops"])
+    _page(root, "finance-1.md", audience=["finance"])
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = _check_deployment(config, root)
+    assert plan.audience_using
+    assert _ada_grants(plan) == ["shared"]
+    assert not any(s.startswith("aud-") for s in _ada_grants(plan))
+    assert any("unknown" in n and "audience: tags" in n for n in plan.notes)
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert ada.before == ada.after == 1
+
+
+def test_an_audience_location_grant_is_caught_when_the_pin_is_unknown(tmp_path: Path) -> None:
+    # The checker, not only the planner, holds the bound: an aud-* grant widens a read.
+    root = tmp_path / "kb"
+    _page(root, "ops-1.md", audience=["ops"])
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    block = yaml.safe_load(yaml.safe_dump(plan.block))
+    aud = next(s for s in block["stores"] if s.startswith("aud-"))
+    block["grants"].append({"to": "person:ada", "role": "reader", "on": [aud]})
+    result = check_read_sets(block, list(plan.pages), dict(plan.layout), list(plan.subjects))
+    assert not result.ok
+    assert "ops-1.md" in next(r for r in result.rows if r.subject == "person:ada").widened
+
+
+def test_a_remote_profile_without_a_file_pin_is_treated_as_pinned_elsewhere(
+    tmp_path: Path,
+) -> None:
+    # No page is tagged, but a remote profile refuses to start without a pin, so one is
+    # set outside the file: untagged pages are split off and identities keep only `shared`.
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "plain.md")
+    _principals(root)
+    config = _config(
+        root,
+        serve={"profile": "remote", "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
+    )
+    plan = _check_deployment(config, root)
+    assert plan.audience_using
+    assert {m.key: m.dst for m in plan.moves} == {
+        "open-1.md": "shared",
+        "plain.md": "unclassified",
+    }
+    assert _ada_grants(plan) == ["shared"]
+    assert any("remote serve profile" in n for n in plan.notes)
+
+
+def test_an_environment_pin_that_differs_from_the_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, config = _audience_root(tmp_path)
+    monkeypatch.setenv("ATHENAEUM_AUDIENCE", "finance")
+    with pytest.raises(MigrationRefused, match="ATHENAEUM_AUDIENCE pins this process to finance"):
+        plan_migration(config, root)
+
+
+def test_an_environment_pin_with_no_file_pin_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "kb"
+    _page(root, "plain.md")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    monkeypatch.setenv("ATHENAEUM_AUDIENCE", "ops")
+    with pytest.raises(MigrationRefused, match="serve.audience in athenaeum.yaml says nothing"):
+        plan_migration(config, root)
+
+
+def test_an_environment_pin_matching_the_file_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, config = _audience_root(tmp_path)
+    monkeypatch.setenv("ATHENAEUM_AUDIENCE", " OPS ")
+    assert plan_migration(config, root).check.ok
+
+
+def test_a_non_audience_install_notes_the_unseen_pin_assumption(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "plain.md")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    assert any("ATHENAEUM_AUDIENCE set only in its own environment" in n for n in plan.notes)
+
+
+def test_rollback_removes_a_config_the_migration_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.filestore import FilesystemStore
+
+    root = tmp_path / "kb"
+    _page(root, "ops-1.md", audience=["ops"])
+    _page(root, "plain.md")
+    config = load_config(root)
+    assert not (root / "athenaeum.yaml").exists()
+    real_move = FilesystemStore.move
+
+    def failing(self: Any, src: Any, dst: Any) -> None:
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(FilesystemStore, "move", failing)
+    with pytest.raises(OSError, match="disk went away"):
+        apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(FilesystemStore, "move", real_move)
+    assert not (root / "athenaeum.yaml").exists()

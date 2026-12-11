@@ -44,8 +44,28 @@ tag" is "owner only". Once you have looked at what is there, tag the pages and
 move them to the location they belong in.
 
 An install counts as *audience-using* when `serve.audience` is set in
-`athenaeum.yaml` or any page carries an `audience:` list. An install that is not
-audience-using moves no pages: the plan only adds the policy.
+`athenaeum.yaml`, any page carries an `audience:` list, or `serve.profile` is
+`remote`. An install that is not audience-using moves no pages: the plan only adds
+the policy.
+
+## Where the audience pin is read from
+
+A served process takes its audience from `--audience`, then `ATHENAEUM_AUDIENCE`,
+then `serve.audience` in `athenaeum.yaml`. The migration writes a policy that has to
+hold for the server, so it reads the pin from the file, and:
+
+- If `ATHENAEUM_AUDIENCE` is set where you run the migration and names roles other
+  than the file's, the migration refuses. Write the audience the server runs with
+  to `serve.audience` and run it again.
+- If the file sets no pin but pages carry `audience:` tags, or `serve.profile` is
+  `remote` (which will not start without a pin), a pin is set somewhere the
+  migration cannot see, so it does not know which audience the server uses.
+  Identities are then granted only `shared`, the pages every audience reads, and
+  no audience location. The plan says so. Write the pin to `serve.audience` and run
+  it again to grant the audience locations.
+- If nothing suggests a pin, the plan takes it that the server serves the whole
+  corpus. A pin passed only as `--audience`, or set in the server's own
+  environment, cannot be seen: write it to `serve.audience` before you migrate.
 
 ## Who is a known principal
 
@@ -120,7 +140,7 @@ A migration is not run twice: once the file has a versioned `access:` block,
   directory group, so someone added to a group later reads nothing new until you
   add a grant for them.
 - **The owner-only locations stay owner-only.** `unclassified` and `owner-only`
-  are never granted to anyone but the owner, even when `serve.audience` is unset
+  are never granted to anyone but the owner, even when no audience pin is in use
   and today every allow-listed identity reads the whole corpus. That narrows the
   read, which the plan reports; grant them by hand once the pages are triaged.
 - **Attach hosts by hand.** `allowed_clients` becomes `hosts:`, registered as
