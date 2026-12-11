@@ -104,6 +104,13 @@
 #                             requires-python, and a chosen interpreter that
 #                             does not satisfy it aborts loudly rather than
 #                             silently falling back.
+#   ATHENAEUM_GUARD_VERIFY_CMD  post-refresh install check (athenaeum#3871),
+#                             run after the venv refresh and before the stamp
+#                             (default: athenaeum_verify_venv from
+#                             lib/deploy-verify.sh -- one interpreter across
+#                             the console scripts, each extra's module
+#                             imports, `athenaeum --version` runs). A failure
+#                             aborts loudly, naming the script or module.
 #   ATHENAEUM_GUARD_STAMP_CMD    stamp command run after a successful refresh
 #                             (default: python3 <scriptdir>/write_build_sha.py against <dir>)
 #   ATHENAEUM_GUARD_VERSION_CHECK_CMD  metadata-drift check run against the deploy
@@ -149,6 +156,8 @@ set -u
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/local-deploys.sh"
 # shellcheck source=lib/deploy-extras.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-extras.sh"
+# shellcheck source=lib/deploy-verify.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-verify.sh"
 # shellcheck source=lib/deploy-venv.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-venv.sh"
 
@@ -341,7 +350,7 @@ _dg_default_install_cmd() {
       # Interpreter change: build beside, install, check, swap; the old venv
       # survives any failure (lib/deploy-venv.sh).
       py="$(_dg_resolve_python "$dir")" || return 1
-      printf 'athenaeum_venv_rebuild_beside "%s" %s' "$py" "$pipargs"
+      printf 'athenaeum_venv_rebuild_beside "%s" "%s" %s' "$py" "$(_dg_extras)" "$pipargs"
       ;;
   esac
 }
@@ -657,6 +666,14 @@ _dg_sync() {
   fi
   if ! ( cd "$dir" && eval "$install" ); then
     _dg_alert "venv refresh failed after reconcile to origin/${ref} (cmd: ${install}). Recovery: rebuild the venv by hand (cd ${dir} && ${install}) and confirm the deploy extras resolve."
+    return 1
+  fi
+
+  # Prove the refresh left a working install (athenaeum#3871): one interpreter
+  # across the console scripts, every extra's module importable, the CLI runs.
+  verify="${ATHENAEUM_GUARD_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"$(_dg_extras)\"}"
+  if ! ( cd "$dir" && eval "$verify" ); then
+    _dg_alert "install check failed after venv refresh in ${dir} (see the deploy-verify lines above for the script or module). Recovery: fix the cause, or rebuild the venv beside the old one by re-running the guard on a Python that can install the extras (ATHENAEUM_GUARD_PYTHON=/path/to/python)."
     return 1
   fi
 

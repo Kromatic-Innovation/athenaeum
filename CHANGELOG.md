@@ -326,6 +326,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   historical notes under `docs/design-history/memory-strategy/`
   (athenaeum#3360), with an index page saying the documents predate the
   current design and are not maintained. One research note is omitted.
+- Both deploy scripts now verify the install after every venv refresh
+  (athenaeum#3871): all console scripts name the same interpreter, each module
+  the configured extras provide (`mcp`, `chromadb`, `athenaeum_witness`)
+  imports under it, and `athenaeum --version` runs. A failure exits non-zero
+  naming the script or module. The check is shared in
+  `scripts/lib/deploy-verify.sh` and also gates the build-beside swap.
 
 ### Fixed
 

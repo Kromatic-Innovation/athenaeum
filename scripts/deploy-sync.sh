@@ -87,6 +87,9 @@
 #                           use the `--no-fetch` CLI flag documented above instead.)
 #   ATHENAEUM_SYNC_FF_CMD   fast-forward command (default: `git merge --ff-only origin/<ref>`)
 #   ATHENAEUM_SYNC_REINSTALL=0  skip the `pip install -e` reinstall step
+#   ATHENAEUM_SYNC_VERIFY_CMD  post-reinstall install check (athenaeum#3871;
+#                           default: athenaeum_verify_venv, shared with
+#                           deploy-guard.sh via lib/deploy-verify.sh)
 #   ATHENAEUM_DEPLOY_EXTRAS pip extras to install (default: mcp,vector,witness —
 #                           the MCP server, the librarian's vector search and the
 #                           `athenaeum-witness` command; defined once in
@@ -109,6 +112,8 @@ _ds_script_dir() { ( cd "$(dirname "${BASH_SOURCE[0]}")" && pwd ); }
 # shellcheck source=lib/deploy-extras.sh
 . "$(_ds_script_dir)/lib/deploy-extras.sh"
 # The venv interpreter policy, shared with deploy-guard.sh (athenaeum#3870).
+# shellcheck source=lib/deploy-verify.sh
+. "$(_ds_script_dir)/lib/deploy-verify.sh"
 # shellcheck source=lib/deploy-venv.sh
 . "$(_ds_script_dir)/lib/deploy-venv.sh"
 _ds_dir() {
@@ -266,6 +271,13 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
     # shellcheck disable=SC2086 # intentional: $constraints is either empty
     # or "-c requirements-ci.txt" and must split into two argv words.
     ( cd "$dir" && "$venv_py" -m pip install -q -e ".[${extras}]" $constraints )
+    # Prove the reinstall left a working install (athenaeum#3871): shared with
+    # deploy-guard.sh in lib/deploy-verify.sh.
+    verify="${ATHENAEUM_SYNC_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"${extras}\"}"
+    if ! ( cd "$dir" && eval "$verify" ); then
+      echo "deploy-sync: install check failed after the venv reinstall in ${dir} (see the deploy-verify lines above for the script or module)." >&2
+      exit 1
+    fi
   else
     echo "deploy-sync: no venv python at $venv_py — skipping reinstall" >&2
   fi

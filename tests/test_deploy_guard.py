@@ -92,6 +92,10 @@ def _run(args: list[str], env_extra: dict[str, str]) -> subprocess.CompletedProc
     # here so each test's own env_extra is the only source (athenaeum#2256).
     env.pop("ATHENAEUM_GUARD_PYTHON", None)
     env["ATHENAEUM_GUARD_FETCH"] = "0"  # never hit the network
+    # The fixtures' fake venvs have no real console scripts; the install check
+    # (athenaeum#3871) has its own tests, so default it off here. A test that
+    # wants the real check sets ATHENAEUM_GUARD_VERIFY_CMD="" (empty = default).
+    env["ATHENAEUM_GUARD_VERIFY_CMD"] = "true"
     env.update(env_extra)
     return subprocess.run(
         ["bash", str(GUARD), *args], capture_output=True, text=True, env=env
@@ -955,7 +959,8 @@ def test_stale_venv_below_the_floor_is_rebuilt_beside_not_in_place(tmp_path: Pat
     _fake_venv_python(tree, "3.11")
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert out.startswith(f'athenaeum_venv_rebuild_beside "{shims}/python3" -q -e ')
+    expected = f'athenaeum_venv_rebuild_beside "{shims}/python3" "mcp,vector,witness" -q -e '
+    assert out.startswith(expected)
     assert "-m venv" not in out
 
 
@@ -1036,12 +1041,13 @@ def _rebuild_beside(
     tree: Path, py: Path, env_extra: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
+    env["ATHENAEUM_VERIFY_FN"] = "true"  # the install check has its own tests
     env.update(env_extra)
     return subprocess.run(
         [
             _BASH,
             "-c",
-            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild_beside "{py}" -q -e ".[mcp]"',
+            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild_beside "{py}" mcp -q -e ".[mcp]"',
         ],
         capture_output=True,
         text=True,
@@ -1317,3 +1323,172 @@ def test_default_config_check_reads_live_config_with_incoming_code(
         assert r.returncode == 0, r.stderr
         assert _head(repo) == c2
         assert "ABORT" not in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# Post-refresh install check (athenaeum#3871) -- scripts/lib/deploy-verify.sh,
+# shared by deploy-guard.sh and deploy-sync.sh. Hermetic: fake venvs built
+# under tmp_path from shell shims, nothing installed.
+# ---------------------------------------------------------------------------
+
+_FAKE_VENV_PY = """#!/bin/sh
+# Fake venv interpreter: `import <mod>` fails for each module in MISSING_MODULES.
+if [ "$1" = "-c" ]; then
+  for m in $MISSING_MODULES; do
+    [ "$2" = "import $m" ] && { echo "ModuleNotFoundError: $m" >&2; exit 1; }
+  done
+  exit 0
+fi
+exit 0
+"""
+
+
+def _fake_install(tmp_path: Path, scripts: dict[str, str | None]) -> Path:
+    """A `.venv` whose `bin/` holds a fake interpreter plus console scripts.
+
+    `scripts` maps script name -> interpreter path for its shebang (None = the
+    venv's own python).
+    """
+    venv = tmp_path / "vdeploy" / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    other = tmp_path / "other-python"
+    other.write_text(_FAKE_VENV_PY)
+    other.chmod(0o755)
+    for name, interp in scripts.items():
+        sc = venv / "bin" / name
+        sc.write_text(f"#!{interp or py}\n# console script\n")
+        sc.chmod(0o755)
+    return venv
+
+
+_ALL_SCRIPTS: dict[str, str | None] = {
+    "athenaeum": None,
+    "athenaeum-claude-hook": None,
+    "athenaeum-witness": None,
+}
+
+
+def _verify(venv: Path, extras: str, env_extra: dict[str, str] | None = None) -> tuple[int, str]:
+    env = dict(os.environ)
+    env.update(env_extra or {})
+    r = subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_verify_venv "{venv}" "{extras}"'],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return r.returncode, r.stderr
+
+
+def test_verify_passes_on_a_healthy_install(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc == 0, err
+
+
+def test_verify_fails_on_mixed_shebangs_naming_the_script(tmp_path: Path) -> None:
+    # athenaeum#3871 AC1/AC3: a refresh that rewrote only some scripts onto a
+    # different interpreter (the 3.15 incident).
+    venv = _fake_install(
+        tmp_path, {**_ALL_SCRIPTS, "athenaeum-witness": str(tmp_path / "other-python")}
+    )
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc != 0
+    assert "mixed interpreters" in err
+    assert "athenaeum-witness" in err
+
+
+def test_verify_fails_on_a_missing_extra_naming_the_module(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    rc, err = _verify(venv, "mcp,vector,witness", {"MISSING_MODULES": "chromadb"})
+    assert rc != 0
+    assert "module 'chromadb' (extra 'vector')" in err
+
+
+@pytest.mark.parametrize(
+    ("extra", "module"),
+    [("mcp", "mcp"), ("vector", "chromadb"), ("witness", "athenaeum_witness")],
+)
+def test_verify_derives_modules_from_the_configured_extras(
+    tmp_path: Path, extra: str, module: str
+) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    env = {"MISSING_MODULES": module}
+    rc, err = _verify(venv, extra, env)
+    assert rc != 0 and f"module '{module}'" in err
+    # ...and an extra that is NOT configured is not checked.
+    rc, err = _verify(venv, "dev", env)
+    assert rc == 0, err
+
+
+def test_verify_fails_when_no_console_script_is_installed(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, {})
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0 and "no athenaeum console script" in err
+
+
+def test_verify_fails_when_the_shebang_interpreter_is_gone(tmp_path: Path) -> None:
+    venv = _fake_install(
+        tmp_path, {name: str(tmp_path / "gone" / "python") for name in _ALL_SCRIPTS}
+    )
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0 and "not executable" in err
+
+
+def test_guard_aborts_on_a_failed_install_check(tmp_path: Path) -> None:
+    # End-to-end on the drift path: the refresh "succeeds" (the install cmd
+    # is a no-op) but the venv is left with mixed shebangs -> the guard exits
+    # non-zero, names the script, and never stamps.
+    repo = _make_repo(tmp_path)
+    head = _head(repo)
+    py = repo / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    for name, interp in (("athenaeum", py), ("athenaeum-witness", tmp_path / "elsewhere")):
+        sc = repo / ".venv" / "bin" / name
+        sc.write_text(f"#!{interp}\n")
+        sc.chmod(0o755)
+    r = _run(
+        [],
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_GUARD_REF_SHA": head,
+            "ATHENAEUM_GUARD_INSTALL_CMD": "true",
+            "ATHENAEUM_GUARD_VERIFY_CMD": "",  # empty = the real default check
+            "ATHENAEUM_GUARD_STAMP_CMD": "true",
+            "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        },
+    )
+    assert r.returncode != 0
+    assert "athenaeum-witness" in r.stderr
+    assert "install check failed" in r.stderr
+    assert not (repo / "dist" / ".build-sha").exists()
+
+
+def test_rebuild_beside_runs_the_shared_check_and_keeps_the_old_venv(tmp_path: Path) -> None:
+    # The build-beside path runs the SAME check before the swap: a new venv
+    # that installed "fine" but has no console scripts is not swapped in.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    before = old.read_text()
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _rebuild_beside(tree, new_py, {"ATHENAEUM_VERIFY_FN": "athenaeum_verify_venv"})
+    assert r.returncode != 0
+    assert "deploy-verify: FAIL" in r.stderr
+    assert "failed the install check" in r.stderr
+    assert old.read_text() == before
+    assert not (tree / ".venv.new").exists()
+
+
+def test_both_scripts_use_the_one_shared_check() -> None:
+    sync = (GUARD.parent / "deploy-sync.sh").read_text()
+    guard = GUARD.read_text()
+    for text in (sync, guard):
+        assert "lib/deploy-verify.sh" in text
+        assert "athenaeum_verify_venv" in text
+    for name in ("deploy-sync.sh", "deploy-guard.sh"):
+        assert "athenaeum_extra_module" not in (GUARD.parent / name).read_text()

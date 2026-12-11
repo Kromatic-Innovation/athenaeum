@@ -2,8 +2,8 @@
 # deploy-venv.sh -- shared deploy-venv interpreter policy and rebuild
 # (athenaeum#3870).
 #
-# Sourced by scripts/deploy-guard.sh and scripts/deploy-sync.sh so the two
-# cannot drift apart. The policy, in one place:
+# Sourced by scripts/deploy-guard.sh and scripts/deploy-sync.sh (after
+# lib/deploy-verify.sh) so the two cannot drift apart. The policy, in one place:
 #
 #   * KEEP the interpreter the venv was built with. A newer Python appearing
 #     on PATH is not a reason to switch (a venv re-pointed in place at a
@@ -89,12 +89,17 @@ athenaeum_venv_plan() {
 
 # Build-beside-and-swap. Run from the deploy checkout (cwd = <dir>).
 #   $1    absolute path of the interpreter to build the new venv with
-#   $2..  the full `pip install` argument list (e.g. -q -e ".[mcp]" -c x.txt)
+#   $2    the comma-separated extras (for the shared install check)
+#   $3..  the full `pip install` argument list (e.g. -q -e ".[mcp]" -c x.txt)
+# The install check is lib/deploy-verify.sh's athenaeum_verify_venv, run on the
+# new venv before the swap and again on the swapped-in venv; a test may point
+# ATHENAEUM_VERIFY_FN at another function taking the same (venv, extras).
 # Returns 0 only when the new venv is live as `.venv` and the old one is gone;
 # any failure leaves the previous `.venv` in place and says why on stderr.
 athenaeum_venv_rebuild_beside() {
-  local py="$1" venv=".venv" new=".venv.new" old=".venv.old"
-  shift
+  local py="$1" extras="$2" venv=".venv" new=".venv.new" old=".venv.old"
+  local verify="${ATHENAEUM_VERIFY_FN:-athenaeum_verify_venv}"
+  shift 2
   # A previous run that died between the two renames left the live venv
   # parked aside: put it back before doing anything else.
   if [ ! -e "$venv" ] && [ -d "$old" ]; then
@@ -115,8 +120,8 @@ athenaeum_venv_rebuild_beside() {
     rm -rf "$new"
     return 1
   fi
-  if ! "$new/bin/python" -c 'import athenaeum' >/dev/null 2>&1; then
-    echo "deploy-venv: ${new} cannot import athenaeum after install; existing ${venv} left untouched" >&2
+  if ! "$verify" "$new" "$extras"; then
+    echo "deploy-venv: ${new} failed the install check; existing ${venv} left untouched" >&2
     rm -rf "$new"
     return 1
   fi
@@ -138,7 +143,7 @@ athenaeum_venv_rebuild_beside() {
   # `.venv.new` path. Reinstalling in place rewrites them for `.venv`
   # (dependencies are already present, so this resolves nothing new).
   if ! "$venv/bin/python" -m pip install "$@" \
-    || ! "$venv/bin/python" -c 'import athenaeum' >/dev/null 2>&1; then
+    || ! "$verify" "$venv" "$extras"; then
     rm -rf "$venv"
     if [ -d "$old" ]; then
       mv "$old" "$venv"
