@@ -80,11 +80,10 @@ _LEGACY_NAMES = (
     "vault_read_gate",
 )
 
-#: The one remaining read of a vault record outside ``storage/``, by file and function.
-#: ``_collision_free_record_id`` is the legacy WRITE path's dedupe probe: it compares a
-#: stored value with the one being written and delivers nothing to any caller. Moving it
-#: into the storage package, and emptying this set, is athenaeum#3775.
-_VAULT_READ_ALLOWED = {("sensitivity_routing.py", "_collision_free_record_id")}
+#: Reads of a vault record allowed outside ``storage/``, by file and function. Empty:
+#: the legacy routed-value writer's collision probe moved into the storage package as
+#: ``storage.free_or_matching_record_id`` (athenaeum#3775).
+_VAULT_READ_ALLOWED: frozenset[tuple[str, str]] = frozenset()
 
 
 def _outside_storage() -> list[Path]:
@@ -343,3 +342,60 @@ def test_only_the_delivery_edges_consult_the_class_audience() -> None:
             value_reads |= _calls_by_function(path, vault_value_read)
     assert class_checks == {"storage/facade.py::read"}
     assert value_reads == {"mcp_server.py::entity_read", "_cmd_query.py::_read_entity_to_stdout"}
+
+
+# -- the legacy writer's collision probe runs inside storage (athenaeum#3775) ---------
+
+
+def _put_record(vault: Path, record_id: str, value: str) -> None:
+    from athenaeum.storage import screen
+
+    vault.mkdir(parents=True, exist_ok=True)
+    (vault / f"{record_id}.md").write_text(
+        screen.render_vault_record(
+            record_id=record_id, sensitivity_class="pii", source_ref="raw/x.md", value=value
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_collision_probe_answers_free_or_holding_with_an_id_never_the_value(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.storage import free_or_matching_record_id, screen
+
+    vault = tmp_path / "vault"
+    base = "a" * 32
+    # absent vault directory, then absent record: the base id is free
+    assert free_or_matching_record_id(vault, base, "v1") == base
+    _put_record(vault, base, "v1")
+    # the record already holds this value: the same id, so a retry converges
+    assert free_or_matching_record_id(vault, base, "v1") == base
+    # a different value takes the next deterministic id, and the answer is only an id
+    second = screen.next_record_id(base, 1)
+    answer = free_or_matching_record_id(vault, base, "v2")
+    assert answer == second and "v1" not in answer and "v2" not in answer
+    _put_record(vault, second, "v2")
+    assert free_or_matching_record_id(vault, base, "v2") == second
+
+
+def test_collision_probe_returns_none_when_every_candidate_is_taken(tmp_path: Path) -> None:
+    from athenaeum.storage import free_or_matching_record_id, screen
+
+    vault = tmp_path / "vault"
+    base = "b" * 32
+    for probe in range(screen._MAX_ID_PROBES):
+        _put_record(vault, screen.next_record_id(base, probe), f"other-{probe}")
+    assert free_or_matching_record_id(vault, base, "mine") is None
+
+
+def test_legacy_writer_fails_closed_when_the_probe_finds_no_id(tmp_path: Path) -> None:
+    from athenaeum import sensitivity_routing
+    from athenaeum.storage import screen
+
+    vault = tmp_path / "vault"
+    base = "c" * 32
+    for probe in range(screen._MAX_ID_PROBES):
+        _put_record(vault, screen.next_record_id(base, probe), f"other-{probe}")
+    with pytest.raises(sensitivity_routing.SensitivityRoutingError, match="failing closed"):
+        sensitivity_routing._collision_free_record_id(base, value="mine", vault=vault)
