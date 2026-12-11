@@ -186,6 +186,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   found by recording the full test suite and by reading the code, grouped
   into 19 per-entry-point migrations, each filed as a child of
   athenaeum#3646 (athenaeum#3846).
+- Docs: the tracker-citation rule in `AGENTS.md` and `CONTRIBUTING.md`
+  now says to write `Kromatic-Innovation/athenaeum#NNN` after a closing
+  keyword, because GitHub does not close an issue on `athenaeum#NNN`
+  (athenaeum#3876).
 
 ### Added
 
