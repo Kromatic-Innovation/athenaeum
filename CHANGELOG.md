@@ -203,6 +203,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the pages each arm would push, their token counts, and the pages only one
   arm reaches. It calls no language model and writes only under its output
   directory; the live push is unchanged (athenaeum#3791).
+- Eval harness: `scripts/replay_push_merge.py` now states the id form its
+  input takes (`seen` and `delivered` are index filenames, not the uids most
+  push-ledger ids are) and ships `build-rows`, which turns push-ledger rows into
+  input rows, resolving uid, filename and subdirectory-filename ids against the
+  index and counting those that match nothing or more than one page.
+  `--diagnose-misses` gives each delivered page the baseline does not push again
+  one of seven named reasons (`excluded_by_seen`, `cut_by_budget`,
+  `cut_by_cap`, `below_floor`, `outside_window`, `absent_from_index`,
+  `not_matched`) and puts the counts in `summary.json`; `--wiki` replays the
+  parent names the live push puts in its bullets before the cap and budget
+  (athenaeum#3838).
 - Internal: `athenaeum.storage.free_or_matching_record_id(vault, base, value)`
   is the legacy routed-value writer's vault collision probe, moved into the
   storage package so that no code outside it reads a vault record. It returns
