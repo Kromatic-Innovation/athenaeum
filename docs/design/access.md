@@ -224,14 +224,14 @@ decision log records who did.
 
 ## 5. Conditions
 
-*Planned* (athenaeum#3297).
-
 A store may add conditions to its grants: a host allow-list (`hosts`), a
 required client type (`client_type: public | confidential`), a minimum
 identity proof (`identity.min`), and the model providers allowed to see its
 content (`llm`). When `hosts:` is configured at all, an unregistered client is
 refused for every call. A store's `hosts` and `client_type` apply to reads and
-writes over HTTP.
+writes over HTTP. A caller's host is the registered host whose `client` equals
+the OAuth client id of its token (`azp` or `client_id`); a caller cannot name
+its own host.
 
 **What an OAuth client id proves, honestly.**
 
@@ -245,10 +245,21 @@ writes over HTTP.
 A host allow-list is therefore a statement about registrations, not about
 software. The documentation and the refusal message say so. Over stdio,
 `clientInfo` is self-reported, so host conditions there are logged as advisory
-only. Restricting which model provider receives a store's content is a
+only: the decision is written to the log with the reference
+`advisory-host-stdio`, even for a read the store does not audit. Local callers
+(the command line, hooks, scheduled runs) carry no client and are not asked.
+
+Restricting which model provider receives a store's content is a
 separate condition (`allowed_providers(store)`) enforced by the engine's own
 routines at the point they send content out; a comparison that spans two stores
-uses the intersection of the two lists.
+uses the intersection of the two lists. A store's `llm` is a provider name or a
+list of them; unset means every provider, and an empty list means none, so the
+routine skips its LLM steps for that store. A routine asks
+`athenaeum.access.allowed_providers` and passes the answer to the provider
+module, which imports no access code and builds no client for a provider outside
+it: nothing else is substituted. The librarian asks for the store at the default
+storage location. An unknown `store:` name allows nothing (a typo must not open
+a store to every provider); a location no store claims has no condition.
 
 ## 6. The source label: an immutable core plus a receiver envelope
 

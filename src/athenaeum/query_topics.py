@@ -206,10 +206,16 @@ def extract_topics(
             resolve_thinking,
             response_text,
         )
+        from athenaeum.provider_gate import store_allowed_providers
 
         provider = resolve_provider(config, knob="topic")
         client = build_llm_client(
-            config, aspect="recall", knob="topic", timeout=timeout, max_retries=0
+            config,
+            aspect="recall",
+            knob="topic",
+            timeout=timeout,
+            max_retries=0,
+            allowed_providers=store_allowed_providers(config),
         )
     except Exception as exc:  # noqa: BLE001 — never raise out of the recall hook
         # Missing SDK, a bad ``llm.provider`` value, etc. — collapse to the

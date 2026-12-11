@@ -105,8 +105,14 @@ def cmd_audit(args: argparse.Namespace) -> int:
     client: Any = None
     if not args.mechanical_dry_run:
         from athenaeum.provider import build_llm_client
+        from athenaeum.provider_gate import store_allowed_providers
 
-        client = build_llm_client(config, aspect="compile", knob="classify")
+        client = build_llm_client(
+            config,
+            aspect="compile",
+            knob="classify",
+            allowed_providers=store_allowed_providers(config),
+        )
         if client is None:
             print(
                 "error: no LLM client is configured for the 'classify' knob "

@@ -898,12 +898,18 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
 
     client = None
     try:
         # Issue athenaeum#786: Gate 2 is routed through the ``classify`` knob,
         # exactly as :func:`athenaeum.comparator.content_relation` resolves it.
-        client = build_llm_client(config=config, aspect="compile", knob="classify")
+        client = build_llm_client(
+            config=config,
+            aspect="compile",
+            knob="classify",
+            allowed_providers=store_allowed_providers(config),
+        )
     except DisabledError:
         raise  # the kill switch is not an offline degrade; the entry point exits
     except ProviderConfigError as exc:

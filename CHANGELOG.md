@@ -114,6 +114,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `proof`, `delegation_ceiling`, `request_id`, `act_authorship`,
   `channel`), and `athenaeum.access.context` builds them for each entry
   point.
+- Store conditions are now enforced (athenaeum#3297). When the `access:`
+  block configures `hosts:`, an HTTP client whose OAuth client id (`azp` or
+  `client_id`) no registered host lists is refused for every call with
+  `host-not-allowed`. A store's `hosts` and `client_type` apply to reads and
+  writes over HTTP; a public client on a `client_type: confidential` store is
+  refused with `client-type`. Over stdio the client names itself, so these
+  conditions are not enforced there: the decision is logged with
+  `reason_ref: advisory-host-stdio`, and always written, even for a read the
+  store does not audit. The command line and other local callers carry no
+  client and are not asked. The refusal text says what a client id proves: a
+  public one proves nothing about the software, a confidential one proves only
+  that the token went to the holder of the registration secret, and neither
+  says which model reads the answer. A store's `llm` is now validated as a
+  provider name or a list of them.
 - The storage layer now takes the undo copy itself (athenaeum#3790). Every
   replace or delete of store content through the store facade, a directory
   view (`write_file`, `remove_file`, `dir_view(...).pages.put`) or a
@@ -175,6 +189,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.access.allowed_providers(store, *more, universe=...)` returns the
+  model providers a store's content may be sent to: its `llm` list, or every
+  provider in `universe` when it has none, intersected across several stores.
+  The librarian and every other routine that sends store content to a model
+  (`_cmd_pending`, `_cmd_audit`, `_cmd_recompile`, `query_topics` and the rest)
+  ask it for the store at the default location through
+  `athenaeum.provider_gate.store_allowed_providers`: a step
+  whose resolved provider is not allowed gets no client and is skipped, as with
+  no API key, and no other provider is substituted. `build_llm_client` and
+  `LLMClientCache.get_or_build` take an `allowed_providers` argument for this;
+  the provider module imports no access code (athenaeum#3297).
 - `athenaeum access migrate [--apply]` writes the first `access:` policy from
   today's settings without widening any read (athenaeum#3303). It reads
   `serve.audience`, each page's `access:` and `audience:`,

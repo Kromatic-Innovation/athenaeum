@@ -320,6 +320,31 @@ Confirm the server came up the way you meant by reading its own startup lines
 A missing `[auth]` line on an HTTP server is the whole failure: it means the block
 did not resolve and the process is serving without authentication.
 
+### What a client id proves, and the access policy's host conditions
+
+If your `access:` block lists `hosts:`, each entry names a registered OAuth
+client (`client:`) and its `type` (`public` or `confidential`). Once any host
+is listed, a call from a client no host names is refused, whatever it asks for,
+and a store's `hosts:` and `client_type:` limit which registered clients may
+read or write it over HTTP. A client cannot name its own host: athenaeum matches
+the `azp` / `client_id` in the verified token.
+
+That is a statement about registrations, not about software:
+
+- A **public** client id proves nothing about the software. Anyone can present
+  any public client id.
+- A **confidential** client id proves that the token went to whoever holds the
+  registration secret for that client.
+- Neither says which model reads the answer, or which program holds the token
+  afterwards.
+
+The refusal message says the same. Over stdio the client names itself
+(`clientInfo`), so these conditions are not enforced there; each such call is
+recorded in the access decision log with the reference `advisory-host-stdio`.
+To keep a store's content from a model provider, give the store an `llm:` list
+(for example `llm: [claude-cli]`): the librarian builds no client for a provider
+outside it and skips those steps.
+
 ### With an issuer configured, the token is the only DNS-rebinding defence
 
 With `serve.auth.issuer` set, the Host/Origin guard is off, so a request is not

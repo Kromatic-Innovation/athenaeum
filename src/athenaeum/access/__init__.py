@@ -26,6 +26,10 @@ Exported:
   :mod:`athenaeum.access.decision`: the pure, policy-based decision function
   (athenaeum#3289). Not called from storage yet. It is separate from
   :func:`can`, which is unchanged.
+* :func:`allowed_providers` from :mod:`athenaeum.access.decision`: the model
+  providers a store's content may be sent to (its ``llm`` list; the
+  intersection across stores). Routines ask it and pass the answer to the
+  provider module, which imports no access code (athenaeum#3297).
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 * :func:`authorizer`, :class:`AccessAuthorizer` and :func:`authorizing` from
@@ -57,7 +61,7 @@ if TYPE_CHECKING:
         verify_chain,
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
-    from athenaeum.access.decision import AccessContext, Decision, decide
+    from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -94,6 +98,7 @@ __all__ = [
     "AccessContext",
     "Decision",
     "decide",
+    "allowed_providers",
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
@@ -169,7 +174,7 @@ _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
-_DECIDE_NAMES = frozenset({"AccessContext", "Decision", "decide"})
+_DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 

@@ -1068,9 +1068,15 @@ def _answer_classify_client(config: dict):
     (fail open to ``None``, so the scope-sameness judge is deterministically
     unavailable rather than the answer failing)."""
     from athenaeum.provider import build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
 
     try:
-        return build_llm_client(config, aspect="compile", knob="classify")
+        return build_llm_client(
+            config,
+            aspect="compile",
+            knob="classify",
+            allowed_providers=store_allowed_providers(config),
+        )
     except Exception:  # noqa: BLE001 - same offline fallback as ingest-answers
         return None
 
