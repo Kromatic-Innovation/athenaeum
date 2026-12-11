@@ -78,21 +78,28 @@
 #                             ATHENAEUM_GUARD_FF_CMD is accepted as a DEPRECATED
 #                             alias for back-compat with older callers/tests.
 #   ATHENAEUM_GUARD_INSTALL_CMD  venv-refresh command run on drift
-#                             (default: <py> -m venv .venv && .venv/bin/python
-#                              -m pip install -q -e ".[<extras>]"<constraints>,
-#                              where <py> is an interpreter that actually
-#                              satisfies the deploy tree's requires-python —
-#                              see _dg_resolve_python; routed through the
-#                              venv's own python rather than bare
-#                              .venv/bin/pip for the same single-interpreter
-#                              reason as ATHENAEUM_GUARD_METADATA_REFRESH_CMD,
+#                             (default, athenaeum#3870: an existing venv keeps
+#                              its OWN interpreter -- `.venv/bin/python -m pip
+#                              install -q -e ".[<extras>]"<constraints>` --
+#                              whatever newer Python is first on PATH. A venv
+#                              whose interpreter no longer satisfies the deploy
+#                              tree's requires-python is rebuilt BESIDE
+#                              (`.venv.new`), checked, and swapped in; a failed
+#                              build leaves the old venv untouched and aborts.
+#                              No venv yet: `<py> -m venv .venv` first, where
+#                              <py> satisfies requires-python -- see
+#                              _dg_resolve_python. Installs go through the
+#                              venv's own python, never bare .venv/bin/pip,
 #                              athenaeum#894. <constraints> is
 #                              " -c requirements-ci.txt" when that file
 #                              exists in the deploy tree (dependency parity
 #                              with CI, athenaeum#1960) and empty otherwise;
 #                              an explicit ATHENAEUM_GUARD_INSTALL_CMD
 #                              overrides this default wholesale, unchanged.)
-#   ATHENAEUM_GUARD_PYTHON    force the venv-build interpreter (issue athenaeum#832).
+#   ATHENAEUM_GUARD_PYTHON    force the venv-build interpreter (issue athenaeum#832);
+#                             on an existing venv built with a different
+#                             Python this is an explicit request to switch
+#                             (build-beside-and-swap).
 #                             Skips probing; still VERIFIED against
 #                             requires-python, and a chosen interpreter that
 #                             does not satisfy it aborts loudly rather than
@@ -142,6 +149,8 @@ set -u
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/local-deploys.sh"
 # shellcheck source=lib/deploy-extras.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-extras.sh"
+# shellcheck source=lib/deploy-venv.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-venv.sh"
 
 _dg_script_dir() { ( cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd ); }
 
@@ -220,41 +229,15 @@ _dg_worktree_clean() { [ -z "$(git -C "$1" status --porcelain 2>/dev/null)" ]; }
 # Echoes "MAJ.MIN"; non-zero when there is no readable/parseable constraint (in
 # which case the caller keeps the historical bare-`python3` behavior — a tree
 # that declares no floor has none to enforce).
-_dg_requires_python() {
-  local pyproject="$1/pyproject.toml" spec floor
-  [ -f "$pyproject" ] || return 1
-  # The raw requires-python value, e.g. ">=3.13" or ">=3.13,<4.0".
-  spec="$(sed -n 's/^[[:space:]]*requires-python[[:space:]]*=[[:space:]]*["'"'"']\([^"'"'"']*\)["'"'"'].*/\1/p' \
-    "$pyproject" | head -1)"
-  [ -n "$spec" ] || return 1
-  # The `>=` clause, normalized to MAJ.MIN (a bare `>=3` floor means 3.0).
-  floor="$(printf '%s' "$spec" | tr ',' '\n' \
-    | sed -n 's/^[[:space:]]*>=[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1.\2/p' | head -1)"
-  if [ -z "$floor" ]; then
-    floor="$(printf '%s' "$spec" | tr ',' '\n' \
-      | sed -n 's/^[[:space:]]*>=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1.0/p' | head -1)"
-  fi
-  [ -n "$floor" ] || return 1
-  printf '%s' "$floor"
-}
+_dg_requires_python() { athenaeum_requires_python_floor "$@"; }
 
 # A candidate interpreter's own MAJ.MIN, asked of the interpreter itself rather
 # than inferred from its name — a `python3.13` on $PATH may be a shim for
 # anything, which is the whole failure mode this guards against.
-_dg_python_version() {
-  "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null
-}
+_dg_python_version() { athenaeum_python_version "$@"; }
 
 # True when interpreter $1 is at or above the MAJ.MIN floor $2.
-_dg_python_satisfies() {
-  local got rmaj rmin gmaj gmin
-  got="$(_dg_python_version "$1")" || return 1
-  case "$got" in [0-9]*.[0-9]*) ;; *) return 1 ;; esac
-  rmaj="${2%%.*}"; rmin="${2#*.}"
-  gmaj="${got%%.*}"; gmin="${got#*.}"
-  [ "$gmaj" -gt "$rmaj" ] && return 0
-  [ "$gmaj" -eq "$rmaj" ] && [ "$gmin" -ge "$rmin" ]
-}
+_dg_python_satisfies() { athenaeum_python_satisfies "$@"; }
 
 # Interpreters to probe, in preference order: bare `python3` first (so a healthy
 # machine keeps today's exact behavior and cost), then explicitly-versioned
@@ -338,21 +321,29 @@ EOF
 # so the common path costs nothing extra. Non-zero when no interpreter
 # satisfies the constraint; the caller aborts loudly.
 _dg_default_install_cmd() {
-  local dir="${1:-.}" py floor clear="" constraints
-  py="$(_dg_resolve_python "$dir")" || return 1
-  floor="$(_dg_requires_python "$dir")" || floor=""
-  if [ -n "$floor" ] && [ -x "$dir/.venv/bin/python" ] \
-    && ! _dg_python_satisfies "$dir/.venv/bin/python" "$floor"; then
-    clear=" --clear"
-  fi
+  local dir="${1:-.}" py plan constraints pipargs
   constraints="$(_dg_constraints_flag "$dir")"
-  # `.venv/bin/python -m pip`, never bare `.venv/bin/pip` (issue athenaeum#894
-  # AC2b): a freshly built venv's own pip normally matches its own python, but
-  # routing through the interpreter here closes the same class of split this
-  # guard's OTHER pip invocation (_dg_default_metadata_refresh_cmd) had to
-  # close, so no path is left able to reintroduce it.
-  printf '"%s" -m venv%s .venv && .venv/bin/python -m pip install -q -e ".[%s]"%s' \
-    "$py" "$clear" "$(_dg_extras)" "$constraints"
+  plan="$(athenaeum_venv_plan "$dir" "${ATHENAEUM_GUARD_PYTHON:+$(command -v "$ATHENAEUM_GUARD_PYTHON" 2>/dev/null || printf '%s' "$ATHENAEUM_GUARD_PYTHON")}")"
+  pipargs="-q -e \".[$(_dg_extras)]\"${constraints}"
+  case "$plan" in
+    keep)
+      # The venv's own interpreter stays (athenaeum#3870): a newer Python on
+      # PATH is not a reason to switch, and nothing runs `-m venv` over it.
+      printf '.venv/bin/python -m pip install %s' "$pipargs"
+      ;;
+    fresh)
+      py="$(_dg_resolve_python "$dir")" || return 1
+      # `.venv/bin/python -m pip`, never bare `.venv/bin/pip` (issue
+      # athenaeum#894 AC2b): see _dg_default_metadata_refresh_cmd.
+      printf '"%s" -m venv .venv && .venv/bin/python -m pip install %s' "$py" "$pipargs"
+      ;;
+    *)
+      # Interpreter change: build beside, install, check, swap; the old venv
+      # survives any failure (lib/deploy-venv.sh).
+      py="$(_dg_resolve_python "$dir")" || return 1
+      printf 'athenaeum_venv_rebuild_beside "%s" %s' "$py" "$pipargs"
+      ;;
+  esac
 }
 
 # The default drift reconcile: hard-reset the deploy checkout to origin/<ref>.

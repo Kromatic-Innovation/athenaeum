@@ -108,6 +108,9 @@ _ds_script_dir() { ( cd "$(dirname "${BASH_SOURCE[0]}")" && pwd ); }
 # The default ATHENAEUM_DEPLOY_EXTRAS, shared with deploy-guard.sh (athenaeum#3748).
 # shellcheck source=lib/deploy-extras.sh
 . "$(_ds_script_dir)/lib/deploy-extras.sh"
+# The venv interpreter policy, shared with deploy-guard.sh (athenaeum#3870).
+# shellcheck source=lib/deploy-venv.sh
+. "$(_ds_script_dir)/lib/deploy-venv.sh"
 _ds_dir() {
   if [ -n "${ATHENAEUM_DEPLOY_DIR:-}" ]; then
     printf '%s' "$ATHENAEUM_DEPLOY_DIR"
@@ -248,15 +251,23 @@ fi
 # at the last install. Skippable (ATHENAEUM_SYNC_REINSTALL=0) for callers that
 # just want the fetch+stamp (e.g. --check-adjacent tooling, tests).
 if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
-  venv_pip="$dir/.venv/bin/pip"
-  if [ -x "$venv_pip" ]; then
+  # `.venv/bin/python -m pip`, never `.venv/bin/pip` (athenaeum#3870): a bin/pip
+  # shebang can name a different interpreter than bin/python, and whatever it
+  # names becomes the interpreter the deploy runs on.
+  venv_py="$dir/.venv/bin/python"
+  if [ -x "$venv_py" ]; then
+    floor="$(athenaeum_requires_python_floor "$dir")" || floor=""
+    if [ -n "$floor" ] && ! athenaeum_python_satisfies "$venv_py" "$floor"; then
+      echo "deploy-sync: ${venv_py} no longer satisfies requires-python >=${floor}; refusing to re-point the venv in place. Recovery: run scripts/deploy-guard.sh, which rebuilds the venv beside the old one and swaps it in only after the extras install." >&2
+      exit 1
+    fi
     extras="${ATHENAEUM_DEPLOY_EXTRAS:-$(athenaeum_default_deploy_extras)}"
     constraints="$(_ds_constraints_flag "$dir")"
     # shellcheck disable=SC2086 # intentional: $constraints is either empty
     # or "-c requirements-ci.txt" and must split into two argv words.
-    ( cd "$dir" && "$venv_pip" install -q -e ".[${extras}]" $constraints )
+    ( cd "$dir" && "$venv_py" -m pip install -q -e ".[${extras}]" $constraints )
   else
-    echo "deploy-sync: no venv pip at $venv_pip — skipping reinstall" >&2
+    echo "deploy-sync: no venv python at $venv_py — skipping reinstall" >&2
   fi
 fi
 

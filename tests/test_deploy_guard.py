@@ -939,30 +939,168 @@ def test_guard_python_override_that_does_not_satisfy_is_refused(tmp_path: Path) 
     assert out == ""
 
 
-def test_stale_venv_below_the_floor_is_rebuilt_with_clear(tmp_path: Path) -> None:
-    # `venv` reuses an existing tree, so a .venv built by 3.11 would keep failing
-    # even with the right interpreter — the exact state the operator had to fix by
-    # hand. A mismatched .venv is rebuilt with --clear.
-    tree = _tree_with_floor(tmp_path, ">=3.13")
-    (tree / ".venv" / "bin").mkdir(parents=True)
-    stale = tree / ".venv" / "bin" / "python"
-    stale.write_text("#!/bin/sh\necho 3.11\n")
-    stale.chmod(0o755)
-    shims = _shim_dir(tmp_path, {"python3": "3.13"})
-    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert " -m venv --clear .venv" in out
+def _fake_venv_python(tree: Path, version: str) -> Path:
+    py = tree / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text(f"#!/bin/sh\necho {version}\n")
+    py.chmod(0o755)
+    return py
 
 
-def test_satisfying_venv_is_reused_without_clear(tmp_path: Path) -> None:
+def test_stale_venv_below_the_floor_is_rebuilt_beside_not_in_place(tmp_path: Path) -> None:
+    # athenaeum#3870: a .venv built by 3.11 can no longer install the package,
+    # but it is never re-pointed in place (no `-m venv` over it, with or
+    # without --clear): the interpreter change is a build-beside-and-swap.
     tree = _tree_with_floor(tmp_path, ">=3.13")
-    (tree / ".venv" / "bin").mkdir(parents=True)
-    ok = tree / ".venv" / "bin" / "python"
-    ok.write_text("#!/bin/sh\necho 3.13\n")
-    ok.chmod(0o755)
+    _fake_venv_python(tree, "3.11")
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert "--clear" not in out
-    assert " -m venv .venv" in out
+    assert out.startswith(f'athenaeum_venv_rebuild_beside "{shims}/python3" -q -e ')
+    assert "-m venv" not in out
+
+
+def test_satisfying_venv_keeps_its_interpreter_and_is_never_re_venved(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3": "3.13"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out == '.venv/bin/python -m pip install -q -e ".[mcp,vector,witness]"'
+
+
+def test_newer_python_first_on_path_does_not_switch_a_313_venv(tmp_path: Path) -> None:
+    # athenaeum#3870 AC1: a venv built on 3.13, with a NEWER satisfying Python
+    # first on PATH (the 3.15 incident), keeps 3.13: the refresh installs
+    # through the venv's own python and never names the 3.15 interpreter.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3": "3.15", "python3.13": "3.13", "python3.15": "3.15"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out.startswith(".venv/bin/python -m pip install")
+    assert str(shims) not in out
+    assert "-m venv" not in out
+
+
+def test_guard_python_override_to_a_different_minor_is_an_explicit_switch(
+    tmp_path: Path,
+) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3.14": "3.14"})
+    out = _source_and_eval(
+        f"_dg_default_install_cmd {tree}",
+        {"PATH": _shimmed_path(shims), "ATHENAEUM_GUARD_PYTHON": "python3.14"},
+    )
+    assert out.startswith(f'athenaeum_venv_rebuild_beside "{shims}/python3.14"')
+
+
+def test_venv_without_a_usable_python_is_rebuilt_beside(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    (tree / ".venv" / "bin").mkdir(parents=True)  # a venv dir with no bin/python
+    shims = _shim_dir(tmp_path, {"python3": "3.13"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out.startswith("athenaeum_venv_rebuild_beside ")
+
+
+# A fake interpreter for the build-beside tests: `-m venv DIR` makes DIR/bin/python
+# a copy of itself, `-m pip install` fails when FAKE_PIP_FAIL=1, `-c` answers the
+# version probe or (for `import athenaeum`) succeeds.
+_FAKE_PY = """#!/bin/sh
+VERSION=__VERSION__
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  mkdir -p "$3/bin" && cp "$0" "$3/bin/python" && chmod +x "$3/bin/python"
+  exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
+  if [ "${FAKE_PIP_FAIL:-0}" = "1" ]; then
+    echo "ERROR: no onnxruntime wheel for $VERSION" >&2
+    exit 1
+  fi
+  exit 0
+fi
+case "$2" in
+  *sys.version_info*) echo "$VERSION" ;;
+  *sys.version.split*) echo "$VERSION.0" ;;
+  *) exit 0 ;;
+esac
+"""
+
+
+def _fake_interpreter(path: Path, version: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_FAKE_PY.replace("__VERSION__", version))
+    path.chmod(0o755)
+    return path
+
+
+def _rebuild_beside(
+    tree: Path, py: Path, env_extra: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.update(env_extra)
+    return subprocess.run(
+        [
+            _BASH,
+            "-c",
+            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild_beside "{py}" -q -e ".[mcp]"',
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def test_failed_extras_install_leaves_the_old_venv_untouched(tmp_path: Path) -> None:
+    # athenaeum#3870 AC2: the new interpreter cannot install the extras ->
+    # non-zero, the reason on stderr, the old venv byte-for-byte as it was.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.13")
+    before = old.read_text()
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py315" / "python3", "3.15")
+    r = _rebuild_beside(tree, new_py, {"FAKE_PIP_FAIL": "1"})
+    assert r.returncode != 0
+    assert "extras install failed" in r.stderr and "untouched" in r.stderr
+    assert "no onnxruntime wheel" in r.stderr
+    assert old.read_text() == before
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+    assert not (tree / ".venv.new").exists()
+    assert not (tree / ".venv.old").exists()
+
+
+def test_successful_rebuild_swaps_and_removes_the_old_venv(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _rebuild_beside(tree, new_py, {})
+    assert r.returncode == 0, r.stderr
+    assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
+    assert not (tree / ".venv" / "marker").exists()
+    assert not (tree / ".venv.new").exists()
+    assert not (tree / ".venv.old").exists()
+
+
+def test_rebuild_restores_a_venv_parked_aside_by_a_crashed_run(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv.old" / "bin" / "python", "3.13")
+    new_py = _fake_interpreter(tmp_path / "py315" / "python3", "3.15")
+    r = _rebuild_beside(tree, new_py, {"FAKE_PIP_FAIL": "1"})
+    assert r.returncode != 0
+    assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
+
+
+def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
+    # athenaeum#3870 AC3: `-m venv` appears only (a) for a venv that does not
+    # exist yet and (b) into the fresh `.venv.new` directory.
+    lines = [
+        ln.strip()
+        for f in ("deploy-guard.sh", "deploy-sync.sh", "lib/deploy-venv.sh")
+        for ln in (GUARD.parent / f).read_text().splitlines()
+        if "-m venv" in ln and not ln.strip().startswith("#")
+    ]
+    for ln in lines:
+        assert '-m venv .venv &&' in ln or '-m venv "$new"' in ln, ln
+        assert "--clear" not in ln
 
 
 def test_sync_aborts_loud_when_no_interpreter_satisfies(tmp_path: Path) -> None:

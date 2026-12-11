@@ -327,6 +327,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#3360), with an index page saying the documents predate the
   current design and are not maintained. One research note is omitted.
 
+### Fixed
+
+- The deploy venv refresh no longer switches a working deploy to a newer Python
+  that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`
+  and `scripts/deploy-sync.sh` keep the interpreter the venv was built with
+  unless it no longer satisfies `requires-python`; a change is a build-beside
+  `.venv.new`, extras install and swap that leaves the old venv untouched and
+  exits non-zero if the install fails. Both install through `.venv/bin/python
+  -m pip`, and no path runs `-m venv` over an existing venv. The shared logic
+  lives in `scripts/lib/deploy-venv.sh`.
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.
