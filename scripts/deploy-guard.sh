@@ -83,9 +83,11 @@
 #                              install -q -e ".[<extras>]"<constraints>` --
 #                              whatever newer Python is first on PATH. A venv
 #                              whose interpreter no longer satisfies the deploy
-#                              tree's requires-python is rebuilt BESIDE
-#                              (`.venv.new`), checked, and swapped in; a failed
-#                              build leaves the old venv untouched and aborts.
+#                              tree's requires-python is rebuilt: the old venv
+#                              is parked as `.venv.old`, the new one built at
+#                              `.venv` and checked; a failed build puts the
+#                              old venv back and aborts. A `.venv.old` left by
+#                              an interrupted rebuild is restored first.
 #                              No venv yet: `<py> -m venv .venv` first, where
 #                              <py> satisfies requires-python -- see
 #                              _dg_resolve_python. Installs go through the
@@ -99,7 +101,7 @@
 #   ATHENAEUM_GUARD_PYTHON    force the venv-build interpreter (issue athenaeum#832);
 #                             on an existing venv built with a different
 #                             Python this is an explicit request to switch
-#                             (build-beside-and-swap).
+#                             (park-then-build-in-place).
 #                             Skips probing; still VERIFIED against
 #                             requires-python, and a chosen interpreter that
 #                             does not satisfy it aborts loudly rather than
@@ -347,10 +349,11 @@ _dg_default_install_cmd() {
       printf '"%s" -m venv .venv && .venv/bin/python -m pip install %s' "$py" "$pipargs"
       ;;
     *)
-      # Interpreter change: build beside, install, check, swap; the old venv
-      # survives any failure (lib/deploy-venv.sh).
+      # Interpreter change: park the old venv, build the new one in place,
+      # install, check; the old venv comes back on any failure
+      # (lib/deploy-venv.sh).
       py="$(_dg_resolve_python "$dir")" || return 1
-      printf 'athenaeum_venv_rebuild_beside "%s" "%s" %s' "$py" "$(_dg_extras)" "$pipargs"
+      printf 'athenaeum_venv_rebuild "%s" "%s" %s' "$py" "$(_dg_extras)" "$pipargs"
       ;;
   esac
 }
@@ -586,6 +589,14 @@ _dg_sync() {
     return 0
   fi
 
+  # A rebuild that died while the old venv was parked as .venv.old left an
+  # untracked directory behind (and possibly no .venv): undo it first, so the
+  # dirty-tree refusal below and the venv plan both see the real state.
+  if ! athenaeum_venv_restore_parked "$dir"; then
+    _dg_alert "could not restore ${dir}/.venv.old left by an interrupted venv rebuild. Recovery: mv ${dir}/.venv.old ${dir}/.venv (after removing any partial ${dir}/.venv) and re-run."
+    return 1
+  fi
+
   # A main-pinned deploy worktree must never be hand-edited. Refuse to dispatch
   # on a dirty tree -- on EITHER the in-sync or the drift path -- rather than
   # risk the reconcile clobbering local edits or running against unknown state.
@@ -673,7 +684,7 @@ _dg_sync() {
   # across the console scripts, every extra's module importable, the CLI runs.
   verify="${ATHENAEUM_GUARD_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"$(_dg_extras)\"}"
   if ! ( cd "$dir" && eval "$verify" ); then
-    _dg_alert "install check failed after venv refresh in ${dir} (see the deploy-verify lines above for the script or module). Recovery: fix the cause, or rebuild the venv beside the old one by re-running the guard on a Python that can install the extras (ATHENAEUM_GUARD_PYTHON=/path/to/python)."
+    _dg_alert "install check failed after venv refresh in ${dir} (see the deploy-verify lines above for the script or module). Recovery: fix the cause, or re-run the guard (it rebuilds the venv, parking the old one until the check passes) on a Python that can install the extras (ATHENAEUM_GUARD_PYTHON=/path/to/python)."
     return 1
   fi
 

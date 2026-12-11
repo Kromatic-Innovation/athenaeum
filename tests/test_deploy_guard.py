@@ -951,15 +951,15 @@ def _fake_venv_python(tree: Path, version: str) -> Path:
     return py
 
 
-def test_stale_venv_below_the_floor_is_rebuilt_beside_not_in_place(tmp_path: Path) -> None:
+def test_stale_venv_below_the_floor_is_rebuilt_not_re_pointed_in_place(tmp_path: Path) -> None:
     # athenaeum#3870: a .venv built by 3.11 can no longer install the package,
     # but it is never re-pointed in place (no `-m venv` over it, with or
-    # without --clear): the interpreter change is a build-beside-and-swap.
+    # without --clear): the interpreter change parks the old venv and builds a new one.
     tree = _tree_with_floor(tmp_path, ">=3.13")
     _fake_venv_python(tree, "3.11")
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    expected = f'athenaeum_venv_rebuild_beside "{shims}/python3" "mcp,vector,witness" -q -e '
+    expected = f'athenaeum_venv_rebuild "{shims}/python3" "mcp,vector,witness" -q -e '
     assert out.startswith(expected)
     assert "-m venv" not in out
 
@@ -995,24 +995,28 @@ def test_guard_python_override_to_a_different_minor_is_an_explicit_switch(
         f"_dg_default_install_cmd {tree}",
         {"PATH": _shimmed_path(shims), "ATHENAEUM_GUARD_PYTHON": "python3.14"},
     )
-    assert out.startswith(f'athenaeum_venv_rebuild_beside "{shims}/python3.14"')
+    assert out.startswith(f'athenaeum_venv_rebuild "{shims}/python3.14"')
 
 
-def test_venv_without_a_usable_python_is_rebuilt_beside(tmp_path: Path) -> None:
+def test_venv_without_a_usable_python_is_rebuilt(tmp_path: Path) -> None:
     tree = _tree_with_floor(tmp_path, ">=3.13")
     (tree / ".venv" / "bin").mkdir(parents=True)  # a venv dir with no bin/python
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert out.startswith("athenaeum_venv_rebuild_beside ")
+    assert out.startswith("athenaeum_venv_rebuild ")
 
 
-# A fake interpreter for the build-beside tests: `-m venv DIR` makes DIR/bin/python
+# A fake interpreter for the rebuild tests: `-m venv DIR` makes DIR/bin/python
 # a copy of itself, `-m pip install` fails when FAKE_PIP_FAIL=1, `-c` answers the
 # version probe or (for `import athenaeum`) succeeds.
 _FAKE_PY = """#!/bin/sh
 VERSION=__VERSION__
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   mkdir -p "$3/bin" && cp "$0" "$3/bin/python" && chmod +x "$3/bin/python"
+  # like a real venv: a script (and activate) embedding the venv's own path
+  here="$(cd "$3" && pwd)"
+  printf '#!%s/bin/python\n' "$here" > "$3/bin/pip"
+  printf 'VIRTUAL_ENV=%s\n' "$here" > "$3/bin/activate"
   exit 0
 fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
@@ -1020,6 +1024,8 @@ if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
     echo "ERROR: no onnxruntime wheel for $VERSION" >&2
     exit 1
   fi
+  here="$(cd "$(dirname "$0")/.." && pwd)"
+  printf '#!%s/bin/python\n' "$here" > "$here/bin/chroma"
   exit 0
 fi
 [ "$1" = "-I" ] && shift
@@ -1038,7 +1044,7 @@ def _fake_interpreter(path: Path, version: str) -> Path:
     return path
 
 
-def _rebuild_beside(
+def _rebuild(
     tree: Path, py: Path, env_extra: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
@@ -1048,7 +1054,7 @@ def _rebuild_beside(
         [
             _BASH,
             "-c",
-            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild_beside "{py}" mcp -q -e ".[mcp]"',
+            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{py}" mcp -q -e ".[mcp]"',
         ],
         capture_output=True,
         text=True,
@@ -1064,9 +1070,9 @@ def test_failed_extras_install_leaves_the_old_venv_untouched(tmp_path: Path) -> 
     before = old.read_text()
     (tree / ".venv" / "marker").write_text("old\n")
     new_py = _fake_interpreter(tmp_path / "py315" / "python3", "3.15")
-    r = _rebuild_beside(tree, new_py, {"FAKE_PIP_FAIL": "1"})
+    r = _rebuild(tree, new_py, {"FAKE_PIP_FAIL": "1"})
     assert r.returncode != 0
-    assert "extras install failed" in r.stderr and "untouched" in r.stderr
+    assert "extras install failed" in r.stderr and "previous .venv restored" in r.stderr
     assert "no onnxruntime wheel" in r.stderr
     assert old.read_text() == before
     assert (tree / ".venv" / "marker").read_text() == "old\n"
@@ -1079,21 +1085,26 @@ def test_successful_rebuild_swaps_and_removes_the_old_venv(tmp_path: Path) -> No
     _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
     (tree / ".venv" / "marker").write_text("old\n")
     new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
-    r = _rebuild_beside(tree, new_py, {})
+    r = _rebuild(tree, new_py, {})
     assert r.returncode == 0, r.stderr
     assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
     assert not (tree / ".venv" / "marker").exists()
     assert not (tree / ".venv.new").exists()
     assert not (tree / ".venv.old").exists()
+    _assert_no_stale_venv_paths(tree)
 
 
-def test_rebuild_restores_a_venv_parked_aside_by_a_crashed_run(tmp_path: Path) -> None:
-    tree = _tree_with_floor(tmp_path, ">=3.13")
-    _fake_interpreter(tree / ".venv.old" / "bin" / "python", "3.13")
-    new_py = _fake_interpreter(tmp_path / "py315" / "python3", "3.15")
-    r = _rebuild_beside(tree, new_py, {"FAKE_PIP_FAIL": "1"})
-    assert r.returncode != 0
-    assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
+def _assert_no_stale_venv_paths(tree: Path) -> None:
+    """Every script a rebuilt venv holds names `.venv`: no `.venv.new`/`.venv.old`
+    path survives in bin/ (shebangs of the project's AND its dependencies'
+    entry points, and the activate script)."""
+    venv = tree / ".venv"
+    scripts = [f for f in (venv / "bin").iterdir() if f.name != "python" and f.is_file()]
+    assert {f.name for f in scripts} >= {"pip", "activate", "chroma"}
+    for f in scripts:
+        text = f.read_text()
+        assert ".venv.new" not in text and ".venv.old" not in text, f
+        assert f"{venv}" in text, f
 
 
 def _guard_rebuild_repo(tmp_path: Path, old_version: str) -> tuple[Path, Path]:
@@ -1120,11 +1131,11 @@ def _guard_env(repo: Path, new_py: Path) -> dict[str, str]:
     }
 
 
-def test_guard_end_to_end_rebuilds_beside_and_swaps(tmp_path: Path) -> None:
+def test_guard_end_to_end_rebuilds_below_the_floor(tmp_path: Path) -> None:
     # athenaeum#3870: run the real guard as a subprocess (the default install
     # command is a shell FUNCTION call, so this proves the guard's
     # `eval` runs it in the shell that sourced lib/deploy-venv.sh). A venv
-    # below the floor is replaced by a fresh one built beside it.
+    # below the floor is parked and a fresh one built at .venv.
     repo, _old = _guard_rebuild_repo(tmp_path, "3.11")
     new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
     r = _run([], _guard_env(repo, new_py))
@@ -1135,16 +1146,40 @@ def test_guard_end_to_end_rebuilds_beside_and_swaps(tmp_path: Path) -> None:
     assert not (repo / ".venv.new").exists()
     assert not (repo / ".venv.old").exists()
     assert "refreshed .venv" in r.stderr
+    _assert_no_stale_venv_paths(repo)
 
 
-def test_guard_end_to_end_forced_switch_rebuilds_beside(tmp_path: Path) -> None:
+def test_guard_end_to_end_forced_switch_rebuilds(tmp_path: Path) -> None:
     # A venv that still satisfies the floor but differs from an explicitly
-    # forced interpreter is switched through the same build-beside path.
+    # forced interpreter is switched through the same rebuild.
     repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
     new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
     r = _run([], _guard_env(repo, new_py))
     assert r.returncode == 0, r.stderr
     assert "VERSION=3.14" in (repo / ".venv" / "bin" / "python").read_text()
+    assert not (repo / ".venv.old").exists()
+    _assert_no_stale_venv_paths(repo)
+
+
+@pytest.mark.parametrize("partial_venv", [False, True])
+def test_guard_end_to_end_restores_a_venv_parked_by_a_crashed_rebuild(
+    tmp_path: Path, partial_venv: bool
+) -> None:
+    # A rebuild that died after parking the old venv leaves `.venv.old` (and
+    # maybe a partial `.venv`). The guard itself must put the old venv back
+    # before planning -- not see "no .venv" and build a fresh one.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    (repo / ".venv").rename(repo / ".venv.old")
+    if partial_venv:
+        (repo / ".venv" / "bin").mkdir(parents=True)
+        (repo / ".venv" / "partial").write_text("x\n")
+    env = _guard_env(repo, Path("x"))
+    del env["ATHENAEUM_GUARD_PYTHON"]  # keep the venv's own interpreter
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "restoring" in r.stderr
+    assert (repo / ".venv" / "marker").read_text() == "old\n"  # the ORIGINAL venv
+    assert not (repo / ".venv" / "partial").exists()
     assert not (repo / ".venv.old").exists()
 
 
@@ -1164,7 +1199,7 @@ def test_guard_end_to_end_failed_extras_install_keeps_old_venv(tmp_path: Path) -
 
 def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
     # athenaeum#3870 AC3: `-m venv` appears only (a) for a venv that does not
-    # exist yet and (b) into the fresh `.venv.new` directory.
+    # exist yet (`.venv` when absent, or `.venv` just after the old one was parked).
     lines = [
         ln.strip()
         for f in ("deploy-guard.sh", "deploy-sync.sh", "lib/deploy-venv.sh")
@@ -1172,7 +1207,7 @@ def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
         if "-m venv" in ln and not ln.strip().startswith("#")
     ]
     for ln in lines:
-        assert '-m venv .venv &&' in ln or '-m venv "$new"' in ln, ln
+        assert '-m venv .venv &&' in ln or '-m venv "$venv"' in ln, ln
         assert "--clear" not in ln
 
 
@@ -1469,6 +1504,22 @@ def test_verify_fails_on_mixed_shebangs_naming_the_script(tmp_path: Path) -> Non
     assert "athenaeum-witness" in err
 
 
+def test_verify_fails_on_a_stale_dependency_shebang_naming_the_script(tmp_path: Path) -> None:
+    # A dependency's entry point (not an athenaeum script) still names an
+    # interpreter that is not the venv's -- what a rename-based rebuild leaves.
+    venv = _fake_install(tmp_path, {**_ALL_SCRIPTS, "chroma": str(tmp_path / "other-python")})
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc != 0
+    assert "mixed interpreters" in err
+    assert "chroma" in err
+
+
+def test_verify_accepts_dependency_scripts_on_the_same_interpreter(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, {**_ALL_SCRIPTS, "chroma": None, "pip": None})
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc == 0, err
+
+
 def test_verify_fails_on_a_missing_extra_naming_the_module(tmp_path: Path) -> None:
     venv = _fake_install(tmp_path, _ALL_SCRIPTS)
     rc, err = _verify(venv, "mcp,vector,witness", {"MISSING_MODULES": "chromadb"})
@@ -1537,14 +1588,14 @@ def test_guard_aborts_on_a_failed_install_check(tmp_path: Path) -> None:
     assert not (repo / "dist" / ".build-sha").exists()
 
 
-def test_rebuild_beside_runs_the_shared_check_and_keeps_the_old_venv(tmp_path: Path) -> None:
-    # The build-beside path runs the SAME check before the swap: a new venv
+def test_rebuild_runs_the_shared_check_and_keeps_the_old_venv(tmp_path: Path) -> None:
+    # The rebuild path runs the SAME check before discarding the old venv: a new venv
     # that installed "fine" but has no console scripts is not swapped in.
     tree = _tree_with_floor(tmp_path, ">=3.13")
     old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
     before = old.read_text()
     new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
-    r = _rebuild_beside(tree, new_py, {"ATHENAEUM_VERIFY_FN": "athenaeum_verify_venv"})
+    r = _rebuild(tree, new_py, {"ATHENAEUM_VERIFY_FN": "athenaeum_verify_venv"})
     assert r.returncode != 0
     assert "deploy-verify: FAIL" in r.stderr
     assert "failed the install check" in r.stderr

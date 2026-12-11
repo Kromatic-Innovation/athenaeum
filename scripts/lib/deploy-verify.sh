@@ -2,14 +2,15 @@
 # deploy-verify.sh -- the ONE post-refresh install check (athenaeum#3871).
 #
 # Sourced by scripts/deploy-guard.sh and scripts/deploy-sync.sh (and, through
-# lib/deploy-venv.sh's build-beside path, run before a rebuilt venv is
-# swapped in), so the two scripts cannot drift apart. A venv refresh can
+# lib/deploy-venv.sh's rebuild path, run on a rebuilt venv before the old one is
+# discarded), so the two scripts cannot drift apart. A venv refresh can
 # "succeed" and still leave console scripts on an interpreter that lacks the
 # deploy extras; the first symptom is otherwise a feature quietly degrading
 # hours later. Checks, in order:
 #
-#   1. every athenaeum console script in <venv>/bin names the SAME
-#      interpreter, and that interpreter exists;
+#   1. every athenaeum console script in <venv>/bin, and every other script
+#      there that names a python (dependency entry points, pip), names the
+#      SAME interpreter, and that interpreter exists;
 #   2. under that interpreter, every module the configured extras provide
 #      imports;
 #   3. `athenaeum --version` runs.
@@ -34,7 +35,10 @@ athenaeum_verify_venv() {
   local venv="$1" extras="$2" script name shebang first="" first_name="" interp
   local extra mod rc=0 found=0
   local -a parts
-  # 1. one interpreter across every console script.
+  # 1. one interpreter across every console script. The athenaeum* scripts
+  # fix the reference interpreter; then EVERY other script in bin/ that names a
+  # python (a dependency's entry point, pip, ...) must name the same one, so a
+  # stale dependency shebang is caught too.
   for script in "$venv"/bin/athenaeum*; do
     [ -f "$script" ] || continue
     found=1
@@ -56,6 +60,19 @@ athenaeum_verify_venv() {
   if [ "$found" = 0 ]; then
     echo "deploy-verify: FAIL no athenaeum console script found in ${venv}/bin" >&2
     return 1
+  fi
+  if [ "$rc" = 0 ]; then
+    for script in "$venv"/bin/*; do
+      [ -f "$script" ] || continue
+      name="${script##*/}"
+      case "$name" in athenaeum*) continue ;; esac
+      shebang="$(head -n 1 "$script" | sed -n 's/^#![[:space:]]*//p')"
+      case "$shebang" in *python*) ;; *) continue ;; esac
+      if [ "$shebang" != "$first" ]; then
+        echo "deploy-verify: FAIL mixed interpreters: ${name} names '${shebang}' but ${first_name} names '${first}'" >&2
+        rc=1
+      fi
+    done
   fi
   [ "$rc" = 0 ] || return 1
   interp="${first%% *}"
