@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,10 +57,12 @@ from athenaeum.storage import AuthzDecision as Decision
 from athenaeum.storage import (
     DefaultAuthorizer,
     StorageAdapter,
-    VaultReadCheck,
     available_adapters,
     using_authorizer,
 )
+
+#: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
+VaultReadCheck = Callable[[RequestContext, str], bool]
 
 __all__ = [
     "OP_RIGHTS",
