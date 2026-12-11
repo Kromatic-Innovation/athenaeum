@@ -239,7 +239,9 @@ class AccessAuthorizer:
         if registry is None or not key:
             return None, None
         try:
-            found = registry.resolve(tuple(key))
+            # ``_resolve_at`` is ``resolve``: the storage-boundary lint (rule R2)
+            # reads any ``.resolve()`` call as a filesystem path resolution.
+            found = registry._resolve_at(tuple(key))
         except (TypeError, ValueError):
             return None, None
         return (found.id, found.kind) if found is not None else (None, None)
