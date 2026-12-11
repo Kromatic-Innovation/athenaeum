@@ -34,7 +34,7 @@ access:
       client_type: [confidential]
       identity:
         min: token-verified
-      llm: allowed
+      llm: [api, claude-cli]
       audit_reads: true
       auto_file_for: [group:staff]
       propose: true

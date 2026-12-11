@@ -73,6 +73,7 @@ from athenaeum.contact_surface_lint import (
 from athenaeum.librarian import librarian_max_api_calls
 from athenaeum.models import TokenUsage
 from athenaeum.provider import build_llm_client
+from athenaeum.provider_gate import store_allowed_providers
 from athenaeum.storage import load_config, local
 
 #: Exit code when a finding is reported (the issue's own AC5: "1 means
@@ -212,7 +213,12 @@ def cmd_contact_surface_lint(args: argparse.Namespace) -> int:
         if not args.attribution:
             print("error: --escalate requires --attribution", file=sys.stderr)
             return EXIT_ERROR
-        client = build_llm_client(config, aspect="compile", knob="attribution")
+        client = build_llm_client(
+            config,
+            aspect="compile",
+            knob="attribution",
+            allowed_providers=store_allowed_providers(config),
+        )
         if client is None:
             print(
                 "error: --escalate requires an LLM client for the `attribution` "

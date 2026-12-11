@@ -29,8 +29,8 @@ One check, in order
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
 does not list is still its person's agent and never holds more than that
-person; a host allow-list that refuses unregistered clients is a planned
-condition (athenaeum#3297). An agent whose person does not resolve is an
+person, and a policy that configures ``hosts:`` refuses an HTTP client it
+does not list (athenaeum#3297). An agent whose person does not resolve is an
 unknown principal.
 
 Which decisions are logged is :func:`athenaeum.access.should_log`'s rule:
@@ -248,6 +248,23 @@ class AccessAuthorizer:
             return None, None
         return (found.id, found.kind) if found is not None else (None, None)
 
+    def _registered_host(self, caller: RequestContext) -> tuple[str | None, str | None]:
+        """``(host id, client type)`` of the policy's registered host this client matches.
+
+        The client id is the OAuth client of the token (``host_application``),
+        matched against each ``hosts.<id>.client``. A client no host names gets
+        ``(None, None)``: it is unregistered. A ``host`` or ``client_type`` the
+        caller itself asserted is never trusted over HTTP.
+        """
+        policy = self.policy
+        client = caller.host_application
+        if not isinstance(policy, Policy) or not client:
+            return None, None
+        for host_id, entry in policy.hosts.items():
+            if entry.get("client") == client:
+                return host_id, entry.get("type")
+        return None, None
+
     def resolve_caller(self, caller: RequestContext) -> _Resolved | None:
         """Resolve *caller*; ``None`` for a system caller whose name is unknown."""
         policy = self.policy
@@ -285,6 +302,8 @@ class AccessAuthorizer:
             "client_type": caller.client_type,
             "scopes": caller.delegation_ceiling,
         }
+        if channel is Channel.HTTP:
+            common["host"], common["client_type"] = self._registered_host(caller)
         kind = _member(PrincipalKind, caller.kind, PrincipalKind.ANONYMOUS)
         person_key = caller.principal if isinstance(caller.principal, tuple) else None
         if kind is PrincipalKind.AGENT:
@@ -333,6 +352,7 @@ class AccessAuthorizer:
         if right is None:
             return Decision.deny(f"unknown operation {op!r}")
         resolved = self.resolve_caller(caller)
+        advisories: tuple[str, ...] = ()
         if resolved is None:
             decision = Decision.deny(f"unknown system caller {caller.system_name!r}")
             return self._logged(caller, None, right, location, decision, Reason.UNKNOWN_PRINCIPAL)
@@ -348,9 +368,18 @@ class AccessAuthorizer:
         else:
             verdict = decide(resolved.ctx, right, resource)
             reason, grant = verdict.reason, verdict.grant
-            decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.public_reason)
+            decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
+            advisories = verdict.advisories
         return self._logged(
-            caller, resolved, right, location, decision, reason, grant, resource=resource
+            caller,
+            resolved,
+            right,
+            location,
+            decision,
+            reason,
+            grant,
+            resource=resource,
+            advisories=advisories,
         )
 
     def _logged(
@@ -364,9 +393,12 @@ class AccessAuthorizer:
         grant: str | None = None,
         *,
         resource: str | None = None,
+        advisories: tuple[str, ...] = (),
     ) -> Decision:
         try:
-            self._log(caller, resolved, right, location, decision, reason, grant, resource)
+            self._log(
+                caller, resolved, right, location, decision, reason, grant, resource, advisories
+            )
         except AuditUnwritable as exc:
             if self.single_user:
                 # Today's answer stands: a single-user install keeps every right.
@@ -404,6 +436,7 @@ class AccessAuthorizer:
         reason: Reason,
         grant: str | None,
         resource: str | None = None,
+        advisories: tuple[str, ...] = (),
     ) -> None:
         adapter = self._adapters.get(location)
         sensitive = bool(adapter is not None and adapter.sensitive)
@@ -419,7 +452,10 @@ class AccessAuthorizer:
         log_decision(
             vault=vault,
             sensitive=sensitive,
-            audit_reads=self._audit_reads(store),
+            # a decision that carried an advisory is always written: the log is
+            # where a host condition that stdio could not enforce is recorded
+            audit_reads=bool(advisories) or self._audit_reads(store),
+            reason_ref=advisories[0] if advisories else None,
             right=right,
             outcome="granted" if decision.allowed else "denied",
             reason=reason,
@@ -427,7 +463,7 @@ class AccessAuthorizer:
             identity_key=_key(caller.identity_key),
             kind=kind,
             on_behalf_of=_key(caller.on_behalf_of),
-            host=_ident(caller.host),
+            host=_ident(resolved.ctx.host if resolved is not None else caller.host),
             resource=_ident(resource or f"loc:{location}", 256),
             store_id=_ident(store or location),
             request_id=_ident(caller.request_id),

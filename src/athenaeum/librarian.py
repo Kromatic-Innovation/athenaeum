@@ -282,6 +282,7 @@ from athenaeum.provider import (
     preflight_provider,
     resolve_provider,
 )
+from athenaeum.provider_gate import store_allowed_providers
 from athenaeum.quarantine import quarantine_file as _quarantine_file
 from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.registry import assert_handles_placed, collect_handles
@@ -6300,6 +6301,11 @@ class RunContext:
     #: :meth:`content_reader` (every raw file, page and schema read goes through it).
     _content_reader: ContentReader | None = field(default=None, init=False, repr=False)
     provider: str = "api"
+    #: Issue athenaeum#3297: the providers the store being compiled may send its
+    #: content to (the store's ``llm`` list), set by ``_run_preconditions``.
+    #: ``None`` until then; a client built before that resolves the store's list
+    #: itself (``store_allowed_providers``), so an unset value never means "any".
+    allowed_providers: tuple[str, ...] | None = None
     head_at_start: str | None = None
     #: Issue athenaeum#2615: per-surface git pull/push bookkeeping (empty and
     #: inert for a deployment with no extra git-backed surfaces).
@@ -6817,7 +6823,18 @@ class RunContext:
                 "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, self.config
             )
             self.audit_on_touch_client = build_llm_client(
-                self.config, aspect="compile", knob="classify", api_key=self.api_key, max_retries=3
+                self.config,
+                aspect="compile",
+                knob="classify",
+                api_key=self.api_key,
+                max_retries=3,
+                # Issue athenaeum#3297: resolve the store's list here when this runs
+                # before ``_run_preconditions`` set it, so the default is never "any".
+                allowed_providers=(
+                    self.allowed_providers
+                    if self.allowed_providers is not None
+                    else store_allowed_providers(self.config)
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - mirrors the wiki-dedup degrade
             log.warning(
@@ -7559,6 +7576,7 @@ def _run_preconditions(ctx: RunContext) -> int | None:
     # Issue athenaeum#330: resolve the active LLM provider (env ATHENAEUM_LLM_PROVIDER >
     # yaml llm.provider > api). A misconfigured value raises — surface it as a
     # clean run failure rather than a traceback.
+    ctx.allowed_providers = store_allowed_providers(ctx.config)
     try:
         ctx.provider = resolve_provider(ctx.config)
         # Issue athenaeum#841: validate every per-knob override this pipeline
@@ -8057,7 +8075,12 @@ def _arm_run_deadline(ctx: RunContext) -> None:
             ctx,
             f"{_knob}_client",
             _client_cache.get_or_build(
-                ctx.config, aspect="compile", knob=_knob, api_key=ctx.api_key, max_retries=3
+                ctx.config,
+                aspect="compile",
+                knob=_knob,
+                api_key=ctx.api_key,
+                max_retries=3,
+                allowed_providers=ctx.allowed_providers,
             ),
         )
     # Issue athenaeum#841 AC2: each knob's resolved MODEL id, threaded to the
@@ -8396,7 +8419,12 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
     ctx.knob_providers["rule_proposals"] = _provider
     ctx.knob_models["rule_proposals"] = _get_rule_proposals_model(ctx.config)
     client = build_llm_client(
-        ctx.config, aspect="compile", knob="rule_proposals", api_key=ctx.api_key, max_retries=3
+        ctx.config,
+        aspect="compile",
+        knob="rule_proposals",
+        api_key=ctx.api_key,
+        max_retries=3,
+        allowed_providers=ctx.allowed_providers,
     )
 
     summary = run_rule_proposal_detection(
@@ -8616,6 +8644,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             knob=PAGE_RECOMPILE_KNOB,
             api_key=ctx.api_key,
             max_retries=3,
+            allowed_providers=ctx.allowed_providers,
         )
         summary = run_nightly_page_recompile(
             ctx.wiki_root,
@@ -9075,7 +9104,12 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
         ctx.config
     )
     client = build_llm_client(
-        ctx.config, aspect="compile", knob="attribution", api_key=ctx.api_key, max_retries=3
+        ctx.config,
+        aspect="compile",
+        knob="attribution",
+        api_key=ctx.api_key,
+        max_retries=3,
+        allowed_providers=ctx.allowed_providers,
     )
 
     try:
@@ -9616,6 +9650,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     knob="classify",
                     api_key=ctx.api_key,
                     max_retries=3,
+                    allowed_providers=ctx.allowed_providers,
                 )
             except ProviderConfigError as exc:
                 log.warning(

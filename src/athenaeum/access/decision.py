@@ -24,7 +24,12 @@ Decision order
 4. An agent is intersected with its person.
 5. The delegation ceiling (token scopes) applies.
 6. The store's conditions apply: host allow-list, client type, ``identity.min``.
+   The host allow-list and client type are enforced over HTTP only (see below).
 7. An act needs a local channel (``act-channel``).
+
+Step 1b runs before any grant: when the policy configures ``hosts:`` at all,
+an HTTP caller whose client is not registered there is refused for every call
+(``host-not-allowed``).
 
 Semantics chosen here
 ---------------------
@@ -55,18 +60,40 @@ Semantics chosen here
   misconfiguration). Otherwise ``no-grant``. An agent of an unknown or inactive
   person is refused with ``principal-inactive``. The delegation ceiling,
   conditions and act channel then apply as for anyone.
+* Host conditions. ``ctx.host`` is the id of the registered host the caller's
+  OAuth client matched (``None`` when it matched none) and ``ctx.client_type``
+  the registration's type; the authorizer fills both from the policy's
+  ``hosts:`` block. They are enforced for ``http`` requests, reads and writes
+  alike. Over ``stdio`` the client names itself (``clientInfo``), so they are
+  not enforced: the decision carries an advisory instead
+  (:data:`ADVISORY_STDIO_HOST`) for the decision log. Local channels carry no
+  client at all and are not asked.
 * Local channels, for acts: ``cli``, ``stdio``, ``hand-edit``, ``scheduled``.
   ``http``, ``file-drop`` and ``arrival`` are not local.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from athenaeum.access.policy import Grant, Policy, PolicyError
+from athenaeum.access.policy import Grant, Policy, PolicyError, load_policy
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason, Right
 
-__all__ = ["LOCAL_CHANNELS", "NOT_PERMITTED", "AccessContext", "Decision", "decide"]
+__all__ = [
+    "ADVISORY_STDIO_HOST",
+    "LOCAL_CHANNELS",
+    "NOT_PERMITTED",
+    "AccessContext",
+    "Decision",
+    "allowed_providers",
+    "decide",
+]
+
+#: The advisory a decision carries when a host condition exists but the channel
+#: (stdio) cannot enforce it, because the client's name is self-reported.
+ADVISORY_STDIO_HOST = "advisory-host-stdio"
 
 #: The public reason that ``no-grant`` and ``unknown-resource`` both collapse to.
 NOT_PERMITTED = "not-permitted"
@@ -119,15 +146,41 @@ class Decision:
     reason: Reason
     grant: str | None
     policy_version: str | None
+    #: Conditions that exist but were not enforced on this channel (for the log).
+    advisories: tuple[str, ...] = ()
 
     @property
     def public_reason(self) -> str:
         """``reason`` with ``no-grant`` and ``unknown-resource`` collapsed to ``not-permitted``."""
         return NOT_PERMITTED if self.reason in _COLLAPSED else self.reason.value
 
+    @property
+    def message(self) -> str:
+        """What a refused caller is told: :attr:`public_reason`, plus what a client id proves.
 
-def _deny(reason: Reason, version: str | None) -> Decision:
-    return Decision(False, reason, None, version)
+        A host or client-type refusal says what the registration does and does
+        not establish, so nobody reads it as a statement about software.
+        """
+        extra = _CLIENT_PROOF.get(self.reason)
+        return f"{self.public_reason}: {extra}" if extra else self.public_reason
+
+
+#: What a client id proves, said in the refusal for the two client conditions.
+CLIENT_PROOF_SENTENCE = (
+    "a public client id proves nothing about the software presenting it; a "
+    "confidential client id proves only that the token went to whoever holds "
+    "that registration's secret; neither says which model reads the answer"
+)
+
+_CLIENT_PROOF = {
+    Reason.HOST_NOT_ALLOWED: "this client is not an allowed registered host. "
+    + CLIENT_PROOF_SENTENCE,
+    Reason.CLIENT_TYPE: "this store needs a confidential client. " + CLIENT_PROOF_SENTENCE,
+}
+
+
+def _deny(reason: Reason, version: str | None, advisories: tuple[str, ...] = ()) -> Decision:
+    return Decision(False, reason, None, version, advisories)
 
 
 def _group_ids(groups: tuple[str, ...]) -> frozenset[str]:
@@ -205,18 +258,29 @@ def _label(index: int, grant: Grant) -> str:
     return f"grants[{index}]:{grant.to}"
 
 
+def _host_advisory(policy: Policy, store: str | None, ctx: AccessContext) -> tuple[str, ...]:
+    """The advisory for a host condition that exists but stdio cannot enforce."""
+    if ctx.channel is not Channel.STDIO:
+        return ()
+    block = policy.stores[store] if store is not None else {}
+    if policy.hosts or block.get("hosts") is not None or block.get("client_type") is not None:
+        return (ADVISORY_STDIO_HOST,)
+    return ()
+
+
 def _conditions(policy: Policy, store: str, ctx: AccessContext) -> Reason | None:
     block = policy.stores[store]
-    hosts = block.get("hosts")
-    if hosts is not None:
-        allowed = (hosts,) if isinstance(hosts, str) else tuple(hosts)
-        if ctx.host not in allowed:
-            return Reason.HOST_NOT_ALLOWED
-    ctypes = block.get("client_type")
-    if ctypes is not None:
-        allowed_types = (ctypes,) if isinstance(ctypes, str) else tuple(ctypes)
-        if ctx.client_type not in allowed_types:
-            return Reason.CLIENT_TYPE
+    if ctx.channel is Channel.HTTP:
+        hosts = block.get("hosts")
+        if hosts is not None:
+            allowed = (hosts,) if isinstance(hosts, str) else tuple(hosts)
+            if ctx.host not in allowed:
+                return Reason.HOST_NOT_ALLOWED
+        ctypes = block.get("client_type")
+        if ctypes is not None:
+            allowed_types = (ctypes,) if isinstance(ctypes, str) else tuple(ctypes)
+            if ctx.client_type not in allowed_types:
+                return Reason.CLIENT_TYPE
     ident = block.get("identity")
     if ident is not None and ctx.proof.rank() < IdentityProof(ident["min"]).rank():
         return Reason.IDENTITY_TOO_WEAK
@@ -248,6 +312,11 @@ def decide(
             return Decision(True, Reason.GRANTED, "owner", None)
         return _deny(Reason.POLICY_INVALID, None)
     version = policy.version_hash
+
+    # 1b. with a host allow-list configured, an HTTP client it does not list is
+    # refused for every call, whatever it asks for
+    if policy.hosts and ctx.channel is Channel.HTTP and ctx.host not in policy.hosts:
+        return _deny(Reason.HOST_NOT_ALLOWED, version)
 
     # 2. principal known and active
     if ctx.known and not ctx.active:
@@ -315,12 +384,67 @@ def decide(
         return _deny(Reason.DELEGATION_CEILING, version)
 
     # 6. store conditions
+    advisories = _host_advisory(policy, store, ctx)
     if store is not None:
         failed = _conditions(policy, store, ctx)
         if failed is not None:
-            return _deny(failed, version)
+            return _deny(failed, version, advisories)
 
     # 7. acts need a local channel
     if right in Right.ACTS and not local:
-        return _deny(Reason.ACT_CHANNEL, version)
-    return Decision(True, Reason.GRANTED, label, version)
+        return _deny(Reason.ACT_CHANNEL, version, advisories)
+    return Decision(True, Reason.GRANTED, label, version, advisories)
+
+
+def _llm_names(block: Mapping[str, Any]) -> tuple[str, ...] | None:
+    value = block.get("llm")
+    if value is None:
+        return None
+    raw = (value,) if isinstance(value, str) else tuple(value)
+    return tuple(v.strip().lower() for v in raw)
+
+
+def allowed_providers(
+    store: str,
+    *more: str,
+    universe: Sequence[str],
+    config: Mapping[str, Any] | None = None,
+    policy: Policy | PolicyError | None = None,
+) -> tuple[str, ...]:
+    """The model providers that may receive the content of *store* (and of *more*).
+
+    A store's ``llm`` list names the providers allowed; a store with no ``llm``
+    allows every provider in *universe* (the providers the caller can use; the
+    provider module is not imported here, so the caller passes them). With
+    several stores, the answer is the intersection: a comparison that spans two
+    stores may send content only to a provider both allow. The result keeps
+    *universe*'s order. ``()`` means no provider is allowed, so the routine skips
+    its LLM steps for that store.
+
+    A store is a policy store name, ``store:<name>`` or ``loc:<location>``. A
+    ``store:`` name the policy does not have allows nothing (a typo must not
+    open a store to every provider); a ``loc:`` location no store claims
+    carries no ``llm`` condition. A policy that failed to compile allows nothing.
+    An install with no ``access:`` block allows every provider in *universe*.
+
+    The policy comes from *policy* when given, else from *config*.
+    """
+    if policy is None:
+        try:
+            policy = load_policy(config)
+        except PolicyError as exc:
+            policy = exc
+    if isinstance(policy, PolicyError):
+        return ()
+    allowed = [p.strip().lower() for p in universe]
+    for name in (store, *more):
+        resource = name if ":" in name else f"store:{name}"
+        found = _store_name(policy, resource)
+        if found is None:
+            if policy.is_single_owner or resource.startswith("loc:"):
+                continue
+            return ()
+        listed = _llm_names(policy.stores[found])
+        if listed is not None:
+            allowed = [p for p in allowed if p in listed]
+    return tuple(allowed)

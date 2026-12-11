@@ -302,6 +302,8 @@ def _stores(value: Any, path: str, host_ids: frozenset[str]) -> None:
                         f"{store_key}.client_type[{i}]",
                         f"{ctype!r} is not one of public, confidential",
                     )
+        if "llm" in block:
+            _string_list(block["llm"], f"{store_key}.llm")
         if "identity" in block:
             ident = _closed(block["identity"], f"{store_key}.identity", frozenset({"min"}))
             try:
