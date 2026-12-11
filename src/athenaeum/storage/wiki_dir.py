@@ -446,7 +446,9 @@ def _view_write(
     """Every write of a view: gate, privacy step, then the one backend write.
 
     *op* is ``put``, ``append`` or ``move`` (*src* to *name*; the bytes are the
-    source's). Nothing else in this module calls a backend write.
+    source's). Nothing else in this module calls a backend write. A put over an existing
+    object and an overwriting move first file the replaced bytes in the undo area
+    (:func:`_view_undo`, athenaeum#3790); an append replaces nothing.
     """
     access = view._access("put", name)
     engine = access.engine
@@ -466,17 +468,62 @@ def _view_write(
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
     if op == "put":
+        _view_undo(view, access, name)
         return engine.put(name, stored, expect, mode, modified)
     if op == "append":
         engine.append(name, stored, 0o644 if mode is None else mode)
         return None
     assert src is not None
+    if overwrite:
+        _view_undo(view, access, name)  # the destination is replaced
     if stored == data:
         engine.move(src, name, overwrite)
     else:  # the step changed the bytes: the destination gets them, the source goes
         engine.put(name, stored, ANY if overwrite else None, None, None)
         engine.delete(src, ANY)
     return None
+
+
+def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
+    """File the current bytes of *name* in the undo area before a view replaces or removes it.
+
+    The view's half of the storage undo hook (athenaeum#3790): only store content is
+    copied (a name no facade owns is not), only when the registry declares its object
+    ``copy``, and only when it exists (a create copies nothing). Returns the entry id, or
+    ``None``. A copy that cannot be filed raises
+    :class:`~athenaeum.storage.undo.UndoCopyError`, which refuses the write.
+    """
+    if access.facade is None or access.rel is None:
+        return None
+    namespace, inner = _privacy_object(access.rel, access.layout, _intake_of(access))
+    if _registry.undo_treatment(namespace, inner) != _registry.UNDO_COPY:
+        return None
+    path = os.path.join(os.path.abspath(view.root), name)
+    try:
+        data = access.engine.read(name, None)
+    except OSError as exc:
+        undo = sys.modules["athenaeum.storage.undo"]
+        raise undo.UndoCopyError(
+            f"the undo copy of {path} could not be read ({exc}); the write is refused "
+            "and the object is unchanged"
+        ) from exc
+    if data is None:
+        return None
+    mode: int | None = None
+    if isinstance(access.engine, _Disk):
+        try:
+            st = os.lstat(path)
+            mode = stat_mod.S_IMODE(st.st_mode) if stat_mod.S_ISREG(st.st_mode) else None
+        except OSError:
+            mode = None
+    return str(access.facade._view_undo_copy(path, data, mode))
+
+
+def _view_delete(view: DirView, name: str, expect: str | object) -> bool:
+    """Every delete of a view: gate, the undo copy, then the one backend delete."""
+    access = view._access("delete", name)
+    _view_undo(view, access, name)
+    return access.engine.delete(name, expect)
 
 
 # ---------------------------------------------------------------------------
@@ -978,7 +1025,7 @@ class _Pages:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the page; ``False`` when there was none."""
         _page_name(name)
-        return self._view._access("delete", name).engine.delete(name, expect)
+        return _view_delete(self._view, name, expect)
 
 
 def _read_versioned(view: DirView, name: str) -> tuple[bytes, str] | None:
@@ -1087,7 +1134,7 @@ class _Files:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the file (or the symlink itself); ``False`` when nothing was there."""
         _checked(name)
-        return self._view._access("delete", name).engine.delete(name, expect)
+        return _view_delete(self._view, name, expect)
 
     def move(self, src: str, dst: str, *, overwrite: bool = False) -> None:
         """Rename *src* to *dst* inside the view; an existing *dst* is a

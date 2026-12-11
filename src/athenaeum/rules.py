@@ -150,6 +150,7 @@ from athenaeum.storage import (
     remove_file,
     repository,
     resolve_store_for_class,
+    undo_operation,
 )
 
 #: Storage refusals: never swallowed by a handler that catches ``OSError``.
@@ -1412,6 +1413,9 @@ def preserve_raw_file_via_store(
     )
 
 
+# One undo copy per object this operation replaces: the explicit copy filed below is
+# the operation's copy, so the storage layer does not file a second (athenaeum#3790).
+@undo_operation()
 def _retire_raw_file(
     knowledge_root: Path,
     raw_path: Path,

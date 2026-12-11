@@ -75,10 +75,18 @@ __all__ = [
     "SealedLedgerDecision",
     "STORE_NAMESPACES",
     "TREATMENTS",
+    "UNDO_BY_NAMESPACE",
+    "UNDO_COPY",
+    "UNDO_EXEMPT",
+    "UNDO_EXEMPT_NAMES",
+    "UNDO_TREATMENTS",
+    "UndoDecision",
     "VERIFY",
     "canonical_ledger",
     "placement",
     "privacy_treatment",
+    "undo_decision",
+    "undo_treatment",
 ]
 
 #: The four R3 persistence classes (design note §5.2).
@@ -318,6 +326,126 @@ def placement(namespace: str, name: str = "") -> str:
     return PLACEMENT_BY_PAGE_TYPE if namespace in _PAGE_TYPE_NAMESPACES else PLACEMENT_DEFAULT
 
 
+# ---------------------------------------------------------------------------
+# Undo treatment (athenaeum#3790)
+#
+# Every store artifact has exactly one undo treatment, decided by what it is and never by
+# the caller: ``copy`` (a replace, delete or overwriting move first files the object's
+# current bytes in the shared undo area, :mod:`athenaeum.storage.undo`) or ``exempt``
+# (no copy). ``undo_treatment`` is the only reader; the facade's write path, the
+# directory view's choke point and the transaction commit all call it. There is no
+# per-caller flag.
+# ---------------------------------------------------------------------------
+
+#: A replace, delete or overwriting move first files the current bytes in the undo area.
+UNDO_COPY = "copy"
+#: No undo copy is ever taken.
+UNDO_EXEMPT = "exempt"
+UNDO_TREATMENTS = frozenset({UNDO_COPY, UNDO_EXEMPT})
+
+
+@dataclass(frozen=True)
+class UndoDecision:
+    """The declared undo treatment of a namespace or a class of names, and why."""
+
+    treatment: str
+    reason: str
+
+
+#: Every store namespace's undo treatment, with the reason. A namespace missing here has
+#: no treatment, and ``tests/storage/test_undo_by_storage.py`` fails.
+UNDO_BY_NAMESPACE: Mapping[str, UndoDecision] = {
+    "pages": UndoDecision(
+        UNDO_COPY,
+        "Pages are compiled knowledge an operator may need back after a bad run "
+        "(the athenaeum#3582 rulings: one undo window on every medium).",
+    ),
+    "raw": UndoDecision(
+        UNDO_COPY,
+        "Raw intake is source material; nothing can recompute it once replaced or removed.",
+    ),
+    "queue": UndoDecision(
+        UNDO_COPY,
+        "Queued questions and answers carry operator input that exists nowhere else.",
+    ),
+    "quarantine": UndoDecision(
+        UNDO_COPY,
+        "Held content is source material waiting for a decision; a release or a removal "
+        "must be reversible within the window.",
+    ),
+    "config": UndoDecision(
+        UNDO_COPY,
+        "The store's configuration is edited by hand; a replaced copy cannot be recomputed.",
+    ),
+    "ledgers": UndoDecision(
+        UNDO_EXEMPT,
+        "Ledgers and manifests are run records: each row is the history of what a run did, "
+        "and a rewrite is the ledger's own maintenance, not lost content.",
+    ),
+    "state": UndoDecision(
+        UNDO_EXEMPT,
+        "Run state (cursors, markers, leases, journals) is rewritten by every run and is "
+        "recomputed by the next one.",
+    ),
+    "": UndoDecision(
+        UNDO_COPY,
+        "A file of a store that no namespace owns is still store content.",
+    ),
+}
+
+#: Names exempt whatever their namespace, each with its reason. Checked before
+#: :data:`UNDO_BY_NAMESPACE`, in order.
+UNDO_EXEMPT_NAMES: tuple[tuple[re.Pattern[str], UndoDecision], ...] = (
+    (
+        VAULT_RECORD_NAME,
+        UndoDecision(
+            UNDO_EXEMPT,
+            "A vault record is a private value. The undo area is a machine-local cache "
+            "outside every vault, so a copy there would keep the value outside its vault "
+            "and past an erasure (sensitivity_routing, erasure).",
+        ),
+    ),
+    (
+        re.compile(r"^records/[^/]+/[^/]+/[0-9a-f]+$"),
+        UndoDecision(
+            UNDO_EXEMPT,
+            "A transaction vault version is create-only and content addressed: it is never "
+            "replaced, and the sweep that removes it is erasure (storage.txn).",
+        ),
+    ),
+    (
+        re.compile(r"(?:^|/)_[^/]*$"),
+        UndoDecision(
+            UNDO_EXEMPT,
+            "An underscore-named file is a run file (a ledger, a manifest, a pending queue "
+            "or an index) that the run that writes it rebuilds.",
+        ),
+    ),
+)
+
+
+def undo_decision(namespace: str, name: str) -> UndoDecision:
+    """The declared undo decision for object *name* in *namespace* (see :func:`undo_treatment`)."""
+    for pattern, decision in UNDO_EXEMPT_NAMES:
+        if pattern.search(name):
+            return decision
+    found = UNDO_BY_NAMESPACE.get(namespace)
+    if found is None:
+        return UNDO_BY_NAMESPACE[""]
+    return found
+
+
+def undo_treatment(namespace: str, name: str) -> str:
+    """The one declared undo treatment of object *name* in *namespace*: ``copy`` or ``exempt``.
+
+    Decided by what the object is, never by the caller: a name in
+    :data:`UNDO_EXEMPT_NAMES` is ``exempt``; otherwise the namespace's entry in
+    :data:`UNDO_BY_NAMESPACE` decides, and a namespace with no entry is treated like a
+    file no namespace owns (``copy``).
+    """
+    return undo_decision(namespace, name).treatment
+
+
 @dataclass(frozen=True)
 class ArtifactDeclaration:
     """One artifact's declaration (design note §5.2, athenaeum#980 and athenaeum#3240).
@@ -367,6 +495,9 @@ class ArtifactDeclaration:
     #: Where it is stored: ``page-type`` (the configured vault routing of its page type
     #: decides) or ``default``. Derived from the namespace when left empty.
     placement: str = ""
+    #: What a replace or delete of it does about undo: ``copy`` or ``exempt``. Derived
+    #: from what the row is (:func:`undo_treatment`); a store row only.
+    undo_treatment: str = ""
     #: The ledger seals its rows (a signature or an external timestamp over exact bytes).
     seals_rows: bool = False
     #: An operator edits it by hand, so a copy changed on both sides is held for a person.
@@ -462,6 +593,18 @@ class ArtifactDeclaration:
             derived_placement = placement(cast(str, self.namespace))
         else:
             derived, derived_placement = OPAQUE, PLACEMENT_DEFAULT
+        derived_undo = (
+            undo_treatment(cast(str, self.namespace), self.path.rsplit("/", 1)[-1])
+            if self.face == "store"
+            else UNDO_EXEMPT
+        )
+        if not self.undo_treatment:
+            object.__setattr__(self, "undo_treatment", derived_undo)
+        if self.undo_treatment != derived_undo:
+            raise ValueError(
+                f"artifact {self.name!r}: declares undo {self.undo_treatment} but the "
+                f"tables say {derived_undo}"
+            )
         if not self.privacy_treatment:
             object.__setattr__(self, "privacy_treatment", derived)
         if not self.placement:

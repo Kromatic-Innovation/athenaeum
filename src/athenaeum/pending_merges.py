@@ -3827,34 +3827,14 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
-            # Issue athenaeum#947: removal must be git-only for recoverability
-            # (README.md's "a bad merge is a `git revert` away" guarantee) —
-            # mirrors ``decay_sweep.apply_sweep``'s refuse-don't-degrade
-            # gate. This fires BEFORE any mutation whatsoever (before the
-            # draft body overwrites the target below) and must NOT flip the
-            # checkbox, same shape as the ``fold_target_missing`` check above.
-            # Scoped to ``fold-into-existing`` only — ``create-merged``
-            # deletes nothing and is unaffected. See ``_find_git_repo``'s
-            # docstring for why this asks git itself rather than checking
-            # ``(knowledge_root / ".git").exists()`` like the other
-            # git-gated destructive paths in this codebase.
-            repo_root = _find_git_repo(root)
-            if repo_root is None:
-                return {
-                    "ok": False,
-                    "error_code": "no_git_repo",
-                    "message": (
-                        f"{root} is not inside a git repository; refusing to "
-                        "fold — a fold-into-existing approve tombstones the "
-                        "folded-away source pages in place, and that write "
-                        "must stay git-only so the body overwrite and the "
-                        "inbound-link rewrite it also performs stay "
-                        "recoverable via `git revert` (README.md's recovery "
-                        "guarantee). Initialize the knowledge root as a git "
-                        "repo before approving this merge."
-                    ),
-                    "resolved_block": None,
-                }
+            # Issue athenaeum#947 once refused this fold with ``no_git_repo`` on a store
+            # with no git history. athenaeum#3790 replaced that gate: every page the
+            # fold replaces (the canonical page, each tombstoned source, each
+            # link-rewritten sibling) has its pre-image filed in the shared undo area by
+            # the storage layer, on every medium. With git, the provenance snapshot and
+            # the fold commit below are still made; without it the wiki root scopes the
+            # fold and no commit is made.
+            repo_root = _find_git_repo(root) or Path(root)
             # Issue athenaeum#2184: the canonical's uid, read BEFORE the fold
             # rewrites the page, so the absorbed uids' contact records can be
             # folded onto it afterwards.
@@ -3867,29 +3847,30 @@ def resolve_merge(
             canonical_uid_for_contacts = str(
                 (canonical_meta or {}).get("uid", "") or ""
             ).strip()
-            fold_result = _apply_fold_into_existing(
-                target_pm,
-                target_path=target_path,
-                target_slug=target_slug,
-                wiki_root=root,
-                repo_root=repo_root,
-                cache_dir=cache_dir,
-                search_backend=search_backend,
-                embedding_model=embedding_model,
-                registry=registry,
-                rejection_cooldown_lapsed=rejection_cooldown_lapsed,
-                # Issue athenaeum#2076: the athenaeum#2069 widen path (universal
-                # marker / fold_widen_impossible decision) now applies to
-                # any proposal a HUMAN has approved, regardless of origin
-                # (name-collision scan, qualified-name scan athenaeum#1577,
-                # wiki-dedupe cluster, manual propose-fold) — never to a
-                # non-human auto-apply (`auto_applied=True`: T2
-                # auto-finalize athenaeum#602, unambiguous-collision
-                # auto-merge athenaeum#1170, fold-on-duplicate reversible-
-                # verdict auto-apply), which keeps the pre-existing hard
-                # narrowing refusal.
-                human_approved=not auto_applied,
-            )
+            with storage.undo_operation():  # one undo copy per page the fold replaces
+                fold_result = _apply_fold_into_existing(
+                    target_pm,
+                    target_path=target_path,
+                    target_slug=target_slug,
+                    wiki_root=root,
+                    repo_root=repo_root,
+                    cache_dir=cache_dir,
+                    search_backend=search_backend,
+                    embedding_model=embedding_model,
+                    registry=registry,
+                    rejection_cooldown_lapsed=rejection_cooldown_lapsed,
+                    # Issue athenaeum#2076: the athenaeum#2069 widen path (universal
+                    # marker / fold_widen_impossible decision) now applies to
+                    # any proposal a HUMAN has approved, regardless of origin
+                    # (name-collision scan, qualified-name scan athenaeum#1577,
+                    # wiki-dedupe cluster, manual propose-fold) — never to a
+                    # non-human auto-apply (`auto_applied=True`: T2
+                    # auto-finalize athenaeum#602, unambiguous-collision
+                    # auto-merge athenaeum#1170, fold-on-duplicate reversible-
+                    # verdict auto-apply), which keeps the pre-existing hard
+                    # narrowing refusal.
+                    human_approved=not auto_applied,
+                )
             if not fold_result["ok"]:
                 if fold_result["error_code"] == "fold_source_already_tombstoned":
                     # Issue athenaeum#2072: this refusal is PERMANENT, unlike

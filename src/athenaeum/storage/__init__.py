@@ -226,14 +226,19 @@ __all__ = [
     "remove_file",
     "render_privacy_audit_report",
     "write_file",
+    "UndoCopyError",
     "UndoError",
+    "UndoFiled",
     "find_undo",
+    "forget_undo",
     "purge_undo",
     "put_undo",
     "put_undo_file",
     "put_undo_for_path",
     "read_undo",
     "restore_undo",
+    "undo_filed",
+    "undo_operation",
 ]
 
 
@@ -323,14 +328,19 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3617: the shared rolling undo area.
     **dict.fromkeys(
         (
+            "UndoCopyError",
             "UndoError",
+            "UndoFiled",
             "find_undo",
+            "forget_undo",
             "purge_undo",
             "put_undo",
             "put_undo_file",
             "put_undo_for_path",
             "read_undo",
             "restore_undo",
+            "undo_filed",
+            "undo_operation",
         ),
         ("athenaeum.storage.undo", ""),
     ),

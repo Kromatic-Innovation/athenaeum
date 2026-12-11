@@ -442,6 +442,7 @@ class Transaction:
         on_step: StepHook | None = None,
         screen: Callable[[str, Key, bytes], bytes] | None = None,
         applied: Callable[[Sequence[Step], Sequence[str]], None] | None = None,
+        undo: Callable[[str, Key], str | None] | None = None,
     ) -> None:
         if lease is not None and lease.name != TXN_LEASE:
             raise ValueError(
@@ -459,6 +460,10 @@ class Transaction:
         self._screen = screen
         #: ``applied(steps, outcomes)``: called once the steps have run, before the journal goes.
         self._applied = applied
+        #: ``undo(location, key)``: files the current bytes of an object a step replaces or
+        #: removes in the undo area (athenaeum#3790), once per object, after the pre-check
+        #: and before the journal; a failure refuses the commit before anything is written.
+        self._undo = undo
         self._pending = _Pending()
         self._done = False
         # The erase epoch at staging time: an erase since then voids this transaction.
@@ -565,6 +570,7 @@ class Transaction:
         try:
             with write_barrier():
                 self._precheck(steps)
+                self._file_undo(steps)
                 return self._commit_under(steps, lease)
         finally:
             if owned:
@@ -583,6 +589,24 @@ class Transaction:
                 stale.append(step.label())
         if stale:
             raise TransactionConflict(stale)
+
+    def _file_undo(self, steps: list[Step]) -> None:
+        """One undo copy per object the commit replaces or removes (athenaeum#3790).
+
+        A step that creates (``expect`` ``None``) and a vault version replace nothing. An
+        object two steps touch is copied once, with its bytes from before the commit.
+        """
+        if self._undo is None:
+            return
+        seen: set[tuple[str, Key]] = set()
+        for step in steps:
+            if step.phase == _VAULT_PUT or step.expect is None:
+                continue
+            target = (step.location, step.key)
+            if target in seen:
+                continue
+            seen.add(target)
+            self._undo(step.location, step.key)
 
     def _same_object(self, step: Step, current: str | None) -> bool:
         """Whether *step*'s expected version names the object now at its key.

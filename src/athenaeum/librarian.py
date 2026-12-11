@@ -476,6 +476,10 @@ def _remove_path(path: Path) -> None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
 
 
+# One undo copy per object: the explicit copy below (filed in the caller's cache
+# directory) is the operation's copy, so the storage layer does not file a second one
+# (athenaeum#3790).
+@_storage.undo_operation()
 def _remove_raw_with_undo(
     store: _storage.StorageFacade, path: Path, cache_dir: Path | None
 ) -> None:
