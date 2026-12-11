@@ -2006,6 +2006,12 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         return self._screen_ledger(caller, ref.namespace, ref.name, data)
 
+    def _stamp_view_raw(
+        self, name: str, location: str | None, data: bytes, caller: RequestContext
+    ) -> bytes:
+        """*data* as a directory view stores a NEW raw item *name*: stamped, once."""
+        return self._stamper.stamp(caller or self._caller(), Ref("raw", name, None, location), data)
+
     def _screen_for_view(
         self,
         treatment: str,
@@ -2353,6 +2359,12 @@ class StorageFacade:
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
+            if self._holds_drop(caller, ref):
+                _log.warning(
+                    "raw adoption: %s is held in quarantine: no principal is mapped to it", item
+                )
+                report.quarantined.append(item)
+                continue
             try:
                 job = _screen.build_job(
                     text,
@@ -2493,8 +2505,22 @@ class StorageFacade:
             if home:
                 self._mark_adopted(Ref("raw", key.name, None, location), [location], out)
 
+    def _holds_drop(self, caller: RequestContext, ref: Ref) -> bool:
+        """Whether the stamper holds the dropped file *ref* back instead of adopting it.
+
+        A stamper may define ``holds_drop(context, ref)``; one that does not holds nothing.
+        A held file is not adopted: it stays where it is, out of ``raw.list``, history and
+        push, and is named in the adoption report (athenaeum#3293).
+        """
+        holds = getattr(self._stamper, "holds_drop", None)
+        return bool(holds is not None and holds(_dropped(caller), ref))
+
     def _require_adoptable(self, name: str, data: bytes) -> None:
         """Raise :class:`ScreeningError` for a raw file adoption would leave unadopted."""
+        if self._holds_drop(self._caller(), Ref("raw", name, None, DEFAULT_ADAPTER_NAME)):
+            raise ScreeningError(
+                f"raw:{name} is held in quarantine: no principal is mapped to it"
+            )
         from athenaeum.models import parse_frontmatter
 
         screening = self._screening

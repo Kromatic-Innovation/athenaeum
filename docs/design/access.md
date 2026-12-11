@@ -255,8 +255,8 @@ uses the intersection of the two lists.
 *Shipped* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
 part that also reaches the zero-config install. The stamper is
 `athenaeum.access.source`; `access.authorizing()` installs it beside the
-authorizer. Writes through a directory view and the envelope fields (`filed`,
-`arrival`) are not covered yet.
+authorizer, and every raw item the facade or a directory view creates is
+stamped. The envelope fields (`filed`, `arrival`) are not written yet.
 
 Every raw write and every adopted drop carries `athenaeum_source`, written by
 the engine only. It has two parts.
@@ -280,7 +280,10 @@ Rules:
   produced.
 - Drops and extra intake roots are attributed to the owner on single-principal
   installs. On multi-principal installs they are attributed to their mapped
-  service, else quarantined.
+  service, else quarantined. The policy has no intake-root mapping yet, so
+  today every dropped intake file on a multi-principal install is quarantined:
+  adoption leaves it where it is, unadopted, names it in the adoption report
+  and logs it.
 - Compile copies the core by `request_id`. A test asserts that no routine
   rewrites it.
 

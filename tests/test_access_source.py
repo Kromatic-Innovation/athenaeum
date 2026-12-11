@@ -312,9 +312,13 @@ def test_caller_extras_are_routed_into_declared_fields() -> None:
 
 MULTI = {
     "access": {
-        "version": 1,
-        "operator": "pat",
+        "version": 2,
+        "operator": "person:ada",
         "stores": {"main": {"location": "wiki-markdown-embedded"}},
+        "grants": [
+            {"to": "owner", "rights": ["read", "compile", "approve"], "on": "main"},
+            {"to": "service:librarian", "rights": ["read", "compile"], "on": "main"},
+        ],
     }
 }
 
@@ -415,3 +419,113 @@ def test_an_explicit_stamper_wins_over_the_installed_one(tmp_path: Path) -> None
             stamper=NoStamper(),
         )
     assert isinstance(store._stamper, NoStamper)
+
+
+# -- items a directory view creates ---------------------------------------------------------
+
+
+def test_a_directory_view_stamps_only_a_new_raw_item(tmp_path: Path) -> None:
+    """The one seam of every dir_view raw creator: a create is stamped, a rewrite is not."""
+    from athenaeum.storage import dir_view
+
+    with acting_as(access.context.cli()):
+        store = open_stamped(tmp_path)  # noqa: F841 - holds the store the view belongs to
+        raw = dir_view(tmp_path / "knowledge" / "raw")
+        raw.files.put("s/a.md", b"first\n")
+        created = (tmp_path / "knowledge" / "raw" / "s" / "a.md").read_bytes()
+        raw.files.put("s/a.md", b"second\n")  # a rewrite keeps today's behaviour
+        raw.files.put("s/b.jsonl", b'{"record":"batch","schema_version":1}\n', expect=None)
+        dir_view(tmp_path / "knowledge" / "wiki").files.put("p.md", b"a page\n")
+        (tmp_path / "knowledge" / "raw" / "_ledger.jsonl").parent.mkdir(exist_ok=True)
+        raw.files.put("_ledger.jsonl", b'{"x":1}\n')
+    base = tmp_path / "knowledge"
+    assert source.verify_label(created.decode())
+    assert (base / "raw" / "s" / "a.md").read_bytes() == b"second\n"
+    assert source.verify_label((base / "raw" / "s" / "b.jsonl").read_text(), jsonl=True)
+    assert (base / "wiki" / "p.md").read_bytes() == b"a page\n"
+    assert (base / "raw" / "_ledger.jsonl").read_bytes() == b'{"x":1}\n'
+
+
+def test_the_correction_batch_writer_stamps_its_batch(tmp_path: Path) -> None:
+    from athenaeum.corrections import parse_batch_envelope
+    from athenaeum.rules import write_correction_batch
+
+    with acting_as(access.context.scheduled()):
+        open_stamped(tmp_path)
+        path = write_correction_batch(
+            raw_root=tmp_path / "knowledge" / "raw", source="rules", submitter="t", records=[]
+        )
+    text = path.read_text()
+    assert source.verify_label(text, jsonl=True)
+    assert label_of(text.encode(), path.name)["submitter"] == "service:librarian"
+    assert parse_batch_envelope(text.partition("\n")[0]) is not None
+
+
+def test_the_import_memory_stager_stamps_a_staged_copy(tmp_path: Path) -> None:
+    from athenaeum._cmd_import_memory import _stage_file, discover_project_memories
+
+    root = tmp_path / "claude-projects"
+    note = root / "proj-a" / "memory" / "topic.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("content of topic\n")
+    project = discover_project_memories(root)[0]
+    with acting_as(access.context.cli()):
+        open_stamped(tmp_path)
+        staged = _stage_file(tmp_path / "knowledge", project, project.files[0])
+    assert source.strip_label(staged.read_text()) == ("content of topic\n", True)
+    assert note.read_text() == "content of topic\n"  # the user's own note is not touched
+
+
+# -- drops: owner on a single-principal install, quarantine on a multi-principal one -----------
+
+
+def _drop(tmp_path: Path, name: str = "dropped/x.md") -> Path:
+    path = tmp_path / "knowledge" / "raw" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(NOTE)
+    return path
+
+
+def test_an_adopted_drop_on_a_single_principal_install_belongs_to_the_owner(
+    tmp_path: Path,
+) -> None:
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        _drop(tmp_path)
+        report = store.raw.adopt()
+    assert report.adopted == ["dropped/x.md"] and report.quarantined == []
+    label = label_of(store.raw.read("dropped/x.md"))
+    assert label["submitter"] == "owner" and label["store_id"] == "intake:dropped"
+
+
+def test_a_drop_on_a_multi_principal_install_is_held_in_quarantine(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = {**screening_config(), **MULTI}
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, config, classifier=SentinelClassifier())
+        path = _drop(tmp_path)
+        store.raw.put("s/own.md", b"- written through the store\n")
+        with caplog.at_level("WARNING"):
+            report = store.raw.adopt()
+        assert report.adopted == [] and report.quarantined == ["dropped/x.md"]
+        assert report.unadopted == ["dropped/x.md"]
+        assert store.raw.unadopted() == ["dropped/x.md"]
+        assert "dropped/x.md" not in [x.meta.key.name for x in store.raw.list()]
+        with pytest.raises(Exception, match="held in quarantine"):
+            store.raw.append("dropped/x.md", b"- more\n")
+    assert "held in quarantine" in caplog.text
+    assert path.read_text() == NOTE  # untouched, nothing deleted: it can be attributed later
+    # a write through the store is not a drop
+    assert source.verify_label(store.raw.read("s/own.md").decode())
+
+
+def test_only_dropped_intake_items_are_held() -> None:
+    held = source.stamper(MULTI, None)
+    drop = access.context.file_drop()
+    assert held.holds_drop(drop, Ref("raw", "d/x.md"))
+    assert held.holds_drop(drop, Ref("raw", "d/x.jsonl"))
+    assert not held.holds_drop(drop, Ref("raw", "d/_ledger.jsonl"))
+    assert not held.holds_drop(drop, Ref("raw", "d/x.txt"))
+    assert not held.holds_drop(access.context.cli(), Ref("raw", "d/x.md"))
+    assert not source.stamper(None, None).holds_drop(drop, Ref("raw", "d/x.md"))

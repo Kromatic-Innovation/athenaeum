@@ -153,7 +153,11 @@ class Authorizer(Protocol):
 
 @runtime_checkable
 class SourceStamper(Protocol):
-    """Stamps the source of a raw item as it is written or adopted (athenaeum#3239)."""
+    """Stamps the source of a raw item as it is written or adopted (athenaeum#3239).
+
+    A stamper may also define ``holds_drop(context, ref) -> bool``. When it answers true
+    for a dropped file about to be adopted, the facade does not adopt it (athenaeum#3293).
+    """
 
     def stamp(self, context: RequestContext, ref: Any, data: bytes) -> bytes: ...
 

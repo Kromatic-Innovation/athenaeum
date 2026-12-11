@@ -105,10 +105,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   caller-supplied `athenaeum_source` is dropped, logged and named in the
   `remember` reply. A local routine that reads an item back and rewrites it
   keeps its label when the body still matches the digest, so no routine
-  rewrites a core. Only the write that creates an item is stamped, not an
-  append to one that exists; files starting with `_` and files that are not
-  `.md` or `.jsonl` are not items. Writes through a directory view are not
-  stamped yet.
+  rewrites a core. A raw item a directory view creates (import-memory, the
+  correction batch writer, correction handoffs, drop restore) is stamped
+  too; an item it rewrites is stored as given. Only the write that creates
+  an item is stamped, not an append to one that exists; files starting with
+  `_` and files that are not `.md` or `.jsonl` are not items. On a
+  multi-principal install (an `access:` block) a dropped intake file is
+  attributed to the service mapped to its intake root; the policy has no
+  such mapping yet, so every dropped file is held in quarantine: adoption
+  leaves it where it is, unadopted, names it in the adoption report as
+  `quarantined` and logs it. A single-principal install attributes every
+  drop to its owner.
 - The access module is now the store's authorizer at every entry point
   (athenaeum#3292). The command line, the Claude Code and Codex hooks and
   each MCP tool call open their stores with `athenaeum.access.authorizer()`

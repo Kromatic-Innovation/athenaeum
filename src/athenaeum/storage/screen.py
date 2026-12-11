@@ -716,10 +716,13 @@ class AdoptionReport:
     already: list[str] = field(default_factory=list)
     needs_processing: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    #: Dropped files the stamper holds back because no one can be named for them
+    #: (athenaeum#3293). They stay where they are, unadopted.
+    quarantined: list[str] = field(default_factory=list)
 
     @property
     def unadopted(self) -> list[str]:
-        return sorted({*self.needs_processing, *self.failed})
+        return sorted({*self.needs_processing, *self.failed, *self.quarantined})
 
 
 def _sha(data: bytes) -> str:

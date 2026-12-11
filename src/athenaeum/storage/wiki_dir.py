@@ -469,6 +469,12 @@ def _view_write(
     )
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
+    if op != "move" and not erasure and access.facade is not None and access.rel is not None:
+        # athenaeum#3293: a raw item a view creates carries the source label, as one the
+        # facade creates does. A rewrite of an existing item is stored as given.
+        namespace, inner = _privacy_object(access.rel, access.layout, _intake_of(access))
+        if namespace == "raw" and access.engine.read(name, 1) is None:
+            stored = access.facade._stamp_view_raw(inner, access.location, stored, access.caller)
     if op == "put":
         if not erasure:
             _view_undo(view, access, name)

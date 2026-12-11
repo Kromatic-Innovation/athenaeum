@@ -33,8 +33,9 @@ Rules:
   reserved values (``key-signed``, ``confirmed``, ``witnessed``) are never produced.
 * A drop (a file an outside program put in the raw tree, adopted by the engine) is
   attributed to the install's owner on a single-principal install. On a
-  multi-principal install no service is mapped to an intake root yet, so the drop has
-  no submitter.
+  multi-principal install a drop is attributed to the service mapped to its intake
+  root; the policy has no such mapping yet, so :meth:`AccessStamper.holds_drop` holds
+  every dropped item in quarantine: the storage facade leaves it unadopted where it is.
 
 Which items are stamped: ``.md`` notes (the label is a frontmatter key, inserted as
 the last key without touching another byte) and ``.jsonl`` files (the label is a key
@@ -269,6 +270,22 @@ class AccessStamper:
                 if block.get("location") == location:
                     return name
         return location
+
+    def holds_drop(self, context: RequestContext, ref: Any) -> bool:
+        """Whether the dropped file *ref* is held in quarantine instead of adopted.
+
+        On a multi-principal install a drop is attributed to the service mapped to its
+        intake root, and the policy has no such mapping yet, so every dropped intake
+        item is held: it stays unadopted where it is until someone attributes it. A
+        single-principal install attributes every drop to its owner and holds none.
+        """
+        name = str(getattr(ref, "name", ""))
+        base = name.rpartition("/")[2]
+        item = not base.startswith("_") and base.endswith((".md", ".jsonl"))
+        held = item and context.transport == "file-drop" and not self._single_owner
+        if held:
+            _LOGGER.warning("dropped file %s is held in quarantine: no principal is mapped", name)
+        return held
 
     def stamp(self, context: RequestContext, ref: Any, data: bytes) -> bytes:
         name = str(getattr(ref, "name", ""))
