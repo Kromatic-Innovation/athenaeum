@@ -27,7 +27,7 @@ The sandbox's skills directory is read-only by design. Recommended approach: the
 ## Container cleanup: dump unmapped memories instead of silently destroying them
 **Status then:** merged
 
-Tactical hot-patch. The old cleanup only synced narrowly-matched scopes and deleted the rest. Fix: walk all project scopes, dump unmapped files to stdout, preserve the snapshot on failure. A recovery scan found about thirty distinct memory files across several unmapped scopes spanning one week.
+Tactical hot-patch. The old cleanup only synced narrowly-matched scopes and deleted the rest. Fix: walk all project scopes, dump unmapped files to stdout, preserve the snapshot on failure. A recovery scan found many distinct memory files across several unmapped scopes.
 
 ## Sandbox sync: tighten the mapped-scope check
 **Status then:** open

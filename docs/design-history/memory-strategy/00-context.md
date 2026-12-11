@@ -13,8 +13,8 @@ Claude Code keys auto-memory on the working directory. Each launch directory pro
 
 On the machine this was written for, the same person's sessions had produced:
 
-- **Roughly nine active project scopes**, one per directory the person had launched Claude Code from (the home directory, the code root, several individual project checkouts, and an orphan scope created by a sandboxed container).
-- **Roughly seven recovered scopes**, rescued from container snapshots after a cleanup step had deleted them.
+- **Many active project scopes**, one per directory the person had launched Claude Code from (the home directory, the code root, several individual project checkouts, and an orphan scope created by a sandboxed container).
+- **Several recovered scopes**, rescued from container snapshots after a cleanup step had deleted them.
 
 **Net effect:** "I saved a memory in one session and a different session can't remember it."
 

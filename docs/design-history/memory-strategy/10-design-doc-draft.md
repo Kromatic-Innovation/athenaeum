@@ -14,7 +14,7 @@
 
 Claude Code keys its auto-memory on the current working directory. Each launch directory produces a project slug, and each slug gets its own isolated memory store in a per-project directory under the Claude configuration directory. Sessions launched from different directories cannot see each other's memories.
 
-On the author's machine, this had produced roughly **nine active memory scopes** and **seven recovered scopes** from container snapshots — more than a dozen divergent stores containing dozens of memory files that could not see each other. The user experiences this as: "I saved a memory in one session and a different session can't remember it."
+On the author's machine, this had produced many **active memory scopes** and several **recovered scopes** from container snapshots — a large number of divergent stores containing many memory files that could not see each other. The user experiences this as: "I saved a memory in one session and a different session can't remember it."
 
 This fragmentation blocks the self-improvement loop: a sandboxed autonomous session runs maintenance → emits retrospectives → retros should consolidate into memory → memory should shape future sessions. That loop cannot function while writes and reads happen in disjoint scopes.
 
