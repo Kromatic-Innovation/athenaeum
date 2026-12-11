@@ -6,7 +6,12 @@ Layering: tier 3, access group.
 A thin client over an injectable ``transport(path, params) -> mapping`` that
 returns the parsed JSON of a SCIM GET. Failures raise; any exception becomes
 :class:`~athenaeum.access.directories.base.DirectoryUnavailable`. The user is
-found by ``id`` using the last part of the identity key; its ``active`` flag and
+found by ``id``. The directory is configured with the ``issuer`` it serves and
+answers only for ``(iss, sub)`` keys whose ``iss`` matches; any other key is an
+unknown identity and costs no transport call. A response is accepted only when
+exactly one returned resource has an ``id`` equal to the requested one: zero
+matches, a server that ignored the filter and returned another user, or a
+duplicate all mean "not found" (so inactive). The user's ``active`` flag and
 ``groups[].display`` values are read from the User resource. There is no
 default transport.
 """
@@ -24,13 +29,17 @@ ScimTransport = Callable[[str, Mapping[str, str]], Mapping[str, Any]]
 
 
 class ScimDirectory:
-    def __init__(self, transport: ScimTransport) -> None:
+    def __init__(self, transport: ScimTransport, *, issuer: str) -> None:
+        if not isinstance(issuer, str) or not issuer.strip():
+            raise ValueError("scim directory requires a non-empty issuer")
         self._transport = transport
+        self._issuer = issuer
 
     def _user(self, key: IdentityKey) -> Mapping[str, Any] | None | DirectoryUnavailable:
-        if not key or not key[-1]:
+        if len(key) != 2 or key[0] != self._issuer or not key[1]:
             return None
-        uid = key[-1].replace("\\", "\\\\").replace('"', '\\"')
+        sub = key[1]
+        uid = sub.replace("\\", "\\\\").replace('"', '\\"')
         try:
             body = self._transport("/Users", {"filter": f'id eq "{uid}"'})
         except Exception as exc:  # noqa: BLE001 - any transport failure fails closed
@@ -38,8 +47,8 @@ class ScimDirectory:
         rows = body.get("Resources") if isinstance(body, Mapping) else None
         if not isinstance(rows, list):
             return DirectoryUnavailable("scim: malformed response")
-        users = [r for r in rows if isinstance(r, Mapping)]
-        return users[0] if users else None
+        users = [r for r in rows if isinstance(r, Mapping) and r.get("id") == sub]
+        return users[0] if len(users) == 1 else None
 
     def groups(self, identity_key: IdentityKey) -> frozenset[str] | DirectoryUnavailable:
         user = self._user(tuple(identity_key))

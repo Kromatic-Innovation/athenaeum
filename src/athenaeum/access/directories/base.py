@@ -11,7 +11,9 @@ a :class:`DirectoryUnavailable`:
   organisation.
 
 An identity the directory does not know is not an error: ``groups`` is the
-empty set and ``active`` is ``False``. ``DirectoryUnavailable`` means "could not
+empty set and ``active`` is ``False``. The exception is ``oidc-claims``, which
+answers ``DirectoryUnavailable`` for an identity whose in-bound token it has not
+seen (the conformance kit allows both). ``DirectoryUnavailable`` means "could not
 find out", and a caller must treat it as a refusal
 (:attr:`~athenaeum.access.vocab.Reason.DIRECTORY_UNAVAILABLE`), never as an
 empty answer.

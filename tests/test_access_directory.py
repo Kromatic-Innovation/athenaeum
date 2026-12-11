@@ -61,6 +61,10 @@ def _clean_registry():
 # --- fakes -----------------------------------------------------------------
 
 
+def entra(transport, **kw):
+    return EntraGraphDirectory(transport, tenant_id="tenant-1", issuer=ISS, **kw)
+
+
 def graph_transport(users: dict[str, dict[str, Any]], online: list[bool] | None = None):
     def transport(path: str):
         if online is not None and not online[0]:
@@ -71,7 +75,7 @@ def graph_transport(users: dict[str, dict[str, Any]], online: list[bool] | None 
             raise DirectoryNotFound(oid)
         if path.endswith("$select=id,accountEnabled"):
             return {"id": oid, "accountEnabled": user["enabled"]}
-        return {"value": [{"displayName": g} for g in user["groups"]]}
+        return {"value": [{"id": g, "displayName": "x"} for g in user["groups"]]}
 
     return transport
 
@@ -135,9 +139,7 @@ class TestEntraConformance(DirectoryConformanceTests):
     expected_groups = GROUPS
 
     def make_directory(self):
-        return EntraGraphDirectory(
-            graph_transport({"oid-ada": {"enabled": True, "groups": ["staff", "eng"]}})
-        )
+        return entra(graph_transport({"oid-ada": {"enabled": True, "groups": ["staff", "eng"]}}))
 
     def known_key(self):
         return ENTRA_ADA
@@ -183,7 +185,8 @@ class TestScimConformance(DirectoryConformanceTests):
                         "groups": [{"display": "staff"}, {"display": "eng"}],
                     }
                 }
-            )
+            ),
+            issuer=ISS,
         )
 
     def known_key(self):
@@ -366,11 +369,11 @@ def test_removal_in_each_backend_resolves_to_principal_inactive(kind):
     clock = Clock()
     if kind == "entra":
         users = {"oid-ada": {"enabled": True, "groups": ["staff"]}}
-        inner, key = EntraGraphDirectory(graph_transport(users)), ENTRA_ADA
+        inner, key = entra(graph_transport(users)), ENTRA_ADA
         remove = lambda: users.pop("oid-ada")  # noqa: E731
     elif kind == "scim":
         users = {"ada": {"id": "ada", "active": True, "groups": []}}
-        inner, key = ScimDirectory(scim_transport(users)), ADA
+        inner, key = ScimDirectory(scim_transport(users), issuer=ISS), ADA
         remove = lambda: users["ada"].update(active=False)  # noqa: E731
     elif kind == "ldap":
         entries = {"ada": {"memberOf": ["cn=staff,dc=example,dc=test"]}}
@@ -399,16 +402,16 @@ def test_removal_in_each_backend_resolves_to_principal_inactive(kind):
 def test_transport_failure_is_unavailable_not_empty():
     online = [False]
     users = {"oid-ada": {"enabled": True, "groups": ["staff"]}}
-    entra = EntraGraphDirectory(graph_transport(users, online))
-    assert isinstance(entra.groups(ENTRA_ADA), DirectoryUnavailable)
-    assert isinstance(entra.active(ENTRA_ADA), DirectoryUnavailable)
+    directory = entra(graph_transport(users, online))
+    assert isinstance(directory.groups(ENTRA_ADA), DirectoryUnavailable)
+    assert isinstance(directory.active(ENTRA_ADA), DirectoryUnavailable)
 
     def boom(*_a):
         raise TimeoutError
 
-    assert isinstance(ScimDirectory(boom).active(ADA), DirectoryUnavailable)
+    assert isinstance(ScimDirectory(boom, issuer=ISS).active(ADA), DirectoryUnavailable)
     assert isinstance(LdapDirectory(boom).active(LDAP_ADA), DirectoryUnavailable)
-    assert isinstance(ScimDirectory(lambda *_: {}).active(ADA), DirectoryUnavailable)
+    assert isinstance(ScimDirectory(lambda *_: {}, issuer=ISS).active(ADA), DirectoryUnavailable)
 
 
 def test_ldap_filter_value_is_escaped():
@@ -429,9 +432,144 @@ def test_ldap_ambiguous_match_is_not_active():
 
 def test_entra_disabled_account_has_no_groups():
     users = {"oid-ada": {"enabled": False, "groups": ["staff"]}}
-    entra = EntraGraphDirectory(graph_transport(users))
-    assert entra.active(ENTRA_ADA) is False
-    assert entra.groups(ENTRA_ADA) == frozenset()
+    directory = entra(graph_transport(users))
+    assert directory.active(ENTRA_ADA) is False
+    assert directory.groups(ENTRA_ADA) == frozenset()
+
+
+# --- entra: group ids, tenant scoping, pagination ---------------------------
+
+
+class Counting:
+    """Wrap a transport and count calls."""
+
+    def __init__(self, inner):
+        self.inner, self.calls = inner, 0
+
+    def __call__(self, *args):
+        self.calls += 1
+        return self.inner(*args)
+
+
+def test_entra_returns_group_ids_so_same_display_name_stays_distinct():
+    def transport(path):
+        if "transitiveMemberOf" in path:
+            return {
+                "value": [
+                    {"id": "gid-real-admins", "displayName": "admins"},
+                    {"id": "gid-fake-admins", "displayName": "admins"},
+                ]
+            }
+        return {"id": "oid-ada", "accountEnabled": True}
+
+    got = entra(transport).groups(ENTRA_ADA)
+    assert got == frozenset({"gid-real-admins", "gid-fake-admins"})
+    assert "admins" not in got
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        (ISS, "entra", "other-tenant", "oid-ada"),
+        ("https://evil.example.test", "entra", "tenant-1", "oid-ada"),
+        (ISS, "oid-ada"),
+        (ISS, "entra", "oid-ada"),
+        (ISS, "other", "tenant-1", "oid-ada"),
+        (ISS, "entra", "tenant-1", ""),
+        (),
+    ],
+)
+def test_entra_foreign_keys_are_unknown_with_no_transport_call(key):
+    users = {"oid-ada": {"enabled": True, "groups": ["staff"]}}
+    counted = Counting(graph_transport(users))
+    directory = entra(counted)
+    assert directory.groups(key) == frozenset()
+    assert directory.active(key) is False
+    assert counted.calls == 0
+
+
+def test_entra_issuer_is_optional_but_tenant_is_required():
+    users = {"oid-ada": {"enabled": True, "groups": ["staff"]}}
+    no_issuer = EntraGraphDirectory(graph_transport(users), tenant_id="tenant-1")
+    assert no_issuer.active(("https://any.example.test", "entra", "tenant-1", "oid-ada")) is True
+    with pytest.raises(ValueError, match="tenant_id"):
+        EntraGraphDirectory(graph_transport(users), tenant_id=" ")
+
+
+def test_entra_follows_next_link_pagination():
+    pages = {
+        "first": {"value": [{"id": "g1"}], "@odata.nextLink": "https://graph.example.test/p2"},
+        "https://graph.example.test/p2": {"value": [{"id": "g2"}]},
+    }
+    seen: list[str] = []
+
+    def transport(path):
+        seen.append(path)
+        if "transitiveMemberOf" in path:
+            return pages["first"]
+        if path in pages:
+            return pages[path]
+        return {"id": "oid-ada", "accountEnabled": True}
+
+    assert entra(transport).groups(ENTRA_ADA) == frozenset({"g1", "g2"})
+    assert seen[-1] == "https://graph.example.test/p2"
+
+
+def test_entra_endless_pagination_fails_closed():
+    def transport(path):
+        if "transitiveMemberOf" in path or path.startswith("loop"):
+            return {"value": [], "@odata.nextLink": "loop"}
+        return {"id": "oid-ada", "accountEnabled": True}
+
+    assert isinstance(entra(transport).groups(ENTRA_ADA), DirectoryUnavailable)
+
+
+# --- scim: issuer scoping and exact id match --------------------------------
+
+
+def _scim(resources, calls=None):
+    def transport(path, params):
+        if calls is not None:
+            calls.append(params)
+        return {"Resources": resources}
+
+    return ScimDirectory(transport, issuer=ISS)
+
+
+def test_scim_server_ignoring_the_filter_cannot_return_another_user():
+    other = {"id": "bob", "active": True, "groups": [{"display": "admins"}]}
+    directory = _scim([other])
+    assert directory.active(ADA) is False
+    assert directory.groups(ADA) == frozenset()
+
+
+def test_scim_duplicate_match_is_not_found():
+    dup = {"id": "ada", "active": True, "groups": [{"display": "staff"}]}
+    directory = _scim([dup, dict(dup)])
+    assert directory.active(ADA) is False
+    assert directory.groups(ADA) == frozenset()
+
+
+def test_scim_picks_the_exact_match_among_extra_resources():
+    ada = {"id": "ada", "active": True, "groups": [{"display": "staff"}]}
+    directory = _scim([{"id": "bob", "active": True}, ada])
+    assert directory.groups(ADA) == frozenset({"staff"})
+
+
+@pytest.mark.parametrize(
+    "key", [("https://other.example.test", "ada"), (ISS,), (ISS, "ada", "x"), (ISS, ""), ()]
+)
+def test_scim_foreign_issuer_or_shape_is_unknown_with_no_transport_call(key):
+    calls: list[Any] = []
+    directory = _scim([{"id": "ada", "active": True}], calls)
+    assert directory.active(key) is False
+    assert directory.groups(key) == frozenset()
+    assert calls == []
+
+
+def test_scim_requires_an_issuer():
+    with pytest.raises(ValueError, match="issuer"):
+        ScimDirectory(lambda *_: {}, issuer="")
 
 
 def test_cache_rejects_inverted_bounds():

@@ -10,8 +10,16 @@ other exception for a failure; the client turns the latter into
 :class:`~athenaeum.access.directories.base.DirectoryUnavailable`. Authentication
 and HTTP belong to the transport. There is no default transport.
 
-Identity keys are the tenant-scoped Entra form ``(iss, "entra", tid, oid)``;
-the object id (the last part) is looked up.
+Identity keys are the tenant-scoped Entra form ``(iss, "entra", tid, oid)``.
+The directory is configured with a ``tenant_id`` (and optionally an ``issuer``)
+and answers only for keys whose tenant, and issuer when set, match; any other
+key is an unknown identity (no groups, not active) and costs no transport call.
+
+Groups are returned by group object ``id``, never ``displayName``: a display
+name is neither unique nor administrator-controlled (any user may create a
+group called ``admins``). Policy that names an Entra group names its object id.
+Membership follows ``@odata.nextLink`` pagination; the link is handed to the
+transport as the next path.
 """
 
 from __future__ import annotations
@@ -28,12 +36,20 @@ from athenaeum.access.directories.base import (
 
 __all__ = ["EntraGraphDirectory", "GraphTransport"]
 
+_MAX_PAGES = 1000
+
 GraphTransport = Callable[[str], Mapping[str, Any]]
 
 
 class EntraGraphDirectory:
-    def __init__(self, transport: GraphTransport) -> None:
+    def __init__(
+        self, transport: GraphTransport, *, tenant_id: str, issuer: str | None = None
+    ) -> None:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("entra-graph directory requires a non-empty tenant_id")
         self._transport = transport
+        self._tenant = tenant_id
+        self._issuer = issuer
 
     def _get(self, path: str) -> Mapping[str, Any] | None | DirectoryUnavailable:
         try:
@@ -43,9 +59,12 @@ class EntraGraphDirectory:
         except Exception as exc:  # noqa: BLE001 - any transport failure fails closed
             return DirectoryUnavailable(f"entra-graph: {type(exc).__name__}")
 
-    @staticmethod
-    def _oid(key: IdentityKey) -> str | None:
-        return key[-1] if len(key) == 4 and key[1] == "entra" and key[-1] else None
+    def _oid(self, key: IdentityKey) -> str | None:
+        if len(key) != 4 or key[1] != "entra" or key[2] != self._tenant or not key[3]:
+            return None
+        if self._issuer is not None and key[0] != self._issuer:
+            return None
+        return key[3]
 
     def groups(self, identity_key: IdentityKey) -> frozenset[str] | DirectoryUnavailable:
         oid = self._oid(tuple(identity_key))
@@ -56,15 +75,23 @@ class EntraGraphDirectory:
             return user
         if user is None or user.get("accountEnabled") is not True:
             return frozenset()
-        body = self._get(
-            f"/users/{oid}/transitiveMemberOf/microsoft.graph.group?$select=displayName"
-        )
-        if isinstance(body, DirectoryUnavailable):
-            return body
-        rows = (body or {}).get("value")
-        if not isinstance(rows, list):
-            return DirectoryUnavailable("entra-graph: malformed membership response")
-        return as_group_set(r.get("displayName") for r in rows if isinstance(r, Mapping))
+        found: set[str] = set()
+        path: str | None = f"/users/{oid}/transitiveMemberOf/microsoft.graph.group?$select=id"
+        pages = 0
+        while path is not None:
+            pages += 1
+            if pages > _MAX_PAGES:
+                return DirectoryUnavailable("entra-graph: too many membership pages")
+            body = self._get(path)
+            if isinstance(body, DirectoryUnavailable):
+                return body
+            rows = (body or {}).get("value")
+            if not isinstance(rows, list):
+                return DirectoryUnavailable("entra-graph: malformed membership response")
+            found |= as_group_set(r.get("id") for r in rows if isinstance(r, Mapping))
+            nxt = (body or {}).get("@odata.nextLink")
+            path = nxt if isinstance(nxt, str) and nxt else None
+        return frozenset(found)
 
     def active(self, identity_key: IdentityKey) -> bool | DirectoryUnavailable:
         oid = self._oid(tuple(identity_key))
