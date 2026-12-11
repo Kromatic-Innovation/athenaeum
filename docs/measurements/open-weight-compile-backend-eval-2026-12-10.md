@@ -7,11 +7,13 @@ current model on the two compile steps where a wrong answer costs the most:
 classifying a memory's `claim_kind`, and the Gate-2 comparator that decides
 whether two memories say the same thing (and so may be merged)?
 
-**Short answer.** No, not this model. `gemma3:27b` failed all three checks
-of the pass bar posted on the issue before the run. The deciding failure is
-false merges: it called 9 of 49 non-duplicate pairs duplicates (18%), where
-the current model called none. It was also 7 to 9 times slower per call.
-**Verdict: NO-GO.**
+**Short answer.** No, neither of the two models tried. `gemma3:27b` failed
+all three checks of the pass bar posted on the issue before the run, with
+9 false merges in 49 non-duplicate pairs. `llama3.3:70b` passed the two
+accuracy checks but still failed on false merges (3 of 49, against 1 for
+the current model in the same run), and at about 20 times the current
+model's time per comparator call it is too slow for a nightly compile on
+this host anyway. **Verdict: NO-GO for both.**
 
 ## Pass bar (fixed before the run)
 
@@ -82,9 +84,41 @@ Where the open model went wrong:
   some sources from git history) took most of the remaining wall clock,
   about 1 hour 40 minutes end to end.
 
+## Second run: `llama3.3:70b` (2026-12-11)
+
+Same harness, cases and seed; only `--open-model` changed. The current
+model was re-run alongside it, so its numbers moved slightly (one
+`claim_kind` case and one comparator pair changed answer between runs).
+
+| check | current model | llama3.3:70b | bar | result |
+|---|---|---|---|---|
+| `claim_kind` accuracy | 0.72 (36/50) | 0.70 (35/50) | 0.67 | pass |
+| comparator agreement | 0.970 (194/200) | 0.955 (191/200) | 0.920 | pass |
+| false merges | 1/49 | 3/49 | 1, and at most 2% | fail |
+| median seconds per call, `claim_kind` | 0.70 | 8.09 | | |
+| median seconds per call, comparator | 1.85 | 36.66 | | |
+
+Notes:
+
+- **The false-merge gap is small in absolute terms**: 3 against 1 out of 49
+  is not strong evidence on its own that the model is worse. It still fails
+  the bar as written, and the bar was set before either run.
+- **The 2% clause is stricter than the current model's own run-to-run
+  noise.** With 49 non-duplicate pairs, 2% allows zero false merges, and the
+  current model itself made one in this re-run. A future bar should use a
+  larger sample of non-duplicate pairs, or compare against the current
+  model only.
+- **Speed rules it out on this host regardless.** The 200 comparator pairs
+  took 2 hours 22 minutes. Ollama loaded the model with its default
+  131,072-token context (86 GB, about 5% on the CPU); a smaller context would
+  be faster, but not by the factor of 20 it would need.
+- Wall clock for the run: about 3 hours 10 minutes, after a 43 GB download.
+
 ## What would change the verdict
 
-A larger or stronger open model might pass; this run tested one mid-size
-model only. The harness takes any Ollama model by name (`--open-model`), so
-a rerun costs one download and about an hour. Any candidate has to clear the
-false-merge check first: the other two misses were small, that one was not.
+The 70B model came within the accuracy bars, so model quality is no longer
+the main obstacle; false merges and speed are. A rerun is worth doing only
+on faster hardware or with a model that is both smaller and stronger, with a
+larger non-duplicate sample so the false-merge check can tell one or two
+mistakes from noise. The harness takes any Ollama model by name
+(`--open-model`).
