@@ -1,0 +1,597 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``athenaeum access migrate``: the first policy from today's settings (athenaeum#3303)."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from athenaeum.access.migrate import (
+    MigrationRefused,
+    PageInfo,
+    Subject,
+    apply_migration,
+    check_read_sets,
+    plan_migration,
+)
+from athenaeum.access.policy import compile_policy, load_policy
+from athenaeum.cli import main
+from athenaeum.storage import load_config
+
+ISS = "https://idp.example.org"
+
+
+def _page(root: Path, name: str, **meta: Any) -> None:
+    front = {"uid": name.removesuffix(".md"), "type": "note", "name": name, **meta}
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / name).write_text(
+        f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n\nBody of {name}.\n", encoding="utf-8"
+    )
+
+
+def _config(root: Path, **doc: Any) -> dict[str, Any]:
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return load_config(root)
+
+
+def _principals(root: Path) -> None:
+    (root / "principals.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "people": [
+                    {
+                        "id": "ada",
+                        "label": "Ada Example",
+                        "email": "ada@example.org",
+                        "email_verified": True,
+                        "identities": [{"iss": ISS, "sub": "u-ada"}],
+                    },
+                    {
+                        "id": "bram",
+                        "label": "Bram Example",
+                        "email": "bram@example.org",
+                        "identities": [{"iss": ISS, "sub": "u-bram"}],
+                    },
+                    {
+                        "id": "cora",
+                        "label": "Cora Example",
+                        "identities": [{"iss": ISS, "sub": "u-cora"}],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _audience_root(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    """An audience-using deployment: open, role-tagged, restricted and untagged pages."""
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "ops-1.md", audience=["ops"])
+    _page(root, "ops-2.md", audience=["ops"], access="confidential")
+    _page(root, "both-1.md", audience=["ops", "finance"])
+    _page(root, "finance-1.md", audience=["finance"])
+    _page(root, "secret-1.md", access="confidential")
+    _page(root, "untagged-1.md")
+    _page(root, "untagged-2.md", note="no access field")
+    _page(root, "typo-1.md", access="intern")
+    _principals(root)
+    config = _config(
+        root,
+        serve={
+            "audience": ["ops"],
+            "auth": {
+                "issuer": ISS,
+                "allowed_identities": [
+                    "ada@example.org",
+                    "u-bram",
+                    "bram@example.org",
+                    "ghost@example.org",
+                ],
+                "allowed_clients": ["client-a", {"id": "client-b", "read_only": True}],
+            },
+        },
+    )
+    return root, config
+
+
+def _layout(root: Path) -> dict[str, str]:
+    """Page file name -> the location directory it sits in."""
+    out: dict[str, str] = {}
+    for path in sorted(root.rglob("*.md")):
+        rel = path.relative_to(root)
+        if rel.parts[0] == "wiki":
+            out[path.name] = "wiki"
+        elif rel.parts[0] == "locations":
+            out[path.name] = rel.parts[1]
+    return out
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+# -- AC: dry run prints the plan --------------------------------------------------
+
+
+def test_dry_run_prints_the_plan_and_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = _audience_root(tmp_path)
+    before = _tree(root)
+    assert main(["access", "migrate", "--path", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "access migrate plan" in out
+    assert "unclassified" in out and "aud-ops" in out
+    assert "read-set check" in out and "PASS" in out
+    assert "ghost@example.org" in out  # the unmapped entry is named
+    assert "nothing was changed" in out
+    assert _tree(root) == before
+
+
+def test_dry_run_json_is_the_same_plan(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root, _ = _audience_root(tmp_path)
+    assert main(["access", "migrate", "--path", str(root), "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["can_apply"] is True
+    assert plan["read_set_check"]["ok"] is True
+    assert {m["to"] for m in plan["moves"]} >= {"unclassified", "owner-only", "aud-ops"}
+    assert plan["access"]["version"] == 2
+
+
+def test_nothing_to_migrate_on_a_single_user_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "kb"
+    _page(root, "one.md")
+    _page(root, "two.md", access="confidential")
+    config = _config(root, owner={"asserter": {"iss": ISS, "sub": "u-ada"}})
+    plan = plan_migration(config, root)
+    assert plan.nothing_to_do and not plan.moves and not plan.block
+    before = _tree(root)
+    assert main(["access", "migrate", "--path", str(root), "--apply"]) == 0
+    assert "nothing to migrate" in capsys.readouterr().out
+    assert _tree(root) == before
+
+
+# -- AC: --apply writes the block and moves pages ----------------------------------
+
+
+def test_apply_writes_the_block_and_moves_the_pages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, config = _audience_root(tmp_path)
+    cache = tmp_path / "cache"
+    assert (
+        main(["access", "migrate", "--path", str(root), "--apply", "--cache-dir", str(cache)]) == 0
+    )
+    assert "applied" in capsys.readouterr().out
+    written = load_config(root)
+    policy = load_policy(written)  # the written block compiles
+    assert not policy.is_single_owner
+    assert written["serve"] == config["serve"]  # the old settings are left alone
+    assert set(_layout(root).values()) == {
+        "wiki",
+        "unclassified",
+        "owner-only",
+        "aud-ops",
+        "aud-finance",
+        "aud-finance+ops",
+    }
+    assert [n for n, loc in _layout(root).items() if loc == "wiki"] == ["open-1.md"]
+    assert (root / "locations" / "aud-ops" / "ops-1.md").is_file()
+    assert (root / "locations" / "aud-ops" / "ops-2.md").is_file()
+    assert (root / "locations" / "aud-finance+ops" / "both-1.md").is_file()
+    # the config it replaced is kept
+    kept = list((cache / "storage_moves").glob("access-migrate-*.athenaeum.yaml.before"))
+    assert len(kept) == 1 and "access" not in yaml.safe_load(kept[0].read_text(encoding="utf-8"))
+
+
+def test_apply_keeps_page_bytes(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    before = {n: p.read_bytes() for n, p in ((p.name, p) for p in (root / "wiki").glob("*.md"))}
+    apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    after = {p.name: p.read_bytes() for p in root.rglob("*.md")}
+    assert after == before
+
+
+def test_a_second_run_refuses_an_already_migrated_install(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    with pytest.raises(MigrationRefused, match="already migrated"):
+        plan_migration(load_config(root), root)
+
+
+def test_apply_refuses_a_plan_whose_check_failed(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    bad = dataclasses.replace(
+        plan,
+        check=dataclasses.replace(
+            plan.check, rows=(dataclasses.replace(plan.check.rows[0], widened=("x.md",)),)
+        ),
+    )
+    before = _tree(root)
+    with pytest.raises(MigrationRefused, match="read-set check"):
+        apply_migration(bad, config, root, cache_dir=tmp_path / "cache")
+    assert _tree(root) == before
+
+
+def test_a_failed_move_puts_everything_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.filestore import FilesystemStore
+
+    root, config = _audience_root(tmp_path)
+    before = _tree(root)
+    real_move = FilesystemStore.move
+    calls = {"n": 0}
+
+    def flaky(self: Any, src: Any, dst: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise OSError("disk went away")
+        real_move(self, src, dst)
+
+    monkeypatch.setattr(FilesystemStore, "move", flaky)
+    with pytest.raises(OSError, match="disk went away"):
+        apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(FilesystemStore, "move", real_move)
+    after = _tree(root)
+    assert {k: v for k, v in after.items() if k.startswith("wiki/") or k == "athenaeum.yaml"} == {
+        k: v for k, v in before.items() if k.startswith("wiki/") or k == "athenaeum.yaml"
+    }
+    assert not any(k.startswith("locations/") for k in after)
+
+
+# -- AC: untagged pages land in unclassified --------------------------------------
+
+
+def test_untagged_pages_land_in_unclassified(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    dst = {m.key: m.dst for m in plan.moves}
+    assert dst["untagged-1.md"] == dst["untagged-2.md"] == "unclassified"
+    # a tag the reader does not understand fails closed into the same place
+    assert dst["typo-1.md"] == "unclassified"
+    # a deliberate restriction without an audience is owner-only, apart from the untagged
+    assert dst["secret-1.md"] == "owner-only"
+    assert "open-1.md" not in dst
+    apply_migration(plan, config, root, cache_dir=tmp_path / "cache")
+    layout = _layout(root)
+    assert layout["untagged-1.md"] == layout["untagged-2.md"] == "unclassified"
+    # and nobody but the owner holds a grant on it
+    policy = load_policy(load_config(root))
+    on_unclassified = [g for g in policy.grants if "unclassified" in g.on]
+    assert [g.to for g in on_unclassified] == ["owner"]
+
+
+def test_a_deployment_without_audience_moves_no_pages(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "a.md")
+    _page(root, "b.md", access="confidential")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    assert not plan.audience_using and not plan.moves and not plan.adapters
+    assert "unclassified" not in plan.block["stores"]
+    assert plan.check.ok
+
+
+# -- AC: the read-set checker passes on fixture deployments ------------------------
+
+
+def _check_deployment(config: dict[str, Any], root: Path) -> Any:
+    plan = plan_migration(config, root)
+    assert plan.check.ok, [r for r in plan.check.rows if r.widened]
+    assert plan.check.rows and plan.check.rows[0].subject == "owner"
+    apply_migration(
+        plan, config, root, cache_dir=root.parent / "cache"
+    )  # re-checks the real layout
+    return plan
+
+
+def test_checker_passes_on_an_audience_deployment(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = _check_deployment(config, root)
+    rows = {r.subject: r for r in plan.check.rows}
+    assert set(rows) == {"owner", "person:ada", "person:bram"}
+    # the owner keeps every page
+    assert rows["owner"].before == rows["owner"].after == 9
+    # an identity pinned to `ops` reads open + ops pages + the shared ops/finance page
+    ada = {
+        p.key
+        for p in plan.pages
+        if p.meta.get("access") == "open" or "ops" in p.meta.get("audience", ())
+    }
+    assert rows["person:ada"].before == len(ada) == rows["person:ada"].after
+    assert not rows["person:ada"].widened and not rows["person:ada"].narrowed
+    assert plan.memberships == {"person:ada": ("ops",), "person:bram": ("ops",)}
+
+
+def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "ops-1.md", audience=["ops"])
+    _page(root, "plain.md")
+    _principals(root)
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
+    plan = _check_deployment(config, root)
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert ada.before == ada.after == 3  # today an unset audience serves the whole corpus
+
+
+def test_checker_passes_for_a_service_identity(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "open-1.md", access="open")
+    _page(root, "ops-1.md", audience=["ops"])
+    (root / "principals.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "people": [{"id": "ada", "identities": [{"iss": ISS, "sub": "u-ada"}]}],
+                "services": [
+                    {
+                        "id": "sync-bot",
+                        "owner": "ada",
+                        "identities": [{"iss": ISS, "sub": "svc-sync"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = _config(
+        root,
+        serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["svc-sync"]}},
+    )
+    plan = _check_deployment(config, root)
+    assert plan.memberships == {"service:sync-bot": ("ops",)}
+
+
+def test_checker_catches_a_widened_read(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    widened = json.loads(json.dumps(plan.block))
+    widened["grants"].append({"to": "person:ada", "role": "reader", "on": ["unclassified"]})
+    result = check_read_sets(widened, plan.pages, plan.layout, plan.subjects)
+    assert not result.ok
+    row = next(r for r in result.rows if r.subject == "person:ada")
+    assert set(row.widened) == {"untagged-1.md", "untagged-2.md", "typo-1.md"}
+
+
+def test_checker_counts_a_narrowed_read_as_safe(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    narrowed = json.loads(json.dumps(plan.block))
+    narrowed["grants"] = [g for g in narrowed["grants"] if g["to"] != "group:ops"]
+    result = check_read_sets(narrowed, plan.pages, plan.layout, plan.subjects)
+    assert result.ok
+    assert next(r for r in result.rows if r.subject == "person:ada").narrowed
+
+
+def test_checker_rejects_an_invalid_block(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    with pytest.raises(MigrationRefused, match="invalid"):
+        check_read_sets({"version": 2, "bogus": 1}, plan.pages, plan.layout, plan.subjects)
+
+
+def test_checker_on_a_declared_store(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    team = root / "team"
+    team.mkdir()
+    (team / "t-1.md").write_text(
+        "---\nuid: t-1\ntype: note\nname: t\n---\n\nBody.\n", encoding="utf-8"
+    )
+    (team / "_store").mkdir()
+    (team / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "directory": "static",
+                "groups": {"leads": [{"iss": ISS, "sub": "u-ada"}]},
+                "roles": {
+                    "owners": {
+                        "rights": ["read", "propose", "compile", "answer"],
+                        "members": [{"iss": ISS, "sub": "u-owner"}],
+                    },
+                    "editor": {"rights": ["read", "propose"], "members": ["group:leads"]},
+                    "reviewer": {
+                        "rights": ["read"],
+                        "members": [{"iss": ISS, "sub": "u-bram"}],
+                    },
+                    "outsider": {
+                        "rights": ["read"],
+                        "members": [{"iss": ISS, "sub": "u-nobody"}],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _principals(root)
+    config = _config(
+        root,
+        owner={"asserter": {"iss": ISS, "sub": "u-owner"}},
+        storage={
+            "adapters": {
+                "team": {
+                    "backing_store": "markdown",
+                    "surface_root": "team",
+                    "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+                }
+            }
+        },
+    )
+    plan = plan_migration(config, root)
+    assert plan.check.ok
+    rows = {r.subject: r for r in plan.check.rows}
+    assert rows["person:ada"].before == rows["person:ada"].after == 1  # through the group
+    assert rows["person:bram"].after == 1
+    assert plan.memberships["person:ada"] == ("leads",)
+    grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
+    assert ("person:bram", ("read",)) in grants
+    assert ("group:leads", ("propose", "read")) in grants
+    # the answer right has no equivalent and is dropped, and said so
+    assert any("answer" in note for note in plan.notes)
+    # a declared identity the registry does not know is reported, not granted
+    assert any(u.entry == f"{ISS}/u-nobody" for u in plan.unmapped)
+    compile_policy(plan.block)
+
+
+# -- mappings -----------------------------------------------------------------------
+
+
+def test_emails_map_through_the_registry_and_need_email_verified(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    reasons = {u.entry: u.reason for u in plan.unmapped}
+    # ada: a verified email maps; bram: the email is listed unverified, but his sub maps
+    assert "ada@example.org" not in reasons
+    assert "without email_verified" in reasons["bram@example.org"]
+    assert "u-bram" not in reasons
+    assert "no registry person lists this email" in reasons["ghost@example.org"]
+    granted = {g["to"] for g in plan.block["grants"]}
+    assert {"person:ada", "person:bram"} <= granted
+    assert "person:cora" not in granted  # a known principal nobody allow-listed reads nothing
+    cora = [r for r in plan.check.rows if r.subject == "person:cora"]
+    assert not cora
+
+
+def test_an_unverified_email_alone_gets_no_grant(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    config = _config(
+        root,
+        serve={
+            "audience": ["ops"],
+            "auth": {"issuer": ISS, "allowed_identities": ["bram@example.org"]},
+        },
+    )
+    plan = plan_migration(config, root)
+    assert [u.entry for u in plan.unmapped] == ["bram@example.org"]
+    assert not any(g["to"].startswith("person:") for g in plan.block["grants"])
+    assert plan.check.ok
+
+
+def test_an_email_two_people_list_is_ambiguous(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    doc = yaml.safe_load((root / "principals.yaml").read_text(encoding="utf-8"))
+    for person in doc["people"]:
+        person["email"] = "shared@example.org"
+        person["email_verified"] = True
+    (root / "principals.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    config = _config(
+        root,
+        serve={
+            "audience": ["ops"],
+            "auth": {"issuer": ISS, "allowed_identities": ["shared@example.org"]},
+        },
+    )
+    plan = plan_migration(config, root)
+    assert "more than one" in plan.unmapped[0].reason
+
+
+def test_a_sub_without_an_issuer_is_reported(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    config = _config(root, serve={"audience": ["ops"], "auth": {"allowed_identities": ["u-ada"]}})
+    plan = plan_migration(config, root)
+    assert "serve.auth.issuer" in plan.unmapped[0].reason
+
+
+def test_allowed_clients_become_hosts(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    assert plan.block["hosts"] == {
+        "client-a": {"client": "client-a", "type": "public"},
+        "client-b": {"client": "client-b", "type": "public"},
+    }
+    assert any("client-b" in note for note in plan.notes)  # the read-only cap is said to be kept
+    assert compile_policy(plan.block).hosts
+
+
+def test_audience_roles_become_group_grants(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "a.md", audience=["ops", "finance"])
+    _page(root, "b.md", audience=["ops"])
+    _principals(root)
+    config = _config(
+        root,
+        serve={
+            "audience": ["ops", "finance"],
+            "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]},
+        },
+    )
+    plan = plan_migration(config, root)
+    on = {g["to"]: g["on"] for g in plan.block["grants"] if g["to"].startswith("group:")}
+    assert on == {
+        "group:finance": ["aud-finance+ops"],
+        "group:ops": ["aud-finance+ops", "aud-ops"],
+    }
+    assert plan.memberships == {"person:ada": ("finance", "ops")}
+
+
+def test_the_written_block_round_trips_through_compile_policy(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    text = yaml.safe_dump({"access": dict(plan.block)}, sort_keys=False)
+    policy = compile_policy(yaml.safe_load(text)["access"])
+    assert policy.version == 2
+    assert set(policy.stores) >= {"main", "unclassified", "owner-only", "aud-ops"}
+    assert all(store in policy.stores for g in policy.grants for store in g.on)
+
+
+def test_an_existing_storage_section_is_merged(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    config = _config(
+        root,
+        serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
+        storage={"history": "none"},
+    )
+    apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    written = load_config(root)
+    assert written["storage"]["history"] == "none"
+    assert "unclassified" in written["storage"]["adapters"]
+    load_policy(written)
+
+
+def test_an_access_section_holding_only_the_registry_path_is_kept(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    config = _config(root, serve={"audience": ["ops"]}, access={"principals": "principals.yaml"})
+    apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
+    assert load_config(root)["access"]["principals"] == "principals.yaml"
+    assert load_policy(load_config(root)).version == 2
+
+
+def test_a_location_name_clash_is_refused(tmp_path: Path) -> None:
+    root, _ = _audience_root(tmp_path)
+    config = _config(
+        root,
+        serve={"audience": ["ops"]},
+        storage={"adapters": {"unclassified": {"backing_store": "markdown", "surface_root": "u"}}},
+    )
+    with pytest.raises(MigrationRefused, match="unclassified"):
+        plan_migration(config, root)
+
+
+def test_every_known_principal_is_checked_including_owner(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    plan = plan_migration(config, root)
+    labels = [s.label for s in plan.subjects]
+    assert labels[0] == "owner" and set(labels[1:]) == {"person:ada", "person:bram"}
+    subject = Subject("person:zed", False, (), lambda page: False)
+    page = PageInfo("x.md", "wiki-markdown-embedded", "x.md", {})
+    result = check_read_sets(plan.block, [page], {"x.md": "main"}, [subject])
+    assert result.ok and result.rows[0].after == 0

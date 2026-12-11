@@ -175,6 +175,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum access migrate [--apply]` writes the first `access:` policy from
+  today's settings without widening any read (athenaeum#3303). It reads
+  `serve.audience`, each page's `access:` and `audience:`,
+  `serve.auth.allowed_identities`, `serve.auth.allowed_clients` and each store's
+  `_store/access.yaml`, and plans the block, the storage locations it needs and
+  the page moves that fill them: each audience role becomes a group grant, a
+  restricted page moves to the location for its audience set, untagged pages in
+  an audience-using install move to an owner-only `unclassified` location,
+  emails map to registry principals only with `email_verified: true` (unmapped
+  entries are reported), clients become `hosts:`, and store roles become grants.
+  A read-set checker proves for every known principal that the pages readable
+  after are a subset of those readable before; `--apply` refuses a plan that
+  fails it and re-checks the layout it produced. The default is a dry run that
+  changes nothing. The old settings stay in place.
+- Docs: the new guide `docs/guides/access-migration.md` describes the migration,
+  what it maps, and what to provision afterwards (athenaeum#3303).
 - `athenaeum.access.decide(ctx, right, resource)` answers an access question
   from a compiled policy and returns a `Decision` (`allowed`, `reason`,
   `grant`, `policy_version`), in the design's fixed order: policy validity,

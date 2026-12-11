@@ -103,6 +103,7 @@ access.directories.oidc_claims 3 access
 access.directories.scim 3 access
 access.directories.static 3 access
 access.install_key 3 access
+access.migrate 3 access
 access.policy 3 access
 access.predicate 3 access
 access.principals 3 access
