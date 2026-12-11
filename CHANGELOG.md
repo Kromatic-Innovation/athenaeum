@@ -81,17 +81,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Removed
+
+- `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
+  `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
+  `attestation_tiebreak`. Nothing called them once attestation stopped
+  deciding equal-rank conflicts, and none of them was in `athenaeum.__all__`
+  (athenaeum#3787).
+
 ### Changed
 
-- Witness attestation no longer decides a field-correction conflict between
-  two sources of equal rank. With `librarian.source_trust_enabled` on, a
-  claim whose page carried a verified `witness_ref` used to beat a newer
-  claim of the same rank; now the newer `observed_at` wins, as it does with
-  the setting off. A witnessed label records how a claim was entered, not
-  whether its value is correct. Rank differences, source-trust edges and
-  behaviour with the setting off are unchanged, and the demotion of a claim
-  whose witness chain is broken goes too, since it only fed this tie-break
-  (athenaeum#2334).
+- When two claims have the same source rank, the newer observation now wins.
+  Attestation is no longer used as a tie-break. Nothing changes when source
+  trust is off.
+- A claim whose witness chain is broken is no longer demoted when it
+  conflicts with a claim of the same source rank (athenaeum#2334).
 - A page description no longer loses dates, year ranges, record ids,
   version strings or decimal numbers. The contact-data strip that runs on
   every description now asks the sensitivity registry
