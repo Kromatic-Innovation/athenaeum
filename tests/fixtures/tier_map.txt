@@ -269,6 +269,7 @@ prompt_registry 7 orchestration
 prompt_safety 0 foundation
 provenance 0 foundation
 provider 3 provider
+provider_gate 4 records
 pull_diagnosis 7 orchestration
 push_floor_sweep 7 orchestration
 push_metrics 4 records

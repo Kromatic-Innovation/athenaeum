@@ -341,6 +341,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.provider import build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import load_config, local
 
     wiki_root = _wiki_root_or_error(args)
@@ -349,7 +350,12 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
 
-    client = build_llm_client(config, aspect="compile", knob="page_recompile")
+    client = build_llm_client(
+        config,
+        aspect="compile",
+        knob="page_recompile",
+        allowed_providers=store_allowed_providers(config),
+    )
     if client is None:
         print(
             "error: no LLM client is configured for the 'page_recompile' knob "
@@ -422,6 +428,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_apply import write_apply
     from athenaeum.provider import build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import load_config, local
 
     wiki_root = _wiki_root_or_error(args)
@@ -433,7 +440,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     # A client is only ever USED when the plan carries a `merge` group
     # (AC7(d)'s verify call); a structure-only plan with no merge applies
     # fine with none configured.
-    client = build_llm_client(config, aspect="compile", knob="verify")
+    client = build_llm_client(
+        config,
+        aspect="compile",
+        knob="verify",
+        allowed_providers=store_allowed_providers(config),
+    )
 
     acquired = _acquire_or_exit(knowledge_root, args, config)
     if isinstance(acquired, int):

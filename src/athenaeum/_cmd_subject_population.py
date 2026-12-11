@@ -171,6 +171,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         return 1
 
     from athenaeum.provider import ProviderConfigError, build_llm_client, resolve_provider
+    from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import load_config
 
     config = load_config(knowledge_root)
@@ -190,7 +191,12 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         )
         return 1
 
-    client = build_llm_client(config, aspect="compile", knob="classify")
+    client = build_llm_client(
+        config,
+        aspect="compile",
+        knob="classify",
+        allowed_providers=store_allowed_providers(config),
+    )
     if client is None:
         print(
             "error: no LLM client could be constructed for the 'classify' "

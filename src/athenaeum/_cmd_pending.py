@@ -466,6 +466,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     from athenaeum.answers import IngestAnswersReport, ingest_answers
     from athenaeum.decision_answers import apply_decision_answers
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import load_config
 
     target, target_exists = _probe_target(args.path)
@@ -505,7 +506,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # the pre-athenaeum#786 global-only call (AC6).
     anthropic_client = None
     try:
-        anthropic_client = build_llm_client(cfg, aspect="compile", knob="resolve")
+        anthropic_client = build_llm_client(
+            cfg, aspect="compile", knob="resolve", allowed_providers=store_allowed_providers(cfg)
+        )
     except ProviderConfigError as exc:
         # Issue athenaeum#540 (M14): a provider MISCONFIGURATION (e.g. a typo in the
         # backend name) is raised loudly by build_llm_client precisely so it
@@ -531,7 +534,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # fail-open-to-None-on-missing-key posture as the block above.
     classify_client = None
     try:
-        classify_client = build_llm_client(cfg, aspect="compile", knob="classify")
+        classify_client = build_llm_client(
+            cfg, aspect="compile", knob="classify", allowed_providers=store_allowed_providers(cfg)
+        )
     except ProviderConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -730,6 +735,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
         resolve_decision_provider,
     )
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import load_config
     from athenaeum.tiers import reresolve_open_questions
 
@@ -772,7 +778,9 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     # key resolves identically to the pre-athenaeum#786 global-only call (AC6).
     anthropic_client = None
     try:
-        anthropic_client = build_llm_client(cfg, aspect="compile", knob="resolve")
+        anthropic_client = build_llm_client(
+            cfg, aspect="compile", knob="resolve", allowed_providers=store_allowed_providers(cfg)
+        )
     except ProviderConfigError as exc:
         # Issue athenaeum#540 (M14): a provider MISCONFIGURATION (e.g. a typo in the
         # backend name) is raised loudly by build_llm_client precisely so it

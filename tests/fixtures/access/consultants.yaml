@@ -26,7 +26,7 @@ access:
       client_type: confidential
       identity:
         min: holder-attested
-      llm: denied
+      llm: []
       audit_reads: false
     consultant-private:
       scope: private

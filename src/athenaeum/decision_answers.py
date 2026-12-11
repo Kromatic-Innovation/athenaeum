@@ -2394,8 +2394,14 @@ def _page_recompile_verify_client(
     ):
         return None
     from athenaeum.provider import build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
 
-    return build_llm_client(config, aspect="compile", knob="verify")
+    return build_llm_client(
+        config,
+        aspect="compile",
+        knob="verify",
+        allowed_providers=store_allowed_providers(config),
+    )
 
 
 def _page_recompile_live_hash(wiki_root: Path, uid: str) -> tuple[str, str]:
