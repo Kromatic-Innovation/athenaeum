@@ -1866,7 +1866,10 @@ class StorageFacade:
         self._gate(caller, op, [loc for loc, _ in targets])
         data = self._screen_apply(caller, ref, data, job)
         if ref.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
+            first_location, first_key = targets[0]
+            data = self._stamp_raw(
+                caller, ref, data, self._stored_raw(first_location, first_key)
+            )
         with _undo.undo_operation():
             for location, key in targets:
                 self._undo_copy(location, key)
@@ -2006,11 +2009,39 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         return self._screen_ledger(caller, ref.namespace, ref.name, data)
 
-    def _stamp_view_raw(
-        self, name: str, location: str | None, data: bytes, caller: RequestContext
+    def _stamp_raw(
+        self, caller: RequestContext, ref: Ref, data: bytes, existing: bytes | None
     ) -> bytes:
-        """*data* as a directory view stores a NEW raw item *name*: stamped, once."""
-        return self._stamper.stamp(caller or self._caller(), Ref("raw", name, None, location), data)
+        """*data* as the raw item *ref* is stored: stamped when new, else its stored core kept.
+
+        A stamper that defines ``carry(context, ref, data, stored)`` is given the stored
+        bytes of an item being rewritten and keeps the label the engine stored
+        (athenaeum#3293); any other stamper is asked to stamp as for a new item.
+        """
+        carry = getattr(self._stamper, "carry", None)
+        if existing is not None and carry is not None:
+            return bytes(carry(caller, ref, data, existing))
+        return self._stamper.stamp(caller, ref, data)
+
+    def _stored_raw(self, location: str, key: Key) -> bytes | None:
+        """The bytes now stored at *key* of *location*, or ``None`` when there are none."""
+        backend = self._locations[location].backend
+        try:
+            return backend.read(key) if backend.stat(key) is not None else None
+        except NotFoundError:
+            return None
+
+    def _stamp_view_raw(
+        self,
+        name: str,
+        location: str | None,
+        data: bytes,
+        caller: RequestContext,
+        existing: bytes | None,
+    ) -> bytes:
+        """*data* as a directory view stores the raw item *name* (see :meth:`_stamp_raw`)."""
+        ref = Ref("raw", name, None, location)
+        return self._stamp_raw(caller or self._caller(), ref, data, existing)
 
     def _screen_for_view(
         self,
@@ -2994,7 +3025,7 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         data = self._screen_ledger(caller, key.namespace, key.name, data)
         if key.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
+            data = self._stamp_raw(caller, ref, data, self._stored_raw(location, key))
         return data
 
     def _mark_applied_raw(self, steps: Sequence[_txn.Step], outcomes: Sequence[str]) -> None:

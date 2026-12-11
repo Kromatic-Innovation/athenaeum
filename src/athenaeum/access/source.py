@@ -22,12 +22,12 @@ is copied from the item's own frontmatter into ``declared``
 
 Rules:
 
-* A label already on the bytes is a caller's, and is dropped, unless the caller is a
-  local routine of the install (``cli``, ``hook``, ``hand-edit``, ``scheduled``)
-  rewriting an item whose label still matches its body (``content_digest``): the
-  routine read the item back and the engine's own label is kept, so a routine that
-  edits an item's frontmatter never rewrites its core. The digest checks that the
-  body is the one the label was written for; it does not prove who wrote the label.
+* A label in the bytes a caller supplies is never kept: it is dropped and logged, and
+  the item gets a fresh one. The only label that survives a rewrite is the one the
+  engine already stored for the item (:meth:`AccessStamper.carry`, given the stored
+  bytes by the facade): its core is written into the new bytes as it was. The
+  ``content_digest`` is unkeyed, so it detects a changed body but cannot show who wrote
+  a label; a rewrite that changes the body leaves the digest describing the first write.
 * Authorship is ``declared`` for an agent's claim, ``local-account`` for a command
   line, hook, hand edit or scheduled routine, and ``unknown`` otherwise. The
   reserved values (``key-signed``, ``confirmed``, ``witnessed``) are never produced.
@@ -83,8 +83,6 @@ LABEL_KEY = "athenaeum_source"
 #: The label's own format version, its ``v`` field.
 LABEL_VERSION = 1
 
-#: Local routines of the install: the only callers whose existing label is kept.
-_LOCAL_ROUTINES = frozenset({"cli", "hook", "hand-edit", "scheduled"})
 #: The system callers that are the install's operator at the command line.
 _OPERATOR = frozenset({"cli", "hook", "hand-edit"})
 _LIBRARIAN_ID = "service:librarian"
@@ -287,6 +285,36 @@ class AccessStamper:
             _LOGGER.warning("dropped file %s is held in quarantine: no principal is mapped", name)
         return held
 
+    def carry(self, context: RequestContext, ref: Any, data: bytes, stored: bytes) -> bytes:
+        """*data* as a rewrite of the item whose stored bytes are *stored*.
+
+        The label the engine already stored is the only one that survives: its core is
+        written into *data* as it was, whatever label *data* has or lacks (a different
+        one is dropped and logged). A stored item with no label is a legacy item and
+        stays without one; the label of *data* is dropped all the same.
+        """
+        name = str(getattr(ref, "name", ""))
+        base = name.rpartition("/")[2]
+        jsonl = _is_jsonl(base)
+        if base.startswith("_") or not (jsonl or base.endswith(".md")):
+            return data
+        try:
+            text, old = data.decode("utf-8"), stored.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+        kept = read_label(old, jsonl=jsonl)
+        clean, had = strip_label(text, jsonl=jsonl)
+        if had and read_label(text, jsonl=jsonl) != kept:
+            _LOGGER.warning(
+                "dropped a caller-supplied %s from raw item %s: the engine writes it",
+                LABEL_KEY,
+                name,
+            )
+        if kept is None:
+            return clean.encode("utf-8") if had else data
+        out = _insert_jsonl(clean, kept) if jsonl else _insert_markdown(clean, kept)
+        return out.encode("utf-8")
+
     def stamp(self, context: RequestContext, ref: Any, data: bytes) -> bytes:
         name = str(getattr(ref, "name", ""))
         base = name.rpartition("/")[2]
@@ -298,14 +326,6 @@ class AccessStamper:
         except UnicodeDecodeError:
             _LOGGER.warning("raw item %s is not UTF-8 text; it carries no source label", name)
             return data
-        existing = read_label(text, jsonl=jsonl)
-        if (
-            existing is not None
-            and context.transport == "system"
-            and context.system_name in _LOCAL_ROUTINES
-            and verify_label(text, jsonl=jsonl)
-        ):
-            return data  # an engine-written label read back by a local routine: kept
         clean, had = strip_label(text, jsonl=jsonl)
         if had:
             _LOGGER.warning(

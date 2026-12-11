@@ -103,11 +103,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   engine's own. Authorship is `declared` for an agent, `local-account` for the
   command line, hooks and scheduled routines and `unknown` for a drop. A
   caller-supplied `athenaeum_source` is dropped, logged and named in the
-  `remember` reply. A local routine that reads an item back and rewrites it
-  keeps its label when the body still matches the digest, so no routine
-  rewrites a core. A raw item a directory view creates (import-memory, the
+  `remember` reply, whoever the caller is: the engine never trusts a label
+  in the bytes it is given, because the digest is unkeyed and anyone can
+  compute it. The only label that survives a rewrite is the one the store
+  already holds for that item: a write over an existing item, through the
+  facade or a directory view, carries the stored core over as it was, so no
+  routine rewrites a core (a compile run leaves every raw item's core
+  byte-identical). A raw item a directory view creates (import-memory, the
   correction batch writer, correction handoffs, drop restore) is stamped
-  too; an item it rewrites is stored as given. Only the write that creates
+  too. Pages do not yet record the `request_id` of the raw items they were
+  compiled from. Only the write that creates
   an item is stamped, not an append to one that exists; files starting with
   `_` and files that are not `.md` or `.jsonl` are not items. On a
   multi-principal install (an `access:` block) a dropped intake file is

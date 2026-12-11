@@ -284,8 +284,13 @@ Rules:
   today every dropped intake file on a multi-principal install is quarantined:
   adoption leaves it where it is, unadopted, names it in the adoption report
   and logs it.
-- Compile copies the core by `request_id`. A test asserts that no routine
-  rewrites it.
+- A label in the bytes a caller supplies is never kept, whoever the caller is:
+  the digest is unkeyed, so it shows a changed body but not who wrote the
+  label. The only label that survives a rewrite is the one the store already
+  holds for the item; its core is carried over as it was.
+- No routine rewrites the core, and a test runs a real compile over a stamped
+  item to show it. Compiled pages do not yet record the `request_id` of the
+  raw items they came from; that link is planned.
 
 Before the label, a remote `remember` was authenticated but the verified identity
 never reached the raw file, and host and device were recorded nowhere. The label

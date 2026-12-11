@@ -171,16 +171,48 @@ def test_the_stamper_drops_a_caller_block_from_a_request(
     assert label_of(out, name)["on_behalf_of"] == "owner"
 
 
-def test_a_local_routine_keeps_an_engine_label_that_still_matches_its_body() -> None:
-    first = stamp(access.context.stdio("Client"), "a.md", b"---\ntitle: T\n---\nBody\n")
-    edited = first.decode().replace("title: T", "title: T\noriginSessionId: s-1").encode()
-    for who in (access.context.cli(), access.context.scheduled(), access.context.hook()):
-        assert stamp(who, "a.md", edited) == edited  # the core is kept
-    # a request never keeps one, and a body that no longer matches is not kept
-    assert stamp(access.context.stdio("Client"), "a.md", edited) != edited
-    changed = edited.replace(b"Body", b"Other body")
-    assert stamp(access.context.cli(), "a.md", changed) != changed
-    assert label_of(stamp(access.context.cli(), "a.md", changed))["submitter"] == "owner"
+def forged_with_valid_digest(body: str = "Body\n") -> bytes:
+    """A label a caller wrote by hand, with a digest that matches its body."""
+    clean = f"---\ntitle: T\n---\n{body}"
+    label = {
+        "v": 1,
+        "request_id": "req_forged",
+        "signed_at": "2020-01-01T00:00:00Z",
+        "store_id": "elsewhere",
+        "transport": "cli",
+        "submitter": "someone-else",
+        "asserter": {"principal": "boss", "kind": "self", "authorship": "local-account"},
+        "content_digest": source._digest(body, False),
+    }
+    return source._insert_markdown(clean, label).encode()
+
+
+@pytest.mark.parametrize("who", ["cli", "hook", "scheduled", "hand_edit"])
+def test_a_label_in_caller_data_is_never_kept_even_from_a_local_routine(
+    who: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    forged = forged_with_valid_digest()
+    assert source.verify_label(forged.decode())  # self-consistent: the digest is no proof
+    ctx = getattr(access.context, who)()
+    with caplog.at_level("WARNING"):
+        out = stamp(ctx, "a.md", forged)
+    label = label_of(out)
+    assert label["request_id"] != "req_forged" and label["store_id"] != "elsewhere"
+    assert label["submitter"] != "someone-else"
+    assert "boss" not in out.decode() and out.decode().count("athenaeum_source") == 1
+    assert "dropped a caller-supplied athenaeum_source" in caplog.text
+
+
+def test_a_new_item_put_with_a_forged_label_gets_the_engines(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with acting_as(access.context.cli()):
+        store = open_stamped(tmp_path)
+        with caplog.at_level("WARNING"):
+            store.raw.put("s/new.md", forged_with_valid_digest())
+    label = label_of(store.raw.read("s/new.md"))
+    assert label["submitter"] == "owner" and label["request_id"] != "req_forged"
+    assert "dropped a caller-supplied athenaeum_source" in caplog.text
 
 
 # -- the core is identical after compile ---------------------------------------------------
@@ -236,6 +268,30 @@ def test_a_put_over_an_item_by_a_local_routine_keeps_the_core(tmp_path: Path) ->
     with acting_as(access.context.scheduled()):
         store.raw.put("s/a.md", edited)
     assert core_of(store.raw.read("s/a.md"), "a.md") == core_of(first)
+
+
+def test_a_put_over_an_item_carries_the_stored_core_whatever_label_the_data_has(
+    tmp_path: Path,
+) -> None:
+    with acting_as(access.context.stdio("Client")):
+        store = open_stamped(tmp_path)
+        store.raw.put("s/a.md", b"---\ntitle: T\n---\nBody\n")
+    first = store.raw.read("s/a.md")
+    with acting_as(access.context.cli()):
+        store.raw.put("s/a.md", forged_with_valid_digest("Edited\n"))  # a different label
+        forged = store.raw.read("s/a.md")
+        store.raw.put("s/a.md", b"no label at all\n")  # none
+        bare = store.raw.read("s/a.md")
+    assert core_of(forged) == core_of(first) == core_of(bare)
+    assert b"someone-else" not in forged and b"Edited" in forged
+    assert source.strip_label(bare.decode())[0] == "no label at all\n"
+
+
+def test_a_legacy_item_without_a_label_stays_without_one_when_rewritten() -> None:
+    out = source.stamper(None, None).carry(
+        access.context.cli(), Ref("raw", "s/legacy.md"), forged_with_valid_digest(), b"legacy\n"
+    )
+    assert b"athenaeum_source" not in out
 
 
 # -- authorship ----------------------------------------------------------------------------
@@ -424,8 +480,10 @@ def test_an_explicit_stamper_wins_over_the_installed_one(tmp_path: Path) -> None
 # -- items a directory view creates ---------------------------------------------------------
 
 
-def test_a_directory_view_stamps_only_a_new_raw_item(tmp_path: Path) -> None:
-    """The one seam of every dir_view raw creator: a create is stamped, a rewrite is not."""
+def test_a_directory_view_stamps_a_new_raw_item_and_keeps_the_core_of_a_rewrite(
+    tmp_path: Path,
+) -> None:
+    """The one seam of every dir_view raw creator: a create is stamped, a rewrite keeps the core."""
     from athenaeum.storage import dir_view
 
     with acting_as(access.context.cli()):
@@ -433,14 +491,20 @@ def test_a_directory_view_stamps_only_a_new_raw_item(tmp_path: Path) -> None:
         raw = dir_view(tmp_path / "knowledge" / "raw")
         raw.files.put("s/a.md", b"first\n")
         created = (tmp_path / "knowledge" / "raw" / "s" / "a.md").read_bytes()
-        raw.files.put("s/a.md", b"second\n")  # a rewrite keeps today's behaviour
+        raw.files.put("s/a.md", b"second\n")  # a rewrite: the stored core is carried over
+        rewritten = (tmp_path / "knowledge" / "raw" / "s" / "a.md").read_bytes()
+        raw.files.put("s/a.md", forged_with_valid_digest("third\n"))  # a different label
+        forged = (tmp_path / "knowledge" / "raw" / "s" / "a.md").read_bytes()
         raw.files.put("s/b.jsonl", b'{"record":"batch","schema_version":1}\n', expect=None)
         dir_view(tmp_path / "knowledge" / "wiki").files.put("p.md", b"a page\n")
         (tmp_path / "knowledge" / "raw" / "_ledger.jsonl").parent.mkdir(exist_ok=True)
         raw.files.put("_ledger.jsonl", b'{"x":1}\n')
     base = tmp_path / "knowledge"
     assert source.verify_label(created.decode())
-    assert (base / "raw" / "s" / "a.md").read_bytes() == b"second\n"
+    assert core_of(rewritten) == core_of(created)
+    assert source.strip_label(rewritten.decode())[0] == "second\n"
+    assert core_of(forged) == core_of(created) and forged.count(b"athenaeum_source") == 1
+    assert b"someone-else" not in forged and b"third" in forged
     assert source.verify_label((base / "raw" / "s" / "b.jsonl").read_text(), jsonl=True)
     assert (base / "wiki" / "p.md").read_bytes() == b"a page\n"
     assert (base / "raw" / "_ledger.jsonl").read_bytes() == b'{"x":1}\n'
@@ -529,3 +593,78 @@ def test_only_dropped_intake_items_are_held() -> None:
     assert not held.holds_drop(drop, Ref("raw", "d/x.txt"))
     assert not held.holds_drop(access.context.cli(), Ref("raw", "d/x.md"))
     assert not source.stamper(None, None).holds_drop(drop, Ref("raw", "d/x.md"))
+
+
+# -- a real compile run leaves the core alone ------------------------------------------------
+
+
+def test_a_librarian_compile_run_leaves_every_raw_core_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC: the core is identical after compile (a real run, with a fake model client).
+
+    The run compiles the stamped auto-memory item into a wiki entry (retire is off, so
+    the item stays in the intake tree) and its label is byte for byte the one written.
+    """
+    from unittest.mock import MagicMock
+
+    import anthropic as anthropic_mod
+
+    from athenaeum.librarian import run
+    from athenaeum.merge import AUTO_WIKI_PREFIX
+    from tests.test_librarian_auto_memory import (
+        _git_init,
+        _write_am,
+        _write_clusters,
+        _write_config,
+    )
+
+    client = MagicMock()
+    client.messages.create.return_value = MagicMock(content=[MagicMock(text="{}")])
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
+    monkeypatch.setattr(
+        "athenaeum.retire.default_projects_root", lambda: tmp_path / "_no_such_projects_root"
+    )
+    monkeypatch.setattr(
+        "athenaeum.retire.resolve_cache_dir", lambda *a, **k: tmp_path / "_no_such_cache_dir"
+    )
+    kb = tmp_path / "knowledge"
+    scope = kb / "raw" / "auto-memory" / "-proj-home"
+    _write_am(
+        scope,
+        "user_berlin.md",
+        name="Berlin address",
+        session="sess-1",
+        turn=3,
+        body="The owner lives in Berlin, Germany.",
+    )
+    _write_clusters(
+        kb,
+        [
+            {
+                "cluster_id": "home-0001",
+                "member_paths": ["-proj-home/user_berlin.md"],
+                "centroid_score": 1.0,
+                "rationale": "singleton",
+            }
+        ],
+    )
+    _write_config(kb)
+    with (kb / "athenaeum.yaml").open("a") as cfg:
+        cfg.write("librarian:\n  retire: false\n")  # the item stays in the intake tree
+    (kb / "wiki").mkdir(parents=True, exist_ok=True)
+    item = scope / "user_berlin.md"
+    stamped = stamp(
+        access.context.stdio("Client"), "auto-memory/-proj-home/user_berlin.md", item.read_bytes()
+    )
+    item.write_bytes(stamped)
+    _git_init(kb)
+    before = core_of(stamped)
+
+    with acting_as(access.context.scheduled()), access.authorizing():
+        assert run(raw_root=kb / "raw", wiki_root=kb / "wiki", knowledge_root=kb) == 0
+
+    assert list((kb / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md")), "the run compiled the item"
+    assert core_of(item.read_bytes()) == before  # still there, label untouched
+    assert source.verify_label(item.read_text())
