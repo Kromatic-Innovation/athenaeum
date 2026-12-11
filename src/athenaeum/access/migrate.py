@@ -587,26 +587,38 @@ def check_read_sets(
     except PolicyError as exc:
         raise MigrationRefused(f"the generated policy is invalid: {exc}") from exc
     page_list = list(pages)
+    # A remote subject reaches the store through a client. Today that client must be
+    # in ``allowed_clients`` (which became ``hosts:``), so the after set is what the
+    # subject reads through ANY registered host: the union over hosts. With no
+    # ``hosts:`` block there is no client condition and one unhosted pass is exact.
+    host_ids: list[tuple[str | None, str | None]] = [
+        (host_id, str(block.get("type", "public")) if isinstance(block, Mapping) else None)
+        for host_id, block in sorted(policy.hosts.items())
+    ] or [(None, None)]
     rows: list[CheckRow] = []
     for subject in subjects:
         kind = PrincipalKind.PERSON
-        ctx = AccessContext(
-            policy=policy,
-            principal_id=None if subject.is_owner else subject.label,
-            kind=PrincipalKind.SERVICE if subject.label.startswith("service:") else kind,
-            known=True,
-            active=True,
-            groups=tuple(subject.groups),
-            is_owner=subject.is_owner,
-            channel=Channel.HTTP if not subject.is_owner else Channel.CLI,
-            proof=IdentityProof.TOKEN_VERIFIED,
-        )
         before = {p.key for p in page_list if subject.before(p)}
-        after = {
-            p.key
-            for p in page_list
-            if decide(ctx, Right.READ, f"loc:{layout.get(p.key, p.surface)}").allowed
-        }
+        after: set[str] = set()
+        for host, client_type in [(None, None)] if subject.is_owner else host_ids:
+            ctx = AccessContext(
+                policy=policy,
+                principal_id=None if subject.is_owner else subject.label,
+                kind=PrincipalKind.SERVICE if subject.label.startswith("service:") else kind,
+                known=True,
+                active=True,
+                groups=tuple(subject.groups),
+                is_owner=subject.is_owner,
+                channel=Channel.HTTP if not subject.is_owner else Channel.CLI,
+                host=host,
+                client_type=client_type,
+                proof=IdentityProof.TOKEN_VERIFIED,
+            )
+            after |= {
+                p.key
+                for p in page_list
+                if decide(ctx, Right.READ, f"loc:{layout.get(p.key, p.surface)}").allowed
+            }
         rows.append(
             CheckRow(
                 subject=subject.label,
