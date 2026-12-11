@@ -114,18 +114,6 @@ def _read_page_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def write_page_text(path: Path, text: str) -> None:
-    """Replace the file at *path* with *text* (atomic; parents are created).
-
-    A ``.md`` file whose name does not start with ``_`` is a page and goes through
-    the page door; any other name an operator may have given (an archive such as
-    ``_x_archive.md``) goes through the file door.
-    """
-    view = dir_view(path.parent)
-    is_page = path.name.endswith(".md") and not path.name.startswith("_")
-    (view.pages if is_page else view.files).put(path.name, text.encode("utf-8"))
-
-
 def _classified_values(
     text: str, recognizer_name: str, config: dict[str, Any] | None
 ) -> list[str]:
