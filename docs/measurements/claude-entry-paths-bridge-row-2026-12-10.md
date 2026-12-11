@@ -42,4 +42,5 @@ This is a safe miss, not a false positive: a locally typed prompt in such a sess
 
 ## Not done here
 
+- Separating a locally typed prompt from a remote one inside a Remote Control session, tracked in athenaeum#3868. Until then a local human prompt in such a session is labelled `bridge` and excluded from interactive intake.
 - Enabling the witness ledger on the live deployment, and the first-nightly `athenaeum receipts attest-readout` (athenaeum#2161's remaining criterion). That waits on the operator's decision about what may rely on the `interactive` channel ([witness-interactive-by-host-platform-2026-12-07](witness-interactive-by-host-platform-2026-12-07.md)).

@@ -248,7 +248,7 @@ launch argument, so the check runs again whenever the session's cached
 turns of the same process are never re-checked.
 
 Channels: `bridge` when `CLAUDE_CODE_BRIDGE_SESSION_ID` is set (ruling 8,
-never human, checked first); `interactive` requires
+never human, checked first; the variable is process-wide in a Remote Control session, so prompts typed at the local keyboard there are classified `bridge` too, which is conservative and never over-attests: see [the measurement](../measurements/claude-entry-paths-bridge-row-2026-12-10.md) and athenaeum#3868); `interactive` requires
 `CLAUDE_CODE_ENTRYPOINT == "cli"`, `CLAUDE_CODE_SESSION_ATTENDED == "1"`, and a controlling tty on the `CLAUDE_PID` process (`CLAUDE_CODE_CHILD_SESSION`
 is recorded in `signals` but is not an input: claude sets it to `"1"` in every
 hook env, top-level typed prompts included, athenaeum#2161); `headless` when the entrypoint starts with `sdk` or attended is
