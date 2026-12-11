@@ -48,14 +48,37 @@ import stat
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from athenaeum.clock import now_epoch
 from athenaeum.storage import local
 from athenaeum.storage.routing import Discard, Ref
 
-if TYPE_CHECKING:
-    from athenaeum.storage.facade import StorageFacade
+
+class StorageFacade(Protocol):
+    """What this module uses of :class:`athenaeum.storage.facade.StorageFacade`.
+
+    A protocol rather than an import: the facade imports this module to file the undo
+    copy of every replace and delete (athenaeum#3790), so an edge back would be a cycle.
+    """
+
+    @property
+    def _locations(self) -> Any: ...
+
+    @property
+    def _serial(self) -> int: ...
+
+    def _resolve(self, ref: Ref, field: str | None) -> Any: ...
+
+    def read(
+        self, ref: Ref, field: str | None = None, *, max_bytes: int | None = None
+    ) -> bytes: ...
+
+    def put(
+        self, ref: Ref, data: bytes, *, expect: Any = ..., field: str | None = None
+    ) -> dict[str, str]: ...
+
+    def ref_for_path(self, path: Any) -> Ref: ...
 
 __all__ = [
     "UNDO_AREA_KIND",

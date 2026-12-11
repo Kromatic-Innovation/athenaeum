@@ -1931,6 +1931,23 @@ class StorageFacade:
             cache_dir=self._cache_dir,
         )
 
+    def forget_undo(self, ref: Ref) -> list[str]:
+        """Remove every undo copy this store filed for *ref*; return the removed ids.
+
+        For an erasure that removes an object with :meth:`delete` (the off-corpus erasure):
+        the delete files an undo copy like any other, and an erased object's bytes must
+        not outlive the erasure in the undo area (athenaeum#3790).
+        """
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            return []
+        removed: list[str] = []
+        for location, key in targets:
+            removed += _undo.forget_undo(
+                Ref(key.namespace, key.name, None, location), cache_dir=self._cache_dir
+            )
+        return removed
+
     def _forget_undo_path(self, path: str) -> list[str]:
         """Remove every undo entry filed for the file at the absolute *path* (an erasure)."""
         try:

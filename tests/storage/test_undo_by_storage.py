@@ -461,3 +461,43 @@ def test_no_explicit_undo_call_outside_storage_except_the_declared_ones() -> Non
     assert not stale, f"{stale} no longer call put_undo*: remove them from EXPLICIT_UNDO_CALLERS"
     for reason in EXPLICIT_UNDO_CALLERS.values():
         assert reason.strip()
+
+
+@pytest.mark.parametrize("through_store", [True, False])
+def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) -> None:
+    """An off-corpus record is erased, not archived: no undo copy outlives the erasure."""
+    from athenaeum import off_corpus
+
+    off_dir = tmp_path / "off-corpus-store"
+    off_dir.mkdir()
+    secret = b"---\nname: Claim\ntype: erasure-claim\n---\na fact that must be erasable\n"
+    (off_dir / "claim.md").write_bytes(secret)
+    config: dict[str, Any] = {
+        "off_corpus": {"enabled": True, "adapter": "off-corpus-test"},
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "off-corpus-test": {
+                    "backing_store": "markdown",
+                    "surface_root": str(off_dir),
+                    "corpus_policy": {
+                        "embedded": False,
+                        "recallable": True,
+                        "merge_eligible": False,
+                    },
+                }
+            },
+            "mapping": {"erasure-claim": "off-corpus-test"},
+        },
+    }
+    root = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    store = open_store(config, root, create=True, cache_dir=cache)
+    ref = Ref("pages", "claim.md", None, "off-corpus-test")
+    store.put(ref, secret + b"v2\n")  # an earlier replace filed a copy of the record
+    assert _entries(cache)
+    assert off_corpus.erase_off_corpus_record(
+        config, root, cache, "claim.md", store=store if through_store else None
+    )
+    assert not (off_dir / "claim.md").exists()
+    assert _entries(cache) == []
