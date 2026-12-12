@@ -98,55 +98,242 @@ athenaeum_venv_plan() {
 # Exit status for "another live process holds the venv lock" (EX_TEMPFAIL).
 ATHENAEUM_VENV_BUSY=75
 
-# The venv lock: `<dir>/.venv.lock`, created with mkdir (atomic, and portable;
-# macOS ships no flock) and holding a `pid` file. It is held by the deploy
-# script's own process ($$, which a `( ... )` subshell keeps), for the whole of
-# a rebuild and of deploy-sync's restore+install. Returns:
-#   0   acquired now (the caller releases it)
-#   2   already held by this process (the caller must NOT release it)
-#   75  held by another live process: nothing was touched
+# The venv lock: `<dir>/.venv.lock`, a directory created with mkdir (atomic and
+# portable; macOS ships no flock). It holds RECORDS of the processes doing the
+# work, each with the process's start time so a reused PID never reads as the
+# holder:
+#   pid        the acquiring shell: its PID, start time and a run token
+#   w.<pid>    a worker of that run: a subshell that joined it, or a pip/venv
+#              child started by athenaeum_venv_run_registered
+# The lock is LIVE while any record names a live process, so killing only the
+# top-level deploy script (whose EXIT trap drops its own record) leaves the
+# lock held by the rebuild and pip it started, and no other run touches
+# `.venv` or `.venv.old` under them. A lock with no live record is a crashed
+# run's and is cleared. A lock directory with no record at all is treated as
+# live for one minute (its owner may be between mkdir and the record write).
+#
+# athenaeum_venv_lock_acquire <dir> returns:
+#   0   acquired now; this process is the owner
+#   2   this same process already owns it (a no-op; release is a no-op too)
+#   3   a subshell of the owning run: joined as a worker (release drops it)
+#   75  held by another live run: nothing touched, the holder PID and the
+#       manual remedy on stderr
 #   1   could not create it
-# A lock whose PID is dead is a crashed run's: it is removed and retaken. A lock
-# with no PID yet is treated as live (its holder may be between mkdir and the
-# pid write) unless it is over a minute old.
-athenaeum_venv_lock_acquire() {
-  local dir="${1:-.}" lock pid tries=0
-  lock="${1:-.}/.venv.lock"
-  while [ "$tries" -lt 2 ]; do
-    tries=$((tries + 1))
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "$$" >"$lock/pid"
-      return 0
-    fi
-    [ -d "$lock" ] || return 1
-    pid="$(head -1 "$lock/pid" 2>/dev/null)"
-    case "$pid" in
-      '' | *[!0-9]*)
-        if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-          echo "deploy-venv: removing ${lock} with no holder PID (left by a crashed run)" >&2
-          rm -rf "$lock"
-          continue
-        fi
-        echo "deploy-venv: ${lock} is being taken by another run; leaving ${dir}/.venv alone. If no deploy is running: rm -rf ${lock}" >&2
-        return "$ATHENAEUM_VENV_BUSY"
-        ;;
-    esac
-    [ "$pid" = "$$" ] && return 2
-    if kill -0 "$pid" 2>/dev/null; then
-      echo "deploy-venv: a venv rebuild is in progress in ${dir} (pid ${pid}); leaving ${dir}/.venv alone. Re-run after it finishes." >&2
-      return "$ATHENAEUM_VENV_BUSY"
-    fi
-    echo "deploy-venv: removing stale ${lock} (pid ${pid} is not running)" >&2
-    rm -rf "$lock"
+# Run identity is a token in an unexported shell variable, which `( ... )`
+# subshells inherit and other processes do not.
+
+# This shell's own PID, also inside a `( ... )` subshell. bash 3.2 (macOS
+# /bin/bash) has no BASHPID; `exec` makes sh a direct child of this shell.
+# Sets _AV_SELF (call it directly, never inside $(...)).
+_athenaeum_self_pid() {
+  _AV_SELF="${BASHPID:-}"
+  [ -n "$_AV_SELF" ] || _AV_SELF="$(exec sh -c 'echo $PPID')"
+}
+
+# A process's start time as `ps` reports it, normalised; empty when unknown.
+_athenaeum_proc_start() {
+  ps -o lstart= -p "$1" 2>/dev/null | head -1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+# True when PID $1 is alive and (when $2 is non-empty) still the process that
+# started at $2. Without a usable `ps`, falls back to kill -0, where EPERM (a
+# live process of another user) counts as alive.
+_athenaeum_pid_alive() {
+  local now
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+  now="$(_athenaeum_proc_start "$1")"
+  if [ -n "$now" ]; then
+    [ -z "$2" ] || [ "$now" = "$2" ]
+    return
+  fi
+  kill -0 "$1" 2>/dev/null && return 0
+  case "$(kill -0 "$1" 2>&1)" in *ermit*) return 0 ;; esac
+  return 1
+}
+
+# Echo the first live PID recorded in lock dir $1; non-zero when none.
+_athenaeum_lock_live_pid() {
+  local lock="$1" rec pid start
+  if [ -f "$lock/pid" ]; then
+    pid="$(sed -n 1p "$lock/pid" 2>/dev/null)"
+    start="$(sed -n 2p "$lock/pid" 2>/dev/null)"
+    _athenaeum_pid_alive "$pid" "$start" && { printf '%s' "$pid"; return 0; }
+  fi
+  for rec in "$lock"/w.*; do
+    [ -f "$rec" ] || continue
+    pid="${rec##*/w.}"
+    start="$(sed -n 1p "$rec" 2>/dev/null)"
+    _athenaeum_pid_alive "$pid" "$start" && { printf '%s' "$pid"; return 0; }
   done
   return 1
 }
 
-# Release the venv lock, but only if this process holds it.
+# True when lock dir $1 holds no record at all.
+_athenaeum_lock_empty() {
+  local rec
+  [ -f "$1/pid" ] && return 1
+  for rec in "$1"/w.*; do [ -f "$rec" ] && return 1; done
+  return 0
+}
+
+_athenaeum_lock_busy_msg() {
+  echo "deploy-venv: ${2}/.venv.lock is held by live pid ${1} (a venv rebuild or reinstall is running); leaving ${2}/.venv alone. Retry after it finishes. If pid ${1} is not a deploy run: rm -rf ${2}/.venv.lock" >&2
+}
+
+athenaeum_venv_lock_acquire() {
+  local dir="${1:-.}" lock owner tok live moved start
+  lock="${1:-.}/.venv.lock"
+  _athenaeum_self_pid
+  if mkdir "$lock" 2>/dev/null; then
+    _athenaeum_lock_write_owner "$lock"
+    return 0
+  fi
+  [ -d "$lock" ] || return 1
+  owner="$(sed -n 1p "$lock/pid" 2>/dev/null)"
+  tok="$(sed -n 3p "$lock/pid" 2>/dev/null)"
+  if [ -n "$tok" ] && [ "$tok" = "${_AV_LOCK_TOKEN:-}" ]; then
+    [ "$owner" = "$_AV_SELF" ] && return 2
+    _athenaeum_lock_add_worker "$dir" "$_AV_SELF"
+    return 3
+  fi
+  if live="$(_athenaeum_lock_live_pid "$lock")"; then
+    _athenaeum_lock_busy_msg "$live" "$dir"
+    return "$ATHENAEUM_VENV_BUSY"
+  fi
+  if _athenaeum_lock_empty "$lock" \
+    && [ -z "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+    echo "deploy-venv: ${lock} is being taken by another run; leaving ${dir}/.venv alone. If no deploy is running: rm -rf ${lock}" >&2
+    return "$ATHENAEUM_VENV_BUSY"
+  fi
+  echo "deploy-venv: removing stale ${lock} (no recorded process is running)" >&2
+  # Rename first (atomic: one contender wins), then take it with ONE mkdir; a
+  # contender that loses either step reads as busy, never as the owner.
+  moved="${lock}.stale.${_AV_SELF}.${RANDOM}"
+  mv "$lock" "$moved" 2>/dev/null || {
+    echo "deploy-venv: another run is clearing ${lock}; leaving ${dir}/.venv alone" >&2
+    return "$ATHENAEUM_VENV_BUSY"
+  }
+  rm -rf "$moved"
+  if mkdir "$lock" 2>/dev/null; then
+    _athenaeum_lock_write_owner "$lock"
+    return 0
+  fi
+  echo "deploy-venv: another run took ${lock}; leaving ${dir}/.venv alone" >&2
+  return "$ATHENAEUM_VENV_BUSY"
+}
+
+_athenaeum_lock_write_owner() {
+  local start
+  start="$(_athenaeum_proc_start "$_AV_SELF")"
+  _AV_LOCK_TOKEN="${_AV_SELF}.${RANDOM}${RANDOM}"
+  printf '%s\n%s\n%s\n' "$_AV_SELF" "$start" "$_AV_LOCK_TOKEN" >"$1/pid"
+}
+
+# Record PID $2 as a worker of the run holding <dir>'s lock (no-op without one).
+_athenaeum_lock_add_worker() {
+  [ -d "$1/.venv.lock" ] || return 0
+  _athenaeum_proc_start "$2" >"$1/.venv.lock/w.$2"
+}
+
+# Drop record file $2 of lock dir $1; remove the lock once no record is left.
+_athenaeum_lock_drop() {
+  rm -f "$2"
+  _athenaeum_lock_empty "$1" && rm -rf "$1"
+  return 0
+}
+
+# Release this process's part of <dir>'s lock: the owner record when this
+# process owns it (with this run's token), else this process's worker record.
+# Idempotent, so a trap firing after the normal release is harmless.
 athenaeum_venv_lock_release() {
   local lock="${1:-.}/.venv.lock"
-  [ "$(head -1 "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"
+  [ -d "$lock" ] || return 0
+  _athenaeum_self_pid
+  if [ "$(sed -n 1p "$lock/pid" 2>/dev/null)" = "$_AV_SELF" ] \
+    && [ "$(sed -n 3p "$lock/pid" 2>/dev/null)" = "${_AV_LOCK_TOKEN:-}" ]; then
+    _athenaeum_lock_drop "$lock" "$lock/pid"
+  elif [ -f "$lock/w.$_AV_SELF" ]; then
+    _athenaeum_lock_drop "$lock" "$lock/w.$_AV_SELF"
+  fi
   return 0
+}
+
+# Signal path of athenaeum_venv_run_registered: stop the child, drop its
+# record, exit with status $1.
+_athenaeum_runner_stop() {
+  if [ -n "$_AV_CHILD" ]; then
+    kill "$_AV_CHILD" 2>/dev/null
+    wait "$_AV_CHILD" 2>/dev/null
+    [ -d "$dir/.venv.lock" ] && _athenaeum_lock_drop "$dir/.venv.lock" "$dir/.venv.lock/w.$_AV_CHILD"
+  fi
+  exit "$1"
+}
+
+# Run a command (pip, `-m venv`) as a registered worker of the lock on <dir>:
+# it starts in the background, its PID and start time are recorded in the lock
+# while it runs, and a TERM/INT/HUP to this runner kills it explicitly (a
+# background child of a non-interactive shell ignores SIGINT). The exit status
+# is the command's. Every pip path of both deploy scripts goes through this.
+# It sets traps and exits, so ALWAYS run it in its own process: inside
+# `( ... )` or with `&` (a brace body, so `&` forks exactly one process, the
+# one whose PID the caller holds and can signal).
+#   $1 the deploy checkout   $2.. the command
+athenaeum_venv_run_registered() {
+  local dir="$1" rc
+  shift
+  _AV_CHILD=""
+  trap '_athenaeum_runner_stop 130' INT
+  trap '_athenaeum_runner_stop 143' TERM
+  trap '_athenaeum_runner_stop 129' HUP
+  "$@" &
+  _AV_CHILD=$!
+  _athenaeum_lock_add_worker "$dir" "$_AV_CHILD"
+  rc=0
+  wait "$_AV_CHILD" || rc=$?  # `||`: a caller's set -e must not skip the drop
+  [ -d "$dir/.venv.lock" ] && _athenaeum_lock_drop "$dir/.venv.lock" "$dir/.venv.lock/w.$_AV_CHILD"
+  exit "$rc"
+}
+
+# Run command STRING $2 as `( cd <dir> && eval "$2" )`, as a registered worker
+# of <dir>'s lock (a no-op registration when no lock is held). Used for the
+# deploy scripts' configurable pip commands, which are strings. The subshell,
+# not the caller, is what the lock records, so a caller killed on its own
+# leaves the lock held until the command ends.
+#   $1 the deploy checkout   $2 the command string
+athenaeum_venv_eval_registered() {
+  local dir="$1" cmd="$2" pid rc lock
+  lock="$(cd -P "$dir" && pwd -P)/.venv.lock" || return 1
+  # The subshell drops its own record when the command ends, so the record
+  # does not outlive it when this caller is killed first.
+  (
+    cd "$dir" || exit 1
+    erc=0
+    eval "$cmd" || erc=$?
+    _athenaeum_self_pid
+    [ -d "$lock" ] && _athenaeum_lock_drop "$lock" "$lock/w.$_AV_SELF"
+    exit "$erc"
+  ) &
+  pid=$!
+  _athenaeum_lock_add_worker "$dir" "$pid"
+  rc=0
+  wait "$pid" || rc=$?  # `||`: a caller's set -e must not skip the drop
+  [ -d "$dir/.venv.lock" ] && _athenaeum_lock_drop "$dir/.venv.lock" "$dir/.venv.lock/w.$pid"
+  return "$rc"
+}
+
+# Run a command under <dir>'s lock: acquire (or join), run, release. Returns
+# ATHENAEUM_VENV_BUSY untouched when another live run holds it.
+#   $1 the deploy checkout   $2.. the command
+athenaeum_venv_with_lock() {
+  local dir="$1" rc out
+  shift
+  athenaeum_venv_lock_acquire "$dir"
+  rc=$?
+  case "$rc" in 0 | 2 | 3) ;; *) return "$rc" ;; esac
+  "$@"
+  out=$?
+  case "$rc" in 0 | 3) athenaeum_venv_lock_release "$dir" ;; esac
+  return "$out"
 }
 
 # Crash recovery for a rebuild that died while the old venv was parked as
@@ -165,12 +352,12 @@ athenaeum_venv_restore_parked() {
   athenaeum_venv_lock_acquire "$dir"
   rc=$?
   case "$rc" in
-    0 | 2) ;;
+    0 | 2 | 3) ;;
     *) return "$rc" ;;
   esac
   _athenaeum_venv_restore_parked_locked "$dir"
   out=$?
-  [ "$rc" = 0 ] && athenaeum_venv_lock_release "$dir"
+  case "$rc" in 0 | 3) athenaeum_venv_lock_release "$dir" ;; esac
   return "$out"
 }
 
@@ -196,23 +383,35 @@ _athenaeum_venv_restore_parked_locked() {
 # through its own `python -m pip`, so every shebang and activate script names
 # `.venv` and nothing is rewritten later. Success removes `.venv.old`; ANY
 # failure removes the new `.venv`, puts the old one back and returns non-zero
-# with the reason on stderr. The body is a subshell so its EXIT/signal trap,
-# which releases the lock on every exit path, never replaces a caller's trap.
+# with the reason on stderr. The body is a subshell: it records ITSELF in the
+# lock (as owner, or as a worker of a caller already holding it), its venv and
+# pip steps run as registered workers, and its EXIT trap drops its record on
+# every exit path without replacing a caller's trap. TERM/INT/HUP stop the
+# running step explicitly before it exits.
 athenaeum_venv_rebuild() (
   py="$1"
   shift
   athenaeum_venv_lock_acquire .
   rc=$?
   case "$rc" in
-    0) trap 'athenaeum_venv_lock_release .' EXIT
-       trap 'exit 130' INT
-       trap 'exit 143' TERM
-       trap 'exit 129' HUP ;;
+    0 | 3) trap 'athenaeum_venv_lock_release .' EXIT ;;
     2) ;;
     *) exit "$rc" ;;
   esac
+  _AV_STEP=""
+  trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 130' INT
+  trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 143' TERM
+  trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 129' HUP
   _athenaeum_venv_rebuild_locked "$py" "$@"
 )
+
+# One rebuild step as a registered worker, in the background so the rebuild
+# subshell's signal traps can stop it (cwd = <dir>).
+_athenaeum_venv_step() {
+  athenaeum_venv_run_registered . "$@" &
+  _AV_STEP=$!
+  wait "$_AV_STEP"
+}
 
 _athenaeum_venv_rebuild_locked() {
   local py="$1" venv=".venv" old=".venv.old"
@@ -225,11 +424,11 @@ _athenaeum_venv_rebuild_locked() {
     }
   fi
 
-  if ! "$py" -m venv "$venv"; then
+  if ! _athenaeum_venv_step "$py" -m venv "$venv"; then
     athenaeum_venv_rollback "could not create ${venv} with ${py}"
     return 1
   fi
-  if ! "$venv/bin/python" -m pip install "$@"; then
+  if ! _athenaeum_venv_step "$venv/bin/python" -m pip install "$@"; then
     athenaeum_venv_rollback "extras install failed under $("$venv/bin/python" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null || echo "${py}")"
     return 1
   fi

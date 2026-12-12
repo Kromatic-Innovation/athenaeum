@@ -336,11 +336,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   as `.venv.old`, builds the new one at `.venv`, installs the extras and
   checks it; on any failure the old venv is put back and the script exits
   non-zero with the reason, and a `.venv.old` left by an interrupted rebuild is
-  restored on the next run. A rebuild holds a `.venv.lock` directory recording
-  its PID. While that process is alive, the restore step in either script
-  leaves `.venv` and `.venv.old` alone and exits non-zero saying a rebuild is
-  in progress, and `deploy-sync.sh` holds the same lock across its reinstall;
-  a lock whose process is gone is cleared as stale. Both install through `.venv/bin/python -m pip`,
+  restored on the next run. Every step that changes the deploy venv (the
+  guard's reconcile, install, check, stamp and metadata refresh; the rebuild;
+  deploy-sync's restore and reinstall) runs under a `.venv.lock` directory
+  that records each process doing the work (the script, the rebuild and every
+  pip it starts) with its start time. While any of them is alive, another run
+  leaves `.venv` and `.venv.old` alone and exits non-zero naming the holder
+  PID and the manual remedy (`rm -rf <deploy>/.venv.lock`), so killing only
+  the top-level script never lets a later run undo a rebuild still in flight.
+  A lock whose recorded processes are all gone (or whose PIDs were reused) is
+  cleared as stale. During a rebuild `.venv` is the half-built tree, so hooks
+  and lazy imports that run in that window can fail. `.venv.old/` and
+  `.venv.lock` are git-ignored. Both install through `.venv/bin/python -m pip`,
   and no path runs `-m venv` over an existing venv. The shared logic lives in
   `scripts/lib/deploy-venv.sh`.
 
