@@ -327,8 +327,9 @@ EOF
 # Two differences from the pre-athenaeum#832 command: the interpreter is a
 # RESOLVED absolute path known to satisfy requires-python (never bare `python3`),
 # and an EXISTING .venv built by an interpreter that no longer satisfies the
-# constraint is rebuilt with `--clear` — otherwise `venv` reuses the stale
-# tree and pip fails exactly as before. A satisfying .venv is reused as always,
+# constraint is rebuilt by park-then-build-in-place (athenaeum_venv_rebuild,
+# athenaeum#3870), never by `-m venv` over the existing tree. A satisfying
+# .venv keeps its own interpreter and is reused as always,
 # so the common path costs nothing extra. Non-zero when no interpreter
 # satisfies the constraint; the caller aborts loudly.
 _dg_default_install_cmd() {
@@ -580,7 +581,7 @@ _dg_check() {
 
 # Default mode: perform the sync. Returns 0 (proceed) or 1 (abort loud).
 _dg_sync() {
-  local dir ref refsha head_before marker reconcile install stamp head_after floor
+  local dir ref refsha head_before marker reconcile install stamp head_after floor restore_rc
   dir="$(_dg_deploy_dir)"
   ref="$(_dg_ref)"
 
@@ -592,7 +593,15 @@ _dg_sync() {
   # A rebuild that died while the old venv was parked as .venv.old left an
   # untracked directory behind (and possibly no .venv): undo it first, so the
   # dirty-tree refusal below and the venv plan both see the real state.
-  if ! athenaeum_venv_restore_parked "$dir"; then
+  restore_rc=0
+  athenaeum_venv_restore_parked "$dir" || restore_rc=$?
+  if [ "$restore_rc" = "$ATHENAEUM_VENV_BUSY" ]; then
+    # Another process is rebuilding this venv right now (the lock it holds
+    # says so): leave it alone and abort this run; the next one finds it done.
+    echo "deploy-guard: ${dir}/.venv is being rebuilt by another run; not touching it. Re-run after it finishes." >&2
+    return 1
+  fi
+  if [ "$restore_rc" != 0 ]; then
     _dg_alert "could not restore ${dir}/.venv.old left by an interrupted venv rebuild. Recovery: mv ${dir}/.venv.old ${dir}/.venv (after removing any partial ${dir}/.venv) and re-run."
     return 1
   fi
