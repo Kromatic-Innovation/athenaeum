@@ -137,3 +137,9 @@ def test_index_registry_out_of_root_uses_export(tmp_path: Path) -> None:
         assert main(["registry", "--path", str(root), "--out", str(out)]) == 0
     assert out.is_file()
     assert not [w for w in writes.from_modules("_cmd_index.py") if w.op == "put"], writes.describe()
+
+
+def test_test_mcp_scratch_writes_bound() -> None:
+    with record_unbound_writes() as writes:
+        assert main(["test-mcp"]) == 0
+    assert not writes.from_modules("_cmd_query.py"), writes.describe()

@@ -43,7 +43,7 @@ from athenaeum._cli_shared import (
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
-from athenaeum.storage import BackendKeyError, dir_view, local
+from athenaeum.storage import BackendKeyError, dir_view, facade_for, local
 
 if TYPE_CHECKING:
     # Annotation-only (issue athenaeum#886): every `pii` import in this module stays
@@ -1192,6 +1192,9 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
 
     scratch = local.temp(prefix="athenaeum-test-mcp-", keep=args.keep)
     tmp_root = scratch.path
+    # athenaeum#3850: the scratch directory is a throwaway knowledge root; hold a store on
+    # it for the command so the writes below (and remember_write's) resolve to it.
+    facade_for(tmp_root)
     scratch_files = dir_view(tmp_root)
     scratch_files.ensure_dir("raw")
     scratch_files.ensure_dir("wiki")
