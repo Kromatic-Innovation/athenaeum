@@ -45,14 +45,18 @@ def _assert_bound(writes: Any) -> None:
     assert not writes.from_modules(*_GROUP), writes.describe()
 
 
-def _settle() -> None:
-    """Drop the stores that set-up code opened and ``facade_for`` retained.
+def _settle(root: Path) -> None:
+    """Drop the stores that set-up code opened, and prove none is left on *root*.
 
     A live store on the root would make the entry point look bound without it opening
-    one, so the entry point must be the only thing that does.
+    one, so the entry point must be the only thing that does. Clearing what
+    ``facade_for`` retained and collecting is not enough when a caller still holds a
+    store (a server held in a local, say), so this asserts the registry is empty.
     """
     facade_mod._RETAINED.clear()
     gc.collect()
+    live = [f for f in facade_mod._OPEN_FACADES if facade_mod._is_root_of(f, str(root))]
+    assert not live, f"set-up left {len(live)} live store(s) on {root}"
 
 
 def _shown(wiki: Path, decision_type: str, decision_id: str) -> str:
@@ -74,7 +78,7 @@ def test_ingest_answers_enacts_a_verdict_bound(tmp_path: Path) -> None:
     _write_source(raw / b_rel, "Acme is Series B.\n", name="Acme B")
     block = _two_member_block(a_rel=a_rel, b_rel=b_rel, answer="correct_a\nSide a is right.")
     (wiki / "_pending_questions.md").write_text("# Pending Questions\n\n" + block, "utf-8")
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
     assert (raw / a_rel).exists() and not (raw / b_rel).exists()  # enact_resolution: delete
@@ -91,7 +95,7 @@ def test_ingest_answers_marks_member_frontmatter_bound(tmp_path: Path) -> None:
     _write_source(raw / b_rel, "Acme is Series B.\n", name="Acme B")
     block = _two_member_block(a_rel=a_rel, b_rel=b_rel, answer="keep_a\nKeep the A snapshot.")
     (wiki / "_pending_questions.md").write_text("# Pending Questions\n\n" + block, "utf-8")
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
     assert "superseded_by: Acme Corp" in (raw / b_rel).read_text(encoding="utf-8")
@@ -121,7 +125,7 @@ def test_ingest_answers_approves_a_rule_proposal_bound(tmp_path: Path) -> None:
         shown_fingerprint=_shown(tmp_path / "wiki", "proposed-rule", item_id),
         verdict="approve",
     )
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
     rules, errors = load_rules(tmp_path)
@@ -138,7 +142,7 @@ def test_decisions_answer_approves_a_rule_proposal_bound(tmp_path: Path) -> None
         "--type", "proposed-rule", "--answer", json.dumps({"verdict": "approve"}), "--json",
         "--shown-fingerprint", _shown(tmp_path / "wiki", "proposed-rule", item_id),
     ]  # fmt: skip
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(argv) == 0
     rules, _ = load_rules(tmp_path)
@@ -169,30 +173,55 @@ def _call_tool(server: Any, name: str, **kwargs: Any) -> Any:
     return asyncio.run(_run())
 
 
-def test_ingest_answers_approves_a_relevance_edit_bound(tmp_path: Path) -> None:
-    pytest.importorskip("fastmcp")
-    from athenaeum.decision_answers import write_decision_answer
-    from athenaeum.mcp_server import create_server
+def _seed_relevance_edit(kb: Path) -> str:
+    """File a pending relevance-policy edit without a server, so no store outlives set-up."""
+    from athenaeum.relevance_policy_edit import file_rule_edit_proposal
+
+    record, _created = file_rule_edit_proposal(kb / "wiki", "always", tag="personal/travel")
+    return str(record["id"])
+
+
+def _assert_edit_applied(kb: Path) -> None:
     from athenaeum.relevance_policy import load_relevance_policy
     from athenaeum.relevance_policy_edit import read_audit
 
+    assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
+    assert len(read_audit(kb / "wiki")) == 1  # _append_record: append
+
+
+def test_ingest_answers_approves_a_relevance_edit_bound(tmp_path: Path) -> None:
+    from athenaeum.decision_answers import write_decision_answer
+
     kb = _policy_kb(tmp_path)
-    server = create_server(raw_root=kb / "raw", wiki_root=kb / "wiki", transport="http")
-    out = _call_tool(server, "set_capture_rule", verdict="always", tag="personal/travel")
-    assert out["mode"] == "proposed"
+    proposal_id = _seed_relevance_edit(kb)
     write_decision_answer(
         kb / "raw",
-        decision_id=out["proposal_id"],
+        decision_id=proposal_id,
         decision_type="relevance-policy-edit",
-        shown_fingerprint=_shown(kb / "wiki", "relevance-policy-edit", out["proposal_id"]),
+        shown_fingerprint=_shown(kb / "wiki", "relevance-policy-edit", proposal_id),
         verdict="approve",
         wiki_root=kb / "wiki",
     )
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(kb)]) == 0
-    assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
-    assert len(read_audit(kb / "wiki")) == 1  # _append_record: append
+    _assert_edit_applied(kb)
+    _assert_bound(writes)
+
+
+def test_decisions_answer_approves_a_relevance_edit_bound(tmp_path: Path) -> None:
+    kb = _policy_kb(tmp_path)
+    proposal_id = _seed_relevance_edit(kb)
+    argv = [
+        "decisions", "answer", "--path", str(kb), "--id", proposal_id,
+        "--type", "relevance-policy-edit", "--answer", json.dumps({"verdict": "approve"}),
+        "--shown-fingerprint", _shown(kb / "wiki", "relevance-policy-edit", proposal_id),
+        "--json",
+    ]  # fmt: skip
+    _settle(tmp_path)
+    with record_unbound_writes() as writes:
+        assert main(argv) == 0
+    _assert_edit_applied(kb)
     _assert_bound(writes)
 
 
@@ -206,8 +235,8 @@ def test_mcp_set_capture_rule_applies_bound(tmp_path: Path) -> None:
     from athenaeum.relevance_policy_edit import read_audit
 
     kb = _policy_kb(tmp_path)
+    # The server holds its store for its lifetime: it IS the entry point's store here.
     server = create_server(raw_root=kb / "raw", wiki_root=kb / "wiki")
-    _settle()
     with record_unbound_writes() as writes:
         out = _call_tool(server, "set_capture_rule", verdict="always", tag="personal/travel")
     assert out["ok"] and out["mode"] == "applied"
@@ -244,7 +273,7 @@ def test_recompile_apply_writes_bound(tmp_path: Path) -> None:
     plan_id = _simple_plan(wiki)
     # A journal left behind by a killed apply: the next apply rolls it back.
     (wiki / JOURNAL_FILENAME).write_text("not json\n", encoding="utf-8")
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         argv = ["recompile", "apply", "--plan", plan_id, "--path", str(knowledge)]
         assert main(argv) == 0
@@ -259,9 +288,42 @@ def test_recompile_undo_writes_bound(tmp_path: Path) -> None:
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     plan_id, before, _sha = _applied(wiki, body=_BODY)
-    _settle()
+    _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["recompile", "undo", plan_id, "--path", str(wiki.parent)]) == 0
     assert len(list(wiki.glob("*.md"))) == 1  # the created sub-page was deleted
     assert (wiki / "page0001.md").read_bytes() == before["page0001.md"]
+    _assert_bound(writes)
+
+
+def test_decisions_answer_applies_a_queued_recompile_plan_bound(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from athenaeum.page_recompile_apply import JOURNAL_FILENAME
+    from athenaeum.page_recompile_plan import find_plan_record
+    from athenaeum.page_recompile_queue import queue_plan_for_approval
+    from tests.test_page_recompile_undo import _simple_plan
+
+    knowledge, wiki = _recompile_kb(tmp_path)
+    plan_id = _simple_plan(wiki)
+    record = find_plan_record(plan_id, wiki)
+    assert record is not None
+    plan = record["plan"]
+    queue_plan_for_approval(
+        wiki,
+        plan_id=plan_id,
+        plan=SimpleNamespace(uid=plan["uid"], content_hash=plan["content_hash"], scope=None),  # type: ignore[arg-type]
+        outline={},
+    )
+    (wiki / JOURNAL_FILENAME).write_text("not json\n", encoding="utf-8")
+    argv = [
+        "decisions", "answer", "--path", str(knowledge), "--id", plan_id,
+        "--type", "page-recompile", "--answer", json.dumps({"verdict": "approve"}),
+        "--shown-fingerprint", _shown(wiki, "page-recompile", plan_id), "--json",
+    ]  # fmt: skip
+    _settle(knowledge)
+    with record_unbound_writes() as writes:
+        assert main(argv) == 0
+    assert len(list(wiki.glob("*.md"))) == 2  # the parent and its new sub-page
+    assert not (wiki / JOURNAL_FILENAME).exists()
     _assert_bound(writes)
