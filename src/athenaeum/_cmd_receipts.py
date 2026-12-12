@@ -58,7 +58,7 @@ from athenaeum._cli_shared import (
     _resolve_wiki_root,
     add_path_json_args,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 #: Exit code for `verify` when any seal failed or any range is unsealed. A
 #: distinct non-zero code (not 1) so a wrapper can tell "the ledger has a
@@ -105,6 +105,8 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     sealer = _sealer_for(args)
     if sealer is None:
         return 2
+    knowledge_root = _resolve_knowledge_root(args)
+    facade_for(knowledge_root, load_config(knowledge_root))  # the seal writes are gated
     report = seal_all_unsealed(_resolve_wiki_root(args), sealer)  # type: ignore[arg-type]
 
     if args.json:
@@ -162,6 +164,7 @@ def _cmd_anchor(args: argparse.Namespace) -> int:
     if isinstance(acquired, int):
         return acquired
     try:
+        facade_for(knowledge_root, config)  # the anchor and mirror writes are gated
         report = run_nightly_anchor(
             resolve_default_witness_dir(),
             _resolve_wiki_root(args),
