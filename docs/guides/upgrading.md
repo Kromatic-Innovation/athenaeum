@@ -2,6 +2,34 @@
 
 # Upgrading and data lifecycle
 
+## I want to know why remote claims of `user` no longer outrank other sources
+
+This applies only to an install with an `access:` block that has more than one
+principal. A single-user install with no `access:` block ranks sources exactly
+as before.
+
+**What changed.** Field corrections and supersession used to rank a claim by
+the source type it declared, so a remote `remember` that said `user` ranked at
+tier 1, above everything but another `user` or `witnessed` claim. On a
+multi-principal install that claim is only a claim, so it is now ranked by an
+effective token:
+
+| Item | Ranks as |
+| --- | --- |
+| Labelled, asserter `self` at authorship `declared` | `claude` (tier 6) |
+| Unlabelled legacy item whose source is `user` or `witnessed` | `claude` (tier 6) |
+| Third-party, service or script source | its own type, unchanged |
+
+The stored source is not rewritten: the declared claim stays in the record, and
+only the rank changes.
+
+**What to check.** A correction that relied on a remote `user:` claim winning a
+conflict now ties with, or loses to, other claims of the same effective rank, and
+is decided by the date tie-break or deferred as before. A page's own unlabelled
+`user:` value counts as a legacy item, so a remote correction no longer defers to
+it by rank alone. If you need a value to hold, make the change from the command
+line or by hand-editing the file on the machine that holds the store.
+
 ## I want to upgrade to 0.35.0
 
 Most stores need no step beyond `athenaeum doctor` after the upgrade. One change needs

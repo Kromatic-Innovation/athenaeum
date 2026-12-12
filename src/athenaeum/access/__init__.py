@@ -30,6 +30,10 @@ Exported:
   providers a store's content may be sent to (its ``llm`` list; the
   intersection across stores). Routines ask it and pass the answer to the
   provider module, which imports no access code (athenaeum#3297).
+* :func:`effective_source_token` and :func:`effective_source` from
+  :mod:`athenaeum.access.effective_token`: the precedence token a claim ranks by
+  in a given store (athenaeum#3294). Callers pass it to
+  :func:`athenaeum.precedence.source_rank`, which stays a pure primitive.
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 * :func:`authorizer`, :class:`AccessAuthorizer` and :func:`authorizing` from
@@ -68,6 +72,7 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
+    from athenaeum.access.effective_token import effective_source, effective_source_token
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -105,6 +110,8 @@ __all__ = [
     "Decision",
     "decide",
     "allowed_providers",
+    "effective_source",
+    "effective_source_token",
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
@@ -183,6 +190,7 @@ _VOCAB_NAMES = frozenset(
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
+_EFFECTIVE_NAMES = frozenset({"effective_source", "effective_source_token"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
@@ -203,6 +211,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import decision
 
         return getattr(decision, name)
+    if name in _EFFECTIVE_NAMES:
+        from athenaeum.access import effective_token
+
+        return getattr(effective_token, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 

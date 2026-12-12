@@ -118,6 +118,7 @@ if TYPE_CHECKING:
 
 from pydantic import ValidationError as PydanticValidationError
 
+from athenaeum import access
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
     resolve_corrections_fields,
@@ -1243,6 +1244,23 @@ def _note_batch_write(
         entry[1] = stamp
 
 
+def _effective_incoming_source(
+    source: Any, envelope: dict[str, Any], config: dict[str, Any] | None
+) -> Any:
+    """The incoming claim's source re-typed to the token precedence ranks it by
+    (athenaeum#3294). The engine label sits on the batch envelope. Unchanged on a
+    single-principal store."""
+    return access.effective_source(
+        {"source": source, "athenaeum_source": envelope.get("athenaeum_source")}, config
+    )
+
+
+def _effective_existing_source(source: Any, config: dict[str, Any] | None) -> Any:
+    """The incumbent's source as precedence ranks it: a stored page source carries
+    no label, so it is a legacy item (athenaeum#3294)."""
+    return access.effective_source({"source": source}, config)
+
+
 def decide_verdict(
     *,
     existing_source: Any,
@@ -2228,8 +2246,8 @@ def _process_correction_record(
                 isinstance(existing_fs, dict) and write_field in existing_fs
             )
             verdict, reason = decide_verdict(
-                existing_source=existing_source,
-                incoming_source=source,
+                existing_source=_effective_existing_source(existing_source, config),
+                incoming_source=_effective_incoming_source(source, envelope, config),
                 existing_value=existing_value,
                 incoming_value=value,
                 observed_at=observed_at,
@@ -2317,7 +2335,9 @@ def _process_correction_record(
             verdict, reason = "noop", "value already absent (idempotent)"
         else:
             existing_source = _existing_list_source_for_value(read_meta, write_field, value)
-            incoming_rank = source_rank(source)
+            existing_source = _effective_existing_source(existing_source, config)
+            effective_incoming = _effective_incoming_source(source, envelope, config)
+            incoming_rank = source_rank(effective_incoming)
             existing_rank = source_rank(existing_source)
             if monotone:
                 # F9: edges are NEVER consulted for a monotone op -- same
@@ -2329,7 +2349,7 @@ def _process_correction_record(
                     verdict, reason = "defer", "monotone unset requires user: tier"
             else:
                 edge_verdict = _trust_edge_verdict(
-                    incoming_source=source,
+                    incoming_source=effective_incoming,
                     existing_source=existing_source,
                     trust_domain=trust_domain,
                     trust_edges=trust_edges,
