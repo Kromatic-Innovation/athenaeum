@@ -39,25 +39,46 @@ athenaeum_extra_module() {
 }
 
 # Read console script $1: sets _AV_CMD to what it runs under (its shebang, or
-# for pip's `#!/bin/sh` exec trampoline the quoted path on its exec line) and
+# for pip's `#!/bin/sh` exec trampoline the interpreter on its exec line) and
 # _AV_INTERP to the interpreter path in it (the trampoline's path as is, since
 # it may contain spaces; else the shebang's first word). Both empty when the
-# script has no shebang.
+# script has no shebang. pip writes the trampoline when the venv path is too
+# long for a shebang (over 127 bytes on Linux, 512 on macOS) or contains a
+# space, and quotes the path ONLY when it contains a space:
+#   '''exec' "/path with space/.venv/bin/python" "$0" "$@"
+#   '''exec' /very/long/path/.venv/bin/python "$0" "$@"
+# _AV_TRAMP is `ok` for a parsed trampoline, `bad` for a `#!/bin/sh` script
+# with an `'''exec'` line whose interpreter cannot be read, `none` otherwise.
 _athenaeum_read_script() {
-  local line2 pre="'''exec' \""
+  local line2 rest pre="'''exec' "
+  _AV_TRAMP=none
   _AV_CMD="$(head -n 1 "$1" 2>/dev/null | sed -n 's/^#![[:space:]]*//p')"
   _AV_INTERP="${_AV_CMD%% *}"
   case "$_AV_CMD" in
-    /bin/sh | "/bin/sh "*)
-      line2="$(sed -n '2p' "$1" 2>/dev/null)"
-      case "$line2" in
-        "$pre"*)
-          line2="${line2#"$pre"}"
-          _AV_CMD="${line2%%\"*}"
-          _AV_INTERP="$_AV_CMD"
-          ;;
-      esac
+    /bin/sh | "/bin/sh "*) ;;
+    *) return 0 ;;
+  esac
+  line2="$(sed -n '2p' "$1" 2>/dev/null)"
+  case "$line2" in
+    "$pre"*) ;;
+    *) return 0 ;;  # a plain shell script, not a python trampoline
+  esac
+  rest="${line2#"$pre"}"
+  case "$rest" in
+    \"*\"*)
+      rest="${rest#\"}"
+      rest="${rest%%\"*}"
       ;;
+    \"*) rest="" ;;  # an opening quote with no closing one
+    *) rest="${rest%% *}" ;;
+  esac
+  case "$rest" in
+    /*)
+      _AV_TRAMP=ok
+      _AV_CMD="$rest"
+      _AV_INTERP="$rest"
+      ;;
+    *) _AV_TRAMP=bad ;;
   esac
 }
 
@@ -99,7 +120,7 @@ _athenaeum_same_interp() {
 # Verify the install in venv directory $1 against the comma-separated extras $2.
 athenaeum_verify_venv() {
   local venv="$1" extras="$2" script name first="" first_name="" first_cmd=""
-  local interp extra mod rc=0 found=0 _AV_CMD _AV_INTERP
+  local interp extra mod rc=0 found=0 _AV_CMD _AV_INTERP _AV_TRAMP vbin ibin
   local -a parts
   # 1. one interpreter across every console script. The athenaeum* scripts
   # fix the reference interpreter; then EVERY other script in bin/ that names a
@@ -112,6 +133,13 @@ athenaeum_verify_venv() {
     _athenaeum_read_script "$script"
     if [ -z "$_AV_CMD" ]; then
       echo "deploy-verify: FAIL console script ${name} has no interpreter shebang (${script})" >&2
+      rc=1
+      continue
+    fi
+    if [ "$_AV_TRAMP" != ok ] && [ "${_AV_INTERP##*/}" = sh ]; then
+      # A `#!/bin/sh` athenaeum script must be pip's trampoline; never fall
+      # back to /bin/sh as "the interpreter".
+      echo "deploy-verify: FAIL cannot read the python interpreter from ${name}'s #!/bin/sh exec line (${script})" >&2
       rc=1
       continue
     fi
@@ -134,6 +162,11 @@ athenaeum_verify_venv() {
       name="${script##*/}"
       case "$name" in athenaeum*) continue ;; esac
       _athenaeum_read_script "$script"
+      if [ "$_AV_TRAMP" = bad ]; then
+        echo "deploy-verify: FAIL cannot read the python interpreter from ${name}'s #!/bin/sh exec line (${script})" >&2
+        rc=1
+        continue
+      fi
       case "$_AV_CMD" in *python*) ;; *) continue ;; esac
       if ! _athenaeum_same_interp "$_AV_INTERP" "$first"; then
         echo "deploy-verify: FAIL mixed interpreters: ${name} names '${_AV_CMD}' but ${first_name} names '${first_cmd}'" >&2
@@ -145,6 +178,17 @@ athenaeum_verify_venv() {
   interp="$first"
   if [ ! -x "$interp" ]; then
     echo "deploy-verify: FAIL ${first_name} names interpreter '${interp}' which is not executable" >&2
+    return 1
+  fi
+  # The interpreter must be THIS venv's: a script on any python outside
+  # <venv>/bin (the base install, another venv) runs without this venv's
+  # site-packages, even when every script agrees on it. Compared on the
+  # physical directory of the path the scripts name (a venv's bin/python is
+  # itself a symlink out to the base install, so its target never is inside).
+  vbin="$(cd -P "$venv/bin" 2>/dev/null && pwd -P)"
+  ibin="$(cd -P "${interp%/*}" 2>/dev/null && pwd -P)"
+  if [ -z "$vbin" ] || [ "$ibin" != "$vbin" ]; then
+    echo "deploy-verify: FAIL ${first_name} names interpreter '${interp}', which is not in ${venv}/bin" >&2
     return 1
   fi
 
