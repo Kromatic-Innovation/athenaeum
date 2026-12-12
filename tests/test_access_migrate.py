@@ -1097,3 +1097,89 @@ def test_the_migration_record_is_json(tmp_path: Path) -> None:
     result = apply_migration(plan_migration(config, root), config, root, cache_dir=cache)
     record = json.loads((cache / "storage_moves" / f"{result.record_id}.json").read_text())
     assert record["record_id"] == result.record_id and record["moved"]
+
+
+def _declared_store_with_unmapped_entry(
+    tmp_path: Path, members: list[Any], pages: list[tuple[str, list[str]]]
+) -> Any:
+    """`serve.audience: [ops]`; bram is allow-listed by an unverified email (unmapped)."""
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    team = root / "team"
+    (team / "_store").mkdir(parents=True)
+    for name, roles in pages:
+        front = {"uid": name, "type": "note", "name": name, "audience": roles}
+        (team / f"{name}.md").write_text(
+            f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n\nB.\n", encoding="utf-8"
+        )
+    (team / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "directory": "static",
+                "roles": {
+                    "owners": {"rights": ["read"], "members": [{"iss": ISS, "sub": "u-owner"}]},
+                    "reader": {"rights": ["read"], "members": members},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _principals(root)
+    config = _config(
+        root,
+        owner={"asserter": {"iss": ISS, "sub": "u-owner"}},
+        serve={
+            "audience": ["ops"],
+            "auth": {"issuer": ISS, "allowed_identities": ["bram@example.org"]},
+        },
+        storage={
+            "adapters": {
+                "team": {
+                    "backing_store": "markdown",
+                    "surface_root": "team",
+                    "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+                }
+            }
+        },
+    )
+    return plan_migration(config, root)
+
+
+def test_an_unmapped_allow_list_entry_puts_every_declared_principal_under_the_pin(
+    tmp_path: Path,
+) -> None:
+    # Bram is allow-listed by an email the registry does not verify, so the entry is
+    # unmapped; the declaration names him by sub. The pinned server hides t-fin from him
+    # today, so a declared grant on the whole store must fail the check.
+    plan = _declared_store_with_unmapped_entry(
+        tmp_path, [{"iss": ISS, "sub": "u-bram"}], [("t-ops", ["ops"]), ("t-fin", ["finance"])]
+    )
+    assert any(u.entry == "bram@example.org" for u in plan.unmapped)
+    assert not plan.check.ok
+    bram = next(r for r in plan.check.rows if r.subject == "person:bram")
+    assert "t-fin.md" in " ".join(bram.widened)
+    assert any("could not be mapped" in n for n in plan.notes)
+    with pytest.raises(MigrationRefused, match="read-set check failed"):
+        apply_migration(plan, None, tmp_path / "kb", cache_dir=tmp_path / "cache")
+
+
+def test_an_everyone_member_is_put_under_the_pin_when_an_entry_is_unmapped(
+    tmp_path: Path,
+) -> None:
+    plan = _declared_store_with_unmapped_entry(
+        tmp_path, ["*"], [("t-ops", ["ops"]), ("t-fin", ["finance"])]
+    )
+    assert not plan.check.ok
+    other = next(r for r in plan.check.rows if r.subject == "any-other-principal")
+    assert "t-fin.md" in " ".join(other.widened)
+
+
+def test_an_unmapped_entry_with_a_store_the_pin_fully_shows_still_migrates(
+    tmp_path: Path,
+) -> None:
+    plan = _declared_store_with_unmapped_entry(
+        tmp_path, [{"iss": ISS, "sub": "u-bram"}], [("t-ops", ["ops"])]
+    )
+    assert plan.check.ok, [r for r in plan.check.rows if r.widened]

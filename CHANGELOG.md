@@ -224,7 +224,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   served audience is unknown, so identities are granted only the `shared`
   location and the check proves against the pages every audience reads. On a
   store with a `_store/access.yaml`, an allow-listed identity's read before
-  is bounded by both the declaration and the pin. A `sub` maps only through
+  is bounded by both the declaration and the pin, and every principal is when
+  an allow-list entry could not be mapped. A `sub` maps only through
   the registry link in force now. A rollback removes an `athenaeum.yaml` the
   migration created, and the migration record is JSON. The default is
   a dry run that changes nothing. The old settings stay in place.

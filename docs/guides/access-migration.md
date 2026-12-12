@@ -97,9 +97,14 @@ The migration maps it to a person or service in your principals registry
   An email listed without `email_verified: true`, listed by no one, or listed by
   more than one person is not mapped.
 
-Every entry that cannot be mapped is reported in the plan and receives no grant.
-Nobody loses a right they should keep by being reported: fix the registry and run
-the plan again.
+Every entry that cannot be mapped is reported in the plan and receives no grant,
+so after `--apply` that identity reads nothing until you add a grant for it by
+hand. Fix the registry and plan again before you apply: once applied, a second
+`access migrate` refuses, and the policy is changed by editing it.
+
+Under an audience pin, an entry that cannot be mapped may be any principal a
+store's `_store/access.yaml` names. The pin then bounds every principal on a
+declared store, so a declared grant on a page the pin hides fails the check.
 
 ## The read-set check
 

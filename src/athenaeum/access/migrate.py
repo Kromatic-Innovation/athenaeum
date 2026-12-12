@@ -826,10 +826,20 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     grants: list[dict[str, Any]] = [{"to": "owner", "role": _FULL_ROLE, "on": list(stores)}]
     declared = _declaration_grants(declarations, directory, store_of, grants, unmapped, notes)
 
+    # today's rule for a served caller; an unknown pin is bounded by a pin no page names,
+    # which leaves the pages every audience reads
+    served_rule = _audience_rule(frozenset() if pin_unknown else audience)
+    # An allow-list entry nobody maps may be any principal a declaration names, so under
+    # a pin every principal is bounded by it on a declared store, not only the mapped ones.
+    pinned = audience is not None or pin_unknown
+    unmapped_served = any(u.source == "serve.auth.allowed_identities" for u in unmapped)
+    pin_everyone = pinned and unmapped_served and bool(governed)
+
     def rule_for(
         label: str, base: Callable[[PageInfo], bool], *, served: bool = False
     ) -> Callable[[PageInfo], bool]:
         readable = declared.read.get(label, {})
+        pin = served or pin_everyone
 
         def before(page: PageInfo) -> bool:
             if page.surface in governed:
@@ -837,7 +847,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
                 # A served recall filters every mounted page by the audience pin, a
                 # declared store's pages included; a declaration only decides whether
                 # the store is mounted. So for an allow-listed identity both must allow.
-                return declared_ok and (base(page) if served else True)
+                return declared_ok and (served_rule(page) if pin else True)
             return base(page)
 
         return before
@@ -847,9 +857,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     owner_only_stores = {UNCLASSIFIED, OWNER_ONLY}
     for label in identities:
         seen_labels.add(label)
-        # an unknown pin is bounded by a pin no page names: the pages every audience reads
-        today = _audience_rule(frozenset() if pin_unknown else audience)
-        subjects.append(Subject(label, False, (), rule_for(label, today, served=True)))
+        subjects.append(Subject(label, False, (), rule_for(label, served_rule, served=True)))
         # every grant names the principal itself: nothing here is resolved against a
         # directory group, so the check below bounds it exactly
         # In an audience-using install ``main`` is owner-only: a page compiled into it
@@ -873,7 +881,14 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
         subjects.append(Subject(label, False, (), rule_for(label, lambda _page: False)))
-    if identities and governed and (audience is not None or pin_unknown):
+    if pin_everyone:
+        notes.append(
+            "an allow-listed entry could not be mapped and may be any principal a "
+            "_store/access.yaml names, so the audience pin bounds every principal on a "
+            "declared store; a declared grant on a page the pin hides fails the check. Map "
+            "or remove the entry and plan again"
+        )
+    elif identities and governed and pinned:
         notes.append(
             "on a store with a _store/access.yaml, an allow-listed identity reads today only "
             "the pages both its declaration and the audience pin allow; a declared grant that "
