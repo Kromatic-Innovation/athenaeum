@@ -4963,9 +4963,8 @@ def create_server(
         classes, because those are built at construction time from
         `wiki/_schema/types.md` alone. An observed-undeclared class appears
         here and is usable as a `type` value, but is not named there.
-        A `wiki/_schema/types.md` edit takes effect on the next server start
-        (this issue does not implement hot reload — see
-        docs/design/recall-architecture.md).
+        A `wiki/_schema/types.md` edit takes effect on the next server start;
+        there is no hot reload.
 
         Each class's `count` (and its `fields` union) excludes split-created
         sub-pages (`via: split`) by default — the
@@ -5631,9 +5630,7 @@ def create_server(
             - ``decision_id`` (str | None): echoes ``id`` on success.
 
             New callers should use ``error_code`` + ``message`` +
-            ``deferred``. (The legacy ``block`` / ``error`` / ``resolved_block``
-            aliases are no longer carried — they
-            always duplicated ``message``/``None``.)
+            ``deferred``.
         """
         # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
         # athenaeum#3295: an `approve` act, accepted only from a local channel.
@@ -5774,8 +5771,7 @@ def create_server(
             ``list_pending_decisions`` / ``list_pending_questions`` will
             report for this item, usable immediately with
             ``resolve_question`` without a round-trip list call. ``raw_block``
-            carries the rendered block text (``None`` on failure). (The
-            legacy ``block`` / ``error`` aliases are no longer carried.)
+            carries the rendered block text (``None`` on failure).
 
             The item is tagged with a provenance marker distinguishing it
             from a detector-raised item — surfaced as ``payload["raised_by"]
@@ -6414,10 +6410,7 @@ def create_server(
             - ``decision_id`` (str | None): echoes ``id`` on success.
 
             New callers should use ``error_code`` + ``message`` +
-            ``deferred``. (The legacy ``block`` / ``error`` / ``resolved_block``
-            aliases this dict used to carry, mirroring ``resolve_question``,
-            are no longer carried — they always duplicated
-            ``message``/``None``.)
+            ``deferred``.
         """
         # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
         # athenaeum#3295: an `approve` act, accepted only from a local channel.

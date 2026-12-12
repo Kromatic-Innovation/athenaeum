@@ -34,6 +34,35 @@ FORBIDDEN = re.compile(
 )
 
 
+#: Served copy also names no repository-relative document path (``docs/...``,
+#: ``examples/...``): a package user has no checkout to resolve it against, so
+#: the text names the document by URL instead. Allowlist: ``docs/measurements/``
+#: is the real default output path of the measure commands, not a pointer to a
+#: document; a bare ``*.md`` file name is not matched either, because the CLI
+#: names runtime files (``_pending_questions.md``) that way.
+REPO_PATH = re.compile(r"(?<![\w/])(?:docs/(?!measurements/)|examples/)[\w./-]+")
+
+#: Served copy carries no internal acceptance-criteria label (``AC4``).
+AC_LABEL = re.compile(r"\bAC\d+\b")
+
+#: History written without the words in :data:`FORBIDDEN`. Deliberately narrow,
+#: so that current behaviour stays sayable: "an answer naming a fingerprint the
+#: item no longer has is refused" and "legacy one-shot quarantine entries"
+#: describe what the command does now and are not matched, whereas "aliases ...
+#: are no longer carried", "used to carry", "were renamed" and "legacy ...
+#: aliases" tell the reader about a past they never saw.
+HISTORY_PHRASE = re.compile(
+    r"\bno longer (?:carried|accepted|supported|exists?|emitted|returned|available|takes?)\b"
+    r"|\bused to (?:carry|be|have|accept|return|take|mean|emit)\b"
+    r"|\bwere renamed\b|\bwas renamed\b|\bhas been renamed\b"
+    r"|\blegacy\b[^.]{0,40}\balias(?:es)?\b"
+    r"|\bpreviously (?:named|called|known|accepted|returned)\b",
+    re.IGNORECASE,
+)
+
+SERVED_RULES = (FORBIDDEN, REPO_PATH, AC_LABEL, HISTORY_PHRASE)
+
+
 def _cli_strings() -> Iterator[tuple[str, str]]:
     """``(where, text)`` for every help, description and epilog in the CLI."""
     from athenaeum.cli import build_parser
@@ -94,8 +123,13 @@ def _mcp_strings(tmp_path: Path, profile: str) -> Iterator[tuple[str, str]]:
 
 
 def _offending(strings: Iterator[tuple[str, str]]) -> list[str]:
+    # Docstrings wrap lines mid-phrase; collapse whitespace before matching.
     return [
-        f"{where}: {FORBIDDEN.findall(text)}" for where, text in strings if FORBIDDEN.search(text)
+        f"{where}: {rule.findall(flat)}"
+        for where, text in strings
+        for flat in [" ".join(text.split())]
+        for rule in SERVED_RULES
+        if rule.search(flat)
     ]
 
 
@@ -142,3 +176,62 @@ def test_pattern_catches_tracker_references_and_history(text: str) -> None:
 )
 def test_pattern_leaves_ordinary_text_alone(text: str) -> None:
     assert not FORBIDDEN.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see docs/design/recall-architecture.md",
+        "examples/claude-code/settings-snippet.json",
+    ],
+)
+def test_repo_path_pattern_catches_relative_paths(text: str) -> None:
+    assert REPO_PATH.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.org/docs/design/page",
+        "a docs folder",
+        "wiki/people/x.yaml",
+        "default: docs/measurements/memory-model-measurements.md",
+    ],
+)
+def test_repo_path_pattern_leaves_urls_alone(text: str) -> None:
+    assert not REPO_PATH.search(text)
+
+
+@pytest.mark.parametrize("text", ["(AC4)", "AC4-relocated", "per AC12."])
+def test_ac_label_pattern_catches_labels(text: str) -> None:
+    assert AC_LABEL.search(text)
+
+
+@pytest.mark.parametrize("text", ["ACID", "AC power", "an ACL"])
+def test_ac_label_pattern_leaves_words_alone(text: str) -> None:
+    assert not AC_LABEL.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "aliases are no longer carried",
+        "the legacy `block` alias",
+        "this dict used to carry",
+        "were renamed in 0.3",
+        "aliases this dict used to\ncarry",
+    ],
+)
+def test_history_phrase_pattern_catches_history(text: str) -> None:
+    assert HISTORY_PHRASE.search(" ".join(text.split()))
+
+
+@pytest.mark.parametrize("text", [
+        "a useful tool",
+        "renames a file",
+        "an answer naming a fingerprint the item no longer has is refused",
+        "releases legacy one-shot quarantine entries",
+        "used to resolve the manifest",
+    ])
+def test_history_phrase_pattern_leaves_ordinary_text_alone(text: str) -> None:
+    assert not HISTORY_PHRASE.search(text)
