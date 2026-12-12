@@ -106,9 +106,14 @@ ATHENAEUM_VENV_BUSY=75
 #   w.<pid>    a worker of that run: a subshell that joined it, or a pip/venv
 #              child started by athenaeum_venv_run_registered
 # The lock is LIVE while any record names a live process, so killing only the
-# top-level deploy script (whose EXIT trap drops its own record) leaves the
-# lock held by the rebuild and pip it started, and no other run touches
-# `.venv` or `.venv.old` under them. A lock with no live record is a crashed
+# top-level deploy script leaves the lock held by the rebuild and pip it
+# started, and no other run touches `.venv` or `.venv.old` under them.
+# (deploy-sync.sh drops its own record from an EXIT trap; the guard sets no
+# trap, so a killed guard's dead owner record stays until the workers end and
+# the next run clears the lock as stale.) Accepted race: clearing a stale lock
+# renames it first, but a run that read it as stale just before another run
+# cleared it and took a fresh one can rename that fresh lock; this needs two
+# runs to judge the same stale lock within the same instant. A lock with no live record is a crashed
 # run's and is cleared. A lock directory with no record at all is treated as
 # live for one minute (its owner may be between mkdir and the record write).
 #
@@ -131,8 +136,13 @@ _athenaeum_self_pid() {
 }
 
 # A process's start time as `ps` reports it, normalised; empty when unknown.
+# `ps` formats lstart in the caller's locale and time zone, so it always runs
+# under LC_ALL=C TZ=UTC here: the run that records a start time and a later
+# run that compares it (under any LANG/LC_ALL/TZ, or after the machine's time
+# zone changed) see the same text for the same process.
 _athenaeum_proc_start() {
-  ps -o lstart= -p "$1" 2>/dev/null | head -1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  LC_ALL=C LANG=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | head -1 \
+    | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
 # True when PID $1 is alive and (when $2 is non-empty) still the process that
