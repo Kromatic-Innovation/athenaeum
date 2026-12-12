@@ -160,6 +160,7 @@ wb19-sync-federation,tests/test_access_break_glass.py
 wb19-sync-federation,tests/test_access_cross_store.py
 wb19-sync-federation,tests/test_access_decision.py
 wb19-sync-federation,tests/test_access_directory.py
+wb19-sync-federation,tests/test_access_effective_token.py
 wb19-sync-federation,tests/test_access_hosts.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
@@ -350,6 +351,7 @@ wa2-models,tests/test_disambiguation.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
 wa2-models,tests/test_do_not_email_mark.py
 wb27-cli-ledgers,tests/test_docs_cli_commands.py
+wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py
 wb26-ops-health,tests/test_doctor.py
 wb26-ops-health,tests/test_doctor_feature_packages.py
@@ -590,6 +592,7 @@ wb17-recall-surfaces,tests/test_push_relevance_floor.py
 wb24-metrics,tests/test_push_used_scoring.py
 wb24-metrics,tests/test_push_used_scoring_cli.py
 wb17-recall-surfaces,tests/test_push_why_pushed_3731.py
+wb27-cli-ledgers,tests/test_python_dash_m.py
 wb16-search-index,tests/test_python_range_ci_wiring.py
 wb09-retire-erasure,tests/test_quarantine.py
 wb09-retire-erasure,tests/test_quarantine_release_3540.py
