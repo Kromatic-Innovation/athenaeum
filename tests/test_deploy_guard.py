@@ -1719,6 +1719,129 @@ def test_verify_fails_when_the_shebang_interpreter_is_gone(tmp_path: Path) -> No
     assert rc != 0 and "not executable" in err
 
 
+def test_verify_reads_through_a_sh_exec_trampoline(tmp_path: Path) -> None:
+    # pip writes `#!/bin/sh` + an `'''exec' "<python>" "$0" "$@"` line when
+    # the venv path is long or has spaces. The check must use that python,
+    # never run `/bin/sh -I -c "import mcp"`.
+    venv = tmp_path / ("with space " + "x" * 120) / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    for name in (*_ALL_SCRIPTS, "pip"):
+        sc = venv / "bin" / name
+        sc.write_text(f"#!/bin/sh\n'''exec' \"{py}\" \"$0\" \"$@\"\n' '''\nimport sys\n")
+        sc.chmod(0o755)
+    rc, err = _verify(venv, "mcp", {"MISSING_MODULES": "chromadb"})
+    assert rc == 0, err
+    rc, err = _verify(venv, "mcp", {"MISSING_MODULES": "mcp"})
+    assert rc != 0 and f"does not import under {py}" in err
+
+
+# --- the check against a REAL venv (athenaeum#3871 quine review) -------------
+# `python3.X -m venv` bootstraps pip through bin/python3.X, so pip/pip3/pip3.X
+# get `#!.../bin/python3.X` while everything installed later through
+# `.venv/bin/python -m pip` gets `#!.../bin/python`. Same interpreter, different
+# strings: an exact string compare reported "mixed interpreters" for every
+# healthy venv. These build a real venv and install a tiny local wheel (no
+# network) that ships an `athenaeum` console script and an `mcp` module.
+
+
+def _probe_wheel(dest: Path) -> Path:
+    import base64
+    import hashlib
+    import zipfile
+
+    name, ver = "athenaeum_probe", "0.1"
+    di = f"{name}-{ver}.dist-info"
+    files = {
+        f"{name}/__init__.py": "def main():\n    print('probe 0.1')\n",
+        "mcp/__init__.py": "",
+        f"{di}/METADATA": f"Metadata-Version: 2.1\nName: athenaeum-probe\nVersion: {ver}\n",
+        f"{di}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+        f"{di}/entry_points.txt": (
+            "[console_scripts]\nathenaeum = athenaeum_probe:main\n"
+            "athenaeum-claude-hook = athenaeum_probe:main\n"
+        ),
+    }
+    record = []
+    for path, text in files.items():
+        digest = hashlib.sha256(text.encode()).digest()
+        b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        record.append(f"{path},sha256={b64},{len(text.encode())}")
+    files[f"{di}/RECORD"] = "\n".join([*record, f"{di}/RECORD,,"]) + "\n"
+    dest.mkdir(parents=True, exist_ok=True)
+    wheel = dest / f"{name}-{ver}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        for path, text in files.items():
+            z.writestr(path, text)
+    return wheel
+
+
+def _real_venv(tmp_path: Path, where: Path) -> Path:
+    import importlib.util
+
+    if importlib.util.find_spec("venv") is None or importlib.util.find_spec("ensurepip") is None:
+        pytest.skip("this Python has no venv/ensurepip, so no real venv with pip can be built")
+    venv = where / ".venv"
+    made = subprocess.run(
+        [sys.executable, "-m", "venv", str(venv)], capture_output=True, text=True
+    )
+    if made.returncode != 0 or not (venv / "bin" / "pip").exists():
+        pytest.skip(f"`python -m venv` with pip is unavailable here: {made.stderr.strip()}")
+    wheels = _probe_wheel(tmp_path / "wheels")
+    subprocess.run(
+        [
+            str(venv / "bin" / "python"),
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "--no-index",
+            "--find-links",
+            str(wheels.parent),
+            "athenaeum-probe",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return venv
+
+
+def test_verify_passes_on_a_real_venv_with_pip(tmp_path: Path) -> None:
+    venv = _real_venv(tmp_path, tmp_path / "real")
+    pip_line = (venv / "bin" / "pip").read_text().splitlines()[0]
+    cli_line = (venv / "bin" / "athenaeum").read_text().splitlines()[0]
+    # The layout the quine review predicted (pip via bin/python3.X, the rest
+    # via bin/python) -- the check must accept it either way.
+    assert pip_line.startswith(f"#!{venv}/bin/python"), pip_line
+    assert cli_line == f"#!{venv}/bin/python", cli_line
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+
+
+def test_verify_still_rejects_the_base_interpreter_on_a_real_venv(tmp_path: Path) -> None:
+    # Resolving symlinks must not make a script on the BASE python (which
+    # lacks this venv's site-packages) count as the venv's interpreter.
+    venv = _real_venv(tmp_path, tmp_path / "real")
+    base = (venv / "bin" / "python").resolve()
+    pip = venv / "bin" / "pip"
+    pip.write_text(f"#!{base}\n" + "\n".join(pip.read_text().splitlines()[1:]) + "\n")
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0
+    assert "mixed interpreters" in err and "pip names" in err
+
+
+def test_verify_passes_on_a_real_venv_with_sh_trampolines(tmp_path: Path) -> None:
+    venv = _real_venv(tmp_path, tmp_path / ("with space " + "x" * 120))
+    assert (venv / "bin" / "athenaeum").read_text().startswith("#!/bin/sh\n")
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+
+
 def test_guard_aborts_on_a_failed_install_check(tmp_path: Path) -> None:
     # End-to-end on the drift path: the refresh "succeeds" (the install cmd
     # is a no-op) but the venv is left with mixed shebangs -> the guard exits
@@ -1762,7 +1885,8 @@ def test_rebuild_runs_the_shared_check_and_keeps_the_old_venv(tmp_path: Path) ->
     assert "deploy-verify: FAIL" in r.stderr
     assert "failed the install check" in r.stderr
     assert old.read_text() == before
-    assert not (tree / ".venv.new").exists()
+    assert not (tree / ".venv.old").exists()  # rolled back, not left parked
+    assert not (tree / ".venv.lock").exists()
 
 
 def test_both_scripts_use_the_one_shared_check() -> None:

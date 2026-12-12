@@ -113,6 +113,13 @@
 #                             the console scripts, each extra's module
 #                             imports, `athenaeum --version` runs). A failure
 #                             aborts loudly, naming the script or module.
+#   ATHENAEUM_VERIFY_FN       the check the park-then-build-in-place REBUILD
+#                             runs on the new .venv before discarding
+#                             .venv.old (lib/deploy-venv.sh; default:
+#                             athenaeum_verify_venv). A shell FUNCTION name
+#                             called as `<fn> <venv> <extras>`, not a command
+#                             string; ATHENAEUM_GUARD_VERIFY_CMD does not
+#                             reach the rebuild path.
 #   ATHENAEUM_GUARD_STAMP_CMD    stamp command run after a successful refresh
 #                             (default: python3 <scriptdir>/write_build_sha.py against <dir>)
 #   ATHENAEUM_GUARD_VERSION_CHECK_CMD  metadata-drift check run against the deploy

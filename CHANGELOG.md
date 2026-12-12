@@ -327,7 +327,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#3360), with an index page saying the documents predate the
   current design and are not maintained. One research note is omitted.
 - Both deploy scripts now verify the install after every venv refresh
-  (athenaeum#3871): all console scripts name the same interpreter, each module
+  (athenaeum#3871): all console scripts run on the same interpreter (compared
+  after resolving symlinks, so `pip` on `bin/python3.13` and `athenaeum` on
+  `bin/python` agree, and read through pip's `#!/bin/sh` exec trampoline for
+  long or spaced venv paths), each module
   the configured extras provide (`mcp`, `chromadb`, `athenaeum_witness`)
   imports under it, and `athenaeum --version` runs. A failure exits non-zero
   naming the script or module. The check is shared in
