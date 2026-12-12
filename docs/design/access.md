@@ -261,6 +261,31 @@ it: nothing else is substituted. The librarian asks for the store at the default
 storage location. An unknown `store:` name allows nothing (a typo must not open
 a store to every provider); a location no store claims has no condition.
 
+### Filing a note with the submitter's rights
+
+`athenaeum.routing.file_note` files a note into stores using what the
+*submitter* may do, never what the librarian may do. The note lands in
+`intake:<submitter>`. `athenaeum.access.filing_context(record, target)` reads
+the submitter's grants again at filing time and is capped at `write` and
+`propose`; it carries `replayed` and may be called from `file_note` only (a
+test scans the source for this). A submitter with no grants files nothing and
+the note is not classified.
+
+The classifier is offered only the providers that every store the submitter can
+see allows: every store they can write to, propose to or read, because any of
+those can come back as a filing or a suggestion. When none is left,
+classification uses rules only. A store the submitter cannot see is never a
+candidate and does not narrow the list; a candidate whose `llm` list excludes an
+offered provider is dropped.
+Automatic filing needs `auto_file_for` to name the submitter, `write`, and a
+store that is not a publishing store (`publishing` is `true` or any non-empty
+text other than `false`, `no`, `none` or `off`). Other candidates the submitter
+can see become private suggestions. A publishing store is confirmed only by the
+submitter or the operator through the CLI, stdio or a hand edit; a scheduled run
+counts only when it replays a recorded hand-edit confirmation. Holding only
+`propose` files a proposal, unless the store sets `propose: false`. A candidate
+the submitter cannot see is dropped silently.
+
 ## 6. The source label: an immutable core plus a receiver envelope
 
 *Shipped* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
@@ -359,6 +384,32 @@ instructions (athenaeum#3296).
 read-only, expiring grant, created by a holder of `break-glass`, that records
 requester and approver at `declared`, keeps the reason in an admin location and
 surfaces itself to the store owner in `athenaeum status`.
+
+The four administration rights are checked separately: holding one says nothing
+about the others. `erase` and `break-glass` default to the operator on a store
+where no grant names that right; naming a holder replaces the default.
+`manage-policy` and `manage-identities` have no default holder under an
+`access:` block, so a grant names them.
+
+Break-glass is managed with `athenaeum access break-glass grant|list|revoke`,
+each an act on a local channel by a holder of `break-glass`:
+
+```
+athenaeum access break-glass grant --to person:bob --store team \
+    --expires 4h --approver person:cleo --reason-file reason.txt
+athenaeum access break-glass list
+athenaeum access break-glass revoke <grant id>
+```
+
+A grant lets one principal read one store until it expires, and nothing else:
+it never permits `propose`, `write`, `compile` or an act. A grant lasts at most
+30 days, and a request with a bad principal, duration or reason is rejected
+before the act is decided, so it logs nothing as granted. Expiry is judged when
+a read is decided, so an expired or revoked grant permits nothing. The reason
+text is kept in the cache directory, outside every store; the grant and every
+decision-log row carry only its reference. A read the grant permits is logged as
+`granted-break-glass` and always written, and `athenaeum status` lists the
+grants in force.
 
 **What local channels do not protect against.** They keep acts off the network.
 They do not stop a shell-capable agent running on the machine that holds the
@@ -465,6 +516,22 @@ A deployment that can admit more than one principal refuses to start without an
 built-in contact-details read policy is removed; `contact_details:
 {protect: <location>}` routes that class to a vault and `readable` leaves it in
 place.
+
+*Shipped* (athenaeum#3304). `athenaeum serve` counts a deployment as able to
+admit more than one principal when it serves HTTP with an auth issuer (a
+single-user install included), when it pins an audience other than `owner`, or
+when its `access:` policy grants a right beyond the owner. Both refusals name
+`athenaeum access migrate` and the locations the configuration sends
+contact-class values to (read from configuration, not stored data: pages written
+earlier may still hold values). A `protect` location must be a known location
+outside the corpus, and it routes the class whether or not
+`sensitivity.routing.enabled` is on (the other classes keep that switch);
+`readable` switches routing off for the class. Either choice overrides
+`sensitivity.routing.classes.pii` and any `storage.routes` rule for it. An
+HTTP server with no auth issuer is not counted: `serve` refuses a non-loopback
+bind without one, so only the local owner can reach it. A single-user install is not refused: it shows a one-time
+notice that the built-in policy was removed, and `athenaeum status` shows the
+choice.
 
 After the earlier children land, the old mechanisms become shims and are then
 removed: the process-wide `serve.audience` pin, page `access:` and `audience:`

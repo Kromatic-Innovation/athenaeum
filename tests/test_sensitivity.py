@@ -641,7 +641,8 @@ class TestBuiltinPiiClass:
         assert pii == SensitivityClass(
             name="pii",
             recognizers=("email", "phone", "street-address"),
-            read_policy=ReadPolicy(access="personal", audience=()),
+            # athenaeum#3304: the built-in class has no read policy.
+            read_policy=None,
         )
 
     def test_pii_class_comes_from_the_module_constant(self) -> None:

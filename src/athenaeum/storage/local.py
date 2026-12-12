@@ -160,6 +160,7 @@ __all__ = [
     "read_store_declaration",
     "register_kind",
     "register_store_location",
+    "remove_config",
     "resource",
     "run",
     "secret",
@@ -465,6 +466,20 @@ register_kind(
 register_kind(
     "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
 )
+# Break-glass grants (athenaeum#3298): one JSON document of emergency read grants, kept in
+# the cache dir outside every store. Holds principal ids, store names and times, never a
+# reason; the reason text is a separate keyed value below.
+register_kind(
+    "access_break_glass", private=True, relpath="access-break-glass.json", apis=("state",)
+)
+# The reason text of one break-glass grant, keyed by its ``reason_ref``. The decision log
+# carries the reference only (athenaeum#3298).
+register_kind(
+    "access_break_glass_reason",
+    private=True,
+    relpath="access-break-glass-reasons/{key}.json",
+    apis=("state",),
+)
 # The cross-store question queue (athenaeum#3302): one JSON object per store pair, kept
 # outside every store's index and recall. Holds opaque references to the two pages, never
 # a value from either store.
@@ -517,6 +532,9 @@ register_kind("install_key_lock", private=True, relpath="install-key.lock", apis
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
 )
+# One-time access notices an install has already shown (athenaeum#3304): notice key ->
+# the time it was shown. Holds no content.
+register_kind("access_notices", private=True, relpath="access-notices.json", apis=("state",))
 register_kind("wiki_index", private=False, relpath="wiki-index.db", apis=("sqlite",))
 register_kind(
     "wiki_dedupe_embeddings",
@@ -2489,6 +2507,11 @@ def write_config(root: Path | str, text: str) -> None:
     path = _locate(_config_kind(), root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(path, text.encode("utf-8"), private=False, guard=None)
+
+
+def remove_config(root: Path | str) -> None:
+    """Remove ``athenaeum.yaml`` at the store *root*; a missing file is not an error."""
+    _locate(_config_kind(), root=root).unlink(missing_ok=True)
 
 
 #: Named system files :func:`system_file_target` may resolve. Callers name the

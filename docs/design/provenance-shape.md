@@ -1,5 +1,7 @@
 # Provenance Shape — Per-Value Attribution and the MCP `remember` API
 
+**Status:** DESIGN LOCK, implemented (the live-tree migration ran 2026-05-09; later sections mark their own slices "locked, implemented").
+
 This document is the DESIGN LOCK for athenaeum's per-claim provenance
 on-disk shape. It settles the questions that athenaeum#102, athenaeum#97, and athenaeum#96 each
 implement against, so those three issues land against ONE decided shape

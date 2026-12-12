@@ -701,11 +701,12 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
 
     from athenaeum.storage import load_config
 
-    lock = _acquire_or_exit(target, args, load_config(target))  # issue athenaeum#309
+    merges_config = load_config(target)
+    lock = _acquire_or_exit(target, args, merges_config)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
     try:
-        count = ingest_resolved_merges(merges_path)
+        count = ingest_resolved_merges(merges_path, config=merges_config)
     except Exception as exc:  # noqa: BLE001 — surface a clean CLI error
         print(
             f"Fatal error ingesting merges ({type(exc).__name__}): {exc}",

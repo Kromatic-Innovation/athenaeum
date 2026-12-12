@@ -27,6 +27,10 @@ Decision order
    The host allow-list and client type are enforced over HTTP only (see below).
 7. An act needs a local channel (``act-channel``).
 
+The librarian never holds ``approve``: whatever the grants say, a librarian
+caller is refused it (``no-grant``), so scheduled ingestion has to check the
+recorded actor of an answer instead (athenaeum#3295).
+
 Step 1b runs before any grant: when the policy configures ``hosts:`` at all,
 an HTTP caller whose client is not registered there is refused for every call
 (``host-not-allowed``).
@@ -83,8 +87,11 @@ from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason
 
 __all__ = [
     "ADVISORY_STDIO_HOST",
+    "BREAK_GLASS_LABEL",
     "LOCAL_CHANNELS",
     "NOT_PERMITTED",
+    "OPERATOR_DEFAULT_LABEL",
+    "OPERATOR_DEFAULT_RIGHTS",
     "AccessContext",
     "Decision",
     "allowed_providers",
@@ -100,6 +107,15 @@ NOT_PERMITTED = "not-permitted"
 
 #: Channels an act may arrive by.
 LOCAL_CHANNELS = frozenset({Channel.CLI, Channel.STDIO, Channel.HAND_EDIT, Channel.SCHEDULED})
+
+#: Rights held by the policy's operator on a store that no grant names the right on.
+OPERATOR_DEFAULT_RIGHTS = frozenset({Right.ERASE, Right.BREAK_GLASS})
+
+#: The grant label of the operator's default hold.
+OPERATOR_DEFAULT_LABEL = "default:operator"
+
+#: The grant label prefix of a read permitted by a break-glass grant.
+BREAK_GLASS_LABEL = "break-glass:"
 
 _COLLAPSED = frozenset({Reason.NO_GRANT, Reason.UNKNOWN_RESOURCE})
 _UNCOVERED_PREFIXES = ("queue:", "xqueue:", "intake:", "audit:", "op:")
@@ -136,6 +152,10 @@ class AccessContext:
     person_active: bool = True
     person_groups: tuple[str, ...] | None = ()
     person_is_owner: bool = False
+    #: ``(store, grant id)`` of each break-glass grant in force for the principal (for an
+    #: agent, its person), resolved by the authorizer at decision time against its clock.
+    #: A grant is read-only: it is consulted for ``read`` and for nothing else.
+    break_glass: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -324,6 +344,12 @@ def decide(
     known_active = ctx.known and ctx.active
     is_agent = ctx.kind is PrincipalKind.AGENT and known_active
 
+    # 2b. the librarian runs scheduled work; it never approves anything. An answer
+    # is authorised by the actor recorded on it (athenaeum#3295), never by a
+    # grant that happens to name the librarian (or ``owner``, which it matches).
+    if ctx.kind is PrincipalKind.LIBRARIAN and right is Right.APPROVE:
+        return _deny(Reason.NO_GRANT, version)
+
     # 3. grants, before the resource is looked at
     def _evaluate(
         groups: tuple[str, ...] | None,
@@ -345,7 +371,22 @@ def decide(
             owns = is_owner and active and right in _owner_rights(policy)
             return owns, "owner" if owns else None, None
         held, label, _ = _held(policy, grantees, name, right)
-        return held, label, None
+        if held or not active or name is None or name not in policy.stores:
+            return held, label, None
+        # ``erase`` and ``break-glass`` default to the operator, for a store no grant
+        # names the right on: naming a holder replaces the default.
+        if (
+            right in OPERATOR_DEFAULT_RIGHTS
+            and is_owner
+            and not any(name in g.on and right in g.rights for g in policy.grants)
+        ):
+            return True, OPERATOR_DEFAULT_LABEL, None
+        # A break-glass grant permits a read of its store and nothing else.
+        if right is Right.READ:
+            for store, grant_id in ctx.break_glass:
+                if store == name:
+                    return True, f"{BREAK_GLASS_LABEL}{grant_id}", None
+        return False, None, None
 
     # 4. an agent acts for its person: the person's rights are the agent's
     exceeds = False
@@ -393,6 +434,8 @@ def decide(
     # 7. acts need a local channel
     if right in Right.ACTS and not local:
         return _deny(Reason.ACT_CHANNEL, version, advisories)
+    if label is not None and label.startswith(BREAK_GLASS_LABEL):
+        return Decision(True, Reason.GRANTED_BREAK_GLASS, label, version, advisories)
     return Decision(True, Reason.GRANTED, label, version, advisories)
 
 

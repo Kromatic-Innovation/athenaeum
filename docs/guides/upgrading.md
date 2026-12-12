@@ -25,18 +25,21 @@ effective token:
 The stored source is not rewritten: the declared claim stays in the record, and
 only the rank changes.
 
+Only the incoming claim is re-ranked. A stored value keeps the rank its own
+source token gives it, so a remote caller cannot newly overwrite a value an
+operator already holds, whatever source type the caller declares.
+
 **What to check.** A correction that relied on a remote `user:` claim winning a
 conflict now ranks as `claude`, so it ties with other `claude` claims and is
 decided by the date tie-break, or is deferred as before.
 
-**A stored value is not protected by how it was written.** A page records only
-the source of a stored value, not who wrote it, so the label's authorship is
-not available when a later correction is compared against it. On a
-multi-principal install every stored `user` or `witnessed` page value is read as
-a legacy item and ranks as `claude`. That includes a value you wrote from the
-command line or by hand. A later remote correction therefore ties with it and
-can win on the date tie-break. Review such pages after a remote correction
-touches them.
+**A known cost: older remote `user` values stay at tier 1.** A page records only
+the source of a stored value, not who wrote it, so the stored value cannot be
+told apart by how it was written. A value that a remote caller stored as `user`
+before this change therefore keeps tier 1 until it is corrected locally (from the
+command line, or by editing the file on the machine that holds the store). Review
+values on a multi-principal install that carry a `user:` or `witnessed:` source
+and were not written by you.
 
 ## I want to upgrade to 0.35.0
 

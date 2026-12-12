@@ -1,5 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum access log verify|export-head`` -- the access decision log (athenaeum#3291).
+"""``athenaeum access``: the decision log (athenaeum#3291) and the migration (athenaeum#3303).
+
+``migrate`` writes the first ``access:`` policy from today's settings and moves the
+pages the policy needs elsewhere; it prints the plan and changes nothing unless
+``--apply`` is given (logic in :mod:`athenaeum.access.migrate`).
+
+``athenaeum access break-glass grant|list|revoke`` manages the time-boxed, read-only
+emergency grant (athenaeum#3298, logic in :mod:`athenaeum.access.admin`): an act by a
+holder of ``break-glass`` on a local channel, never over HTTP.
+
+``athenaeum access log verify|export-head`` -- the access decision log (athenaeum#3291).
 
 ``verify`` walks a hash chain and exits 1, naming the ``seq`` where the walk first
 breaks, when a row was edited or removed (a row edited but left in canonical form
@@ -16,8 +26,14 @@ facade).
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
+from typing import Any
+
+from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import load_config
 
 
 def cmd_access(args: argparse.Namespace) -> int:
@@ -80,17 +96,311 @@ def cmd_access_log_export_head(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_access_migrate(args: argparse.Namespace) -> int:
+    """Plan (default) or apply (``--apply``) the first access policy.
+
+    Exit 0 when the plan passes the read-set check (or there is nothing to migrate) and,
+    with ``--apply``, was applied; 1 when the check fails or the migration is refused.
+    """
+    from athenaeum.access.migrate import MigrationRefused, apply_migration, plan_migration
+
+    knowledge_root = _resolve_knowledge_root(args)
+    try:
+        if not args.apply:
+            plan = plan_migration(load_config(knowledge_root), knowledge_root)
+            if args.json:
+                sys.stdout.write(json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n")
+                return 0 if plan.check.ok else 1
+            sys.stdout.write(plan.render())
+            if plan.nothing_to_do:
+                return 0
+            print(
+                "dry run: nothing was changed. Re-run with --apply to write the block and "
+                "move the pages."
+                if plan.check.ok
+                else "dry run: --apply will refuse this plan."
+            )
+            return 0 if plan.check.ok else 1
+        # The lock comes first: the config is read, the pages are listed and the check is
+        # run while it is held, so a page written before the lock cannot be missed.
+        lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        if isinstance(lock, int):
+            return lock
+        try:
+            config = load_config(knowledge_root)
+            plan = plan_migration(config, knowledge_root)
+            sys.stdout.write(plan.render())
+            if plan.nothing_to_do:
+                return 0
+            if not plan.check.ok:
+                print("refused: the read-set check failed; nothing was changed.", file=sys.stderr)
+                return 1
+            from athenaeum.vault_declaration import refuse_if_undeclared
+
+            refused = refuse_if_undeclared(config, knowledge_root)
+            if refused is not None:
+                return refused
+            result = apply_migration(
+                plan, config, knowledge_root, cache_dir=getattr(args, "cache_dir", None)
+            )
+        finally:
+            lock.release()
+    except MigrationRefused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"applied: wrote the access block to athenaeum.yaml and moved {result.moved} page(s). "
+        f"The previous config is kept as {result.previous_config} (record {result.record_id})."
+    )
+    _reindex_after_migrate(knowledge_root)
+    return 0
+
+
+def _reindex_after_migrate(knowledge_root: Path) -> None:
+    """Refresh the search index: page names in it change with the location."""
+    try:
+        from athenaeum.librarian import reindex
+
+        backend_name, pages = reindex(knowledge_root, config=load_config(knowledge_root))
+    except Exception as exc:  # noqa: BLE001 - the migration is done; only the index is stale
+        print(
+            f"warning: reindex failed ({exc}); recall will not see the new locations until "
+            f"you run `athenaeum reindex --path {knowledge_root}`.",
+            file=sys.stderr,
+        )
+        return
+    print(f"reindexed ({backend_name}, {pages} page(s)).")
+
+
+def _break_glass_session(args: argparse.Namespace) -> tuple[Any, Path, Path | None] | int:
+    """``(authorizer, knowledge root, cache dir)`` for a break-glass command, or an exit code.
+
+    An ``athenaeum.yaml`` that is there but cannot be trusted refuses the act, as for every
+    other act (a broken file reads as a single-user install otherwise).
+    """
+    from athenaeum import access
+
+    knowledge_root = _resolve_knowledge_root(args)
+    unusable = access.acts.config_unusable(knowledge_root)
+    if unusable is not None:
+        print("refused: not-permitted (athenaeum.yaml cannot be trusted)", file=sys.stderr)
+        return 1
+    cache_dir = getattr(args, "cache_dir", None)
+    config = load_config(knowledge_root)
+    return access.authorizer(config, knowledge_root, cache_dir=cache_dir), knowledge_root, cache_dir
+
+
+def _read_reason(path: Path) -> str:
+    from athenaeum.storage import read_file
+
+    raw = read_file(path.expanduser())
+    if raw is None:
+        raise ValueError(f"reason file not found: {path}")
+    return raw.decode("utf-8")
+
+
+def cmd_access_break_glass_grant(args: argparse.Namespace) -> int:
+    """Create a read-only emergency grant. Exit 0 created; 1 refused; 2 bad input."""
+    from athenaeum import access
+
+    session = _break_glass_session(args)
+    if isinstance(session, int):
+        return session
+    authorizer, _, cache_dir = session
+    try:
+        reason = _read_reason(args.reason_file)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        record = access.admin.grant(
+            authorizer,
+            access.context.cli(),
+            to=args.to,
+            store=args.store,
+            expires=args.expires,
+            approver=args.approver,
+            reason=reason,
+            cache_dir=cache_dir,
+        )
+    except access.admin.AdminRefused as exc:
+        print(f"refused: {exc.message}", file=sys.stderr)
+        return 1
+    if args.json:
+        sys.stdout.write(json.dumps(record.to_dict(), indent=2, sort_keys=True) + "\n")
+        return 0
+    print(
+        f"granted {record.id}: {record.to} may read store {record.store} until "
+        f"{record.expires_at} (approved by {record.approver}; reason kept as {record.reason_ref})."
+    )
+    return 0
+
+
+def cmd_access_break_glass_list(args: argparse.Namespace) -> int:
+    """List the grants with their status. Exit 0; 1 when refused."""
+    from datetime import UTC, datetime
+
+    from athenaeum import access
+
+    session = _break_glass_session(args)
+    if isinstance(session, int):
+        return session
+    authorizer, _, cache_dir = session
+    try:
+        rows = access.admin.list_grants(authorizer, access.context.cli(), cache_dir=cache_dir)
+    except access.admin.AdminRefused as exc:
+        print(f"refused: {exc.message}", file=sys.stderr)
+        return 1
+    now = datetime.now(UTC)
+    if args.json:
+        sys.stdout.write(
+            json.dumps([g.to_dict(now) for g, _ in rows], indent=2, sort_keys=True) + "\n"
+        )
+        return 0
+    if not rows:
+        print("no break-glass grants.")
+    for grant, status in rows:
+        print(
+            f"{grant.id}  {status:<8}  {grant.to} -> store {grant.store}  "
+            f"expires {grant.expires_at}  approver {grant.approver}  reason {grant.reason_ref}"
+        )
+    return 0
+
+
+def cmd_access_break_glass_revoke(args: argparse.Namespace) -> int:
+    """End a grant now. Exit 0 revoked; 1 refused or unknown."""
+    from athenaeum import access
+
+    session = _break_glass_session(args)
+    if isinstance(session, int):
+        return session
+    authorizer, _, cache_dir = session
+    try:
+        record = access.admin.revoke(
+            authorizer, access.context.cli(), args.grant_id, cache_dir=cache_dir
+        )
+    except access.admin.AdminRefused as exc:
+        print(f"refused: {exc.message}", file=sys.stderr)
+        return 1
+    if args.json:
+        sys.stdout.write(json.dumps(record.to_dict(), indent=2, sort_keys=True) + "\n")
+        return 0
+    print(f"revoked {record.id} at {record.revoked_at}.")
+    return 0
+
+
+def _break_glass_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root (default: ~/knowledge).",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory the grants are kept under (default: ATHENAEUM_CACHE_DIR or "
+        "~/.cache/athenaeum).",
+    )
+    parser.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
+
+def _add_break_glass_parsers(targets: argparse._SubParsersAction) -> None:
+    glass = targets.add_parser(
+        "break-glass",
+        help="Time-boxed, audited, read-only emergency grants (an act for a holder of "
+        "break-glass, from a local channel only).",
+    )
+    glass.set_defaults(func=cmd_access, _access_parser=glass)
+    actions = glass.add_subparsers(dest="access_break_glass_target")
+    grant = actions.add_parser(
+        "grant",
+        help="Let a principal read one store until the grant expires.",
+        description=(
+            "Creates a read-only grant that expires. It records the requester (--to) and "
+            "the approver at 'declared', keeps the reason text outside the decision log "
+            "(rows carry only its reference), and shows in 'athenaeum status'. A grant "
+            "never authorises propose, write or any act."
+        ),
+    )
+    grant.add_argument(
+        "--to",
+        required=True,
+        help="The principal to grant read access, person:<id> or service:<id>.",
+    )
+    grant.add_argument("--store", required=True, help="The policy store the grant covers.")
+    grant.add_argument(
+        "--expires",
+        required=True,
+        help="How long the grant lasts: seconds or text like '4h'; at most 30 days.",
+    )
+    grant.add_argument(
+        "--approver", required=True, help="Who approved it, person:<id> or service:<id>."
+    )
+    grant.add_argument(
+        "--reason-file", required=True, type=Path, help="A file holding the reason for the grant."
+    )
+    _break_glass_args(grant)
+    grant.set_defaults(func=cmd_access_break_glass_grant)
+    listing = actions.add_parser(
+        "list", help="List break-glass grants and whether each is in force."
+    )
+    _break_glass_args(listing)
+    listing.set_defaults(func=cmd_access_break_glass_list)
+    revoke = actions.add_parser("revoke", help="End a break-glass grant now.")
+    revoke.add_argument("grant_id", help="The grant id, as 'grant' and 'list' print it.")
+    _break_glass_args(revoke)
+    revoke.set_defaults(func=cmd_access_break_glass_revoke)
+
+
 def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``access`` and ``access log verify|export-head`` on *subparsers*."""
     access = subparsers.add_parser(
         "access",
-        help="Access decisions: 'access log verify' checks the tamper-evident decision log; "
-        "'access log export-head' prints its head hash.",
+        help="Access decisions: 'access migrate' writes the first policy from today's "
+        "settings; 'access log verify' checks the tamper-evident decision log; "
+        "'access log export-head' prints its head hash; 'access break-glass' manages "
+        "emergency read grants.",
     )
     access.set_defaults(func=cmd_access, _access_parser=access)
-    log_p = access.add_subparsers(dest="access_target").add_parser(
-        "log", help="The hash-chained access decision log."
+    targets = access.add_subparsers(dest="access_target")
+    migrate = targets.add_parser(
+        "migrate",
+        help="Write the first access: policy from today's settings, without widening any read.",
+        description=(
+            "Reads serve.audience, page access:/audience:, serve.auth.allowed_identities, "
+            "serve.auth.allowed_clients and each store's _store/access.yaml, and plans an "
+            "access: block, the locations it needs and the page moves that fill them. "
+            "A read-set check proves that, for every known principal, nothing becomes "
+            "readable that was not before; --apply is refused if it fails. The default is a "
+            "dry run that prints the plan and changes nothing. Entries that cannot be mapped "
+            "to a principal are reported and get no grant."
+        ),
     )
+    migrate.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the block to athenaeum.yaml and move the pages (default: print the plan).",
+    )
+    migrate.add_argument("--json", action="store_true", help="Print the dry-run plan as JSON.")
+    migrate.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root (default: ~/knowledge).",
+    )
+    migrate.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory the migration record is kept under (default: "
+        "ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum).",
+    )
+    _add_lock_args(migrate)
+    migrate.set_defaults(func=cmd_access_migrate)
+    _add_break_glass_parsers(targets)
+    log_p = targets.add_parser("log", help="The hash-chained access decision log.")
     log_p.set_defaults(func=cmd_access, _access_parser=log_p)
     actions = log_p.add_subparsers(dest="access_log_target")
     verify = actions.add_parser(

@@ -1,0 +1,202 @@
+**Reference:** [mcp](../modules/mcp.md) · [routing](../modules/routing.md)
+
+# Moving to an access policy
+
+Before the `access:` block existed, who could read what was decided in several
+places: the audience a served process is pinned to (`serve.audience`), the
+`access:` level and `audience:` roles in each page's frontmatter, the
+`serve.auth.allowed_identities` and `serve.auth.allowed_clients` lists, and a
+store's own `_store/access.yaml`. `athenaeum access migrate` reads all of them
+and writes the one policy that says the same thing, so that nothing becomes
+readable that was not readable before.
+
+It is safe to run first: the default is a dry run that prints the plan and
+changes nothing.
+
+## I want to see what the migration would do
+
+```bash
+athenaeum access migrate --path ~/knowledge          # prints the plan
+athenaeum access migrate --path ~/knowledge --json   # the same, machine-readable
+```
+
+The plan lists, in order: the locations it would create, the pages it would
+move and where, the `access:` block it would write, the entries it could not
+map, its notes, and the read-set check. An install with no audience, no allow-list, no client list and no store
+declaration has nothing to migrate and says so.
+
+## How today's settings map
+
+| Today | After |
+|---|---|
+| A role in `serve.audience` or a page's `audience:` | Explicit grants to the people and services that hold that role today, on the locations that hold pages tagged with it. No grant names a directory group, so the check can bound exactly who reads what |
+| A page tagged for one or more roles | Moved to the location named for that set of roles, for example `aud-ops` or `aud-finance+ops` |
+| A page with `access: open` | Audience-using installs: moved to the `shared` location, which every allow-listed identity reads. Other installs: stays where it is |
+| A page marked `internal`, `confidential` or `personal` with no `audience:` | Audience-using installs: moved to the owner-only `owner-only` location. Other installs: stays where it is |
+| A page with no tag, or with a tag the reader does not recognise | Moved to the owner-only `unclassified` location (audience-using installs only) |
+| An entry in `serve.auth.allowed_identities` | A `person:<id>` or `service:<id>` grant to the registry principal it maps to |
+| `serve.auth.allowed_clients` | `hosts:` entries |
+| A role in a store's `_store/access.yaml` | Grants on that store's location, with the rights the role held, except `answer`, which the engine does not have and the plan drops with a note |
+
+In an audience-using install a page you did not tag lands in `unclassified` because the safe reading of "no
+tag" is "owner only". Once you have looked at what is there, tag the pages and
+move them to the location they belong in.
+
+An install counts as *audience-using* when `serve.audience` is set in
+`athenaeum.yaml`, any page carries an `audience:` list, or `serve.profile` is
+`remote`. An install that is not audience-using moves no pages: the plan only adds
+the policy.
+
+## Where the audience pin is read from
+
+A served process takes its audience from `--audience`, then `ATHENAEUM_AUDIENCE`,
+then `serve.audience` in `athenaeum.yaml`. The migration writes a policy that has to
+hold for the server, so it reads the pin from the file, and:
+
+- If `ATHENAEUM_AUDIENCE` is set where you run the migration and names roles other
+  than the file's, the migration refuses. Write the audience the server runs with
+  to `serve.audience` and run it again.
+- If the file sets no pin but pages carry `audience:` tags, or `serve.profile` is
+  `remote` (which will not start without a pin), a pin is set somewhere the
+  migration cannot see, so it does not know which audience the server uses.
+  Identities are then granted only `shared`, the pages every audience reads, and
+  no audience location. The plan says so. Write the pin to `serve.audience` and run
+  it again to grant the audience locations.
+- On a store with its own `_store/access.yaml`, a served identity reads today only
+  the pages both the declaration and the audience pin allow. If the declaration
+  would grant it a page the pin hides, the check fails and nothing is applied:
+  narrow the declaration or move that page first.
+- The allow-list can also be set outside the file (the environment or a flag). If
+  there is a pin and a declared store but the file has no
+  `serve.auth.allowed_identities`, any principal a declaration names may be a
+  served one, so the pin bounds every principal on a declared store, as for an
+  entry that cannot be mapped (see below). The plan says so.
+- If nothing suggests a pin, the plan takes it that the server serves the whole
+  corpus. A pin passed only as `--audience`, or set in the server's own
+  environment, cannot be seen: write it to `serve.audience` before you migrate.
+
+## Who is a known principal
+
+An entry in `serve.auth.allowed_identities` is either a `sub` value or an email.
+The migration maps it to a person or service in your principals registry
+(`principals.yaml`):
+
+- A **`sub`** value maps through the identity link `(serve.auth.issuer, sub)`
+  that is in force now: a link whose `valid_from` is still ahead, or one a later
+  link for the same identity has replaced, names nobody. Without
+  `serve.auth.issuer` it cannot be mapped.
+- An **email** maps only to a registry person who lists it with
+  `email_verified: true`:
+
+  ```yaml
+  people:
+    - id: ada
+      label: Ada Example
+      email: ada@example.org
+      email_verified: true
+      identities:
+        - {iss: https://idp.example.org, sub: u-ada}
+  ```
+
+  An email listed without `email_verified: true`, listed by no one, or listed by
+  more than one person is not mapped.
+
+Every entry that cannot be mapped is reported in the plan and receives no grant,
+so after `--apply` that identity reads nothing until you add a grant for it by
+hand. Fix the registry and plan again before you apply: once applied, a second
+`access migrate` refuses, and the policy is changed by editing it.
+
+Under an audience pin, an entry that cannot be mapped may be any principal a
+store's `_store/access.yaml` names. The pin then bounds every principal on a
+declared store, so a declared grant on a page the pin hides fails the check.
+
+## Names the migration will not overwrite
+
+The policy names the default wiki's store `main`. If a storage location is already
+named `main`, the migration refuses. It also refuses when a location it would
+create (`shared`, `unclassified`, `owner-only` or an `aud-*` name) is already taken.
+Rename the existing location first.
+
+## The read-set check
+
+For every known principal (the owner, each person or service an allow-list
+entry mapped to, a stranger who is in no list, and a member of every group the
+policy mentions that holds no grant of its own) the migration works out which pages that principal could read
+before, using today's rules, and which pages it could read after, by asking the
+new policy about each page's location. It then requires that the pages readable
+after are a subset of the pages readable before. A page that becomes readable
+fails the check and `--apply` refuses the plan. A page that stops being readable
+is allowed: the migration may narrow a read and never widens one.
+
+`--apply` takes the run lock before it reads the configuration and lists the pages,
+so a page written earlier is planned too. When the move is done it reads back the
+config it wrote, lists every page that is now present with the location it really
+sits on, and runs the check again against today's rules; if any page widened it
+puts everything back.
+
+## I want to apply it
+
+```bash
+athenaeum access migrate --path ~/knowledge --apply
+```
+
+`--apply` takes the run lock, snapshots the store when it is under git, writes
+the `access:` block (and the storage locations it needs) to `athenaeum.yaml`,
+moves the pages, checks the result, and refreshes the search index. The text of
+the `athenaeum.yaml` it replaced is kept in the cache directory, in the
+`storage_moves` folder, as `access-migrate-<id>.athenaeum.yaml.before`. When the
+file already has a `storage:` section the file is rewritten to merge into it, and
+comments in it are not kept; otherwise the new blocks are appended.
+
+A migration is not run twice: once the file has a versioned `access:` block,
+`access migrate` refuses, and the policy is changed by editing it.
+
+## What you still have to do
+
+- **New pages land owner-only until routed.** In an audience-using install the
+  default wiki (`main`) is owner-only: the pages everyone reads moved to `shared`,
+  so a page compiled into `main` later is readable by no allow-listed identity until
+  you route it to a location. An install with no audience serves the whole corpus
+  today, so there identities keep their read on `main`; that is not a widening.
+- **New people are granted by name.** The policy names each mapped person, not a
+  directory group, so someone added to a group later reads nothing new until you
+  add a grant for them.
+- **The owner-only locations stay owner-only.** `unclassified` and `owner-only`
+  exist only in an audience-using install, and are granted to no one but the
+  owner. Grant them by hand once the pages are triaged. An install that is not
+  audience-using never creates them.
+- **Attach hosts by hand.** `allowed_clients` becomes `hosts:`, registered as
+  public clients, but is not attached to any store: a store's host condition
+  applies to every caller, including the command line, which names no host.
+  Attach a `hosts:` list to a store once you know which clients must reach it.
+- **Allow-list grants are read-only.** An allow-listed identity could call
+  write tools through a served process. The grant the migration makes for an
+  allow-list entry gives it the `read` right only; add `propose` or `write`
+  where you want it. A person named in a store's `_store/access.yaml` also holds
+  the rights that declaration gives them (`read`, `propose`, `compile`), as a
+  grant on that store.
+- **A read-only client is not carried.** A client in `allowed_clients` marked
+  read-only becomes a plain `public` host: the marker is dropped, and the
+  read-set check looks only at reading, so it cannot see the difference. When
+  such a client is listed and a declaration gives a principal a right other than
+  `read`, the plan carries a `WARNING` note naming that principal and the rights.
+  Nothing is refused and nothing widens; look at those grants before you apply.
+- **Pages on other surfaces stay put.** A page already on a surface of its own
+  is not moved. In an audience-using install (a pin in the file, or an unknown
+  pin as above) no allow-listed identity is granted that surface's location
+  unless its own `_store/access.yaml` says otherwise. In an install that is not
+  audience-using, the served process shows every surface whose storage
+  adapter is recallable to every allow-listed identity today, so those
+  identities are granted read on each such surface. A surface whose adapter has
+  `corpus_policy.recallable: false` is dropped from every served recall: it is
+  granted to no identity, its pages are not counted as readable today, a `read`
+  right a declaration gives on it is dropped, and the plan says so.
+- **Old settings stay.** The audience pin and the allow-lists are left in
+  `athenaeum.yaml`; the migration does not remove them.
+
+## Undoing it
+
+Restore the saved `athenaeum.yaml.before` over `athenaeum.yaml`, then move the
+pages back out of `locations/<name>/` into `wiki/`. If the store is under git,
+reset to the snapshot commit the apply took first. Page bytes are never changed,
+so their uids and content are the same after the move.

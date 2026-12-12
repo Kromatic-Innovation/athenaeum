@@ -92,23 +92,51 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Changed
 
 - **BREAKING:** on an install with an `access:` block that has more than one
-  principal, a claim of `user` or `witnessed` no longer ranks at precedence
-  tier 1 on its own word (athenaeum#3294). Field corrections and supersession
-  rank a claim by its effective token, and these rank as `claude` (tier 6): an
-  item whose label names its asserter as `self` at authorship `declared`
-  (whatever its token), a `user` or `witnessed` item whose label carries
-  authorship `declared` (a remote agent's claim), and an unlabelled legacy
-  item whose source is `user` or `witnessed`. A `user` or `witnessed` item at
-  authorship `local-account` (the command line, a hook, a hand edit or a
-  scheduled routine) and any other labelled token are unchanged. The stored
-  source is not rewritten, so the declared claim stays in the record. A page
-  records only the source of a stored value, not who wrote it, so on such an
-  install every stored `user` or `witnessed` page value is read as a legacy
-  item and ranks as `claude`: a later remote correction ties with it and can
-  win on the date tie-break, including over a value the operator wrote from
-  the command line. A single-user install with no `access:` block ranks
-  exactly as before. `athenaeum.access` gains `effective_source_token` and
-  `effective_source`; `athenaeum.precedence` is unchanged.
+  principal, an incoming claim of `user` or `witnessed` no longer ranks at
+  precedence tier 1 on its own word (athenaeum#3294). Field corrections and
+  supersession rank the incoming claim by its effective token, and these rank as
+  `claude` (tier 6): an item whose label names its asserter as `self` at
+  authorship `declared` (whatever its token), a `user` or `witnessed` item whose
+  label carries authorship `declared` (a remote agent's claim), and an
+  unlabelled legacy item whose source is `user` or `witnessed`. A `user` or
+  `witnessed` item at authorship `local-account` (the command line, a hook, a
+  hand edit or a scheduled routine) and any other labelled token are unchanged.
+  The stored source is not rewritten, so the declared claim stays in the
+  record. Only the incoming claim is re-typed: a stored value keeps the rank its
+  own source token gives it, so no remote claim can newly overwrite a value an
+  operator already holds. The cost: a stored value that a remote caller wrote
+  as `user` before this change keeps tier 1 until it is corrected locally. A
+  single-user install with no `access:` block ranks exactly as before.
+  `athenaeum.access` gains `effective_source_token` and `effective_source`;
+  `athenaeum.precedence` is unchanged.
+- **BREAKING:** a deployment that can admit more than one principal refuses
+  to start without an `access:` policy, and without an explicit
+  `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a
+  deployment as shared when it serves HTTP with an auth issuer (a single-user
+  install included), when it pins an audience other than `owner`, or when its
+  `access:` policy grants a right beyond the owner. Both refusals name
+  `athenaeum access migrate` and the locations the configuration sends
+  contact details to (read from configuration, not stored data: pages written
+  earlier may still hold values). The built-in `pii` class no longer carries a read policy (it was
+  `{access: personal}`); it keeps its recognisers and routes.
+  `contact_details: {protect: <location>}` routes the class to that vault
+  location, whose grants then decide who reads it, whether or not
+  `sensitivity.routing.enabled` is on (other classes keep that switch);
+  `contact_details: readable` switches routing off for the class, so new values
+  stay where they are written. Either choice overrides
+  `sensitivity.routing.classes.pii` and any `storage.routes` rule for `pii`. A
+  `protect` location must be a known storage location outside the corpus. An
+  `access:` block with no `version` is a policy error unless it is the older
+  principals-only block, which counts as no policy. A single-user install is
+  not refused and reads nothing differently: `serve` shows a one-time notice
+  that the built-in policy was removed, and `athenaeum status` shows the
+  choice on a `Contact details:` line. **Upgrading:** a shared deployment runs
+  `athenaeum access migrate --apply` (if it has no `access:` block yet) and
+  then adds `contact_details:` to the block; a configured class that
+  `inherits: pii` and relied on the built-in read policy must now set
+  `read_policy.access` itself, or the configuration is refused.
+- **BREAKING:** the owner-only decision-queue tools are no longer served by any HTTP process (athenaeum#3295). `resolve_question`, `resolve_merge` and `review_audit_item` are acts (approve an answer). Each now goes through the access module, which accepts it only from a local channel (`cli`, `stdio`, `hand-edit` or `scheduled`) and only from an actor who holds `approve`. A process run with `--transport http`, or with `serve.auth` configured, does not register them, under any profile or audience; before this, an HTTP process with no remote profile still served them. `set_capture_rule` is unchanged over HTTP and under `serve.profile: remote`: it only files a relevance-policy proposal for the operator to approve (athenaeum#3691), and performs no act there. Applying a rule from stdio is the `manage-policy` act and now needs that right under an `access:` block. Local stdio, the command line and hand-edited `- [x]` checkboxes behave as before on an install with no `access:` block. Under an `access:` block, each answer the stdio tools and `athenaeum decisions answer` write records who gave it (the agent `(owner, client)` on behalf of the owner at `declared`, or the operator at `local-account`) as `acted_by` in the answer file. Scheduled `ingest-answers`, `ingest-merges` and answer-file ingestion check that recorded actor's right, never the librarian's: `approve`, except that answering a `relevance-policy-edit` item (a capture rule proposed over HTTP) applies or discards that rule and so needs `manage-policy`, at `athenaeum decisions answer` and at ingestion alike (an attribution block that is malformed, with an unrecognised channel or proof, an empty or `unattributed` id or an unknown kind, is refused, and only a file with no block at all is the operator's hand edit; the two sidecar ingestors read the config from the knowledge root themselves when none is passed). Every approve gate, the stdio tools, `athenaeum decisions answer`, `ingest-answers`, `ingest-merges` and answer-file ingestion, also refuses when the knowledge root's `athenaeum.yaml` exists but cannot be read or parsed (the loader would otherwise fall back to defaults, which reads as a single-user install), whatever config the caller holds: the librarian never holds `approve`, whatever a grant says, and a hand-edited checkbox is the operator's. A new `athenaeum.access.acts` registers each act and attributes a hand edit that arrived by sync to the installation that signed it (an unsigned or unverifiable edit marked as synced is quarantined and never applied, on any install, `access:` block or not, because a synced edit only exists in a separately held store). `approval: {mode: local-channels}` stays the only accepted `access.approval` value, and a non-string `mode` is now refused with a policy error instead of a `TypeError`.
+- An HTTP MCP server now lists, per caller, only the tools that caller could use, and the decision-queue listings return item text as quoted data (athenaeum#3296). With an `access:` block, `tools/list` shows a caller a tool only when some grant that applies to it (its own id, its groups, `anyone`, within its token's scopes) gives it the right the tool needs on some store (`read` for the read tools, `write` for `remember`, `propose` for `raise_decision` and `set_capture_rule`), so an HTTP reader without a `write` grant sees no write tool while a writer on the same server does; a tool no grant could give anyone is not registered, and `serve.tools` still only narrows. Listing is not the control: a call to an unlisted tool is decided by its own check as before. A stdio server still lists every tool and refuses a call the actor holds no right for, and an install with no `access:` block lists exactly what it did. `list_pending_questions`, `list_pending_merges`, `list_pending_decisions` and `queue_digest` add `untrusted_text` (`{field: text}`) and `source_label` to each item; the existing fields keep their names and values.
 - Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
   an engine-written `athenaeum_source` label (athenaeum#3293). It is added by
   the command line, the hooks and every MCP tool call, as the last
@@ -250,9 +278,49 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   now says to write `Kromatic-Innovation/athenaeum#NNN` after a closing
   keyword, because GitHub does not close an issue on `athenaeum#NNN`
   (athenaeum#3876).
+- Docs: documents no longer tell the reader to run a command that is not there
+  or call a shipped feature unbuilt (athenaeum#3392). `docs/modules/intake.md`
+  no longer names an `athenaeum remember` command (`remember` is an MCP tool);
+  the two-path invariant page names `athenaeum entity` and `athenaeum enumerate`
+  in place of the removed `query` group; `docs/design/field-corrections.md` says
+  the feature is implemented. Every page directly under `docs/design/` now has a
+  `Status:` line in its first ten lines, and tests assert that and that no
+  hand-written Markdown file names `athenaeum query` or `athenaeum remember` as
+  a command.
 
 ### Added
 
+- `python -m athenaeum` now works, and runs the same entry point as the
+  `athenaeum` console script; the adapter contract and the example adapter
+  already told users to run it (athenaeum#3392).
+- Break-glass: `athenaeum access break-glass grant|list|revoke` (`athenaeum.access.admin`,
+  athenaeum#3298). A holder of `break-glass`, on a local channel, gives one principal a
+  read-only grant on one store that expires (`--expires 4h`; at most 30 days). The grant records the
+  requester and the approver at `declared`; the reason text (`--reason-file`) is kept in
+  the cache directory outside every store, and the decision log carries only its
+  `reason_ref`. A read it permits logs `granted-break-glass` and is always written; it
+  never permits `propose`, `write`, `compile` or any act, and an expired or revoked grant
+  permits nothing. `athenaeum status` (and its JSON) lists the grants in force. The four
+  administration rights (`manage-policy`, `manage-identities`, `erase`, `break-glass`) are
+  checked separately. Under an `access:` block, `erase` and `break-glass` now default to
+  the policy's `operator` on a store where no grant names that right; naming a holder
+  replaces the default.
+- `athenaeum.routing.file_note` files a note into stores with the submitter's
+  rights, never the librarian's. The note lands in `intake:<submitter>`; the
+  classifier is offered only the model providers that every store the
+  submitter can see allows (every store they can write to, propose to or
+  read; none left means rules only), and a candidate whose `llm` list
+  excludes an offered provider is dropped. Automatic filing goes only into a
+  non-publishing store whose `auto_file_for` names the submitter and where the
+  submitter holds `write`; every other candidate becomes a private suggestion.
+  A publishing store is confirmed only by the submitter or the operator
+  through `cli`, `stdio` or `hand-edit` (a scheduled run counts only when it
+  replays a recorded hand-edit confirmation). A submitter holding only
+  `propose` gets a proposal filed. A submitter with no grants (a leaver) files
+  nothing. The grants are read again at filing time by
+  `athenaeum.access.filing_context`, capped at `write` and `propose`, carrying
+  `replayed`, and callable only from `file_note`. A store's `publishing:` now
+  also accepts `true` or `false` (athenaeum#3299).
 - `athenaeum.access.xqueue` is the cross-store question queue (athenaeum#3302). When
   the deployment has an `access:` block with `detector: {read: true}`, a page pair the
   wiki dedup pass finds on two stores is queued as a question holding the two page
@@ -281,6 +349,40 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   no API key, and no other provider is substituted. `build_llm_client` and
   `LLMClientCache.get_or_build` take an `allowed_providers` argument for this;
   the provider module imports no access code (athenaeum#3297).
+- `athenaeum access migrate [--apply]` writes the first `access:` policy from
+  today's settings without widening any read (athenaeum#3303). It reads
+  `serve.audience`, each page's `access:` and `audience:`,
+  `serve.auth.allowed_identities`, `serve.auth.allowed_clients` and each store's
+  `_store/access.yaml`, and plans the block, the storage locations it needs and
+  the page moves that fill them: each audience role becomes explicit grants to
+  the mapped principals that hold it (no grant names a directory group, so the
+  check can bound them), a restricted page moves to the location for its
+  audience set, untagged pages in an audience-using install move to an owner-only
+  `unclassified` location (never granted to an identity), open pages in an
+  audience-using install move to a `shared` location so the default wiki is
+  owner-only and a page compiled into it later is readable by no identity,
+  emails map to registry principals only with `email_verified: true` (unmapped
+  entries are reported), clients become `hosts:` (a read-only marker is not
+  carried, and the plan warns when a declaration also gives a principal a right
+  other than read), and store roles become grants. A storage location with `recallable: false` is granted to no
+  identity and counted as unreadable today, a pin with no `allowed_identities` in the file bounds every
+  declared principal, and an existing location named `main` is refused. A read-set checker proves for every known principal that the pages
+  readable after are a subset of those readable before; `--apply` takes the
+  run lock before it plans, refuses a plan that fails it, and re-reads the
+  written config and the real page layout to check again, rolling back if any
+  read widened. The audience pin is read from `athenaeum.yaml`: an
+  `ATHENAEUM_AUDIENCE` naming other roles is refused, and when the file sets
+  no pin but pages carry `audience:` tags or `serve.profile` is `remote`, the
+  served audience is unknown, so identities are granted only the `shared`
+  location and the check proves against the pages every audience reads. On a
+  store with a `_store/access.yaml`, an allow-listed identity's read before
+  is bounded by both the declaration and the pin, and every principal is when
+  an allow-list entry could not be mapped. A `sub` maps only through
+  the registry link in force now. A rollback removes an `athenaeum.yaml` the
+  migration created, and the migration record is JSON. The default is
+  a dry run that changes nothing. The old settings stay in place.
+- Docs: the new guide `docs/guides/access-migration.md` describes the migration,
+  what it maps, and what to provision afterwards (athenaeum#3303).
 - `athenaeum.access.decide(ctx, right, resource)` answers an access question
   from a compiled policy and returns a `Decision` (`allowed`, `reason`,
   `grant`, `policy_version`), in the design's fixed order: policy validity,
@@ -425,6 +527,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   exec trampoline (long paths without spaces).
 
 ### Fixed
+
+- The MCP `remember` tool no longer masks a failing value-routing import with
+  `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`
+  sat inside the `try` whose handler named it. It now runs first, and a failure
+  returns `Error: value routing unavailable, nothing was written: <reason>` and
+  writes nothing. The same shape in `recall`'s off-corpus step is fixed too. A test guards `src/athenaeum/` against importing an exception
+  inside the `try` that catches it.
 
 - The deploy venv refresh no longer switches a working deploy to a newer Python
   that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`

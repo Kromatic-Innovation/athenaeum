@@ -34,6 +34,15 @@ Exported:
   :mod:`athenaeum.access.effective_token`: the precedence token a claim ranks by
   in a given store (athenaeum#3294). Callers pass it to
   :func:`athenaeum.precedence.source_rank`, which stays a pure primitive.
+* :func:`tool_listed`, :func:`obtainable_rights`, :func:`listing_rights` and
+  :func:`rights_held` from :mod:`athenaeum.access.exposure`: whether an MCP server
+  lists a tool, from the rights its policy could grant anyone (at construction) and
+  the rights one caller holds (per ``tools/list`` request) (athenaeum#3296).
+* :func:`filing_context`, :class:`FilingContext`, :class:`FilingRecord` and
+  :func:`is_local_channel` from :mod:`athenaeum.access.filing` (named so that it
+  does not shadow the facade function ``athenaeum.access.filing_context``): what
+  a note's submitter may do in a target store at filing time, capped at write and
+  propose. Only :func:`athenaeum.routing.file_note` may call it (athenaeum#3299).
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 * :func:`authorizer`, :class:`AccessAuthorizer` and :func:`authorizing` from
@@ -49,8 +58,20 @@ Exported:
 * :mod:`athenaeum.access.xqueue`, the cross-store question queue, as
   ``athenaeum.access.xqueue``: a question about two stores that only readers of
   both may see (athenaeum#3302).
+* :mod:`athenaeum.access.acts`, the registry of acts (approve, manage-policy) and
+  the rule that an act is accepted only from a local channel, as
+  ``athenaeum.access.acts`` (athenaeum#3295).
+* :mod:`athenaeum.access.admin`, break-glass: the time-boxed, audited, read-only
+  emergency grant, and the four administration rights, as ``athenaeum.access.admin``
+  (athenaeum#3298).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
+* :func:`startup_refusal`, :func:`shared_reasons`, :func:`contact_details_choice`,
+  :func:`contact_span_holders`, :func:`contact_policy_notice`,
+  :class:`ContactDetails` and :data:`CONTACT_NOTICE` from
+  :mod:`athenaeum.access.deployment`: the start-up refusals for a deployment that
+  can admit more than one principal, and the ``contact_details`` choice
+  (athenaeum#3304).
 """
 
 from __future__ import annotations
@@ -58,7 +79,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import context, install_key, source, xqueue
+    from athenaeum.access import acts, admin, context, install_key, source, xqueue
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -73,6 +94,28 @@ if TYPE_CHECKING:
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
     from athenaeum.access.effective_token import effective_source, effective_source_token
+    from athenaeum.access.deployment import (
+        CONTACT_NOTICE,
+        ContactDetails,
+        contact_details_choice,
+        contact_policy_notice,
+        contact_span_holders,
+        shared_reasons,
+        startup_refusal,
+    )
+    from athenaeum.access.exposure import (
+        listing_rights,
+        obtainable_rights,
+        required_tool_right,
+        rights_held,
+        tool_listed,
+    )
+    from athenaeum.access.filing import (
+        FilingContext,
+        FilingRecord,
+        filing_context,
+        is_local_channel,
+    )
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -112,6 +155,10 @@ __all__ = [
     "allowed_providers",
     "effective_source",
     "effective_source_token",
+    "FilingContext",
+    "FilingRecord",
+    "filing_context",
+    "is_local_channel",
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
@@ -135,6 +182,11 @@ __all__ = [
     "WriterRegistry",
     "WriterRegistryError",
     "can",
+    "listing_rights",
+    "obtainable_rights",
+    "required_tool_right",
+    "rights_held",
+    "tool_listed",
     "load_configured_principals",
     "load_principals",
     "load_writer_registry",
@@ -147,9 +199,18 @@ __all__ = [
     "verify_chain",
     "compile_policy",
     "load_policy",
+    "acts",
+    "admin",
     "install_key",
     "source",
     "xqueue",
+    "CONTACT_NOTICE",
+    "ContactDetails",
+    "contact_details_choice",
+    "contact_policy_notice",
+    "contact_span_holders",
+    "shared_reasons",
+    "startup_refusal",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -191,7 +252,22 @@ _VOCAB_NAMES = frozenset(
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
 _EFFECTIVE_NAMES = frozenset({"effective_source", "effective_source_token"})
+_EXPOSURE_NAMES = frozenset(
+    {"listing_rights", "obtainable_rights", "required_tool_right", "rights_held", "tool_listed"}
+)
+_FILING_NAMES = frozenset({"FilingContext", "FilingRecord", "filing_context", "is_local_channel"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
+_DEPLOYMENT_NAMES = frozenset(
+    {
+        "CONTACT_NOTICE",
+        "ContactDetails",
+        "contact_details_choice",
+        "contact_policy_notice",
+        "contact_span_holders",
+        "shared_reasons",
+        "startup_refusal",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
@@ -215,14 +291,34 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import effective_token
 
         return getattr(effective_token, name)
+    if name in _EXPOSURE_NAMES:
+        from athenaeum.access import exposure
+
+        return getattr(exposure, name)
+    if name in _FILING_NAMES:
+        from athenaeum.access import filing
+
+        return getattr(filing, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 
         return getattr(policy, name)
+    if name in _DEPLOYMENT_NAMES:
+        from athenaeum.access import deployment
+
+        return getattr(deployment, name)
     if name in _AUTHORIZER_NAMES:
         from athenaeum.access import authorization
 
         return getattr(authorization, name)
+    if name == "acts":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.acts")
+    if name == "admin":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.admin")
     if name == "install_key":
         import importlib
 

@@ -352,7 +352,9 @@ class TestConfiguration:
             "    allowed_clients:\n"
             f"      - {LISTED_CLIENT}\n"
             f"      - id: {READ_ONLY_CLIENT}\n"
-            "        read_only: true\n",
+            "        read_only: true\n"
+            # athenaeum#3304: an authenticated HTTP server is a shared deployment.
+            "access:\n  version: 2\n  contact_details: readable\n",
             encoding="utf-8",
         )
         assert main(["serve", "--path", str(corpus), "--transport", "http"]) == 0

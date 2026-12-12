@@ -6,6 +6,8 @@
 
 # LLM prompt inventory
 
+**Status:** GENERATED reference, kept byte-current with the prompt registry by CI.
+
 Athenaeum sends 36 distinct prompt constants to the model. Each stays an inline
 constant in its home module (next to the parser it feeds); `athenaeum.prompt_registry`
 indexes them and this file is generated from that index.

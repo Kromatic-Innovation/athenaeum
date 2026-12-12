@@ -1249,16 +1249,12 @@ def _effective_incoming_source(
 ) -> Any:
     """The incoming claim's source re-typed to the token precedence ranks it by
     (athenaeum#3294). The engine label sits on the batch envelope. Unchanged on a
-    single-principal store."""
+    single-principal store. Only the incoming claim is re-typed: a stored value
+    keeps the rank its own source token gives it, so no remote claim can newly
+    overwrite a value an operator already holds."""
     return access.effective_source(
         {"source": source, "athenaeum_source": envelope.get("athenaeum_source")}, config
     )
-
-
-def _effective_existing_source(source: Any, config: dict[str, Any] | None) -> Any:
-    """The incumbent's source as precedence ranks it: a stored page source carries
-    no label, so it is a legacy item (athenaeum#3294)."""
-    return access.effective_source({"source": source}, config)
 
 
 def decide_verdict(
@@ -2246,7 +2242,7 @@ def _process_correction_record(
                 isinstance(existing_fs, dict) and write_field in existing_fs
             )
             verdict, reason = decide_verdict(
-                existing_source=_effective_existing_source(existing_source, config),
+                existing_source=existing_source,
                 incoming_source=_effective_incoming_source(source, envelope, config),
                 existing_value=existing_value,
                 incoming_value=value,
@@ -2335,7 +2331,6 @@ def _process_correction_record(
             verdict, reason = "noop", "value already absent (idempotent)"
         else:
             existing_source = _existing_list_source_for_value(read_meta, write_field, value)
-            existing_source = _effective_existing_source(existing_source, config)
             effective_incoming = _effective_incoming_source(source, envelope, config)
             incoming_rank = source_rank(effective_incoming)
             existing_rank = source_rank(existing_source)

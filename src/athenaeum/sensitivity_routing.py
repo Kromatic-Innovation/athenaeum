@@ -995,7 +995,9 @@ def class_read_authorized(
     The class-level gate of the storage facade's vault join (``store.vault.resolve``): the class's
     resolved ``read_policy`` through :func:`athenaeum.models.is_page_authorized`
     (``None`` is the owner). A class the configuration does not define, or a
-    configuration that cannot be resolved, is refused.
+    configuration that cannot be resolved, is refused. A built-in class with no
+    read policy (athenaeum#3304) is allowed here; the vault location's grant is
+    the gate that remains.
     """
     try:
         sensitivity_class_obj = available_classes(config).get(sensitivity_class)
@@ -1004,6 +1006,10 @@ def class_read_authorized(
     if sensitivity_class_obj is None:
         return False
     policy = sensitivity_class_obj.read_policy
+    if policy is None:
+        # A built-in class has no read policy (athenaeum#3304): nothing at the
+        # class level limits the read; the location's own gate still decides.
+        return True
     policy_meta: dict[str, Any] = {"access": policy.access, "audience": list(policy.audience)}
     return is_page_authorized(policy_meta, caller_audience)
 

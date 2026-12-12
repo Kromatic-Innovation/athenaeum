@@ -25,9 +25,21 @@ def _label(kind: str, authorship: str) -> dict[str, Any]:
     return {"v": 1, "asserter": {"kind": kind, "authorship": authorship}}
 
 
+def _string_keys(node: Any) -> Any:
+    """YAML 1.1 reads a bare ``on:`` key as ``True``; the storage facade fingerprints its
+    config with ``sort_keys``, which cannot order a bool against a str."""
+    if isinstance(node, dict):
+        return {("on" if k is True else k): _string_keys(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_string_keys(v) for v in node]
+    return node
+
+
 @pytest.fixture
 def multi() -> dict[str, Any]:
-    block = yaml.safe_load((FIXTURES / "company.yaml").read_text(encoding="utf-8"))["access"]
+    block = _string_keys(
+        yaml.safe_load((FIXTURES / "company.yaml").read_text(encoding="utf-8"))["access"]
+    )
     assert not compile_policy(block).is_single_owner
     return {"access": block}
 
@@ -137,31 +149,6 @@ def test_precedence_import_set_is_unchanged() -> None:
     assert _imports(PRECEDENCE) == {"__future__", "athenaeum.provenance"}
 
 
-def _decide(incoming: Any, existing: Any, config: Any) -> str:
-    verdict, _ = corrections.decide_verdict(
-        existing_source=corrections._effective_existing_source(existing, config),
-        incoming_source=corrections._effective_incoming_source(incoming, {}, config),
-        existing_value="a",
-        incoming_value="b",
-        observed_at=None,
-        monotone=False,
-        op="set",
-        existing_updated=None,
-    )
-    return verdict
-
-
-def test_correction_wiring_single_vs_multi(multi: dict[str, Any]) -> None:
-    # Single user: a user claim beats a claude incumbent.
-    assert _decide("user:ada", "claude:x", None) == "apply"
-    # Single user: a user incumbent beats a claude claim.
-    assert _decide("claude:x", "user:ada", None) == "defer"
-    # Multi-principal: the remote user claim ranks as claude, so it no longer wins.
-    assert _decide("user:ada", "claude:x", multi) != "apply"
-    # Multi-principal: an unlabelled user incumbent is a legacy item and ranks as claude.
-    assert _decide("claude:x", "user:ada", multi) != "defer"
-
-
 def _envelope(forged: bool) -> bytes:
     line: dict[str, Any] = {"record": "batch", "schema_version": 1}
     if forged:
@@ -191,7 +178,130 @@ def test_forged_envelope_label_cannot_claim_local_account(multi: dict[str, Any])
     assert access.effective_source_token(record, multi) == "user"
 
 
-def test_incumbent_carries_no_label_so_it_ranks_as_legacy(multi: dict[str, Any]) -> None:
-    """A stored value's source has no authorship (field_sources holds the source only)."""
-    assert corrections._effective_existing_source("user:ada", multi) == "claude:ada"
-    assert corrections._effective_existing_source("user:ada", None) == "user:ada"
+REMOTE_DECLARED = {
+    "v": 1,
+    "asserter": {"principal": "remote", "kind": "self", "authorship": "declared"},
+}
+LOCAL_ACCOUNT = {
+    "v": 1,
+    "asserter": {"principal": "boss", "kind": "self", "authorship": "local-account"},
+}
+
+
+def _run(
+    tmp_path: Path,
+    content_reader: Any,
+    *,
+    config: dict[str, Any] | None,
+    stored_source: str,
+    incoming_source: str,
+    label: dict[str, Any] | None,
+    op: str = "set",
+    shape: str = "scalar",
+) -> tuple[str, str]:
+    """Drive one correction through the applier; return (disposition, page text)."""
+    from athenaeum.storage import load_entity_index
+    from tests.test_corrections import _envelope, _fields_config, _write_page
+
+    wiki = tmp_path / "wiki"
+    if shape == "scalar":
+        page = _write_page(
+            wiki,
+            "p.md",
+            {"uid": "person-a", "type": "person", "name": "A", "role": "old"},
+        )
+        page.write_text(
+            page.read_text().replace(
+                "role: old", f"role: old\nfield_sources:\n  role: {stored_source!r}"
+            )
+        )
+        record = {"target": {"uid": "person-a"}, "op": "set", "field": "role", "value": "new"}
+    else:
+        page = _write_page(
+            wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["c-b"]}
+        )
+        page.write_text(
+            page.read_text().replace(
+                "backlinks:\n  - c-b",
+                "backlinks:\n  - c-b\nfield_sources:\n  backlinks:\n"
+                f"    - value: c-b\n      source: {stored_source}",
+            )
+        )
+        record = {"target": {"uid": "person-a"}, "op": op, "field": "backlinks", "value": "c-b"}
+    record.update({"record": "correction", "source": incoming_source})
+    record["observed_at"] = "2099-01-01T00:00:00Z"
+    fields = _fields_config(**{"role": {"shape": "scalar", "writers": ["w"]}})
+    fields["librarian"]["corrections"]["fields"]["backlinks"] = {
+        "shape": "list",
+        "writers": ["w"],
+    }
+    cfg = {**(config or {}), **fields}
+    envelope = _envelope(submitter="w")
+    if label is not None:
+        envelope["athenaeum_source"] = label
+    index = load_entity_index(wiki, reader=content_reader)
+    result = corrections.process_correction_record(
+        record,
+        envelope,
+        index=index,
+        knowledge_root=tmp_path,
+        registry_entities={},
+        config=cfg,
+    )
+    return result.disposition, page.read_text()
+
+
+def test_remote_user_claim_ranks_as_claude_end_to_end(tmp_path, content_reader, multi) -> None:
+    """The breaking change: a remote ``user:`` claim no longer beats a tier-2 incumbent."""
+    args = {"stored_source": "linkedin:x", "incoming_source": "user:ada"}
+    disp, text = _run(tmp_path / "s", content_reader, config=None, label=None, **args)
+    assert disp == "applied" and "role: new" in text  # single-principal: unchanged
+    disp, text = _run(
+        tmp_path / "m", content_reader, config=multi, label=REMOTE_DECLARED, **args
+    )
+    assert disp != "applied" and "role: old" in text
+    # A local-account label keeps tier 1.
+    disp, text = _run(
+        tmp_path / "l", content_reader, config=multi, label=LOCAL_ACCOUNT, **args
+    )
+    assert disp == "applied" and "role: new" in text
+
+
+@pytest.mark.parametrize("incoming", ["claude:x", "api:crm", "script:job", "linkedin:x", "user:ada"])
+def test_stored_operator_user_value_is_not_overwritten_by_remote(
+    tmp_path, content_reader, multi, incoming
+) -> None:
+    """Option A: the incumbent keeps its own token, so no remote claim newly beats it."""
+    disp, text = _run(
+        tmp_path,
+        content_reader,
+        config=multi,
+        label=REMOTE_DECLARED,
+        stored_source="user:ada",
+        incoming_source=incoming,
+    )
+    assert disp != "applied"
+    assert "role: old" in text
+
+
+@pytest.mark.parametrize("incoming", ["claude:x", "api:crm", "user:ada"])
+def test_remote_remove_does_not_displace_stored_user_value(
+    tmp_path, content_reader, multi, incoming
+) -> None:
+    disp, text = _run(
+        tmp_path,
+        content_reader,
+        config=multi,
+        label=REMOTE_DECLARED,
+        stored_source="user:ada",
+        incoming_source=incoming,
+        op="remove",
+        shape="list",
+    )
+    assert disp != "applied"
+    assert "c-b" in text
+
+
+def test_effective_source_is_applied_to_incoming_only() -> None:
+    """The applier has no incumbent re-typing helper: a stored source is passed as is."""
+    assert not hasattr(corrections, "_effective_existing_source")

@@ -406,6 +406,8 @@ def render_docs() -> str:
         "",
         "# LLM prompt inventory",
         "",
+        "**Status:** GENERATED reference, kept byte-current with the prompt registry by CI.",
+        "",
         f"Athenaeum sends {len(PROMPTS)} distinct prompt constants to the model. Each "
         "stays an inline",
         "constant in its home module (next to the parser it feeds); "

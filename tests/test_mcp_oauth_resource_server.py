@@ -610,6 +610,8 @@ class TestAnIssuerLiftsTheNonLoopbackRefusal:
         f"    resource: {RESOURCE}\n"
         "    allowed_identities:\n"
         f"      - {ALLOWED_SUBJECT}\n"
+        # athenaeum#3304: an authenticated HTTP server is a shared deployment.
+        "access:\n  version: 2\n  contact_details: readable\n"
     )
 
     def test_without_an_issuer_a_routable_bind_is_still_refused(
@@ -660,6 +662,10 @@ class TestAnIssuerLiftsTheNonLoopbackRefusal:
     def test_the_lift_takes_the_cli_flags_too(
         self, corpus: Path, fake_server: _RunRecorder
     ) -> None:
+        # athenaeum#3304: an authenticated HTTP server is a shared deployment.
+        (corpus / "athenaeum.yaml").write_text(
+            "access:\n  version: 2\n  contact_details: readable\n", encoding="utf-8"
+        )
         rc = main(
             [
                 "serve",
@@ -1102,7 +1108,15 @@ class TestAValidTokenReachesTheToolSurface:
             wiki_root=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
         )
-        expected = sorted(tool.name for tool in _asyncio.run(plain.list_tools()))
+        # An authenticated (HTTP) server serves no act (athenaeum#3295): those three tools
+        # are the only difference from a local one.
+        from athenaeum.remote_policy import ACT_TOOLS
+
+        expected = sorted(
+            tool.name
+            for tool in _asyncio.run(plain.list_tools())
+            if tool.name not in ACT_TOOLS
+        )
 
         async def _body(app: Any) -> list[str]:
             async with _mcp_client(app, issuer.mint()) as client:
@@ -1143,8 +1157,11 @@ class TestAValidTokenReachesTheToolSurface:
                 jwks_http_client=issuer.http_client(),
             )
         )
+        from athenaeum.remote_policy import ACT_TOOLS
+
         assert plain, "sanity: the unauthenticated server registered no tools"
-        assert guarded == plain
+        # acts are not served over HTTP (athenaeum#3295); every other schema is unchanged
+        assert guarded == {k: v for k, v in plain.items() if k not in ACT_TOOLS}
         forbidden = {
             "serve_auth",
             "token",

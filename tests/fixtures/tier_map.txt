@@ -16,6 +16,7 @@
 # exist today are listed in tests/fixtures/tier_exceptions.txt.
 
 __init__ 8 surfaces
+__main__ 8 surfaces
 _cli_shared 8 surfaces
 _cmd_access 8 surfaces
 _cmd_attribution 8 surfaces
@@ -90,11 +91,14 @@ _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
 access 3 access
+access.acts 3 access
+access.admin 3 access
 access.audit 3 access
 access.authorization 3 access
 access.conformance 3 access
 access.context 3 access
 access.decision 3 access
+access.deployment 3 access
 access.directories 3 access
 access.directories.base 3 access
 access.directories.entra_graph 3 access
@@ -103,7 +107,10 @@ access.directories.oidc_claims 3 access
 access.directories.scim 3 access
 access.directories.static 3 access
 access.effective_token 3 access
+access.exposure 3 access
+access.filing 3 access
 access.install_key 3 access
+access.migrate 3 access
 access.policy 3 access
 access.predicate 3 access
 access.principals 3 access
@@ -280,6 +287,7 @@ push_state 4 records
 push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
+queue_text 4 records
 quiesce 1 settings
 raise_acceptance 6 routines
 raise_acceptance_ledger 4 records
@@ -319,6 +327,7 @@ retire_pages 6 routines
 retire_targets 6 routines
 retire_tombstone 6 routines
 retraction_cascade 6 routines
+routing 6 routines
 rule_examples 0 foundation
 rule_proposals 6 routines
 rules 6 routines

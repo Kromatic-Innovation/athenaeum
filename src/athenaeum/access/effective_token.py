@@ -26,8 +26,13 @@ Rules, by store kind and item:
     asserter is not ``self`` at ``declared``, or any token at ``local-account``) is
     unchanged.
 
-A stored page value carries no label (``field_sources`` holds the source only), so an
-incumbent is always read as a legacy item.
+Callers apply this to the **incoming** claim only. A stored page value carries no
+label (``field_sources`` holds the source only), so re-typing it would demote every
+stored ``user`` value, an operator's own included, and let a remote claim newly
+overwrite it. An incumbent keeps the rank its own source token gives it
+(athenaeum#3294, operator ruling: incoming claims only). The cost: a stored value a
+remote caller wrote as ``user`` before this change keeps tier 1 until it is corrected
+locally.
 
 The declared claim stays in the record: nothing here rewrites a stored source.
 

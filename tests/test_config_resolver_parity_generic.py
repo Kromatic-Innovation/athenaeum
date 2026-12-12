@@ -250,6 +250,12 @@ _CLOSED_VOCABULARY_VALUE = frozenset(
         # by the env-var check as well as the yaml one).
         "resolve_page_recompile_mode",
         "resolve_page_recompile_auto_apply_class",
+        # Issue athenaeum#3304: `access.contact_details` is `readable` or
+        # `{protect: <location>}`; any other value raises rather than
+        # returning a default, so no generic sentinel is accepted. Covered
+        # directly by tests/test_access_startup.py
+        # (TestProtectRoutesContactDetails::test_the_choice_resolves).
+        "resolve_contact_details",
     }
 )
 

@@ -6,14 +6,19 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
-- [`athenaeum access`](#athenaeum-access) (group) — Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+- [`athenaeum access`](#athenaeum-access) (group) — Access decisions: 'access migrate' writes the first policy from today's settings; 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash; 'access break-glass' manages emergency read grants.
+- [`athenaeum access break-glass`](#athenaeum-access-break-glass) (group) — Time-boxed, audited, read-only emergency grants (an act for a holder of break-glass, from a local channel only).
+- [`athenaeum access break-glass grant`](#athenaeum-access-break-glass-grant) (command) — Let a principal read one store until the grant expires.
+- [`athenaeum access break-glass list`](#athenaeum-access-break-glass-list) (command) — List break-glass grants and whether each is in force.
+- [`athenaeum access break-glass revoke`](#athenaeum-access-break-glass-revoke) (command) — End a break-glass grant now.
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's head hash.
 - [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+- [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
 - [`athenaeum attribution ack-observe-report`](#athenaeum-attribution-ack-observe-report) (command) — Acknowledge one contact-surface-lint --attribution observe report as clean, for the `auto` preflight (design §9.3).
 - [`athenaeum attribution place`](#athenaeum-attribution-place) (command) — File a human answer for one parked suspect through the placement executor, with decided_by: human and no calibrated probability.
@@ -190,11 +195,62 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 
 ## `athenaeum access`
 
-Access decisions: 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash.
+Access decisions: 'access migrate' writes the first policy from today's settings; 'access log verify' checks the tamper-evident decision log; 'access log export-head' prints its head hash; 'access break-glass' manages emergency read grants.
 
 Subcommands:
 
+- `athenaeum access break-glass` — Time-boxed, audited, read-only emergency grants (an act for a holder of break-glass, from a local channel only).
 - `athenaeum access log` — The hash-chained access decision log.
+- `athenaeum access migrate` — Write the first access: policy from today's settings, without widening any read.
+
+## `athenaeum access break-glass`
+
+Time-boxed, audited, read-only emergency grants (an act for a holder of break-glass, from a local channel only).
+
+Subcommands:
+
+- `athenaeum access break-glass grant` — Let a principal read one store until the grant expires.
+- `athenaeum access break-glass list` — List break-glass grants and whether each is in force.
+- `athenaeum access break-glass revoke` — End a break-glass grant now.
+
+## `athenaeum access break-glass grant`
+
+Let a principal read one store until the grant expires.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--approver` | — | — | Who approved it, person:<id> or service:<id>. |
+| `--cache-dir` | — | — | Cache directory the grants are kept under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--expires` | — | — | How long the grant lasts: seconds or text like '4h'; at most 30 days. |
+| `--json` | off (flag absent) | — | Print the result as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--reason-file` | — | — | A file holding the reason for the grant. |
+| `--store` | — | — | The policy store the grant covers. |
+| `--to` | — | — | The principal to grant read access, person:<id> or service:<id>. |
+
+## `athenaeum access break-glass list`
+
+List break-glass grants and whether each is in force.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the grants are kept under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--json` | off (flag absent) | — | Print the result as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+
+## `athenaeum access break-glass revoke`
+
+End a break-glass grant now.
+
+**Positional arguments:**
+
+- `grant_id` — The grant id, as 'grant' and 'list' print it.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Cache directory the grants are kept under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--json` | off (flag absent) | — | Print the result as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
 
 ## `athenaeum access log`
 
@@ -223,6 +279,19 @@ Walk a chain; exit 1 and name the seq where it first breaks if a row was edited 
 | `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
 | `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
 | `--expect-head` | — | — | A head hash saved earlier; also fails if the tail was changed or dropped. |
+
+## `athenaeum access migrate`
+
+Write the first access: policy from today's settings, without widening any read.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Write the block to athenaeum.yaml and move the pages (default: print the plan). |
+| `--cache-dir` | — | — | Cache directory the migration record is kept under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Print the dry-run plan as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum attribution`
 
