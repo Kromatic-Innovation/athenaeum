@@ -1108,7 +1108,15 @@ class TestAValidTokenReachesTheToolSurface:
             wiki_root=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
         )
-        expected = sorted(tool.name for tool in _asyncio.run(plain.list_tools()))
+        # An authenticated (HTTP) server serves no act (athenaeum#3295): those three tools
+        # are the only difference from a local one.
+        from athenaeum.remote_policy import ACT_TOOLS
+
+        expected = sorted(
+            tool.name
+            for tool in _asyncio.run(plain.list_tools())
+            if tool.name not in ACT_TOOLS
+        )
 
         async def _body(app: Any) -> list[str]:
             async with _mcp_client(app, issuer.mint()) as client:
@@ -1149,8 +1157,11 @@ class TestAValidTokenReachesTheToolSurface:
                 jwks_http_client=issuer.http_client(),
             )
         )
+        from athenaeum.remote_policy import ACT_TOOLS
+
         assert plain, "sanity: the unauthenticated server registered no tools"
-        assert guarded == plain
+        # acts are not served over HTTP (athenaeum#3295); every other schema is unchanged
+        assert guarded == {k: v for k, v in plain.items() if k not in ACT_TOOLS}
         forbidden = {
             "serve_auth",
             "token",

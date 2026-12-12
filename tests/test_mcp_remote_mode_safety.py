@@ -835,9 +835,13 @@ class TestServedSurfaceIsTransportInvariant:
     nothing in it a client could read a host identity out of — and the two
     transports must serve the same ``tools/list``."""
 
-    def _served(self, server) -> str:
+    def _served(self, server, *, without_acts: bool = False) -> str:
+        from athenaeum.remote_policy import ACT_TOOLS
+
         async def _run() -> str:
             tools = sorted(await server.list_tools(), key=lambda tool: tool.name)
+            if without_acts:
+                tools = [t for t in tools if t.name not in ACT_TOOLS]
             return json.dumps(
                 [
                     {
@@ -857,7 +861,11 @@ class TestServedSurfaceIsTransportInvariant:
     def test_both_transports_serve_the_same_tools_list(self, corpus: Path) -> None:
         stdio = self._served(_server(corpus))
         assert "recall" in stdio, "sanity: the server registered no tools"
-        assert stdio == self._served(_server(corpus, transport="http"))
+        # athenaeum#3295: an act is accepted only from a local channel, so an HTTP
+        # process does not serve one; everything else is served identically.
+        assert self._served(_server(corpus), without_acts=True) == self._served(
+            _server(corpus, transport="http")
+        )
 
     def test_omitting_transport_equals_passing_stdio(self, corpus: Path) -> None:
         from athenaeum.mcp_server import (

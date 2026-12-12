@@ -111,6 +111,7 @@ from athenaeum.recall_overflow import (
     render_unmatched_names_line,
     unmatched_name_terms,
 )
+from athenaeum.remote_policy import ACT_TOOLS as _ACT_TOOLS
 from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
@@ -173,6 +174,13 @@ def _kill_switch_result() -> dict:
 # operator's contradiction/merge queue and are OWNER-ONLY. A restricted
 # (non-None caller_audience) process is refused fail-closed. ``remember`` is
 # deliberately NOT guarded here — intake is write-only and screened downstream.
+#
+# Since athenaeum#3295 these three are *acts*: besides the audience pin, each call
+# asks the access module (``_act_refusal`` in ``create_server``), which accepts
+# an act only from a local channel and only from an actor who holds the right.
+# No HTTP process registers them at all. ``set_capture_rule`` is the
+# ``manage-policy`` act on a local channel; over HTTP it stays registered and
+# only files a proposal (athenaeum#3691), so it performs no act there.
 _FORBIDDEN_MSG = (
     "athenaeum: this decision-queue action is owner-only and is not available "
     "to a restricted caller_audience (issue athenaeum#538)."
@@ -251,6 +259,7 @@ def _answer_record_kwargs(
     evidence: dict | None,
     *,
     actor: str = "",
+    acted_by: dict | None = None,
 ) -> dict:
     """The section 4 keyword arguments an adjudication tool writes with.
 
@@ -280,6 +289,9 @@ def _answer_record_kwargs(
     )
     if actor and not named_human:
         kwargs["actor"] = actor
+    if acted_by is not None:
+        # athenaeum#3295: the recorded actor of the act, under an ``access:`` block.
+        kwargs["acted_by"] = acted_by
     return kwargs
 
 
@@ -4515,6 +4527,11 @@ def create_server(
     def _register_tool(**kwargs: Any) -> Callable[[Any], Any]:
         def _register(fn: Any) -> Any:
             _candidate_tool_names.append(fn.__name__)
+            if (transport == "http" or serve_auth is not None) and fn.__name__ in _ACT_TOOLS:
+                # athenaeum#3295: an act is accepted only from a local channel, so an
+                # HTTP process neither lists nor accepts one, under any profile or
+                # audience.
+                return fn
             if remote_policy is not None and not remote_policy.tool_enabled(fn.__name__):
                 # Return the undecorated function: the name stays bound to a
                 # callable (so nothing in this closure breaks), but FastMCP
@@ -4705,6 +4722,46 @@ def create_server(
         return name if isinstance(name, str) else None
 
     mcp.add_middleware(_ActingAsRequestPrincipal())
+
+    def _act_caller() -> _RequestContext:
+        """The caller of the act being served: the request's own, else a stdio/HTTP default."""
+        ambient = _current_caller()
+        if ambient is not None:
+            return ambient
+        if _over_http():
+            return _access.context.http(None, None, verified=False)
+        return _access.context.stdio(None)
+
+    def _act_refusal(tool: str, *, audience_pinned: bool = True) -> tuple[dict | None, dict | None]:
+        """``(refusal, attribution)`` for the act *tool* (athenaeum#3295).
+
+        A restricted ``caller_audience`` process is refused as before. Otherwise
+        the access module decides: the actor must hold the tool's right and
+        arrive by a local channel (never HTTP). ``attribution`` is the recorded
+        actor to write on the answer, or ``None`` on a single-user install,
+        whose answer files stay as they were.
+        """
+        if audience_pinned and caller_audience is not None:
+            return _forbidden_result(), None
+        verdict = _access.acts.authorize(
+            tool,
+            _act_caller(),
+            config=_store_config,
+            knowledge_root=_knowledge_root,
+            cache_dir=cache_dir,
+        )
+        if not verdict.allowed:
+            return {
+                "ok": False,
+                "error_code": "forbidden",
+                "message": f"athenaeum: this act is not permitted ({verdict.message}).",
+            }, None
+        recorded = (
+            _access.acts.attribution(verdict)
+            if _access.acts.needs_attribution(_store_config)
+            else None
+        )
+        return None, recorded
 
     class _RemovedToolArguments(_FastMCPMiddleware):
         """Refuse a removed argument name with the name that replaced it.
@@ -4975,10 +5032,11 @@ def create_server(
         afterwards to read the effective rules back.
 
         What happens depends on how this server is run. Over local stdio the
-        rule is written to the policy file at once and the change is
-        audit-logged (`mode: "applied"`). Over HTTP a remote client cannot
-        change policy: a proposal is filed for the operator to approve in the
-        decisions queue (`mode: "proposed"`) and nothing changes until then.
+        rule is written to the policy file at once (the `manage-policy` act)
+        and the change is audit-logged (`mode: "applied"`). Over HTTP a remote
+        client cannot change policy: a proposal is filed for the operator to
+        approve in the decisions queue (`mode: "proposed"`) and nothing changes
+        until then.
 
         Args:
             verdict: `always`, `never` or `route`.
@@ -5001,6 +5059,14 @@ def create_server(
         # edits nor proposes.
         if caller_audience is not None:
             return _forbidden_result()
+        # Over HTTP this tool performs no act: it only files a proposal that a local
+        # operator later approves (athenaeum#3691). Applying a rule is the
+        # `manage-policy` act (athenaeum#3295), accepted only from a local channel.
+        over_http = transport == "http" or _act_caller().channel == "http"
+        if not over_http:
+            refusal, _recorded = _act_refusal("set_capture_rule", audience_pinned=False)
+            if refusal is not None:
+                return refusal
 
         from athenaeum.relevance_policy import RelevancePolicyError
         from athenaeum.relevance_policy_edit import (
@@ -5009,7 +5075,7 @@ def create_server(
             rule_edit_is_noop,
         )
 
-        is_http = transport == "http"
+        is_http = over_http
         try:
             if is_http:
                 if rule_edit_is_noop(
@@ -5517,9 +5583,11 @@ def create_server(
             aliases this dict used to carry were removed in athenaeum#2460 — they
             always duplicated ``message``/``None``.)
         """
-        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only.
-        if caller_audience is not None:
-            return _forbidden_result()
+        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
+        # athenaeum#3295: an `approve` act, accepted only from a local channel.
+        refusal, recorded_actor = _act_refusal("resolve_question")
+        if refusal is not None:
+            return refusal
         if is_disabled("capture", cache_dir=cache_dir):
             return _kill_switch_result()
 
@@ -5558,7 +5626,9 @@ def create_server(
                 decision_id=id,
                 decision_type="question",
                 verdict=answer,
-                **_answer_record_kwargs(shown_fingerprint, answerer, channel, evidence),
+                **_answer_record_kwargs(
+                    shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
+                ),
             ),
             id,
         )
@@ -6108,9 +6178,11 @@ def create_server(
             — that is only known once the next ``ingest-answers`` tick
             applies the answer.
         """
-        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only.
-        if caller_audience is not None:
-            return _forbidden_result()
+        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
+        # athenaeum#3295: an `approve` act, accepted only from a local channel.
+        refusal, recorded_actor = _act_refusal("review_audit_item")
+        if refusal is not None:
+            return refusal
 
         # Issue athenaeum#518: reviewing tier audits is meaningless when the tiers are
         # disabled — gate behind the same opt-in as the summary surface.
@@ -6160,7 +6232,9 @@ def create_server(
                 decision_type="audit",
                 verdict=human_verdict,
                 note=note,
-                **_answer_record_kwargs(shown_fingerprint, answerer, channel, evidence),
+                **_answer_record_kwargs(
+                    shown_fingerprint, answerer, channel, evidence, acted_by=recorded_actor
+                ),
             ),
             id,
         )
@@ -6277,9 +6351,11 @@ def create_server(
             were removed in athenaeum#2460 — they always duplicated
             ``message``/``None``.)
         """
-        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only.
-        if caller_audience is not None:
-            return _forbidden_result()
+        # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
+        # athenaeum#3295: an `approve` act, accepted only from a local channel.
+        refusal, recorded_actor = _act_refusal("resolve_merge")
+        if refusal is not None:
+            return refusal
         if is_disabled("capture", cache_dir=cache_dir):
             return _kill_switch_result()
 
@@ -6324,7 +6400,12 @@ def create_server(
             # human answerer is recorded as that answerer; otherwise the
             # placeholder stands in.
             **_answer_record_kwargs(
-                shown_fingerprint, answerer, channel, evidence, actor="unattributed"
+                shown_fingerprint,
+                answerer,
+                channel,
+                evidence,
+                actor="unattributed",
+                acted_by=recorded_actor,
             ),
         )
         return _answer_tool_response(result, id)

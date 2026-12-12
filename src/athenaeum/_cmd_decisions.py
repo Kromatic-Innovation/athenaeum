@@ -951,6 +951,32 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
 
+    # athenaeum#3295: answering is an `approve` act (a `relevance-policy-edit` item is
+    # `manage-policy`: its answer applies or discards a capture rule). The command
+    # line is a local channel and records the operator at `local-account`; a policy
+    # that does not give the operator that right refuses it. A single-user install
+    # is unchanged (no attribution is written).
+    from athenaeum import access
+
+    act_verdict = access.acts.authorize(
+        "decisions answer",
+        access.context.cli(),
+        config=config,
+        knowledge_root=knowledge_root,
+        decision_type=applier_type,
+    )
+    if not act_verdict.allowed:
+        return _answer_refusal(
+            as_json=as_json,
+            decision_id=args.id,
+            decision_type=decision_type,
+            error_code="forbidden",
+            headline="is not permitted",
+            errors=[f"this act is not permitted ({act_verdict.message})"],
+        )
+    if access.acts.needs_attribution(config):
+        record_kwargs["acted_by"] = access.acts.attribution(act_verdict)
+
     refuse_on_conflict = getattr(args, "refuse_on_pending_conflict", False)
     try:
         conflicts = check_pending_conflicts(

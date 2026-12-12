@@ -2218,6 +2218,7 @@ def ingest_answers(
     quiet: bool = False,
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
 
@@ -2283,6 +2284,15 @@ def ingest_answers(
             thread this through degrades safely rather than silently
             dropping the answer.
 
+        edit: Issue athenaeum#3295 — who the ``[x]`` edits are attributed to when
+            they did not happen on this machine: the
+            :class:`athenaeum.access.acts.SyncedEdit` of a hand edit that
+            arrived by sync (signed, so attributed to the signing installation,
+            or unsigned, so quarantined). ``None`` (the default) is a hand
+            edit here, attributed to the operator. Under an ``access:`` block
+            the answers are applied only when THAT actor holds ``approve``;
+            this run, scheduled as the librarian, never authorises one.
+
     Returns:
         Count of answers moved to the archive on this run (a held block is
         NOT counted — it stays in ``pending_path``).
@@ -2310,17 +2320,44 @@ def ingest_answers(
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
     cfg: dict | None = config
+    if cfg is None:
+        # athenaeum#3295: the approve gate below reads the config, so a config that
+        # exists but cannot be loaded must not read as a single-user install.
+        from athenaeum import access as _access
+
+        try:
+            cfg = _access.acts.load_gate_config(knowledge_root)
+        except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
+            log.warning(
+                "ingest_answers: config under %s could not be loaded (%s: %s); "
+                "no answer applied",
+                knowledge_root,
+                type(exc).__name__,
+                exc,
+            )
+            return 0
     try:
         from athenaeum.config import resolve_extra_intake_roots
-        from athenaeum.storage import load_config
 
-        knowledge_root = raw_root.parent
-        cfg = config if config is not None else load_config(knowledge_root)
         for extra in resolve_extra_intake_roots(knowledge_root, cfg):
             if extra not in source_roots:
                 source_roots.append(extra)
-    except Exception:  # noqa: BLE001 -- config is best-effort; defaults suffice
+    except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
+
+    # athenaeum#3295: the checkbox answers are the recorded actor's, not the
+    # librarian's; with no right to approve, none of them is applied.
+    from athenaeum import access as _access
+
+    if not _access.acts.edit_permitted(
+        "ingest-answers", edit, config=cfg, knowledge_root=knowledge_root
+    ):
+        log.warning(
+            "ingest_answers: the recorded actor of the edits to %s may not approve; "
+            "no answer applied",
+            pending_path.name,
+        )
+        return 0
 
     # athenaeum#2041: read ONCE per run. On, the ``resolved_by`` recorded below
     # is "human-unverified" -- the answer arrives on the human channel but the
