@@ -58,34 +58,33 @@ VALID_SERVE_PROFILES: frozenset[str] = frozenset({REMOTE_PROFILE})
 VALID_SENSITIVE_READS_VALUES: tuple[str, ...] = ("off", "on")
 
 #: The MCP tools that are *acts* (access epic athenaeum#3282, athenaeum#3295): the
-#: three owner-only decision-queue mutators and the relevance-policy edit. An
-#: act is accepted only from a local channel, so NO HTTP process lists or
-#: accepts one, under any profile or audience: ``create_server`` leaves them
-#: unregistered whenever it serves over HTTP. This set is the L0 mirror of
-#: ``athenaeum.access.acts.TOOL_ACTS`` (this module may import nothing from
-#: athenaeum); ``tests/test_access_acts.py`` pins the two equal.
-ACT_TOOLS: frozenset[str] = frozenset(
-    {"resolve_question", "resolve_merge", "review_audit_item", "set_capture_rule"}
-)
+#: three owner-only decision-queue mutators. An act is accepted only from a
+#: local channel, so NO HTTP process lists or accepts one, under any profile
+#: or audience: ``create_server`` leaves them unregistered whenever it serves
+#: over HTTP. This set is the L0 mirror of ``athenaeum.access.acts.TOOL_ACTS``
+#: (this module may import nothing from athenaeum); ``tests/test_access_acts.py``
+#: pins the two equal.
+ACT_TOOLS: frozenset[str] = frozenset({"resolve_question", "resolve_merge", "review_audit_item"})
 
-#: The tools the ``remote`` preset turns OFF (decision D5, extended by
-#: athenaeum#3295): every act. Adjudicating the operator's queue and editing
-#: policy are owner actions (``security-posture.md`` §2.1's "Owner-only writes"
-#: row). Before athenaeum#3295 ``set_capture_rule`` was left on for a remote host
-#: because over HTTP it only filed a proposal (operator ruling on athenaeum#3691);
-#: it is an act, so it is no longer served over HTTP at all.
+#: The three owner-only decision-queue mutators the ``remote`` preset turns
+#: OFF (decision D5): the acts. Adjudicating the operator's queue is an owner
+#: action (``security-posture.md`` §2.1's "Owner-only writes" row).
 REMOTE_PROFILE_DISABLED_TOOLS: frozenset[str] = ACT_TOOLS
 
-#: The two mutators the ``remote`` preset deliberately leaves ON (decision D5).
-#: Each only ever ADDS to the operator's queue: ``remember`` appends raw intake
-#: behind the screening pin and ``raise_decision`` files a new pending question.
-#: That is ``security-posture.md`` §2.1's "Intentionally open" row. A remote agent
-#: contributing memories and raising questions is the whole point of serving it.
-#: Named explicitly (rather than left implicit in "everything not disabled")
+#: The three mutators the ``remote`` preset deliberately leaves ON (decision
+#: D5, extended for ``set_capture_rule`` by the operator ruling recorded on
+#: athenaeum#3691). Each only ever ADDS to the operator's queue: ``remember``
+#: appends raw intake behind the screening pin, ``raise_decision`` files a new
+#: pending question, and ``set_capture_rule`` over HTTP only files a
+#: relevance-policy proposal into the decision queue
+#: (``relevance_policy_edit.file_rule_edit_proposal``) that the operator
+#: approves or rejects; it never edits the policy itself. That is
+#: ``security-posture.md`` §2.1's "Intentionally open" row. Named explicitly
 #: because it is a DECISION, and because ``tests/test_mcp_remote_profile.py``
-#: asserts it against the live set and pins the full remote tool list, so a new
-#: tool is a deliberate decision.
-REMOTE_PROFILE_ENABLED_MUTATORS: frozenset[str] = frozenset({"remember", "raise_decision"})
+#: asserts it against the live set and pins the full remote tool list.
+REMOTE_PROFILE_ENABLED_MUTATORS: frozenset[str] = frozenset(
+    {"remember", "raise_decision", "set_capture_rule"}
+)
 
 #: ``serve.sensitive_reads`` under the ``remote`` preset: withheld.
 REMOTE_PROFILE_SENSITIVE_READS = False

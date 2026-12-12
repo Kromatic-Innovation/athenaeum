@@ -80,7 +80,8 @@ def test_registry_maps_each_tool_to_its_right() -> None:
     assert acts.ACTS["resolve_merge"].right is Right.APPROVE
     assert acts.ACTS["review_audit_item"].right is Right.APPROVE
     assert acts.ACTS["set_capture_rule"].right is Right.MANAGE_POLICY
-    assert set(acts.TOOL_ACTS) == set(ACT_TOOL_NAMES)
+    assert set(acts.TOOL_ACTS) | acts.PROPOSAL_ONLY_OVER_HTTP == set(ACT_TOOL_NAMES)
+    assert acts.PROPOSAL_ONLY_OVER_HTTP == {"set_capture_rule"}
     assert all(a.right in Right.ACTS for a in acts.ACTS.values())
 
 
@@ -194,12 +195,67 @@ def test_an_http_process_never_lists_an_act(
     )
     served = _tool_names(server)
     assert served, "the server serves tools"
-    assert not served & set(ACT_TOOL_NAMES)
+    assert not served & ACT_TOOLS
+    # set_capture_rule is no act over HTTP: it only files a proposal (test below)
+    assert ("set_capture_rule" in served) == (profile is None or profile == REMOTE_PROFILE)
 
 
 def test_an_http_process_with_no_pins_does_not_list_the_owner_only_tools(kb: Path) -> None:
     # "audience: owner without the remote profile" used to serve them.
     assert not _tool_names(_server(kb, transport="http", caller_audience=None)) & ACT_TOOLS
+
+
+@pytest.mark.parametrize("config", [None, _policy()])
+def test_set_capture_rule_over_http_only_files_a_proposal(
+    kb: Path, config: dict[str, Any] | None
+) -> None:
+    from athenaeum.relevance_policy import POLICY_FILENAME
+    from athenaeum.relevance_policy_edit import list_pending_proposals, read_audit
+
+    schema = kb / "wiki" / "_schema"
+    schema.mkdir()
+    (schema / "tags.md").write_text("| Tag | Use |\n|---|---|\n| personal | x |\n")
+    (schema / "types.md").write_text("| Type | Use |\n|---|---|\n| person | x |\n")
+    server = _server(kb, transport="http", config=config)
+
+    async def _run() -> Any:
+        return (await server.get_tool("set_capture_rule")).fn(verdict="never", tag="personal")
+
+    out = asyncio.run(_run())
+    assert out["ok"] and out["mode"] == "proposed"
+    assert not (schema / POLICY_FILENAME).exists(), "no rule was applied"
+    assert read_audit(kb / "wiki") == []
+    (pending,) = list_pending_proposals(kb / "wiki")
+    assert pending["id"] == out["proposal_id"]
+
+
+def test_set_capture_rule_over_stdio_is_the_manage_policy_act(tmp_path: Path) -> None:
+    from athenaeum.relevance_policy import POLICY_FILENAME
+
+    def _call(name: str, config: dict[str, Any]) -> tuple[Any, Path]:
+        root = tmp_path / name
+        (root / "raw").mkdir(parents=True)
+        schema = root / "wiki" / "_schema"
+        schema.mkdir(parents=True)
+        (schema / "tags.md").write_text("| Tag | Use |\n|---|---|\n| personal | x |\n")
+        (schema / "types.md").write_text("| Type | Use |\n|---|---|\n| person | x |\n")
+        local._reset_store_locations()
+        with acting_as(access.context.cli()):
+            server = _server(root, config=config)
+
+        async def _run() -> Any:
+            return (await server.get_tool("set_capture_rule")).fn(verdict="never", tag="personal")
+
+        with acting_as(access.context.stdio("c")):
+            return asyncio.run(_run()), schema / POLICY_FILENAME
+
+    no_right = _policy([{"to": "owner", "rights": ["read", "approve"], "on": "main"}])
+    refused, refused_file = _call("a", no_right)
+    assert refused["ok"] is False and refused["error_code"] == "forbidden"
+    assert not refused_file.exists()
+    applied, applied_file = _call("b", _policy())
+    assert applied["ok"] and applied["mode"] == "applied"
+    assert applied_file.exists()
 
 
 def test_stdio_still_lists_every_act(kb: Path) -> None:

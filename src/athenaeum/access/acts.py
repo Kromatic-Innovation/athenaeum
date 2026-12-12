@@ -58,6 +58,7 @@ from athenaeum.request_context import RequestContext
 __all__ = [
     "ACTS",
     "LOCAL_ACT_CHANNELS",
+    "PROPOSAL_ONLY_OVER_HTTP",
     "TOOL_ACTS",
     "Act",
     "SyncedEdit",
@@ -87,6 +88,10 @@ class Act:
     right: Right
     surface: str
     summary: str
+    #: True when the tool performs no act over HTTP, only files a proposal that a
+    #: local operator later approves (``set_capture_rule``, athenaeum#3691). It is
+    #: still listed over HTTP; applying a rule is the act, and arrives only locally.
+    http_proposal_only: bool = False
 
 
 def _acts(*acts: Act) -> Mapping[str, Act]:
@@ -98,14 +103,27 @@ ACTS: Mapping[str, Act] = _acts(
     Act("resolve_question", Right.APPROVE, "mcp", "answer a pending question"),
     Act("resolve_merge", Right.APPROVE, "mcp", "approve or reject a proposed merge"),
     Act("review_audit_item", Right.APPROVE, "mcp", "rule on a tier-audit item"),
-    Act("set_capture_rule", Right.MANAGE_POLICY, "mcp", "edit the relevance policy"),
+    Act(
+        "set_capture_rule",
+        Right.MANAGE_POLICY,
+        "mcp",
+        "edit the relevance policy (over HTTP: file a proposal only)",
+        http_proposal_only=True,
+    ),
     Act("decisions answer", Right.APPROVE, "cli", "answer a queue item from the command line"),
     Act("ingest-answers", Right.APPROVE, "ingest", "apply answers recorded in a queue sidecar"),
     Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
 )
 
-#: The MCP tools that are acts. No HTTP process lists or accepts one.
-TOOL_ACTS: frozenset[str] = frozenset(name for name, a in ACTS.items() if a.surface == "mcp")
+#: The MCP tools that are acts over every channel. No HTTP process lists or accepts one.
+TOOL_ACTS: frozenset[str] = frozenset(
+    name for name, a in ACTS.items() if a.surface == "mcp" and not a.http_proposal_only
+)
+
+#: MCP tools that are an act locally and only a proposal over HTTP.
+PROPOSAL_ONLY_OVER_HTTP: frozenset[str] = frozenset(
+    name for name, a in ACTS.items() if a.http_proposal_only
+)
 
 
 def act_named(name: str) -> Act | None:
@@ -114,7 +132,10 @@ def act_named(name: str) -> Act | None:
 
 
 def serves_over_http(name: str) -> bool:
-    """Whether a tool called *name* may be served by an HTTP process: never, for an act."""
+    """Whether a tool called *name* may be served by an HTTP process: never, for an act.
+
+    A proposal-only tool (``set_capture_rule``) is served: over HTTP it files a proposal.
+    """
     return name not in TOOL_ACTS
 
 

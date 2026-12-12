@@ -5021,38 +5021,86 @@ def create_server(
         overrides any earlier rule it overlaps. Call `relevance_policy`
         afterwards to read the effective rules back.
 
-        This is a `manage-policy` act, accepted only from a local channel.
-        Over local stdio the rule is written to the policy file at once and
-        the change is audit-logged (`mode: "applied"`). A server run over
-        HTTP does not offer this tool at all.
+        What happens depends on how this server is run. Over local stdio the
+        rule is written to the policy file at once (the `manage-policy` act)
+        and the change is audit-logged (`mode: "applied"`). Over HTTP a remote
+        client cannot change policy: a proposal is filed for the operator to
+        approve in the decisions queue (`mode: "proposed"`) and nothing changes
+        until then.
 
         Args:
             verdict: `always`, `never` or `route`.
             type: Optional entity type the rule matches.
             tag: Optional tag the rule matches.
             subject_uid: Optional entity uid the rule matches.
-            rationale: Optional one-line reason. Kept in the tool's schema; a
-                rule is applied at once, so nothing is proposed or shown.
+            rationale: Optional one-line reason, shown to the operator when
+                the rule is proposed.
             store: Destination for a `route` rule (a `store_id` or `personal`).
 
         Returns:
-            A dict with `ok`, `mode` (`applied`), `changed` (false when the
-            rule was already the last rule), `rule` and `message`. On failure
+            A dict with `ok`, `mode` (`applied` | `proposed`), `changed`
+            (applied only; false when the rule was already the last rule),
+            `rule`, `message`, and `proposal_id` (proposed only). On failure
             `ok` is false with `error_code` (`invalid_rule`, or `forbidden`
             for a restricted caller) and `message` naming what was wrong;
             nothing is written.
         """
-        # Policy is an owner decision (the `manage-policy` act): a restricted
-        # (delegated) caller neither edits nor proposes, and nothing arriving over
-        # HTTP does either.
-        refusal, _recorded = _act_refusal("set_capture_rule")
-        if refusal is not None:
-            return refusal
+        # Policy is an owner decision; a restricted (delegated) caller neither
+        # edits nor proposes.
+        if caller_audience is not None:
+            return _forbidden_result()
+        # Over HTTP this tool performs no act: it only files a proposal that a local
+        # operator later approves (athenaeum#3691). Applying a rule is the
+        # `manage-policy` act (athenaeum#3295), accepted only from a local channel.
+        over_http = transport == "http" or _act_caller().channel == "http"
+        if not over_http:
+            refusal, _recorded = _act_refusal("set_capture_rule", audience_pinned=False)
+            if refusal is not None:
+                return refusal
 
         from athenaeum.relevance_policy import RelevancePolicyError
-        from athenaeum.relevance_policy_edit import apply_rule_edit
+        from athenaeum.relevance_policy_edit import (
+            apply_rule_edit,
+            file_rule_edit_proposal,
+            rule_edit_is_noop,
+        )
 
+        is_http = over_http
         try:
+            if is_http:
+                if rule_edit_is_noop(
+                    wiki_root, verdict, type, tag, subject_uid, store
+                ):
+                    # Nothing to approve: the policy already ends with this rule.
+                    return {
+                        "ok": True,
+                        "mode": "unchanged",
+                        "message": (
+                            "The policy already ends with this rule; no proposal "
+                            "was filed."
+                        ),
+                    }
+                record, created = file_rule_edit_proposal(
+                    wiki_root,
+                    verdict,
+                    type,
+                    tag,
+                    subject_uid,
+                    store,
+                    rationale=rationale.strip(),
+                )
+                return {
+                    "ok": True,
+                    "mode": "proposed",
+                    "rule": record["rule"],
+                    "proposal_id": record["id"],
+                    "message": (
+                        "Proposal filed; the policy is unchanged until the "
+                        "operator approves it in the decisions queue."
+                        if created
+                        else "An identical proposal is already pending approval."
+                    ),
+                }
             result = apply_rule_edit(
                 wiki_root, verdict, type, tag, subject_uid, store, transport="stdio"
             )

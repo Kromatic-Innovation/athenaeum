@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Relevance policy slice 7 (athenaeum#2649): conversational policy tool.
 
-Local stdio edits the policy file directly with an audit record. A proposal
-filed in the decision queue (``file_rule_edit_proposal``) surfaces there and, on
-approval, applies the same audited edit. Since athenaeum#3295 the tool is an act
-(``manage-policy``): a ``--transport http`` process does not offer it, so the
-proposal tests file through the store function the tool no longer reaches over HTTP.
+Local stdio edits the policy file directly with an audit record; ``--transport
+http`` files a proposal that surfaces in the decision queue and, on approval,
+applies the same audited edit.
 """
 
 from __future__ import annotations
@@ -75,12 +73,6 @@ def _call(server, name: str, **kwargs):
         return (await server.get_tool(name)).fn(**kwargs)
 
     return asyncio.run(_run())
-
-
-def _file(kb: Path, verdict: str, **rule) -> dict:
-    """File a proposal as the (retired) HTTP path of ``set_capture_rule`` did."""
-    record, _created = file_rule_edit_proposal(kb / "wiki", verdict, **rule)
-    return {"ok": True, "mode": "proposed", "proposal_id": record["id"], "rule": record["rule"]}
 
 
 def _policy_file(kb: Path) -> Path:
@@ -186,8 +178,15 @@ class TestAudit:
 
 
 class TestRemoteProposal:
-    def test_a_filed_proposal_does_not_edit(self, kb: Path) -> None:
-        out = _file(kb, "always", tag="personal/travel", rationale="user said so")
+    def test_http_files_proposal_and_does_not_edit(self, kb: Path) -> None:
+        server = _server(kb, transport="http")
+        out = _call(
+            server,
+            "set_capture_rule",
+            verdict="always",
+            tag="personal/travel",
+            rationale="user said so",
+        )
         assert out["ok"] and out["mode"] == "proposed" and out["proposal_id"]
         assert not _policy_file(kb).exists()
         assert read_audit(kb / "wiki") == []
@@ -200,8 +199,28 @@ class TestRemoteProposal:
         assert created_a and not created_b and a["id"] == b["id"]
         assert len(list_pending_proposals(kb / "wiki")) == 1
 
+    def test_noop_rule_files_no_proposal(self, kb: Path) -> None:
+        # Seer review on PR athenaeum#2675: a rule identical to the policy's
+        # current last rule changes nothing, so no approval is queued for it.
+        apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+        out = _call(
+            _server(kb, transport="http"),
+            "set_capture_rule",
+            verdict="always",
+            tag="personal/travel",
+        )
+        assert out["ok"] is True and out["mode"] == "unchanged"
+        assert list_pending_proposals(kb / "wiki") == []
+
+    def test_invalid_proposal_is_never_queued(self, kb: Path) -> None:
+        out = _call(
+            _server(kb, transport="http"), "set_capture_rule", verdict="always", tag="nope"
+        )
+        assert out["ok"] is False and out["error_code"] == "invalid_rule"
+        assert list_pending_proposals(kb / "wiki") == []
+
     def test_proposal_appears_in_decision_queue_framed_and_answerable(self, kb: Path) -> None:
-        _file(kb, "never", tag="personal")
+        _call(_server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal")
         items = [
             d for d in list_pending_decisions(kb / "wiki") if d["type"] == "relevance-policy-edit"
         ]
@@ -226,20 +245,27 @@ class TestRemoteProposal:
         )
 
     def test_approval_applies_the_edit_with_audit(self, kb: Path) -> None:
-        out = _file(kb, "always", tag="personal/travel")
+        out = _call(
+            _server(kb, transport="http"),
+            "set_capture_rule",
+            verdict="always",
+            tag="personal/travel",
+        )
         self._answer(kb, out["proposal_id"], "approve")
         report = apply_decision_answers(kb / "wiki", kb / "raw")
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
         assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
         (rec,) = read_audit(kb / "wiki")
-        assert rec["proposal_id"] == out["proposal_id"]
+        assert rec["transport"] == "http" and rec["proposal_id"] == out["proposal_id"]
         assert list_pending_proposals(kb / "wiki") == []
         assert all(
             d["type"] != "relevance-policy-edit" for d in list_pending_decisions(kb / "wiki")
         )
 
     def test_rejection_leaves_policy_unchanged(self, kb: Path) -> None:
-        out = _file(kb, "never", tag="personal")
+        out = _call(
+            _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
+        )
         self._answer(kb, out["proposal_id"], "reject")
         report = apply_decision_answers(kb / "wiki", kb / "raw")
         assert [o.applied for o in report.outcomes] == [True]
@@ -248,7 +274,9 @@ class TestRemoteProposal:
         assert list_pending_proposals(kb / "wiki") == []
 
     def test_approval_refused_when_vocabulary_no_longer_allows_rule(self, kb: Path) -> None:
-        out = _file(kb, "never", tag="personal")
+        out = _call(
+            _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
+        )
         (kb / "wiki" / "_schema" / "tags.md").write_text("| Tag | U |\n|---|---|\n| active | x |\n")
         self._answer(kb, out["proposal_id"], "approve")
         report = apply_decision_answers(kb / "wiki", kb / "raw")
@@ -299,10 +327,18 @@ class TestRouteRule:
         first = _policy_file(kb).read_text().splitlines()[0]
         assert first == "| Verdict | Type | Tag | Subject | Store |"
 
-    def test_a_filed_proposal_with_the_store_and_approval_applies_it(self, kb: Path) -> None:
+    def test_http_files_a_proposal_with_the_store_and_approval_applies_it(
+        self, kb: Path
+    ) -> None:
         _policy_file(kb).write_text(EXISTING)
         original = _policy_file(kb).read_text()
-        out = _file(kb, "route", tag="hr", store=STORE)
+        out = _call(
+            _server(kb, transport="http"),
+            "set_capture_rule",
+            verdict="route",
+            tag="hr",
+            store=STORE,
+        )
         assert out["ok"] and out["mode"] == "proposed" and out["rule"]["store"] == STORE
         assert _policy_file(kb).read_text() == original
         (pending,) = list_pending_proposals(kb / "wiki")
@@ -338,6 +374,10 @@ class TestRouteRule:
             assert out["ok"] is False and out["error_code"] == "invalid_rule", kwargs
         assert _policy_file(kb).read_text() == EXISTING
         assert read_audit(kb / "wiki") == []
+        http = _call(
+            _server(kb, transport="http"), "set_capture_rule", verdict="route", tag="hr"
+        )
+        assert http["error_code"] == "invalid_rule"
         assert list_pending_proposals(kb / "wiki") == []
 
 
