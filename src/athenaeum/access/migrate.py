@@ -47,6 +47,7 @@ checks the layout it actually produced.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -490,24 +491,31 @@ def _map_identities(
                 Unmapped(entry, source, "a sub value needs serve.auth.issuer to name its identity")
             )
             continue
-        owners = {
-            link.principal_id
+        keys = {
+            link.identity_key
             for link in directory.registry.links
             if len(link.identity_key) == 2
             and link.identity_key[0] == issuer
             and link.identity_key[1].casefold() == entry
         }
+        # only the link in force now counts, as for a store declaration: a link that is
+        # revoked, superseded or not yet valid names nobody
+        owners = {p.id for key in keys if (p := directory.principal_for(key)) is not None}
         labels = {label for pid in owners if (label := directory.principal_label(pid)) is not None}
         if len(labels) == 1:
             mapped.append(next(iter(labels)))
+        elif labels:
+            unmapped.append(
+                Unmapped(entry, source, "more than one registry principal is linked to this sub")
+            )
         else:
             unmapped.append(
                 Unmapped(
                     entry,
                     source,
-                    "no registry principal is linked to this sub under the issuer"
-                    if not labels
-                    else "more than one registry principal is linked to this sub",
+                    "the registry link for this sub under the issuer is not in force now"
+                    if keys
+                    else "no registry principal is linked to this sub under the issuer",
                 )
             )
     return sorted(set(mapped)), unmapped
@@ -818,12 +826,18 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     grants: list[dict[str, Any]] = [{"to": "owner", "role": _FULL_ROLE, "on": list(stores)}]
     declared = _declaration_grants(declarations, directory, store_of, grants, unmapped, notes)
 
-    def rule_for(label: str, base: Callable[[PageInfo], bool]) -> Callable[[PageInfo], bool]:
+    def rule_for(
+        label: str, base: Callable[[PageInfo], bool], *, served: bool = False
+    ) -> Callable[[PageInfo], bool]:
         readable = declared.read.get(label, {})
 
         def before(page: PageInfo) -> bool:
             if page.surface in governed:
-                return readable.get(page.surface, False) or page.surface in declared.everyone
+                declared_ok = readable.get(page.surface, False) or page.surface in declared.everyone
+                # A served recall filters every mounted page by the audience pin, a
+                # declared store's pages included; a declaration only decides whether
+                # the store is mounted. So for an allow-listed identity both must allow.
+                return declared_ok and (base(page) if served else True)
             return base(page)
 
         return before
@@ -835,7 +849,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
         seen_labels.add(label)
         # an unknown pin is bounded by a pin no page names: the pages every audience reads
         today = _audience_rule(frozenset() if pin_unknown else audience)
-        subjects.append(Subject(label, False, (), rule_for(label, today)))
+        subjects.append(Subject(label, False, (), rule_for(label, today, served=True)))
         # every grant names the principal itself: nothing here is resolved against a
         # directory group, so the check below bounds it exactly
         # In an audience-using install ``main`` is owner-only: a page compiled into it
@@ -859,6 +873,12 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
         subjects.append(Subject(label, False, (), rule_for(label, lambda _page: False)))
+    if identities and governed and (audience is not None or pin_unknown):
+        notes.append(
+            "on a store with a _store/access.yaml, an allow-listed identity reads today only "
+            "the pages both its declaration and the audience pin allow; a declared grant that "
+            "would show it a page the pin hides fails the check"
+        )
     if pin_unknown and identities:
         reason = elsewhere or "pages carry audience: tags"
         notes.append(
@@ -1115,15 +1135,13 @@ def apply_migration(
         snapshots.append(sha)
     area.put(
         f"{record_id}.json",
-        (
-            yaml.safe_dump(
-                {
-                    "record_id": record_id,
-                    "moved": [m.key for m in plan.moves],
-                    "previous_config": f"{record_id}.athenaeum.yaml.before",
-                },
-                sort_keys=False,
-            )
+        json.dumps(
+            {
+                "record_id": record_id,
+                "moved": [m.key for m in plan.moves],
+                "previous_config": f"{record_id}.athenaeum.yaml.before",
+            },
+            indent=2,
         ).encode("utf-8"),
     )
     return ApplyResult(

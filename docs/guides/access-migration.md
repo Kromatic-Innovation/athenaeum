@@ -63,6 +63,10 @@ hold for the server, so it reads the pin from the file, and:
   Identities are then granted only `shared`, the pages every audience reads, and
   no audience location. The plan says so. Write the pin to `serve.audience` and run
   it again to grant the audience locations.
+- On a store with its own `_store/access.yaml`, a served identity reads today only
+  the pages both the declaration and the audience pin allow. If the declaration
+  would grant it a page the pin hides, the check fails and nothing is applied:
+  narrow the declaration or move that page first.
 - If nothing suggests a pin, the plan takes it that the server serves the whole
   corpus. A pin passed only as `--audience`, or set in the server's own
   environment, cannot be seen: write it to `serve.audience` before you migrate.
@@ -73,8 +77,10 @@ An entry in `serve.auth.allowed_identities` is either a `sub` value or an email.
 The migration maps it to a person or service in your principals registry
 (`principals.yaml`):
 
-- A **`sub`** value maps through the identity link `(serve.auth.issuer, sub)`.
-  Without `serve.auth.issuer` it cannot be mapped.
+- A **`sub`** value maps through the identity link `(serve.auth.issuer, sub)`
+  that is in force now: a link whose `valid_from` is still ahead, or one a later
+  link for the same identity has replaced, names nobody. Without
+  `serve.auth.issuer` it cannot be mapped.
 - An **email** maps only to a registry person who lists it with
   `email_verified: true`:
 

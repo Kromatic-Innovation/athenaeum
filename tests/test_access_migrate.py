@@ -976,3 +976,124 @@ def test_rollback_removes_a_config_the_migration_created(
         apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
     monkeypatch.setattr(FilesystemStore, "move", real_move)
     assert not (root / "athenaeum.yaml").exists()
+
+
+# -- identity links in force, declared stores under a pin, the record ----------------
+
+
+def _principals_with_links(root: Path, people: list[dict[str, Any]]) -> None:
+    (root / "principals.yaml").write_text(
+        yaml.safe_dump({"version": 2, "people": people}), encoding="utf-8"
+    )
+
+
+def test_a_sub_whose_link_is_not_yet_valid_gets_no_grant(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "plain.md")
+    _principals_with_links(
+        root,
+        [
+            {
+                "id": "ada",
+                "label": "Ada Example",
+                "identities": [
+                    {"iss": ISS, "sub": "u-later", "valid_from": "2999-01-01T00:00:00Z"}
+                ],
+            }
+        ],
+    )
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-later"]}})
+    plan = plan_migration(config, root)
+    assert not any(g["to"] == "person:ada" for g in plan.block["grants"])
+    assert any(u.entry == "u-later" and "not in force" in u.reason for u in plan.unmapped)
+
+
+def test_a_rebound_sub_maps_only_to_the_principal_it_is_linked_to_now(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    _page(root, "plain.md")
+    _principals_with_links(
+        root,
+        [
+            {
+                "id": "ada",
+                "label": "Ada Example",
+                "identities": [{"iss": ISS, "sub": "u-desk", "valid_from": "2026-01-01T00:00:00Z"}],
+            },
+            {
+                "id": "cora",
+                "label": "Cora Example",
+                "identities": [{"iss": ISS, "sub": "u-desk", "valid_from": "2026-06-01T00:00:00Z"}],
+            },
+        ],
+    )
+    config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-desk"]}})
+    plan = plan_migration(config, root)
+    named = {g["to"] for g in plan.block["grants"]}
+    assert "person:cora" in named and "person:ada" not in named
+    assert plan.check.ok
+
+
+def _pinned_declared_store(tmp_path: Path, *team_pages: tuple[str, list[str]]) -> Any:
+    """`serve.audience: [ops]`, ada allow-listed and a declared reader of the team store."""
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    team = root / "team"
+    (team / "_store").mkdir(parents=True)
+    for name, roles in team_pages:
+        front = {"uid": name, "type": "note", "name": name, "audience": roles}
+        (team / f"{name}.md").write_text(
+            f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n\nB.\n", encoding="utf-8"
+        )
+    (team / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "directory": "static",
+                "roles": {
+                    "owners": {"rights": ["read"], "members": [{"iss": ISS, "sub": "u-owner"}]},
+                    "reader": {"rights": ["read"], "members": [{"iss": ISS, "sub": "u-ada"}]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _principals(root)
+    config = _config(
+        root,
+        owner={"asserter": {"iss": ISS, "sub": "u-owner"}},
+        serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
+        storage={
+            "adapters": {
+                "team": {
+                    "backing_store": "markdown",
+                    "surface_root": "team",
+                    "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+                }
+            }
+        },
+    )
+    return plan_migration(config, root)
+
+
+def test_the_pin_still_bounds_an_identity_on_a_declared_store(tmp_path: Path) -> None:
+    # The server pinned to `ops` hides t-fin from ada today, so a declared grant on the
+    # whole store would show her a page she cannot read now: the check must fail.
+    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]), ("t-fin", ["finance"]))
+    assert not plan.check.ok
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert "t-fin.md" in " ".join(ada.widened)
+    assert any("_store/access.yaml" in n and "audience pin" in n for n in plan.notes)
+
+
+def test_a_declared_store_the_pin_fully_shows_still_migrates(tmp_path: Path) -> None:
+    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]))
+    assert plan.check.ok, [r for r in plan.check.rows if r.widened]
+
+
+def test_the_migration_record_is_json(tmp_path: Path) -> None:
+    root, config = _audience_root(tmp_path)
+    cache = tmp_path / "cache"
+    result = apply_migration(plan_migration(config, root), config, root, cache_dir=cache)
+    record = json.loads((cache / "storage_moves" / f"{result.record_id}.json").read_text())
+    assert record["record_id"] == result.record_id and record["moved"]
