@@ -213,8 +213,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   audience-using install move to a `shared` location so the default wiki is
   owner-only and a page compiled into it later is readable by no identity,
   emails map to registry principals only with `email_verified: true` (unmapped
-  entries are reported), clients become `hosts:`, and store roles become
-  grants. A read-set checker proves for every known principal that the pages
+  entries are reported), clients become `hosts:` (a read-only marker is not
+  carried, and the plan warns when a declaration also gives a principal a right
+  other than read), and store roles become grants. A read-set checker proves for every known principal that the pages
   readable after are a subset of those readable before; `--apply` takes the
   run lock before it plans, refuses a plan that fails it, and re-reads the
   written config and the real page layout to check again, rolling back if any

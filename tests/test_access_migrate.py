@@ -463,6 +463,68 @@ def test_checker_on_a_declared_store(tmp_path: Path) -> None:
     compile_policy(plan.block)
 
 
+def _declared_store_root(tmp_path: Path, rights: list[str]) -> tuple[Path, dict[str, Any]]:
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    team = root / "team"
+    (team / "_store").mkdir(parents=True)
+    (team / "t-1.md").write_text(
+        "---\nuid: t-1\ntype: note\nname: t\n---\n\nBody.\n", encoding="utf-8"
+    )
+    (team / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": "st_q7m2xk4vwz5d",
+                "directory": "static",
+                "roles": {"editor": {"rights": rights, "members": [{"iss": ISS, "sub": "u-ada"}]}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _principals(root)
+    config = _config(
+        root,
+        serve={
+            "auth": {
+                "issuer": ISS,
+                "allowed_clients": [{"id": "client-b", "read_only": True}],
+            }
+        },
+        storage={
+            "adapters": {
+                "team": {
+                    "backing_store": "markdown",
+                    "surface_root": "team",
+                    "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": True},
+                }
+            }
+        },
+    )
+    return root, config
+
+
+def test_read_only_client_with_a_declared_propose_right_is_flagged(tmp_path: Path) -> None:
+    root, config = _declared_store_root(tmp_path, ["read", "propose"])
+    plan = plan_migration(config, root)
+    grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
+    assert ("person:ada", ("propose", "read")) in grants
+    notes = [n for n in plan.notes if "client-b" in n]
+    assert len(notes) == 1
+    assert "WARNING" in notes[0] and "person:ada (propose)" in notes[0]
+    assert not any("cap is kept" in n or "read right only" in n for n in plan.notes)
+
+
+def test_read_only_client_with_only_declared_reads_says_no_write_right(tmp_path: Path) -> None:
+    root, config = _declared_store_root(tmp_path, ["read"])
+    plan = plan_migration(config, root)
+    notes = [n for n in plan.notes if "client-b" in n]
+    assert len(notes) == 1
+    assert (
+        "WARNING" not in notes[0] and "no declared grant holds a right other than read" in notes[0]
+    )
+
+
 # -- mappings -----------------------------------------------------------------------
 
 
@@ -529,7 +591,10 @@ def test_allowed_clients_become_hosts(tmp_path: Path) -> None:
         "client-a": {"client": "client-a", "type": "public"},
         "client-b": {"client": "client-b", "type": "public"},
     }
-    assert any("client-b" in note for note in plan.notes)  # the read-only cap is said to be kept
+    # the read-only marker is dropped, and the plan says so rather than claiming a cap
+    notes = [n for n in plan.notes if "client-b" in n]
+    assert notes and "not carried" in notes[0]
+    assert not any("cap is kept" in n for n in plan.notes)
     assert compile_policy(plan.block).hosts
 
 

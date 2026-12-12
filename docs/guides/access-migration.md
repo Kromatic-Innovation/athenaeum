@@ -21,9 +21,8 @@ athenaeum access migrate --path ~/knowledge --json   # the same, machine-readabl
 ```
 
 The plan lists, in order: the locations it would create, the pages it would
-move and where, the `access:` block it would write, the directory memberships
-you will need to provision, the entries it could not map, and the read-set
-check. An install with no audience, no allow-list, no client list and no store
+move and where, the `access:` block it would write, the entries it could not
+map, its notes, and the read-set check. An install with no audience, no allow-list, no client list and no store
 declaration has nothing to migrate and says so.
 
 ## How today's settings map
@@ -33,13 +32,13 @@ declaration has nothing to migrate and says so.
 | A role in `serve.audience` or a page's `audience:` | Explicit grants to the people and services that hold that role today, on the locations that hold pages tagged with it. No grant names a directory group, so the check can bound exactly who reads what |
 | A page tagged for one or more roles | Moved to the location named for that set of roles, for example `aud-ops` or `aud-finance+ops` |
 | A page with `access: open` | Audience-using installs: moved to the `shared` location, which every allow-listed identity reads. Other installs: stays where it is |
-| A page marked `internal`, `confidential` or `personal` with no `audience:` | Moved to the owner-only `owner-only` location |
+| A page marked `internal`, `confidential` or `personal` with no `audience:` | Audience-using installs: moved to the owner-only `owner-only` location. Other installs: stays where it is |
 | A page with no tag, or with a tag the reader does not recognise | Moved to the owner-only `unclassified` location (audience-using installs only) |
 | An entry in `serve.auth.allowed_identities` | A `person:<id>` or `service:<id>` grant to the registry principal it maps to |
 | `serve.auth.allowed_clients` | `hosts:` entries |
-| A role in a store's `_store/access.yaml` | Grants on that store's location, with the rights the role held |
+| A role in a store's `_store/access.yaml` | Grants on that store's location, with the rights the role held, except `answer`, which the engine does not have and the plan drops with a note |
 
-A page you did not tag lands in `unclassified` because the safe reading of "no
+In an audience-using install a page you did not tag lands in `unclassified` because the safe reading of "no
 tag" is "owner only". Once you have looked at what is there, tag the pages and
 move them to the location they belong in.
 
@@ -151,21 +150,31 @@ A migration is not run twice: once the file has a versioned `access:` block,
   directory group, so someone added to a group later reads nothing new until you
   add a grant for them.
 - **The owner-only locations stay owner-only.** `unclassified` and `owner-only`
-  are never granted to anyone but the owner, even when no audience pin is in use
-  and today every allow-listed identity reads the whole corpus. That narrows the
-  read, which the plan reports; grant them by hand once the pages are triaged.
+  exist only in an audience-using install, and are granted to no one but the
+  owner. Grant them by hand once the pages are triaged. An install that is not
+  audience-using never creates them.
 - **Attach hosts by hand.** `allowed_clients` becomes `hosts:`, registered as
   public clients, but is not attached to any store: a store's host condition
   applies to every caller, including the command line, which names no host.
   Attach a `hosts:` list to a store once you know which clients must reach it.
-- **Grants are read-only for identities.** An allow-listed identity could call
-  write tools through a served process. The migrated grant gives it the read
-  right only; add `propose` or `write` where you want it.
+- **Allow-list grants are read-only.** An allow-listed identity could call
+  write tools through a served process. The grant the migration makes for an
+  allow-list entry gives it the `read` right only; add `propose` or `write`
+  where you want it. A person named in a store's `_store/access.yaml` also holds
+  the rights that declaration gives them (`read`, `propose`, `compile`), as a
+  grant on that store.
+- **A read-only client is not carried.** A client in `allowed_clients` marked
+  read-only becomes a plain `public` host: the marker is dropped, and the
+  read-set check looks only at reading, so it cannot see the difference. When
+  such a client is listed and a declaration gives a principal a right other than
+  `read`, the plan carries a `WARNING` note naming that principal and the rights.
+  Nothing is refused and nothing widens; look at those grants before you apply.
 - **Pages on other surfaces stay put.** A page already on a surface of its own
-  is not moved. In an install with an audience pin, that surface's location
-  becomes owner-only unless its own `_store/access.yaml` says otherwise. With
-  no audience pin, the served process already shows every surface to every
-  allow-listed identity, so those identities keep read access to it.
+  is not moved. In an audience-using install (a pin in the file, or an unknown
+  pin as above) no allow-listed identity is granted that surface's location
+  unless its own `_store/access.yaml` says otherwise. In an install that is not
+  audience-using, the served process shows every surface to every allow-listed
+  identity today, so those identities are granted read on it.
 - **Old settings stay.** The audience pin and the allow-lists are left in
   `athenaeum.yaml`; the migration does not remove them.
 

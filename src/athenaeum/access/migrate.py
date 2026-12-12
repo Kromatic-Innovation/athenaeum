@@ -171,7 +171,8 @@ class Subject:
     """A known principal the checker evaluates.
 
     ``label`` is ``owner`` or ``person:<id>`` / ``service:<id>``; ``groups`` are the
-    groups the plan expects the directory to hold for it; ``before`` is today's
+    groups the checker puts the principal in (empty for every subject except the
+    probe that is a member of every group the policy mentions); ``before`` is today's
     rule for this principal.
     """
 
@@ -747,11 +748,6 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             "serve.audience is the single role 'owner': a remote profile reads it as the whole "
             "corpus, every other profile as an ordinary role. The plan takes the narrower reading."
         )
-    if read_only_clients:
-        notes.append(
-            "read-only clients (" + ", ".join(read_only_clients) + ") are registered as hosts; "
-            "the migrated grants give identities the read right only, so the cap is kept"
-        )
     if hosts:
         notes.append(
             "hosts are registered but not attached to any store: a store's host condition also "
@@ -825,6 +821,29 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     # -- grants
     grants: list[dict[str, Any]] = [{"to": "owner", "role": _FULL_ROLE, "on": list(stores)}]
     declared = _declaration_grants(declarations, directory, store_of, grants, unmapped, notes)
+    if read_only_clients:
+        # The read-only marker is not carried: each client becomes a plain public host.
+        # Identity grants from the allow-list are read only, but a declared role can give
+        # propose or compile, and the read-set check evaluates only the read right. So the
+        # plan never says the cap is kept; it names who now holds a write right.
+        extra: dict[str, set[str]] = {}
+        for grant in grants[1:]:
+            held_rights = {r for r in grant.get("rights", ()) if r != Right.READ.value}
+            if held_rights:
+                extra.setdefault(str(grant["to"]), set()).update(held_rights)
+        notes.append(
+            "read-only clients (" + ", ".join(read_only_clients) + ") are registered as plain "
+            "hosts; the read-only marker is not carried into the policy"
+            + (
+                ". WARNING: these principals hold a right other than read from a "
+                "_store/access.yaml declaration, which the read-only cap does not bound in "
+                "the new policy: "
+                + "; ".join(f"{who} ({', '.join(sorted(r))})" for who, r in sorted(extra.items()))
+                + ". Review these grants before applying"
+                if extra
+                else "; no declared grant holds a right other than read"
+            )
+        )
 
     # today's rule for a served caller; an unknown pin is bounded by a pin no page names,
     # which leaves the pages every audience reads
