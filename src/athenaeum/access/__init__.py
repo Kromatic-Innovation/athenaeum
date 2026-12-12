@@ -59,6 +59,12 @@ Exported:
   ``athenaeum.access.acts`` (athenaeum#3295).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
+* :func:`startup_refusal`, :func:`shared_reasons`, :func:`contact_details_choice`,
+  :func:`contact_span_holders`, :func:`contact_policy_notice`,
+  :class:`ContactDetails` and :data:`CONTACT_NOTICE` from
+  :mod:`athenaeum.access.deployment`: the start-up refusals for a deployment that
+  can admit more than one principal, and the ``contact_details`` choice
+  (athenaeum#3304).
 """
 
 from __future__ import annotations
@@ -80,6 +86,15 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
+    from athenaeum.access.deployment import (
+        CONTACT_NOTICE,
+        ContactDetails,
+        contact_details_choice,
+        contact_policy_notice,
+        contact_span_holders,
+        shared_reasons,
+        startup_refusal,
+    )
     from athenaeum.access.exposure import (
         listing_rights,
         obtainable_rights,
@@ -178,6 +193,13 @@ __all__ = [
     "install_key",
     "source",
     "xqueue",
+    "CONTACT_NOTICE",
+    "ContactDetails",
+    "contact_details_choice",
+    "contact_policy_notice",
+    "contact_span_holders",
+    "shared_reasons",
+    "startup_refusal",
 ]
 
 _PRINCIPALS_NAMES = frozenset(
@@ -223,6 +245,17 @@ _EXPOSURE_NAMES = frozenset(
 )
 _FILING_NAMES = frozenset({"FilingContext", "FilingRecord", "filing_context", "is_local_channel"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
+_DEPLOYMENT_NAMES = frozenset(
+    {
+        "CONTACT_NOTICE",
+        "ContactDetails",
+        "contact_details_choice",
+        "contact_policy_notice",
+        "contact_span_holders",
+        "shared_reasons",
+        "startup_refusal",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
@@ -254,6 +287,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import policy
 
         return getattr(policy, name)
+    if name in _DEPLOYMENT_NAMES:
+        from athenaeum.access import deployment
+
+        return getattr(deployment, name)
     if name in _AUTHORIZER_NAMES:
         from athenaeum.access import authorization
 

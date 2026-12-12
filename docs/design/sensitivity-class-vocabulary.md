@@ -545,15 +545,23 @@ sensitivity:
   classes:
     pii:
       recognizers: [email, phone, street-address]
-      read_policy:
-        access: personal          # matches security-posture.md §2.1's
-                                   # owner-only-for-restricted-caller posture
+      # no read_policy since athenaeum#3304 (see below)
 
 storage:
   mapping:
     pii: excluded                 # UNCHANGED — pii.py:257's
                                    # is_pii_class_excluded() literal today
 ```
+
+**Superseded in part by athenaeum#3304.** The shipped class carried
+`read_policy: {access: personal}` until athenaeum#3304 removed it: built-in
+classes keep their recognisers and routes but have no read policy
+(`SensitivityClass.read_policy` is `None`). Where contact details live is the
+access policy's `contact_details` choice instead: `{protect: <location>}`
+routes the `pii` class to that vault location, `readable` switches routing off
+for the class (new values stay where they are written)
+([access.md](access.md) §11). A deployment that redefines `pii` in
+`sensitivity.classes` still sets its own read policy, as before.
 
 This is the `_BUILTIN_CLASSES` module constant §3.1 references — the shipped
 default that ships when a deployment writes no `sensitivity:` config at all,

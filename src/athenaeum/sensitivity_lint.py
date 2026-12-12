@@ -229,6 +229,8 @@ def lint_read_policy_adapter_pairs(
     findings: list[MappingFinding] = []
     routed = routed_storage_mapping(config)
     for name, sensitivity_class in sorted(available_classes(config).items()):
+        if sensitivity_class.read_policy is None:
+            continue  # a built-in class has no read policy (athenaeum#3304)
         access = sensitivity_class.read_policy.access
         if access not in _RESTRICTED_ACCESS_LEVELS:
             continue

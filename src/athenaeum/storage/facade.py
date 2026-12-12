@@ -1645,7 +1645,9 @@ class StorageFacade:
         (:func:`athenaeum.sensitivity_routing.class_read_authorized`). The install's
         owner (``system:cli`` / ``hook`` / ``scheduled``) is trusted for every class;
         any other caller holds the audience ``caller_audience`` gives it, which is
-        none by default, so it reads only an ``access: open`` class. Fails closed.
+        none by default, so it reads only an ``access: open`` class or a built-in class
+        with no read policy (athenaeum#3304), where the vault grant then decides. Fails
+        closed.
         """
         audience: set[str] | None
         if self._caller_audience is not None:
