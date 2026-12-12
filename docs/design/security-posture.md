@@ -551,7 +551,7 @@ protocols and group membership from a directory are out of scope.
 
 ### 2.8 A read grant on the vault for a sensitive read (athenaeum#3176)
 
-> **Demoted by [docs/design/access.md](access.md) (planned):** the vault read gate becomes one grant evaluated by the single decider, and the `serve.sensitive_reads` ceiling and the built-in contact-details read policy are replaced by an explicit `contact_details:` choice in the policy. The behaviour below is what ships today.
+> **Demoted by [docs/design/access.md](access.md) (planned):** the vault read gate becomes one grant evaluated by the single decider, and the `serve.sensitive_reads` ceiling and the built-in contact-details read policy are replaced by an explicit `contact_details:` choice in the policy. The built-in contact-details read policy is already gone (athenaeum#3304): a deployment that can admit more than one principal must make that choice to start. The rest of the behaviour below is what ships today.
 
 The process ceiling (`serve.sensitive_reads`) is all-or-nothing: a served
 process returns sensitive values to every allowlisted caller or to none. On a

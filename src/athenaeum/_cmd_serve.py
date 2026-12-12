@@ -593,6 +593,35 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 "[audience] owner — every page is readable by authenticated remote callers",
                 file=sys.stderr,
             )
+    # Issue athenaeum#3304: a deployment that can admit more than one principal
+    # refuses to start without an access: policy and an explicit
+    # contact_details choice. Before binding, like every refusal above.
+    from athenaeum import access
+
+    startup_refusal = access.startup_refusal(
+        cfg,
+        knowledge_root=target,
+        transport=transport,
+        authenticated=serve_auth is not None,
+        audience_kind=audience_kind,
+    )
+    if startup_refusal is not None:
+        print(startup_refusal, file=sys.stderr)
+        return 1
+    shared = access.shared_reasons(
+        cfg,
+        transport=transport,
+        authenticated=serve_auth is not None,
+        audience_kind=audience_kind,
+    )
+    contact = access.contact_details_choice(cfg)
+    if contact.choice != "unset":
+        print(f"[access] contact details: {contact.describe()}", file=sys.stderr)
+    elif not shared:
+        notice = access.contact_policy_notice(cfg, cache_dir=cache_dir)
+        if notice is not None:
+            print(notice, file=sys.stderr)
+
     if caller_audience is not None:
         print(
             f"[audience] {', '.join(sorted(caller_audience))} "

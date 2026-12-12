@@ -491,6 +491,22 @@ built-in contact-details read policy is removed; `contact_details:
 {protect: <location>}` routes that class to a vault and `readable` leaves it in
 place.
 
+*Shipped* (athenaeum#3304). `athenaeum serve` counts a deployment as able to
+admit more than one principal when it serves HTTP with an auth issuer (a
+single-user install included), when it pins an audience other than `owner`, or
+when its `access:` policy grants a right beyond the owner. Both refusals name
+`athenaeum access migrate` and the locations the configuration sends
+contact-class values to (read from configuration, not stored data: pages written
+earlier may still hold values). A `protect` location must be a known location
+outside the corpus, and it routes the class whether or not
+`sensitivity.routing.enabled` is on (the other classes keep that switch);
+`readable` switches routing off for the class. Either choice overrides
+`sensitivity.routing.classes.pii` and any `storage.routes` rule for it. An
+HTTP server with no auth issuer is not counted: `serve` refuses a non-loopback
+bind without one, so only the local owner can reach it. A single-user install is not refused: it shows a one-time
+notice that the built-in policy was removed, and `athenaeum status` shows the
+choice.
+
 After the earlier children land, the old mechanisms become shims and are then
 removed: the process-wide `serve.audience` pin, page `access:` and `audience:`
 handling, the writer-identity enforcement flag, the vault read gate and the
