@@ -26,6 +26,27 @@ All model values are free-form model-id strings passed to the Anthropic SDK. One
 
 ## `access`
 
+### `resolve_contact_details`
+
+- **YAML path:** `access.contact_details`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+The deployment's ``access.contact_details`` choice.
+
+Returns ``("protect", <location>)`` when the access block routes
+contact-class values to a vault location, ``("readable", None)`` when it
+leaves them in place, and ``None`` when no choice is written (no
+``access:`` block, or one without the key). The full block is validated by
+`athenaeum.access.load_policy`; this resolver reads only the one key,
+so the storage seam can honour it without importing the access package.
+
+Raises `SensitivityRoutingConfigError` for a value that is neither
+``readable`` nor a mapping with exactly one key, ``protect``, naming a
+location: an unreadable choice must never fall through to "not protected".
+
 ### `resolve_principals_path`
 
 - **YAML path:** `access.principals`
@@ -5224,9 +5245,15 @@ Each entry under ``sensitivity.routing.classes.<name>`` may set
 turning routing on is read as "protect it" unless the operator
 explicitly opts the class out).
 
+``access.contact_details: {protect: <location>}`` forces
+the contact class (`CONTACT_DETAILS_CLASS`) to ``route``. With the
+switch otherwise off it sets ``enabled`` and switches every other defined
+class ``off``, so only contact details are routed.
+
 Raises `SensitivityRoutingConfigError` on a malformed ``enabled``
 value (yaml value that isn't a bool, or an env value that isn't
-``true``/``false``) or an unknown per-class ``action`` — fail loud, no
+``true``/``false``), a malformed ``access.contact_details``, or an unknown
+per-class ``action`` — fail loud, no
 silent fallback, matching `athenaeum.screening.ScreeningConfigError`
 / `athenaeum.storage.StorageConfigError`'s existing posture.
 
