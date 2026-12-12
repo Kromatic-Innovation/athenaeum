@@ -668,6 +668,7 @@ wb11-fold-repair,tests/test_repair.py
 wa1-config,tests/test_replay_push_merge.py
 wa2-models,tests/test_reresolve_open_questions.py
 wb07-decisions-verdicts,tests/test_resolution_claims.py
+wb18-relevance-rules,tests/test_resolution_enactment_open_store.py
 wb07-decisions-verdicts,tests/test_resolutions.py
 wb07-decisions-verdicts,tests/test_resolutions_jev.py
 wb17-recall-surfaces,tests/test_resolve_handles.py
