@@ -495,8 +495,10 @@ def cmd_registry(args: argparse.Namespace) -> int:
         sys.stdout.write(text)
         return 0
 
-    # athenaeum#3850: the registry and the stale-sidecar sweep are writes; hold the
-    # store open for the command so they resolve to it.
+    # athenaeum#3850: the registry and the stale-sidecar sweep are writes; open the
+    # store so they resolve to it. facade_for loads the root's configuration itself
+    # (config=None) and keeps the facade in its process-level table, so it stays open
+    # for the rest of the command although the result is not kept here.
     facade_for(knowledge_root)
 
     out_path = (

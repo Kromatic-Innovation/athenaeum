@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """athenaeum#3850: the small CLI writers run under an open store.
 
-One test per entry point: index registry, recompile generic-headings / plan,
-recover-parked restore / resolve, quarantine requeue / release. Each drives the
-handler on a fresh knowledge root inside ``record_unbound_writes`` and asserts the
-write happened and that no write site of the group's modules took the unbound branch.
-``test-mcp`` is not covered: it writes only into its own scratch directory, which no
-store owns.
+One test per entry point: index registry (inside the root, and ``--out`` outside it,
+written through ``local.export``), recompile generic-headings / plan, recover-parked
+restore / resolve, quarantine requeue / release, and test-mcp (a store opened on its
+scratch root). Each drives the handler on a fresh knowledge root inside
+``record_unbound_writes`` and asserts the write happened and that no write site of the
+group's modules took the unbound branch. Appends and moves reach the recorder as their
+``put`` and ``delete`` operations.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ import pytest
 from athenaeum.cli import main
 from athenaeum.quarantine import list_pending_quarantine
 from tests import test_oversize_merge_2078 as _oversize
-from tests import unbound_writes
 from tests.test_generic_heading_gate_3538 import _page
 from tests.test_page_recompile_plan import _BODY, _plan_responses, _StubClient, _write_page
 from tests.test_quarantine_retry_2075 import _legacy_park
@@ -36,12 +36,6 @@ _GROUP = (
     "tiers.py",
 )
 _NAME = "20240407T120000Z-aaaaaaaa.md"
-
-
-@pytest.fixture(autouse=True)
-def _watch_append_and_move(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recorder watches put/delete/erase; this group also appends and moves."""
-    monkeypatch.setattr(unbound_writes, "WRITE_OPS", unbound_writes.WRITE_OPS | {"append", "move"})
 
 
 def _assert_bound(writes) -> None:
