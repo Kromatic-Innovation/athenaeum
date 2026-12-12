@@ -142,8 +142,8 @@ def add_description_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "description",
         help=(
-            "Page-summary maintenance: backfill the one-line description: "
-            "frontmatter the recall hook injects (issue athenaeum#1324)."
+            "Page-summary maintenance: backfill the one-line description: frontmatter the recall "
+            "hook injects."
         ),
     )
     parser.set_defaults(func=cmd_description)

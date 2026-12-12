@@ -1,6 +1,6 @@
 {
-  "_comment": "Add these hook entries to ~/.claude/settings.json for transparent athenaeum integration.",
-  "_architecture": "SessionStart builds the cheap FTS5 index synchronously and backgrounds the expensive vector rebuild + credential refresh behind a lock (issue athenaeum#2204). UserPromptSubmit queries whatever index is ready, in <50ms, and never waits on that background job.",
+  "_comment": "Add these hook entries to ~/.claude/settings.json. Every command is a console script the athenaeum package installs, so there is nothing to copy and no path to edit. If the venv that installed athenaeum is not on the PATH Claude Code's hook subprocess inherits, write each command's full path instead (for example /path/to/venv/bin/athenaeum-claude-hook).",
+  "_architecture": "SessionStart's index-check reports the index and never rebuilds in the foreground: a missing index starts a detached rebuild. UserPromptSubmit queries whatever index is ready and never waits on that background job. SessionEnd starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,13 +8,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/session-start-recall.sh 2>/dev/null || true",
+            "command": "athenaeum-claude-lifecycle index-check 2>/dev/null || true",
             "timeout": 60,
-            "statusMessage": "Building knowledge index..."
+            "statusMessage": "Checking knowledge index..."
           },
           {
             "type": "command",
-            "command": "/path/to/wiki-context-inject.sh 2>/dev/null || true",
+            "command": "athenaeum-claude-lifecycle sidecar 2>/dev/null || true",
             "timeout": 5
           },
           {
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/user-prompt-recall.sh 2>/dev/null || true",
+            "command": "athenaeum-claude-hook 2>/dev/null || true",
             "timeout": 15
           }
         ]
@@ -43,19 +43,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/pre-compact-save.sh 2>/dev/null || true"
+            "command": "athenaeum-claude-lifecycle precompact 2>/dev/null || true",
+            "timeout": 5
           }
         ]
       }
     ],
-    "_SessionEnd_optional": "Wire rebuild-index.sh as a SessionEnd hook for large wikis where the synchronous SessionStart rebuild becomes painful. Detach with nohup so session exit is instant.",
     "SessionEnd": [
       {
         "matcher": "",
         "hooks": [
           {
             "type": "command",
-            "command": "nohup /path/to/rebuild-index.sh >/dev/null 2>&1 &"
+            "command": "athenaeum-claude-lifecycle session-end 2>/dev/null || true",
+            "timeout": 5
           }
         ]
       }

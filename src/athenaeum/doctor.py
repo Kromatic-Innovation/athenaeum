@@ -107,6 +107,63 @@ class CheckResult:
 
 
 # ---------------------------------------------------------------------------
+# Where a fix hint points (athenaeum#3393): a package user has no repository
+# checkout, so a hint never prints a repository-relative path. A shipped
+# example is named at its installed location; a document that is not in the
+# wheel is named by URL, built from the package metadata.
+# ---------------------------------------------------------------------------
+
+#: Used only when the installed distribution's metadata carries no
+#: ``Documentation`` / ``Homepage`` project URL (a broken or vendored install).
+_FALLBACK_HOMEPAGE = "https://github.com/Kromatic-Innovation/athenaeum"
+
+
+def _project_url(label: str) -> str | None:
+    """The ``[project.urls]`` entry *label* from the installed metadata."""
+    from importlib.metadata import PackageNotFoundError, metadata
+
+    try:
+        entries = metadata("athenaeum").get_all("Project-URL") or []
+    except (PackageNotFoundError, OSError):
+        return None
+    for entry in entries:
+        name, _, url = entry.partition(",")
+        if name.strip().lower() == label.lower() and url.strip():
+            return url.strip().rstrip("/")
+    return None
+
+
+def _homepage_url() -> str:
+    return _project_url("Homepage") or _FALLBACK_HOMEPAGE
+
+
+def docs_url(page: str) -> str:
+    """URL of *page* (a path under the repository's ``docs/`` directory, with an
+    optional ``#anchor``), from the ``Documentation`` project URL."""
+    base = _project_url("Documentation") or f"{_homepage_url()}/blob/main/docs"
+    return f"{base}/{page}"
+
+
+def example_path(*parts: str) -> str:
+    """Where the shipped example *parts* (under ``examples/``) is on this machine.
+
+    The wheel carries ``examples/`` inside the package; an editable install
+    does not, so a source checkout's own ``examples/`` is next. When neither
+    exists, the example's URL in the repository is returned instead.
+    """
+    import importlib.resources
+
+    candidates = [
+        Path(str(importlib.resources.files("athenaeum").joinpath("examples", *parts))),
+        Path(__file__).parent.parent.parent.joinpath("examples", *parts),
+    ]
+    for candidate in candidates:
+        if local.probe(candidate).exists:
+            return str(candidate)
+    return f"{_homepage_url()}/blob/main/examples/{'/'.join(parts)}"
+
+
+# ---------------------------------------------------------------------------
 # Shared resolution helpers -- read-only, no new state.
 # ---------------------------------------------------------------------------
 
@@ -230,7 +287,7 @@ def check_interpreter_version(
         ),
         fix=(
             f"reinstall under Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+ — see "
-            "README.md's Quick start"
+            f"the Quick start at {_homepage_url()}#quick-start"
         ),
     )
 
@@ -343,11 +400,11 @@ _KNOWN_HOOK_BASENAMES = frozenset(
 
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
-_HOOKS_FIX = (
-    "merge examples/claude-code/settings-snippet.json into "
-    "{settings_path} (replacing /path/to/ with your actual scripts "
-    "directory) — see docs/guides/sidecar.md"
-)
+def _hooks_fix(settings_path: Path) -> str:
+    return (
+        f"merge {example_path('claude-code', 'settings-snippet.json')} into "
+        f"{settings_path} — see {docs_url('guides/sidecar.md')}"
+    )
 
 
 def _iter_hook_commands(settings: dict) -> list[tuple[str, str]]:
@@ -608,7 +665,7 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
     sufficient.
     """
     settings_path = claude_config_dir / "settings.json"
-    fix = _HOOKS_FIX.format(settings_path=settings_path)
+    fix = _hooks_fix(settings_path)
     if not local.probe(settings_path).is_file:
         return CheckResult(
             name="hooks",
@@ -658,9 +715,10 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
             status="fail",
             detail="registered hook target(s) not found on disk: "
             + "; ".join(missing),
-            fix="re-copy the scripts from examples/claude-code/ to the "
-            "directory settings.json references, or fix the path — see "
-            "docs/guides/sidecar.md",
+            fix=f"re-copy the scripts from {example_path('claude-code')} to the "
+            "directory settings.json references, fix the path, or register "
+            f"the packaged commands in {example_path('claude-code', 'settings-snippet.json')} "
+            f"instead — see {docs_url('guides/sidecar.md')}",
         )
     if undetermined:
         return CheckResult(
@@ -669,7 +727,7 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
             detail="could not determine hook target from a compound shell "
             "command: " + "; ".join(undetermined),
             fix="check that the script each command runs exists, or register "
-            "the script directly as the hook command — see docs/guides/sidecar.md",
+            f"the script directly as the hook command — see {docs_url('guides/sidecar.md')}",
         )
     return CheckResult(
         name="hooks",
@@ -682,10 +740,13 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
 # Check 5: LLM key mode -- API key / Claude Code login / regex fallback.
 # ---------------------------------------------------------------------------
 
-_API_KEY_FIX = (
-    "supply an API key, or set llm.provider: claude-cli — see "
-    "examples/claude-code/README.md#supplying-an-api-key"
-)
+def _api_key_section() -> str:
+    """Where "Supplying an API key" is documented, as an existing path."""
+    return f'the "Supplying an API key" section of {example_path("claude-code", "README.md")}'
+
+
+def _api_key_fix() -> str:
+    return f"supply an API key, or set llm.provider: claude-cli — see {_api_key_section()}"
 
 
 _LOGIN_FIX = "run `claude` and `/login`, or set ANTHROPIC_API_KEY"
@@ -803,8 +864,7 @@ def check_key_mode(
             ),
             fix=(
                 "install Claude Code (https://claude.com/claude-code), then "
-                f"{_LOGIN_FIX} — see "
-                "examples/claude-code/README.md#supplying-an-api-key"
+                f"{_LOGIN_FIX} — see {_api_key_section()}"
             ),
         )
     return CheckResult(
@@ -815,7 +875,7 @@ def check_key_mode(
             f"{cache_dir / 'config.env'}) — topic extraction falls back to a "
             "regex extractor until a key or Claude Code login is configured"
         ),
-        fix=_API_KEY_FIX,
+        fix=_api_key_fix(),
     )
 
 
@@ -853,7 +913,7 @@ def check_search_index(
     fix = (
         "run `athenaeum reindex --path <knowledge-root>` to build it, or "
         "start a Claude Code session (the SessionStart hook builds it "
-        "automatically) — see docs/guides/sidecar.md"
+        f"automatically) — see {docs_url('guides/sidecar.md')}"
     )
     if backend == "fts5":
         from athenaeum.search import fts5_index_available

@@ -242,7 +242,7 @@ class TestInitDisclosesProvider:
         err = capsys.readouterr().err
         assert "ANTHROPIC_API_KEY" in err
         assert "fix:" in err
-        assert "supplying-an-api-key" in err
+        assert "Supplying an API key" in err
 
     def test_init_reports_invalid_provider_config_instead_of_crashing(
         self,
@@ -544,4 +544,4 @@ class TestMissingCredentialCounterExample:
         result = check_key_mode(None, tmp_path / "cache")
         assert result.status == "warn"  # athenaeum#2906: first-run setup is pending, not broken
         assert "ANTHROPIC_API_KEY" in result.detail
-        assert "supplying-an-api-key" in result.fix
+        assert "Supplying an API key" in result.fix

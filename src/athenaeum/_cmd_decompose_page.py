@@ -38,13 +38,11 @@ def add_decompose_page_subparser(subparsers: argparse._SubParsersAction) -> None
 
     parser = subparsers.add_parser(
         "decompose-page",
-        help="Redistribute an aggregate page's per-entity facts onto the "
-        "company/person pages they concern, then rewrite the page itself "
-        "(issue athenaeum#1914). Default is dry-run: it writes a JSON "
-        "report to --report and changes nothing. --apply attaches the "
-        "facts and rewrites the source page, and refuses outright while "
-        "any bullet is unresolved, sourceless or ambiguously sourced "
-        "without a ruling in --resolutions. Makes no LLM call.",
+        help="Redistribute an aggregate page's per-entity facts onto the company/person pages they "
+        "concern, then rewrite the page itself. Default is dry-run: it writes a JSON report "
+        "to --report and changes nothing. --apply attaches the facts and rewrites the source "
+        "page, and refuses outright while any bullet is unresolved, sourceless or ambiguously "
+        "sourced without a ruling in --resolutions. Makes no LLM call.",
     )
     parser.add_argument(
         "uid",
@@ -77,21 +75,17 @@ def add_decompose_page_subparser(subparsers: argparse._SubParsersAction) -> None
     parser.add_argument(
         "--split-clauses",
         action="store_true",
-        help="Split a run-on list item into one candidate per footnote-cited "
-        "clause before classification (issue athenaeum#1947), instead of "
-        "treating the whole item as one fact. A clause ends at a run of "
-        "inline footnote markers, optionally followed by '.'/';'/',' and "
-        "then whitespace or the end of the item; an item is only split "
-        "when that yields 2+ clauses AND --subject-until matches it 2+ "
-        "times, so a single fact with two mid-sentence citations is never "
-        "cut. A clause --subject-until does not match exactly once is "
-        "'malformed' -- reported unresolved with an empty subject rather "
-        "than re-cut by a second heuristic; only a 'drop' ruling can "
-        "resolve it. Off by default: without this flag the report is the "
-        "version 1 shape, byte-identical to today's. With it, the report "
-        "is version 2, a strict superset (adds 'items', 'clause_split', "
-        "and per-bullet 'item_ordinal'/'clause_index'/'clause_shape'). "
-        "Makes no LLM call either way.",
+        help="Split a run-on list item into one candidate per footnote-cited clause before "
+        "classification, instead of treating the whole item as one fact. A clause ends at a "
+        "run of inline footnote markers, optionally followed by '.'/';'/',' and then "
+        "whitespace or the end of the item; an item is only split when that yields 2+ clauses "
+        "AND --subject-until matches it 2+ times, so a single fact with two mid-sentence "
+        "citations is never cut. A clause --subject-until does not match exactly once is "
+        "'malformed' -- reported unresolved with an empty subject rather than re-cut by a "
+        "second heuristic; only a 'drop' ruling can resolve it. Off by default: without this "
+        "flag the report is the version 1 shape, byte-identical to today's. With it, the "
+        "report is version 2, a strict superset (adds 'items', 'clause_split', and per-bullet "
+        "'item_ordinal'/'clause_index'/'clause_shape'). Makes no LLM call either way.",
     )
     parser.add_argument(
         "--resolutions",

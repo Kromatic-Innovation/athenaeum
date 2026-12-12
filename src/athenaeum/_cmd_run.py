@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import (
+    DOCS_URL,
     _acquire_or_exit,
     _add_lock_args,
     _positive_int,
@@ -87,15 +88,13 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=int,
         default=None,
         help=(
-            "Run-level wall-clock deadline in seconds (issue athenaeum#396). On trip "
-            "the run commits partial progress, releases the lock, and exits "
-            "75 (EXIT_GRACEFUL_PARTIAL, resumable; issue athenaeum#897 — 124 is "
-            "reserved for an external kill, e.g. coreutils timeout, and is never "
-            "returned by this internal check) — bounding the WHOLE run incl. the "
-            "post-compile phases, not just the per-file loop. Default: "
-            "ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
-            "then 3600. Pass 0 (or a negative value) to disable the deadline "
-            "(unbounded run). Full exit-code contract: docs/reference/exit-codes.md."
+            "Run-level wall-clock deadline in seconds. On trip the run commits partial progress, "
+            "releases the lock, and exits 75 (EXIT_GRACEFUL_PARTIAL, resumable; 124 is reserved "
+            "for an external kill, e.g. coreutils timeout, and is never returned by this internal "
+            "check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file "
+            "loop. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
+            "then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full "
+            f"exit-code contract: {DOCS_URL}reference/exit-codes.md."
         ),
     )
     run_parser.add_argument(
@@ -111,85 +110,75 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
     run_parser.add_argument(
         "--allow-degraded",
         action="store_true",
-        help="Exit 0 even when the run stopped early for a resource reason "
-        "(budget / spend-ceiling / entity-share) AND committed ZERO files "
-        "-- the athenaeum#1135 DEGRADED REFUSAL, which otherwise exits "
-        "EXIT_LIBRARIAN_REFUSAL (3) by default so a cron wrapper can tell "
-        "'compiled nothing' apart from success by exit code alone. The "
-        "'librarian-run-degraded reason=... files=0 ...' marker line is "
-        "still logged at ERROR either way -- this flag controls only the "
-        "exit code, not the log line. Opt-in escape hatch for a deliberate "
-        "deterministic-phases-only / budget-starved run. --strict-budget "
-        "takes precedence if both are set (see its help). Full exit-code "
-        "contract: docs/reference/exit-codes.md.",
+        help="Exit 0 even when the run stopped early for a resource reason (budget / spend-ceiling "
+        "/ entity-share) AND committed ZERO files -- the DEGRADED REFUSAL, which otherwise "
+        "exits EXIT_LIBRARIAN_REFUSAL (3) by default so a cron wrapper can tell 'compiled "
+        "nothing' apart from success by exit code alone. The 'librarian-run-degraded "
+        "reason=... files=0 ...' marker line is still logged at ERROR either way -- this flag "
+        "controls only the exit code, not the log line. Opt-in escape hatch for a deliberate "
+        "deterministic-phases-only / budget-starved run. --strict-budget takes precedence if "
+        "both are set (see its help). Full exit-code contract: "
+        f"{DOCS_URL}reference/exit-codes.md.",
     )
     run_parser.add_argument(
         "--batch-mode",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Submit tier-2/tier-3 LLM calls via the Anthropic Messages "
-        "Batch API at a 50%% token discount (issue athenaeum#236). Latency-tolerant: "
-        "most batches finish within an hour, 24h worst case — intended for "
-        "the nightly run. --no-batch-mode forces the synchronous path even "
-        "when the env/yaml default is on. Default: ATHENAEUM_BATCH_MODE "
-        "env, then athenaeum.yaml librarian.batch_mode, then off.",
+        help="Submit tier-2/tier-3 LLM calls via the Anthropic Messages Batch API at a 50%% token "
+        "discount. Latency-tolerant: most batches finish within an hour, 24h worst case — "
+        "intended for the nightly run. --no-batch-mode forces the synchronous path even when "
+        "the env/yaml default is on. Default: ATHENAEUM_BATCH_MODE env, then athenaeum.yaml "
+        "librarian.batch_mode, then off.",
     )
     run_parser.add_argument(
         "--no-retire",
         dest="retire",
         action="store_false",
         default=None,
-        help="Skip the move-then-retire pass (issue athenaeum#261): raw auto-memory "
-        "is neither moved into the wiki nor git-removed. Overrides the "
-        "athenaeum.yaml librarian.retire toggle (default on). See the "
-        "README 'Data lifecycle & upgrade impact' section.",
+        help="Skip the move-then-retire pass: raw auto-memory is neither moved into the wiki nor "
+        "deleted from git. Overrides the athenaeum.yaml librarian.retire toggle (default on). "
+        f"See {DOCS_URL}guides/upgrading.md.",
     )
     run_parser.add_argument(
         "--no-live-session-guard",
         dest="live_session_guard",
         action="store_false",
         default=None,
-        help="Disable the move-then-retire live-session guard (issue athenaeum#1728): "
-        "a memory file whose scope's owning Claude Code session is not "
-        "provably closed is normally held rather than retired. Overrides "
-        "the athenaeum.yaml librarian.live_session_guard toggle (default "
-        "on). Held files are always counted and named in the run summary "
-        "and --dry-run report, never silently skipped.",
+        help="Disable the move-then-retire live-session guard: a memory file whose scope's owning "
+        "Claude Code session is not provably closed is normally held rather than retired. "
+        "Overrides the athenaeum.yaml librarian.live_session_guard toggle (default on). Held "
+        "files are always counted and named in the run summary and --dry-run report, never "
+        "silently skipped.",
     )
     run_parser.add_argument(
         "--push",
         dest="push_after_run",
         action="store_true",
         default=None,
-        help="After a successful run that produced at least one commit, "
-        "invoke `git push` on the knowledge repo (issue athenaeum#284) using the "
-        "operator's ambient git credentials. Overrides the athenaeum.yaml "
-        "librarian.push_after_run toggle (default off). No-op on --dry-run "
-        "or when the run produced no commits. A push failure is reported "
-        "as a non-fatal warning; commits remain local and the next run "
-        "retries (`git push` is idempotent).",
+        help="After a successful run that produced at least one commit, invoke `git push` on the "
+        "knowledge repo using the operator's ambient git credentials. Overrides the "
+        "athenaeum.yaml librarian.push_after_run toggle (default off). No-op on --dry-run or "
+        "when the run produced no commits. A push failure is reported as a non-fatal warning; "
+        "commits remain local and the next run retries (`git push` is idempotent).",
     )
     run_parser.add_argument(
         "--pull",
         dest="pull_before_run",
         action="store_true",
         default=None,
-        help="Before the run starts, invoke `git pull --ff-only --autostash` "
-        "on the knowledge repo (issue athenaeum#399) using the operator's ambient "
-        "git credentials, so the run compiles against origin's latest. "
-        "Overrides the athenaeum.yaml librarian.pull_before_run toggle "
-        "(default off). No-op on --dry-run. A pull failure (e.g. diverged "
-        "history that --ff-only rejects) is reported as a non-fatal "
-        "warning; the run proceeds against the local tree.",
+        help="Before the run starts, invoke `git pull --ff-only --autostash` on the knowledge repo "
+        "using the operator's ambient git credentials, so the run compiles against origin's "
+        "latest. Overrides the athenaeum.yaml librarian.pull_before_run toggle (default off). "
+        "No-op on --dry-run. A pull failure (e.g. diverged history that --ff-only rejects) is "
+        "reported as a non-fatal warning; the run proceeds against the local tree.",
     )
     run_parser.add_argument(
         "--full-compile",
         action="store_true",
-        help="Force a whole-corpus auto-memory compile this run, bypassing "
-        "both the delta gate and the librarian.full_compile_every_days "
-        "cadence (issue athenaeum#463). Use for an immediate full reconciliation "
-        "(e.g. after suspecting delta drift) without waiting for the "
-        "periodic backstop.",
+        help="Force a whole-corpus auto-memory compile this run, bypassing both the delta gate and "
+        "the librarian.full_compile_every_days cadence. Use for an immediate full "
+        "reconciliation (e.g. after suspecting delta drift) without waiting for the periodic "
+        "backstop.",
     )
     run_parser.add_argument(
         "--verbose",
@@ -215,16 +204,13 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--run-type",
         type=str,
         default=None,
-        help="Declare which caller invoked this run, for spend-ledger "
-        "attribution (issue athenaeum#1136): `athenaeum spend --by-provider` "
-        "groups ledger rows by this value, so an operator can tell a "
-        "scheduled nightly compile's burn apart from an interactive "
-        "session's. Default: ATHENAEUM_RUN_TYPE env, then 'librarian' "
-        "(unchanged pre-athenaeum#1136 behavior). The nightly wrapper — "
-        "which lives in a different repo, not this one — is expected to "
-        "set the env var rather than pass this flag, since an env var is "
-        "easier for an external cron/launchd invocation to set; pass "
-        "'librarian-nightly' for that case.",
+        help="Declare which caller invoked this run, for spend-ledger attribution: `athenaeum "
+        "spend --by-provider` groups ledger rows by this value, so an operator can tell a "
+        "scheduled nightly compile's burn apart from an interactive session's. Default: "
+        "ATHENAEUM_RUN_TYPE env, then 'librarian'. The nightly wrapper — which lives in a "
+        "different repo, not this one — is expected to set the env var rather than pass this "
+        "flag, since an env var is easier for an external cron/launchd invocation to set; "
+        "pass 'librarian-nightly' for that case.",
     )
     _add_lock_args(
         run_parser,

@@ -1,47 +1,55 @@
 # Claude Code integration
 
-Six hook scripts that wire Athenaeum into Claude Code as a transparent
-recall sidecar — including `stop-hook-validate.sh`, a `Stop`-hook template
-described in full under "Auto-memory integration" below. The scripts are
-plain bash + sqlite3 + (optional) Python; nothing here is Claude-Code-specific
-that couldn't be ported to another agent runtime.
+Athenaeum wires into Claude Code as a transparent recall sidecar through
+hooks. The recommended wiring is [`settings-snippet.json`](settings-snippet.json):
+every command in it is a console script the `athenaeum` package installs,
+so there is nothing to copy and no path to edit.
+
+| Event              | Command                                    | What it does |
+|--------------------|--------------------------------------------|--------------|
+| `SessionStart`     | `athenaeum-claude-lifecycle index-check`   | Reports index freshness, writes the cache `config.env`, fetches missing credentials; a missing index starts a detached rebuild |
+| `SessionStart`     | `athenaeum-claude-lifecycle sidecar`       | Lists wiki pages relevant to the project being opened, before any prompt is submitted |
+| `SessionStart`     | `athenaeum-claude-hook --session-start`    | The decision queue's one-line headline when something needs you now (see "Decision-queue surface" below) |
+| `UserPromptSubmit` | `athenaeum-claude-hook`                    | Runs the hybrid FTS5+vector search and injects top-matching wiki page names |
+| `PreCompact`       | `athenaeum-claude-lifecycle precompact`    | Reminds the model to call `remember` on anything load-bearing |
+| `SessionEnd`       | `athenaeum-claude-lifecycle session-end`   | Starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes |
+
+Six hook scripts also ship in this directory, as a kit for a deployment
+that wants to read or adapt the hook logic. The recommended wiring above
+does not need them:
 
 | Hook                     | When it fires        | What it does                                                    |
 |--------------------------|----------------------|------------------------------------------------------------------|
 | `session-start-recall.sh`| Start of each session| Builds the FTS5 (and optional vector) index, caches config       |
-| `wiki-context-inject.sh` | Start of each session| Cheap cwd-keyword grep — surfaces wiki pages relevant to the project being opened, before any prompt is submitted |
-| `user-prompt-recall.sh`  | Each user turn       | Thin launcher that execs the packaged Claude Code adapter, which runs the hybrid FTS5+vector search and injects top-matching wiki page names |
+| `wiki-context-inject.sh` | Start of each session| Cheap cwd-keyword grep for wiki pages relevant to the project being opened |
+| `user-prompt-recall.sh`  | Each user turn       | Thin launcher that execs the packaged Claude Code adapter (`athenaeum-claude-hook`) |
 | `pre-compact-save.sh`    | Before compaction    | Reminds the model to call `remember` on anything load-bearing    |
-| `rebuild-index.sh`       | SessionEnd (optional)| Out-of-band index rebuild with atomic dir lock — wire when synchronous SessionStart rebuild becomes painful (large wikis, vector backend) |
+| `rebuild-index.sh`       | SessionEnd (optional)| Out-of-band index rebuild with atomic dir lock                   |
 | `stop-hook-validate.sh`  | Stop (optional)      | Warns when auto-memory frontmatter is missing citation fields — see "Auto-memory integration" below |
-
-The decision queue's session-start nudge is not a script: wire the packaged
-adapter as a second `SessionStart` command, `athenaeum-claude-hook
---session-start` (see "Decision-queue surface" below).
-
-The package also ships the session-start, session-end and pre-compact hooks as
-one console script, `athenaeum-claude-lifecycle` (subcommands `index-check`,
-`drift-check`, `sidecar`, `precompact`, `session-end` and `rebuild`). Register
-it instead of copying scripts; see
-[Passive recall via hooks](../../docs/guides/sidecar.md#i-want-the-session-start-session-end-and-pre-compact-hooks-as-entry-points).
 
 ## How the sidecar works (read this first)
 
-Athenaeum has **two phases** and the hooks only handle one of them. Both
-phases must run for `remember` → `recall` to close the loop:
+Athenaeum has **two phases**. Both must run for `remember` → `recall` to
+close the loop, and the hooks run the second only if you wire `SessionEnd`:
 
 1. **Intake (immediate, hook-driven):** when Claude calls `remember`, an
    observation lands in `~/knowledge/raw/claude-session/` as a timestamped
    markdown file. The hooks and MCP server write to `raw/`.
-2. **Compile (batched, you schedule it):** `athenaeum run` reads pending
-   `raw/` files, passes them through the tiered LLM librarian, and writes
-   compiled entity pages to `~/knowledge/wiki/`. The hooks and `recall`
-   only search `wiki/`.
+2. **Compile (batched):** `athenaeum run` reads pending `raw/` files,
+   passes them through the tiered LLM librarian, and writes compiled entity
+   pages to `~/knowledge/wiki/`. The `UserPromptSubmit` and `SessionStart`
+   hooks and `recall` only search `wiki/`. The recommended `SessionEnd`
+   entry (`athenaeum-claude-lifecycle session-end`) does start a compile
+   when a session ends: a detached, change-gated, single-flight ingest of
+   the raw intake new since the last build. That ingest uses the tiered LLM
+   librarian, so it can call the model and incur spend. Leave `SessionEnd`
+   out of your settings to keep the hooks to the index and recall only, and
+   compile with `athenaeum run` yourself.
 
-There is no automatic bridge. If you `remember` five things and then
-`recall` returns nothing, the observations are safe on disk — they just
-haven't been compiled yet. Run `athenaeum run` manually, on a cron/launchd
-timer, or at session end. See "Compile raw → wiki" below.
+If you leave `SessionEnd` unwired, there is no automatic bridge. If you
+`remember` five things and then `recall` returns nothing, the observations
+are safe on disk — they just haven't been compiled yet. Run `athenaeum run`
+manually or on a cron/launchd timer. See "Compile raw → wiki" below.
 
 ## Install
 
@@ -52,18 +60,15 @@ timer, or at session end. See "Compile raw → wiki" below.
    athenaeum init --path ~/knowledge
    ```
 
-2. Copy (or symlink) the scripts somewhere on disk and mark them executable:
+2. Merge [`settings-snippet.json`](settings-snippet.json) into
+   `~/.claude/settings.json`. In an installed package this file is inside
+   the package, at `athenaeum/examples/claude-code/settings-snippet.json`;
+   `athenaeum doctor` prints its full path. If the venv that installed
+   `athenaeum` is not on the `PATH` Claude Code's hook subprocess inherits,
+   write each command's full path instead (for example
+   `/path/to/venv/bin/athenaeum-claude-hook`).
 
-   ```bash
-   mkdir -p ~/.claude/hooks/athenaeum
-   cp examples/claude-code/*.sh ~/.claude/hooks/athenaeum/
-   chmod +x ~/.claude/hooks/athenaeum/*.sh
-   ```
-
-3. Merge `settings-snippet.json` into `~/.claude/settings.json`, replacing
-   `/path/to/` with the directory from step 2.
-
-4. (Optional, MCP remember/recall) Register the MCP server. Preferred
+3. (Optional, MCP remember/recall) Register the MCP server. Preferred
    — use the Claude Code CLI:
 
    ```bash
@@ -93,12 +98,17 @@ timer, or at session end. See "Compile raw → wiki" below.
    default) also lands in `~/.claude.json`, but under that one project's
    entry rather than at the top level.
 
-5. Restart Claude Code. The session-start message should say
-   `[Knowledge] FTS5 index: N wiki pages`.
+4. Restart Claude Code. The session-start message should say
+   `[Knowledge] FTS5 index: N wiki pages`. On the very first session there
+   is no index yet: `index-check` starts a background rebuild and says
+   recall is unavailable for that session.
 
-6. Schedule periodic compilation (`raw/` → `wiki/`). The hooks alone will
-   never produce wiki pages — you need `athenaeum run` to compile the
-   observations Claude saves via `remember`. Three common options:
+5. Schedule periodic compilation (`raw/` → `wiki/`). The `SessionEnd`
+   entry compiles only the raw intake new since the last build, and only if
+   you wired it; the other hooks never produce wiki pages. To compile
+   everything on your own schedule (and if you leave `SessionEnd` out), use
+   `athenaeum run` to compile the observations Claude saves via `remember`.
+   Three common options:
 
    ```bash
    # Option A: run it manually whenever you want fresh entities

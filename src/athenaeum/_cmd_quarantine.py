@@ -36,11 +36,10 @@ def add_quarantine_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``quarantine``."""
     parser = subparsers.add_parser(
         "quarantine",
-        help="Quarantine maintenance (issue athenaeum#2075). 'requeue' releases "
-        "legacy one-shot quarantine entries (LLM-call / wall-clock bound, no "
-        "attempt history) back into raw/ so they run under the retry "
-        "schedule; 'release --id <id>' releases any one pending record "
-        "(legacy or scheduled). Dry-run unless --apply.",
+        help="Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries "
+        "(LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under "
+        "the retry schedule; 'release --id <id>' releases any one pending record (legacy or "
+        "scheduled). Dry-run unless --apply.",
     )
     parser.add_argument("action", choices=["requeue", "release"])
     parser.add_argument("--id", default=None, help="Quarantine record id (release only).")

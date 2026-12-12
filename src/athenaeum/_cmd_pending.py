@@ -73,8 +73,7 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "-q",
         action="store_true",
         default=False,
-        help="Suppress per-block malformed-block warnings; print only the "
-        "final summary line(s) (issue athenaeum#1446).",
+        help="Suppress per-block malformed-block warnings; print only the final summary line(s).",
     )
     # Issue athenaeum#2076 (AC2): the per-code skipped-count breakdown names
     # only the error code, never the proposal — ``--verbose`` prints, for
@@ -86,9 +85,8 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--verbose",
         action="store_true",
         default=False,
-        help="Print per-skip detail (proposal id, dimension, values) for "
-        "fold_narrows_coordinate / fold_widen_impossible skips "
-        "(issue athenaeum#2076).",
+        help="Print per-skip detail (proposal id, dimension, values) for fold_narrows_coordinate / "
+        "fold_widen_impossible skips.",
     )
     _add_lock_args(ingest_answers_parser)
     ingest_answers_parser.set_defaults(func=cmd_ingest_answers)
@@ -115,8 +113,8 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # self-heals. Budget-aware + idempotent; offline (no key) is a no-op.
     reresolve_parser = subparsers.add_parser(
         "reresolve-questions",
-        help="Re-resolve open proposal-less pending questions "
-        "(self-heal transient cap/offline escalations, issue athenaeum#188)",
+        help="Re-resolve open proposal-less pending questions (self-heal transient cap/offline "
+        "escalations)",
     )
     reresolve_parser.add_argument(
         "--path",

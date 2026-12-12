@@ -125,12 +125,10 @@ def add_surface_divergence_subparser(subparsers: argparse._SubParsersAction) -> 
 
     parser = subparsers.add_parser(
         "surface-divergence",
-        help="Report the two-surface divergence for a REGISTERED field "
-        "(wiki frontmatter vs. the contacts/excluded surface) and, by "
-        "default, exit non-zero when it exceeds the field's declared "
-        "allowance. Generalizes bounce-divergence / "
-        "do-not-email-divergence into one per-field guard (issue "
-        "athenaeum#963). Read-only; output is safe to paste publicly.",
+        help="Report the two-surface divergence for a REGISTERED field (wiki frontmatter vs. the "
+        "contacts/excluded surface) and, by default, exit non-zero when it exceeds the "
+        "field's declared allowance. Generalizes bounce-divergence / do-not-email-divergence "
+        "into one per-field guard. Read-only; output is safe to paste publicly.",
     )
     parser.add_argument(
         "--field",
@@ -168,10 +166,8 @@ def add_surface_divergence_subparser(subparsers: argparse._SubParsersAction) -> 
     parser.add_argument(
         "--report-only",
         action="store_true",
-        help="Preserve the pre-athenaeum#963 exit-0-unless-unreadable "
-        "contract for interactive inspection: never fail on divergence, "
-        "only on an unreadable surface. Do not pass this from an "
-        "unattended caller — it is exactly the inert behavior athenaeum#963 "
-        "generalizes past.",
+        help="Preserve the older exit-0-unless-unreadable contract for interactive inspection: "
+        "never fail on divergence, only on an unreadable surface. Do not pass this from an "
+        "unattended caller — a divergence would go unnoticed.",
     )
     parser.set_defaults(func=cmd_surface_divergence)

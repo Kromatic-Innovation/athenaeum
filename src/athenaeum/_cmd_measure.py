@@ -126,7 +126,6 @@ def _add_override_arg(
     *,
     arg_type: type,
     quantity: str,
-    ac_ref: str,
     rederive_from: str,
     source_field: str,
 ) -> None:
@@ -145,8 +144,8 @@ def _add_override_arg(
         type=arg_type,
         default=None,
         help=(
-            f"Operator-supplied override for {quantity} (issue athenaeum#1095 "
-            f"{ac_ref}). Omit to re-derive it from {rederive_from} (default). "
+            f"Operator-supplied override for {quantity}. Omit to re-derive it "
+            f"from {rederive_from} (default). "
             f"When supplied, the snapshot records {source_field}=operator-supplied."
         ),
     )
@@ -515,10 +514,9 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum measure`` and its five subcommands on ``subparsers``."""
     m_parser = subparsers.add_parser(
         "measure",
-        help="v6 memory-model measurement pack (issues athenaeum#713, athenaeum#1333, "
-        "athenaeum#1944): shadow-mode complete-linkage population, backlog price "
-        "sheet, ordinary-night steady-state table, C4-vs-comparator shadow "
-        "parity, coordinate-coverage.",
+        help="v6 memory-model measurement pack: shadow-mode complete-linkage population, backlog "
+        "price sheet, ordinary-night steady-state table, C4-vs-comparator shadow parity, "
+        "coordinate-coverage.",
     )
     m_parser.set_defaults(func=lambda args: _dispatch(args))
     m_sub = m_parser.add_subparsers(dest="measure_target")
@@ -570,7 +568,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--backlog-count",
         arg_type=int,
         quantity="the backlog file count",
-        ac_ref="AC3(a)",
         rederive_from="the live raw/ tree",
         source_field="backlog_count_source",
     )
@@ -579,7 +576,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--calls-per-file",
         arg_type=float,
         quantity="calls/file",
-        ac_ref="AC3(b)",
         rederive_from="the spend ledger",
         source_field="calls_per_file_source",
     )
@@ -588,7 +584,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--wall-clock-per-file-seconds",
         arg_type=float,
         quantity="wall-clock/file",
-        ac_ref="AC3(c)",
         rederive_from="--summary-log",
         source_field="wall_clock_source",
     )
@@ -634,7 +629,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--calls-per-file",
         arg_type=float,
         quantity="calls/file",
-        ac_ref="AC5",
         rederive_from="the spend ledger",
         source_field="calls_per_file_source",
     )
@@ -643,7 +637,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--files-per-day",
         arg_type=float,
         quantity="files/day of ordinary intake",
-        ac_ref="AC5",
         rederive_from="the trailing --intake-window-days scan of raw/",
         source_field="files_per_day_source",
     )
@@ -652,7 +645,6 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--wall-clock-per-file-seconds",
         arg_type=float,
         quantity="wall-clock/file",
-        ac_ref="AC5",
         rederive_from="--summary-log",
         source_field="wall_clock_source",
     )
@@ -662,23 +654,22 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     parity_p = m_sub.add_parser(
         "shadow-parity",
-        help="Run the C4 detector and the cluster comparator over the SAME "
-        "corpus and report their verdict agreement matrix + call multiplier "
-        "(issue athenaeum#1333; the live-corpus route is athenaeum#1258).",
+        help="Run the C4 detector and the cluster comparator over the SAME corpus and report their "
+        "verdict agreement matrix + call multiplier.",
     )
     parity_p.add_argument(
         "--cases",
         type=Path,
         action="append",
         default=None,
-        help="A corpus YAML in the eval case shape (repeatable). Required — "
-        "the live-corpus route (--path) is athenaeum#1258 and is not wired here.",
+        help="A corpus YAML in the eval case shape (repeatable). Required — the live-corpus route "
+        "(--path) is not wired here.",
     )
     parity_p.add_argument(
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Reserved for the live-corpus run (athenaeum#1258); unused until then.",
+        help="Reserved for the live-corpus run; unused until then.",
     )
     parity_p.add_argument(
         "--out",
@@ -710,10 +701,9 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
     coverage_p = m_sub.add_parser(
         "coordinate-coverage",
         help="Read-only, zero-spend per-type dimension-coverage counts "
-        "(subject/claimed_scope/valid_from/valid_until), plus an optional "
-        "Gate 1 subject relation distribution over a subject-population "
-        "report's pairs and/or a raw auto-memory clusters file's "
-        "within-cluster pairs (issue athenaeum#1944). Builds no LLM client.",
+        "(subject/claimed_scope/valid_from/valid_until), plus an optional Gate 1 subject "
+        "relation distribution over a subject-population report's pairs and/or a raw "
+        "auto-memory clusters file's within-cluster pairs. Builds no LLM client.",
     )
     coverage_p.add_argument(
         "--path",
@@ -754,22 +744,22 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     sweep_p = m_sub.add_parser(
         "push-floor-sweep",
-        help="Read-only, zero-spend offline sweep of candidate push relevance "
-        "floors against a recall-metrics gold set and a push-ledger file "
-        "(athenaeum#3738). For each backend, population (interactive/headless, "
-        "from the session transcript's entrypoint) and floor it reports "
-        "required-page coverage, pushed-irrelevant share (by cause with "
-        "--causes) and pushed tokens per push, each with a session-cluster "
-        "interval, and names the strictest floor that loses no gold "
-        "'required' page the unfloored push delivered. Output is counts, "
-        "rates and floor values only.",
+        help="Read-only, zero-spend offline sweep of candidate push relevance floors against a "
+        "recall-metrics gold set and a push-ledger file. For each backend, population "
+        "(interactive/headless, from the session transcript's entrypoint) and floor it "
+        "reports required-page coverage, pushed-irrelevant share (by cause with --causes) and "
+        "pushed tokens per push, each with a session-cluster interval, and names the "
+        "strictest floor that loses no gold 'required' page the unfloored push delivered. "
+        "Output is counts, rates and floor values only.",
     )
     sweep_p.add_argument(
         "--gold-set",
         type=Path,
         required=True,
         metavar="PATH",
-        help="Recall-metrics gold-set YAML (docs/design/recall-metrics.md); "
+        help="Recall-metrics gold-set YAML (format: "
+        "https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/recall-metrics.md"
+        "); "
         "tasks are joined to ledger rows by session_id.",
     )
     sweep_p.add_argument(

@@ -266,11 +266,10 @@ def add_contact_surface_lint_subparser(subparsers: argparse._SubParsersAction) -
     parser = subparsers.add_parser(
         "contact-surface-lint",
         help=(
-            "Read-only contact-surface report (issue athenaeum#2218): page-less "
-            "records, shared values, and observed-source mismatches. "
-            "--attribution adds a report-mode attribution backfill; "
-            "--attribution --escalate adds the shadow escalation sweep. "
-            "Prints counts and uids only, never a value."
+            "Read-only contact-surface report: page-less records, shared values, and "
+            "observed-source mismatches. --attribution adds a report-mode attribution backfill; "
+            "--attribution --escalate adds the shadow escalation sweep. Prints counts and uids "
+            "only, never a value."
         ),
     )
     parser.set_defaults(func=cmd_contact_surface_lint)

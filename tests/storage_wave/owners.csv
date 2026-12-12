@@ -400,6 +400,7 @@ wa1-config,tests/test_extra_intake_roots_join.py
 wx-shared,tests/test_extract_release_notes.py
 wb18-relevance-rules,tests/test_field_constraints.py
 wb06-answers,tests/test_fingerprint_cache.py
+wx-shared,tests/test_fix_hint_paths.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
 wa2-models,tests/test_fold_question_answers.py
@@ -417,6 +418,7 @@ wb17-recall-surfaces,tests/test_generic_read_surfaces.py
 wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
 wb25-ops-host,tests/test_harness_recording.py
+wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
 wx-shared,tests/test_hook_examples_guard.py
 wx-shared,tests/test_hook_group_matcher.py

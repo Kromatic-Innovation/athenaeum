@@ -65,80 +65,68 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_mode.add_argument(
         "--legacy-source-slugs",
         action="store_true",
-        help="Migrate legacy bare-slug `source:` values to typed "
-        "`script:<slug>` form (issue athenaeum#97 / design-lock §5).",
+        help="Migrate legacy bare-slug `source:` values to typed `script:<slug>` form."
     )
     repair_mode.add_argument(
         "--backfill-sources",
         action="store_true",
-        help="Re-classify memories whose source was DEFAULTED to "
-        "`claude:inferred` against their origin transcript (issue athenaeum#328): "
-        "user-stated / agent-observed upgrades, else confirm inferred.",
+        help="Re-classify memories whose source was DEFAULTED to `claude:inferred` against their "
+        "origin transcript: user-stated / agent-observed upgrades, else confirm inferred.",
     )
     repair_mode.add_argument(
         "--bounce-fold",
         action="store_true",
-        help="Fold slug-keyed bounce marks stranded by the pre-athenaeum#850 "
-        "resolve path onto the person record that already lists the same "
-        "address (issue athenaeum#1006 / athenaeum#850). Not included in --all "
-        "— see module docstring.",
+        help="Fold slug-keyed bounce marks stranded by an older resolve path onto the person "
+        "record that already lists the same address. Not included in --all — see module "
+        "docstring."
     )
     repair_mode.add_argument(
         "--contact-records",
         action="store_true",
-        help="Fold contact records left behind by earlier merges onto the "
-        "canonical uid's record, and retire slug-only duplicate copies of a "
-        "uid's record (issue athenaeum#2184). A copy holding values or facts "
-        "the uid-named copy lacks is folded onto it first. Counts (and, for "
-        "page-less uids, bare uids) only. Duplicates whose names or "
-        "per-address validity differ are reported, never touched. Page-less "
-        "uids with no merge record are reported, and retired only with "
-        "--retire-pageless --apply (issue athenaeum#2217). Not included in "
-        "--all.",
+        help="Fold contact records left behind by earlier merges onto the canonical uid's record, "
+        "and retire slug-only duplicate copies of a uid's record. A copy holding values or "
+        "facts the uid-named copy lacks is folded onto it first. Counts (and, for page-less "
+        "uids, bare uids) only. Duplicates whose names or per-address validity differ are "
+        "reported, never touched. Page-less uids with no merge record are reported, and "
+        "retired only with --retire-pageless --apply. Not included in --all.",
     )
     repair_mode.add_argument(
         "--fold-targets",
         action="store_true",
-        help="Rewrite a tombstone's dangling bare-slug `folded_into` (one "
-        "stamped before issue athenaeum#2545's fix, naming no file when the "
-        "canonical lives at <uid>-<slug>.md) to the resolved canonical's "
-        "filename stem, when the bare slug resolves to exactly one live "
-        "page. Ambiguous (0 or >1 candidates) slugs are reported, never "
-        "touched. Not included in --all.",
+        help="Rewrite a tombstone's dangling bare-slug `folded_into` (naming no file when the "
+        "canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when "
+        "the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) "
+        "slugs are reported, never touched. Not included in --all.",
     )
     repair_mode.add_argument(
         "--tombstone-status",
         action="store_true",
-        help="Restore `status: folded` on every page that carries `folded_into:` "
-        "but another status (issue athenaeum#3541). Not included in --all.",
+        help="Restore `status: folded` on every page that carries `folded_into:` but another "
+        "status. Not included in --all.",
     )
     repair_mode.add_argument(
         "--tombstone-pairs",
         action="store_true",
-        help="Remove the unprefixed `<slug>.md` duplicate of each same-uid "
-        "`<uid>-<slug>.md` pair where BOTH files are tombstones of one page, "
-        "repointing any `folded_into` that names it (issue athenaeum#3541). "
-        "Pairs with a live file and genuine collisions are reported, never "
-        "touched. Not included in --all.",
+        help="Remove the unprefixed `<slug>.md` duplicate of each same-uid `<uid>-<slug>.md` pair "
+        "where BOTH files are tombstones of one page, repointing any `folded_into` that names "
+        "it. Pairs with a live file and genuine collisions are reported, never touched. Not "
+        "included in --all.",
     )
     repair_mode.add_argument(
         "--trailing-prose",
         action="store_true",
-        help="Move prose that sits after a page's footnote definitions up "
-        "above them, in order and unchanged (issue athenaeum#3539). Lossless "
-        "and idempotent. Not included in --all.",
+        help="Move prose that sits after a page's footnote definitions up above them, in order and "
+        "unchanged. Lossless and idempotent. Not included in --all.",
     )
     repair_mode.add_argument(
         "--board-retellings",
         action="store_true",
-        help="List live pages citing at least --min-board-sources "
-        "board-summary records (issue athenaeum#3539): the pages most likely "
-        "to retell boards instead of summarising them. Read-only by default; "
-        "with --flag-recompile --apply, marks each `needs_split: true` so "
-        "`athenaeum recompile` (the LLM condensing path) picks it up. A page "
-        "genuinely about a workshop or engagement that cites many board "
-        "summaries is listed too; raise --min-board-sources, or skip such "
-        "pages, before --flag-recompile --apply. Not included in --all.",
+        help="List live pages citing at least --min-board-sources board-summary records: the pages "
+        "most likely to retell boards instead of summarising them. Read-only by default; with "
+        "--flag-recompile --apply, marks each `needs_split: true` so `athenaeum recompile` "
+        "(the LLM condensing path) picks it up. A page genuinely about a workshop or "
+        "engagement that cites many board summaries is listed too; raise --min-board-sources, "
+        "or skip such pages, before --flag-recompile --apply. Not included in --all.",
     )
     repair_mode.add_argument(
         "--all",
@@ -153,11 +141,10 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_parser.add_argument(
         "--retire-pageless",
         action="store_true",
-        help="--contact-records --apply only: retire every page-less uid "
-        "(a live contact record whose uid has no live page and no merge "
-        "record) through the same fold-or-retire helper a page removal "
-        "uses, with no successor (issue athenaeum#2217). Ignored without "
-        "--contact-records --apply; dry-run still only reports them.",
+        help="--contact-records --apply only: retire every page-less uid (a live contact record "
+        "whose uid has no live page and no merge record) through the same fold-or-retire "
+        "helper a page removal uses, with no successor. Ignored without --contact-records "
+        "--apply; dry-run still only reports them.",
     )
     repair_parser.add_argument(
         "--min-board-sources",

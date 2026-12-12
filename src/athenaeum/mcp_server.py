@@ -3632,7 +3632,7 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
 
         A handle-shaped query (an address, or a registry handle framed as a
         question — "who is this address?", "is this address still current?")
-        answers by exact reverse lookup instead (issue athenaeum#907): a JSON
+        answers by exact reverse lookup instead: a JSON
         document with the person's ``uid``, display name, entity class, and
         per-value fact fields (usage/provenance classification, bounce
         history, validity dates) — facts only, never an eligibility or action
@@ -3647,7 +3647,7 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
         A hit on a child page also renders a ``**Parent:** uid — Name``
         line; a hit on a parent page renders a ``**Sub-pages:** uid — Name,
         ...`` line, capped at a configurable number with a count of the
-        remainder (issue athenaeum#2538). Both lines pass through the same
+        remainder. Both lines pass through the same
         audience and policy filter as the hit itself — a sub-page you are
         not authorized to see is named on neither line and never counted in
         the remainder. A uid already named on one of these two lines is not
@@ -3666,10 +3666,9 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
             top_k: Maximum number of results to return (default 5).
             include_sensitive: Also resolve each matching entity's SENSITIVE
                 fields — contact data for a person, and whatever the operator
-                routes off-corpus for any other entity class (issue athenaeum#885). This is
+                routes off-corpus for any other entity class. This is
                 the sanctioned way to read sensitive data for a hit you found
-                here; do not open an excluded surface directly
-                (``docs/design/one-way-in-one-way-out.md`` section 3). Default ``False``, and
+                here; do not open an excluded surface directly. Default ``False``, and
                 free when unset: no excluded surface is scanned at all.
                 `read_entity` takes the same flag under the same name.
 
@@ -3679,21 +3678,21 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 every audience and policy filter. A field you do not receive
                 comes back as a redaction marker naming the field and how many
                 values exist, never as silence.
-            history: Opt into a HISTORY query (issue athenaeum#904) — set this when
+            history: Opt into a HISTORY query — set this when
                 you are explicitly asking about the past ("what did the
                 daily status say last week?") rather than the current state.
                 By default an expired ``daily``-bucket page ranks below a
                 current one; ``history=True`` disables that reorder for this
                 call and returns results in plain relevance order.
-            type: Narrow the search to one entity class (a page's ``type:``) —
-                issue athenaeum#964. Omitting this (the default, ``None``) searches
+            type: Narrow the search to one entity class (a page's ``type:``).
+                Omitting this (the default, ``None``) searches
                 EVERY class, exactly as before this parameter existed. This
                 deployment's DECLARED entity classes: {entity_classes_str}.
                 That list is not exhaustive — a class observed live in the
                 corpus but not yet declared is equally valid here. Call the
                 `entity_schema` tool for the complete live list, each class's
                 page count, and whether it is declared / observed / both
-                (issue athenaeum#1194: only the declared half is cheap enough to
+                (only the declared half is cheap enough to
                 compute while the server is starting up). A value matching no
                 class at all still runs — it returns no matches together with
                 this deployment's full class list in the response, never a
@@ -3831,12 +3830,11 @@ def read_entity_tool_docstring() -> str:
     only generate for the stdio MCP path, rather than a paraphrase that could
     drift from it.
     """
-    return """One-call entity read by uid, for ANY entity class (issue athenaeum#886).
+    return """One-call entity read by uid, for ANY entity class.
 
-        The generic form of the former ``read_person`` tool (removed in
-        athenaeum#888) and the sanctioned way to read an
+        The sanctioned way to read an
         entity's EXCLUDED fields when you already have its uid — do not open an
-        excluded surface directly (``docs/design/one-way-in-one-way-out.md`` §3). Use
+        excluded surface directly. Use
         ``recall(include_sensitive=True)`` instead when you are searching rather than
         resolving a uid you already hold; both reach the same read.
 
@@ -3849,11 +3847,11 @@ def read_entity_tool_docstring() -> str:
         whichever surface the class resolves to; this tool never constructs
         that path itself.
 
-        Same fail-closed audience scoping as ``recall`` (issues
-        athenaeum#312/#538): a restricted caller never receives page content, or
+        Same fail-closed audience scoping as ``recall``: a restricted caller
+        never receives page content, or
         any excluded value, for a page it is not authorized to read.
 
-        The result's ``footnotes`` map (issue athenaeum#1730) resolves every
+        The result's ``footnotes`` map resolves every
         footnote label defined on the page to the source string its
         definition renders — ``{"src-1": "**Source:** user-stated —
         `abc123#turn4`"}``. Sentences on a compiled page carry inline
@@ -3861,8 +3859,8 @@ def read_entity_tool_docstring() -> str:
         reaches its own source in one hop through this map, rather than
         through the page-level list of every source the page cites.
 
-        Every returned value carries its usage classification (issue
-        athenaeum#866) in the result's ``classifications``, co-indexed with the
+        Every returned value carries its usage classification in the result's
+        ``classifications``, co-indexed with the
         values: ``observed`` (seen in prior communication), ``provider``
         (supplied by a data vendor) or ``unclassified`` (obtained before the
         marker existed — provenance unknown). Storing and syncing a contact
@@ -3887,7 +3885,7 @@ def read_entity_tool_docstring() -> str:
                 is replaced by its value when you are authorized to read it.
             usage_classes: Return only values of these usage classes, e.g.
                 ``["observed"]`` for a caller that must not receive a
-                provider-sourced address by accident (issue athenaeum#866).
+                provider-sourced address by accident.
                 Default ``None`` — every value, each carrying its class.
 
         Returns:
@@ -4314,23 +4312,21 @@ def create_server(
             "by entity class with `recall(type=...)` when you know what kind of thing "
             "you're looking for (a person, a company, a principle, ...). Call "
             "`entity_schema` first to discover what kinds of things this deployment "
-            "holds and which fields you can query on (issue athenaeum#964). "
+            "holds and which fields you can query on. "
             "Need every entity of a type matching criteria — not a ranked search "
             "over a phrase? Use `enumerate_entities(entity_type=..., predicates=...)` "
-            "instead of `recall`: it takes no query text and never ranks (issue "
-            "athenaeum#965). "
+            "instead of `recall`: it takes no query text and never ranks. "
             "Use `list_pending_questions` / `resolve_question` to triage "
             "detector-flagged contradictions, and "
             "`list_pending_merges` / `resolve_merge` to triage resolver-proposed "
-            "memory merges (issue athenaeum#169). "
+            "memory merges. "
             "Use `list_pending_decisions` for the unified 'human decisions "
-            "needed' queue (questions + merges in one call, issue athenaeum#401). "
+            "needed' queue (questions + merges in one call). "
             "Sensitive/withheld fields — a person's contact data, and whatever "
             "else the operator routes off-corpus — are read through ONE path: "
             "`recall` with `include_sensitive=True` when you are searching, or "
             "`read_entity` (same flag) when you already have a uid. Never open an "
-            "excluded surface directly (issues athenaeum#864, athenaeum#883, "
-            "athenaeum#885, athenaeum#886)."
+            "excluded surface directly."
         ),
     )
 
@@ -4955,26 +4951,23 @@ def create_server(
     def entity_schema() -> dict:
         """Report the entity classes this deployment declares and/or observes.
 
-        Issue athenaeum#964: the ONE schema-query tool this issue adds (the
-        operator's ratified direction was "the only other endpoint or MCP
-        tooling we should be adding is schema queries" — no per-kind API).
+        The ONE schema-query tool — there is no per-kind API.
         Call this BEFORE narrowing a `recall` query with `type=...` when you
         don't already know this deployment's entity classes.
 
         Resolved on FIRST call and memoized for the life of the process
-        (issue athenaeum#1194) — never at server construction, where a
+        — never at server construction, where a
         corpus-proportional scan would blow the MCP client's connect budget.
         This tool is AUTHORITATIVE for the live class list: `recall`'s and
         `enumerate_entities`' `type` descriptions enumerate only the DECLARED
         classes, because those are built at construction time from
         `wiki/_schema/types.md` alone. An observed-undeclared class appears
         here and is usable as a `type` value, but is not named there.
-        A `wiki/_schema/types.md` edit takes effect on the next server start
-        (this issue does not implement hot reload — see
-        docs/design/recall-architecture.md).
+        A `wiki/_schema/types.md` edit takes effect on the next server start;
+        there is no hot reload.
 
         Each class's `count` (and its `fields` union) excludes split-created
-        sub-pages (`via: split`) by default (issue athenaeum#2538) — the
+        sub-pages (`via: split`) by default — the
         same default `enumerate_entities` applies. A page attached under a
         parent via `attach`/`fold`/`manual` is always counted.
 
@@ -5010,7 +5003,7 @@ def create_server(
     def relevance_policy() -> dict:
         """Report what this deployment is set to remember.
 
-        Issue athenaeum#2643: answers "what are you set to remember?" by
+        Answers "what are you set to remember?" by
         listing the operator's relevance-policy rules (`always` / `never`,
         keyed on type, tag and optional subject uid, plus `route` rules that
         name a destination `store`) in evaluation order.
@@ -5272,7 +5265,7 @@ def create_server(
     enumerate_entities.__doc__ = f"""Enumerate every entity of a declared type
         matching field predicates.
 
-        Issue athenaeum#965: the generalized ENUMERATION primitive — a DISTINCT
+        The generalized ENUMERATION primitive — a DISTINCT
         code path from `recall`, not an argument on it. `recall` narrows a
         RELEVANCE-RANKED search: it always needs query text to rank against, so
         it structurally cannot answer "give me every entity of type X whose
@@ -5283,16 +5276,11 @@ def create_server(
         discover this deployment's entity classes and their fields — it is
         authoritative for the live list. This deployment's DECLARED classes
         today: {_entity_classes_str} (not exhaustive — an observed-undeclared
-        class is equally valid; see issue athenaeum#1194).
-
-        `athenaeum people` (deprecated by athenaeum#966) has been REMOVED
-        (athenaeum#1079) now that this generalized primitive covers every
-        reproducible surface — see docs/design/recall-architecture.md's
-        capability-parity table for the historical per-flag mapping.
+        class is equally valid).
 
         Pages with a past `valid_until` ARE listed, by default and with no
         flag. On an entity page that date usually records when a
-        relationship ended (a former client, a past employer), not when the
+        relationship ended (a past client, a past employer), not when the
         entity stopped existing, so an ended-relationship page is still
         returned here even though `recall` leaves it out. To list only
         current relationships, add a predicate on a field. Deprecated
@@ -5330,7 +5318,7 @@ def create_server(
                 predicate field OR a requested output field — the SAME flag,
                 with the same name, that `recall` and `read_entity` use.
                 Default `False`. `do_not_email` (and its `_reason`/`_date`
-                companions) do NOT require this flag (athenaeum#1122) —
+                companions) do NOT require this flag —
                 they are plain frontmatter fields, not PII-gated.
             include_split: A page whose relation is `via: split` (created
                 by the oversize-page-split machinery) is EXCLUDED by
@@ -5371,12 +5359,11 @@ def create_server(
             source: Leave this out. The server files the note itself, and
                 that is the only placement that is searchable by ``recall``
                 before the next compile. A value passed here is ignored and
-                the note is filed in the same place as when it is omitted
-                (issue athenaeum#2764); the reply says so and the server logs
-                a warning (issue athenaeum#2900). It is **not** a per-claim provenance
+                the note is filed in the same place as when it is omitted;
+                the reply says so and the server logs a warning.
+                It is **not** a per-claim provenance
                 source — pass ``sources`` for that.
-            sources: Per-claim provenance (issue athenaeum#90, design-lock §4 in
-                ``docs/design/provenance-shape.md``). Three accepted shapes:
+            sources: Per-claim provenance. Three accepted shapes:
 
                 - scalar ``"<type>:<ref>"`` (e.g.
                   ``"api:apollo:2026-05-09"``) — wiki-level default,
@@ -5388,40 +5375,39 @@ def create_server(
 
                 Omitting ``sources`` defaults to ``source: claude:inferred``
                 under stdio, or the host-neutral ``source: remote:inferred``
-                under ``--transport http`` (issue athenaeum#2385 — a write
+                under ``--transport http`` (a write
                 from an unknown host must not be recorded as a Claude
                 inference), and logs a server-side warning either way.
                 Always declare a source.
                 The default also stamps ``model:`` / ``originSessionId:``
-                (issue athenaeum#2148, ``docs/design/provenance-shape.md`` §10.6)
                 so a later audit can trace WHICH model guessed and in WHICH
                 session — never overriding either if already present in
                 ``content``'s own frontmatter.
 
-                BREAKING (issue athenaeum#96): bare dicts without the wrapper keys
+                BREAKING: bare dicts without the wrapper keys
                 are rejected — see ``remember_write`` for the rationale.
-            bucket: Optional decay classification (issue athenaeum#904) — one of
+            bucket: Optional decay classification — one of
                 ``daily`` / ``weekly`` / ``durable``. Use ``daily`` for a
                 rapidly-overwritten status note that should decay out of
                 recall once superseded rather than compete with durable
                 facts forever. Rejected (an error string, not a silent
                 coercion) if set to anything else. Unset (default) behaves
                 exactly as before this parameter existed.
-            valid_until: Optional SUGGESTED expiry date (``YYYY-MM-DD``, issue
-                athenaeum#904). A suggestion only — never overrides an explicit
+            valid_until: Optional SUGGESTED expiry date (``YYYY-MM-DD``).
+                A suggestion only — never overrides an explicit
                 ``valid_until`` the target already carries.
             explicit_request: Set to ``true`` ONLY when the user explicitly
                 asked you to remember this content (for example "remember
                 that ..."). Never set it for something you decided to save on
                 your own. A flagged fact is exempt from the operator's
-                ``never`` capture rules (issue athenaeum#2646) and every such
+                ``never`` capture rules and every such
                 override is recorded in an audit log. Default ``false``.
 
         Returns:
             Confirmation message with the file path. When a ``source`` was
             supplied and ignored, a second line says so.
 
-        Issue athenaeum#2313 (AC2): on success, when the configured search
+        On success, when the configured search
         backend is ``fts5`` or ``vector``, this also refreshes that backend's
         persisted index (incrementally — one new file, diffed against the
         stored manifest) so the note is searchable via ``recall`` in THIS
@@ -5493,7 +5479,7 @@ def create_server(
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def list_pending_questions(offset: int = 0, limit: int | None = None) -> dict:
-        """List unanswered pending questions, bounded and paginated (issue athenaeum#1431).
+        """List unanswered pending questions, bounded and paginated.
 
         Returns the unanswered blocks from ``wiki/_pending_questions.md`` in
         a shape any agent can render — including containerized agents that
@@ -5506,7 +5492,7 @@ def create_server(
         present the list, and then call ``resolve_question`` with the id
         of the chosen item.
 
-        Read-path bound (issue athenaeum#1431): an unbounded array here broke the MCP
+        Read-path bound: an unbounded array here broke the MCP
         stdio transport against the live corpus (11,355,998 bytes / 8,632
         items — ``Connection closed``). This tool now returns a bounded
         envelope::
@@ -5526,7 +5512,7 @@ def create_server(
         ``librarian.decisions_page_limit`` > ``50``). To fetch the rest, call
         again with ``offset=<the previous response's next_offset>``,
         repeating until ``next_offset`` is ``null``. This bounds the number
-        of top-level items returned, complementing the athenaeum#431 cap that bounds
+        of top-level items returned, complementing the cap that bounds
         the number of sources rendered WITHIN one merge item in
         ``list_pending_decisions``.
 
@@ -5571,9 +5557,9 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record an answer to a pending question (issue athenaeum#908: deferred apply).
+        """Record an answer to a pending question (deferred apply).
 
-        Also resolves a ``type: "confirmation"`` item (issue athenaeum#1290)
+        Also resolves a ``type: "confirmation"`` item
         with NO special-casing: a confirmation is a block in
         ``_pending_questions.md`` like any other, and this tool operates on
         the raw block/id, never on ``list_pending_decisions``'s ``type``
@@ -5594,7 +5580,7 @@ def create_server(
         Args:
             id: The id returned by ``list_pending_questions``.
             answer: The answer body (markdown; may be multi-line).
-            apply: ``"immediate"`` (default, issue athenaeum#2531) applies THIS
+            apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is
                 written -- the result carries ``applied`` and
                 ``apply_status`` (``applied`` / ``refused`` / ``held`` /
@@ -5606,8 +5592,7 @@ def create_server(
             wait: Seconds to wait for the run lock when the answer needs
                 one (same semantics as ``ingest-answers --wait``); ``None``
                 uses the configured default (0, fail fast).
-            shown_fingerprint: Issue athenaeum#2530 (design athenaeum#2489
-                section 4): the item's ``fingerprint`` exactly as
+            shown_fingerprint: the item's ``fingerprint`` exactly as
                 ``list_pending_decisions`` returned it when the item was
                 shown. With it the record is ``answer_version: 2``; an
                 answer naming a fingerprint the item no longer has is
@@ -5645,9 +5630,7 @@ def create_server(
             - ``decision_id`` (str | None): echoes ``id`` on success.
 
             New callers should use ``error_code`` + ``message`` +
-            ``deferred``. (The legacy ``block`` / ``error`` / ``resolved_block``
-            aliases this dict used to carry were removed in athenaeum#2460 — they
-            always duplicated ``message``/``None``.)
+            ``deferred``.
         """
         # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
         # athenaeum#3295: an `approve` act, accepted only from a local channel.
@@ -5713,7 +5696,7 @@ def create_server(
         implemented_behavior: str = "",
         alternative: str = "",
     ) -> dict:
-        """File a NEW agent-raised item into the pending-decisions queue (issue athenaeum#912).
+        """File a NEW agent-raised item into the pending-decisions queue.
 
         Before this tool, ``_pending_questions.md`` had exactly one writer —
         athenaeum's own detectors (``tier4_escalate``) — so an agent that
@@ -5735,8 +5718,8 @@ def create_server(
             question: The question a human should answer. Required for
                 ``kind="question"`` — rejected if empty or all-whitespace
                 (``error_code "invalid_question"``). For ``kind=
-                "confirmation"`` it is OPTIONAL (issue athenaeum#1290:
-                ``question`` is not one of a confirmation's required
+                "confirmation"`` it is OPTIONAL
+                (``question`` is not one of a confirmation's required
                 fields) — an empty value is auto-phrased from
                 ``implemented_behavior``/``alternative``/``repo``/
                 ``issue_ref`` below.
@@ -5754,9 +5737,9 @@ def create_server(
                 by this label, so an unlabeled raise is still fully
                 distinguishable from a detector item.
             kind: ``"question"`` (default — everything above this line is
-                unchanged from before issue athenaeum#1290) or
+                unchanged) or
                 ``"confirmation"``. A confirmation is the OTHER shape this
-                tool exists for as of athenaeum#1290: an agent that narrowed
+                tool exists for: an agent that narrowed
                 scope mid-build raising "implemented X without Y, confirm?"
                 as a durable, non-blocking flag. It renders as a DIFFERENT
                 ``type`` (``"confirmation"``, not ``"question"``) in
@@ -5788,10 +5771,7 @@ def create_server(
             ``list_pending_decisions`` / ``list_pending_questions`` will
             report for this item, usable immediately with
             ``resolve_question`` without a round-trip list call. ``raw_block``
-            carries the rendered block text (``None`` on failure). (The
-            legacy ``block`` / ``error`` aliases this dict used to carry
-            for ``raw_block`` / ``message``-on-failure were removed in
-            athenaeum#2460.)
+            carries the rendered block text (``None`` on failure).
 
             The item is tagged with a provenance marker distinguishing it
             from a detector-raised item — surfaced as ``payload["raised_by"]
@@ -5842,7 +5822,7 @@ def create_server(
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def list_pending_merges(full_body: bool = False) -> list[dict]:
-        """List unresolved merge proposals (issue athenaeum#169).
+        """List unresolved merge proposals.
 
         Returns the unresolved blocks from ``wiki/_pending_merges.md`` —
         resolver-proposed memory merges awaiting human approval. Each
@@ -5850,7 +5830,7 @@ def create_server(
         source memories), ``rationale``, ``draft_merged_body``,
         ``confidence``, and ``created_at``.
 
-        Read-path bound (issue athenaeum#431, complementing the athenaeum#400 write-path
+        Read-path bound (complementing the write-path
         ``max_merge_sources`` suppression): by default ``draft_merged_body``
         is truncated to a bounded preview (env
         ``ATHENAEUM_MERGE_BODY_PREVIEW_CHARS`` > yaml
@@ -5898,7 +5878,7 @@ def create_server(
     def list_pending_decisions(
         offset: int = 0, limit: int | None = None, include_sensitive: bool = False
     ) -> dict:
-        """List pending human decisions — questions AND merges (issue athenaeum#401).
+        """List pending human decisions — questions AND merges.
 
         The unified queue behind ``athenaeum decisions list``. Combines the
         unanswered blocks of ``wiki/_pending_questions.md`` with the
@@ -5914,7 +5894,7 @@ def create_server(
         type-specific ``payload``. For a merge the ``summary`` names each
         source page by its human title with a one-line gist, so the decision
         is answerable without opening the raw wiki files. A
-        ``type: "confirmation"`` item (issue athenaeum#1290 — see
+        ``type: "confirmation"`` item (see
         ``raise_decision``'s ``kind="confirmation"``) carries ``payload``
         fields ``raiser``, ``repo``, ``issue_ref``, ``narrowed_scope``,
         ``implemented_behavior``, ``alternative``, ``raised_at``. Resolve a
@@ -5922,17 +5902,17 @@ def create_server(
         blocks in the same underlying file); resolve a merge with
         ``resolve_merge`` — dispatch on ``type``.
 
-        Read-path bound (issue athenaeum#431): a merge item's ``payload["sources"]``
+        Read-path bound: a merge item's ``payload["sources"]``
         is capped (env ``ATHENAEUM_DECISIONS_MAX_SOURCES_PER_MERGE`` > yaml
         ``librarian.decisions_max_sources_per_merge`` > 20 entries), with the
         accurate remainder count in ``payload["sources_omitted"]`` — so a
         merge proposal with a very large source list can't blow out this
         tool's payload either.
 
-        Read-path bound on the ITEM COUNT (issue athenaeum#1431): an unbounded top-level
+        Read-path bound on the ITEM COUNT: an unbounded top-level
         array here broke the MCP stdio transport against the live corpus
         (11,355,998 bytes / 8,632 items — ``Connection closed``). This tool
-        now returns a bounded envelope, complementing the athenaeum#431 per-merge
+        now returns a bounded envelope, complementing the per-merge
         source cap above::
 
             {
@@ -5974,7 +5954,7 @@ def create_server(
         On a network server the read also needs a read grant on the vault, the
         same per-vault check ``recall`` and ``read_entity`` apply, in the same
         order: the ``serve.sensitive_reads`` ceiling first, then the owner
-        condition, then the grant (athenaeum#3220). A caller the check refuses
+        condition, then the grant. A caller the check refuses
         gets the same redaction marker as a call without
         ``include_sensitive``; the item is still listed. Each vault asked about
         is written to the sensitive-read audit log (principal, vault, granted
@@ -6097,7 +6077,7 @@ def create_server(
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def list_axiom_audit() -> list[dict]:
-        """Axiom assignment audit — every slug's status + promote/demote history (athenaeum#434).
+        """Axiom assignment audit — every slug's status + promote/demote history.
 
         ``memory_class: axiom`` must never be minted silently — see
         ``athenaeum axiom promote`` / ``athenaeum axiom demote`` (the
@@ -6122,10 +6102,10 @@ def create_server(
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
-        """Flag completed merges that relied on a now-retracted source (athenaeum#435).
+        """Flag completed merges that relied on a now-retracted source.
 
-        Walks the observation supersession log (issue athenaeum#427) against the
-        merge-provenance ledger (issue athenaeum#425): when a retracted observation is
+        Walks the observation supersession log against the
+        merge-provenance ledger: when a retracted observation is
         listed among a merge's supporting ``source_paths``, a ``retraction``
         review item is added to the human decisions queue (surfaced by
         ``list_pending_decisions``) naming the dependent merge, the retracted
@@ -6150,7 +6130,7 @@ def create_server(
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
     def calibration_summary() -> dict:
-        """Per-tier tier-audit calibration counts (issue athenaeum#438).
+        """Per-tier tier-audit calibration counts.
 
         The calibration loop for the tiered reasoning pass: a random audit
         share of T1 rejects and T2 approvals is surfaced (as ``type:
@@ -6196,8 +6176,8 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record a human's confirm/overturn of a sampled audit item (athenaeum#438,
-        deferred apply per athenaeum#908).
+        """Record a human's confirm/overturn of a sampled audit item
+        (deferred apply).
 
         Validates ``id`` against the CURRENT calibration ledger (unknown /
         already-reviewed id fails immediately, nothing is written), then
@@ -6210,8 +6190,8 @@ def create_server(
 
         NOTE: ``athenaeum calibration review`` (the CLI twin of this tool)
         still calls ``record_audit_review`` directly and immediately —
-        athenaeum#908's AC4 names only the three MCP mutators, so this CLI path
-        was deliberately left un-deferred. The end state is identical,
+        only the three MCP mutators defer, so this CLI path
+        is deliberately un-deferred. The end state is identical,
         just immediate rather than deferred.
 
         Args:
@@ -6222,7 +6202,7 @@ def create_server(
                 different = overturn (recorded as a calibration signal only —
                 no merge is executed or unwound).
             note: Optional free-text note on the review.
-            apply: ``"immediate"`` (default, issue athenaeum#2531) applies THIS
+            apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is
                 written -- the result carries ``applied`` and
                 ``apply_status`` (``applied`` / ``refused`` / ``held`` /
@@ -6234,8 +6214,7 @@ def create_server(
             wait: Seconds to wait for the run lock when the answer needs
                 one (same semantics as ``ingest-answers --wait``); ``None``
                 uses the configured default (0, fail fast).
-            shown_fingerprint: Issue athenaeum#2530 (design athenaeum#2489
-                section 4): the item's ``fingerprint`` exactly as
+            shown_fingerprint: the item's ``fingerprint`` exactly as
                 ``list_pending_decisions`` returned it when the item was
                 shown. With it the record is ``answer_version: 2``; an
                 answer naming a fingerprint the item no longer has is
@@ -6259,8 +6238,8 @@ def create_server(
             A dict with ``ok``, ``error_code`` (``id_not_found`` /
             ``already_resolved`` on failure; ``None`` on success),
             ``deferred`` (``True`` on success), ``answer_file``, and
-            ``decision_id``. Unlike before athenaeum#908, a success response no
-            longer includes the review record itself (``overturned`` etc.)
+            ``decision_id``. A success response does not
+            include the review record itself (``overturned`` etc.)
             — that is only known once the next ``ingest-answers`` tick
             applies the answer.
         """
@@ -6337,7 +6316,7 @@ def create_server(
         channel: dict | None = None,
         evidence: dict | None = None,
     ) -> dict:
-        """Record approve/reject on a pending merge (issue athenaeum#908: deferred apply).
+        """Record approve/reject on a pending merge (deferred apply).
 
         Validates ``decision`` and ``id`` against the CURRENT state of
         ``_pending_merges.md`` (invalid decision / unknown / already-
@@ -6352,25 +6331,25 @@ def create_server(
         Args:
             id: The id returned by ``list_pending_merges``.
             decision: ``"approve"`` dispatches on the proposal's write kind
-                (issue athenaeum#421 classification). A ``create-merged`` proposal
+                (by classification). A ``create-merged`` proposal
                 writes the draft merged body to a fresh ``wiki/<target-
                 slug>.md``. A ``fold-into-existing`` proposal writes the
                 draft body to the ALREADY-EXISTING canonical page, rewrites
                 every inbound ``[[old-slug]]`` wikilink to the canonical
                 slug, records the folded-away slugs as ``aliases:`` on the
                 canonical page, tombstones the old source wiki files
-                (``status: folded``, ``folded_into:`` set, file kept — issue
-                athenaeum#716, never deleted), and purges their vectors from
+                (``status: folded``, ``folded_into:`` set, file kept, never deleted), and purges
+                their vectors from
                 the search index (when a vector backend is configured).
                 Either way, flips the checkbox and records a provenance
                 entry naming the sources folded/merged in. ``"reject"``
                 flips the checkbox and writes an honest,
                 non-directional ``merge_rejected_with:`` declaration
-                (issue athenaeum#715 — never ``refines:``, which is reserved for
+                (never ``refines:``, which is reserved for
                 a genuine specialization verdict) into the first source
                 memory so the detector's declared-pair short-circuit
                 suppresses the pair on future runs. ``"attach-as-subpage"``
-                (issue athenaeum#2539) folds nothing and tombstones nothing:
+                folds nothing and tombstones nothing:
                 it attaches the proposal's other source page under the
                 target as a sub-page via the first-class parent/child
                 relation (:mod:`athenaeum.page_relations`), flips the
@@ -6380,7 +6359,7 @@ def create_server(
                 relation's own invariants (a second parent, a cycle, a
                 third nesting level, an inactive target) are broken.
             note: Optional human note attached to the decision block.
-            apply: ``"immediate"`` (default, issue athenaeum#2531) applies THIS
+            apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is
                 written -- the result carries ``applied`` and
                 ``apply_status`` (``applied`` / ``refused`` / ``held`` /
@@ -6392,8 +6371,7 @@ def create_server(
             wait: Seconds to wait for the run lock when the answer needs
                 one (same semantics as ``ingest-answers --wait``); ``None``
                 uses the configured default (0, fail fast).
-            shown_fingerprint: Issue athenaeum#2530 (design athenaeum#2489
-                section 4): the item's ``fingerprint`` exactly as
+            shown_fingerprint: the item's ``fingerprint`` exactly as
                 ``list_pending_decisions`` returned it when the item was
                 shown. With it the record is ``answer_version: 2``; an
                 answer naming a fingerprint the item no longer has is
@@ -6432,10 +6410,7 @@ def create_server(
             - ``decision_id`` (str | None): echoes ``id`` on success.
 
             New callers should use ``error_code`` + ``message`` +
-            ``deferred``. (The legacy ``block`` / ``error`` / ``resolved_block``
-            aliases this dict used to carry, mirroring ``resolve_question``,
-            were removed in athenaeum#2460 — they always duplicated
-            ``message``/``None``.)
+            ``deferred``.
         """
         # Issue athenaeum#538: adjudicating the human-decision queue is owner-only;
         # athenaeum#3295: an `approve` act, accepted only from a local channel.

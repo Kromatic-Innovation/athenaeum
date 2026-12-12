@@ -405,8 +405,8 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     actions = log_p.add_subparsers(dest="access_log_target")
     verify = actions.add_parser(
         "verify",
-        help="Walk a chain; exit 1 and name the seq where it first breaks if a row was "
-        "edited or removed (a row edited in canonical form shows at the row after it).",
+        help="Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or "
+        "deleted (a row edited in canonical form shows at the row after it).",
     )
     _chain_args(verify)
     verify.add_argument(

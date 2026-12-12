@@ -106,7 +106,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import _resolve_knowledge_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import AccessDenied, BackendKeyError, local
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
@@ -1249,9 +1249,8 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
     viewer_p = subparsers.add_parser(
         "viewer",
         help=(
-            "Serve a localhost-only, read-only page showing pushed-unbidden "
-            "vs. pulled-deliberately vs. overlap recall for one session "
-            "(issue athenaeum#1480)."
+            "Serve a localhost-only, read-only page showing pushed-unbidden vs. "
+            "pulled-deliberately vs. overlap recall for one session."
         ),
     )
     viewer_p.add_argument(
@@ -1297,7 +1296,7 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
         f"so a live session updates without a manual reload (default: "
         f"{DEFAULT_POLL_INTERVAL}s). Each poll is a full ledger drain, so "
         "lower this with care. Pass 0 to disable polling (manual reload "
-        "only, the pre-athenaeum#1539 behaviour); an operator can also "
+        "only); an operator can also "
         "pause/resume live updates from the page itself.",
     )
     viewer_p.add_argument(
@@ -1306,7 +1305,8 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Print the viewer payload (what /data.json serves) once to "
         "stdout as one JSON object, then exit 0 without binding a port or "
         "opening a browser. On a ledger failure exits 1 with the reason on "
-        "stderr and nothing on stdout. Shape: docs/reference/data-formats.md "
+        "stderr and nothing on stdout. Shape: "
+        f"{DOCS_URL}reference/data-formats.md "
         "('Viewer payload').",
     )
     viewer_p.add_argument(

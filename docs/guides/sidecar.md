@@ -12,39 +12,21 @@ config) own.
 
 ## I want auto-recall and auto-remember on every turn
 
-1. Locate the example hooks, then copy them to your scripts directory.
-   A `pip`/`uv tool` install has no `examples/` directory in your working
-   directory — the kit ships *inside* the installed package, at
-   `athenaeum/examples/claude-code/` relative to wherever `athenaeum` was
-   installed. Don't `dirname` the `athenaeum` command's own path to find
-   its interpreter — `uv tool install` (the install this project
-   documents first) and `pipx` both symlink *only* the entry point into
-   `~/.local/bin`, so that directory never contains a `python3` of its
-   own. Read the interpreter straight off the entry point's shebang line
-   instead; opening it follows the symlink automatically, and it names
-   the real interpreter regardless of how many symlinks sit in between:
+1. Merge the shipped `settings-snippet.json` into `~/.claude/settings.json`.
+   Every command in it is a console script the package installs
+   (`athenaeum-claude-lifecycle` and `athenaeum-claude-hook`), so there is
+   nothing to copy and no path to edit. The snippet ships inside the
+   installed package, at `athenaeum/examples/claude-code/settings-snippet.json`
+   relative to wherever `athenaeum` was installed; `athenaeum doctor` prints
+   its full path. From a source checkout, it is
+   `examples/claude-code/settings-snippet.json`.
 
-   ```bash
-   PY="$(head -1 "$(command -v athenaeum)")"; PY="${PY#\#!}"
-   EXAMPLES="$("$PY" -c \
-     "import importlib.resources as r; print(r.files('athenaeum') / 'examples' / 'claude-code')")"
+   If the venv that installed `athenaeum` is not on the `PATH` Claude Code's
+   hook subprocess inherits, write each command's full path instead (for
+   example `/path/to/venv/bin/athenaeum-claude-hook`).
 
-   mkdir -p ~/.claude/hooks/athenaeum
-   cp "$EXAMPLES"/*.sh ~/.claude/hooks/athenaeum/
-   chmod +x ~/.claude/hooks/athenaeum/*.sh
-   ```
-
-   From a source checkout installed with `pip install -e .`, this
-   resolves under `src/athenaeum/` instead, which doesn't exist — an
-   editable install skips packaging entirely, so the force-included
-   `examples/` never lands there. Use the repo's own
-   `examples/claude-code/` directly in that case.
-
-2. Merge `$EXAMPLES/settings-snippet.json` into `~/.claude/settings.json`,
-   replacing `/path/to/` with the directory from step 1.
-
-3. Add CLAUDE.md instructions for proactive memory — see
-   `$EXAMPLES/CLAUDE.md.example`. Copy at least its "Per-turn push"
+2. Add CLAUDE.md instructions for proactive memory — see
+   `CLAUDE.md.example`, next to the snippet. Copy at least its "Per-turn push"
    section; its last line tells the agent to follow a relevant pushed item
    with a `recall` call of its own:
 
@@ -53,16 +35,24 @@ config) own.
    ```
 
    To add just that line to your user-level instruction file, copied from
-   the shipped example (re-running it adds nothing twice):
+   the shipped example (re-running it adds nothing twice). Read the
+   interpreter off the `athenaeum` entry point's shebang line, which names
+   the real interpreter even when `uv tool install` or `pipx` put only a
+   symlink on your `PATH`:
 
    ```bash
+   PY="$(head -1 "$(command -v athenaeum)")"; PY="${PY#\#!}"
+   EXAMPLES="$("$PY" -c \
+     "import importlib.resources as r; print(r.files('athenaeum') / 'examples' / 'claude-code')")"
    KEY='pushed into your turn looks relevant'
    grep -qF "$KEY" ~/.claude/CLAUDE.md 2>/dev/null \
      || grep -F "$KEY" "$EXAMPLES/CLAUDE.md.example" >> ~/.claude/CLAUDE.md
    ```
 
-4. Restart Claude Code. The session-start message should say
-   `[Knowledge] FTS5 index: N wiki pages`.
+3. Restart Claude Code. The session-start message should say
+   `[Knowledge] FTS5 index: N wiki pages`. On the very first session there
+   is no index yet: `index-check` starts a background rebuild and says
+   recall is unavailable for that session.
 
 This gives you:
 
@@ -75,38 +65,41 @@ This gives you:
 - **Context checkpointing** — observations are saved before
   context-window compaction.
 
-Seven example hook scripts ship in `examples/claude-code/`:
+The snippet wires these commands:
 
-| Hook | When it fires | What it does |
+| Event | Command | What it does |
 |---|---|---|
-| `session-start-recall.sh` | Start of each session | Builds the FTS5 (and optional vector) index, caches config |
-| `wiki-context-inject.sh` | Start of each session | Cheap cwd-keyword grep — surfaces wiki pages relevant to the project being opened |
-| `user-prompt-recall.sh` | Each user turn | Thin launcher that execs the packaged Claude Code adapter, which runs the hybrid FTS5+vector search and injects the top matching wiki page names |
-| `pre-compact-save.sh` | Before compaction | Reminds the model to call `remember` on anything load-bearing |
-| `athenaeum-claude-hook --session-start` | Start of each session | Injects the decision queue's one-line headline when something needs you now (nothing otherwise); answer with the bundled `resolve-decisions` skill or `athenaeum decisions review` |
-| `rebuild-index.sh` | SessionEnd (optional) | Out-of-band index rebuild with atomic dir lock — wire when a synchronous SessionStart rebuild becomes painful |
-| `stop-hook-validate.sh` | Stop (optional) | Warns when auto-memory frontmatter is missing citation fields — see [Claude Code auto-memory integration](claude-code.md) |
+| `SessionStart` | `athenaeum-claude-lifecycle index-check` | Reports index freshness, writes the cache `config.env`, fetches missing credentials; a missing index starts a detached rebuild |
+| `SessionStart` | `athenaeum-claude-lifecycle sidecar` | Lists wiki pages relevant to the project being opened |
+| `SessionStart` | `athenaeum-claude-hook --session-start` | Injects the decision queue's one-line headline when something needs you now (nothing otherwise); answer with the bundled `resolve-decisions` skill or `athenaeum decisions review` |
+| `UserPromptSubmit` | `athenaeum-claude-hook` | Runs the hybrid FTS5+vector search and injects the top matching wiki page names |
+| `PreCompact` | `athenaeum-claude-lifecycle precompact` | Reminds the model to call `remember` on anything load-bearing |
+| `SessionEnd` | `athenaeum-claude-lifecycle session-end` | Starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes |
 
-## I want to point the hook straight at the console script
+The same directory also ships a shell-script kit (`session-start-recall.sh`,
+`wiki-context-inject.sh`, `user-prompt-recall.sh`, `pre-compact-save.sh`,
+`rebuild-index.sh`, and the optional `Stop` hook `stop-hook-validate.sh`, see
+[Claude Code auto-memory integration](claude-code.md)) for a deployment that
+wants to read or adapt the hook logic. The recommended wiring above does not
+need it.
+
+## How the per-turn hook works
 
 There is one implementation of per-turn recall: the packaged
 `athenaeum.claude_code_adapter`, which calls the same core that
-`athenaeum context` uses. `user-prompt-recall.sh` (above) is a thin launcher in
-front of it — it contains no search logic of its own and just `exec`s the
-adapter. It stays shipped for the copy-the-kit install flow above, and
-for a venv whose `bin/` directory is not on the `PATH` Claude Code's hook
-subprocess inherits. Naming the console script directly in
-`settings.json` skips that extra process hop.
+`athenaeum context` uses. The snippet points the `UserPromptSubmit` hook
+straight at its console script, `athenaeum-claude-hook`. The shell kit's
+`user-prompt-recall.sh` is only a thin launcher in front of the same
+adapter: it contains no search logic of its own and just `exec`s it.
 
-Installing the Python package (see [Install](install.md)) puts it on the
-`PATH` as a console script (no extra copy/chmod step, unlike the shell
-hooks above) — or, from a source checkout: `pip install -e .`.
+Installing the Python package (see [Install](install.md)) puts the console
+script on the `PATH` — or, from a source checkout: `pip install -e .`.
 
 ```bash
 which athenaeum-claude-hook
 ```
 
-Point the `UserPromptSubmit` hook in `~/.claude/settings.json` at it:
+The snippet's `UserPromptSubmit` entry:
 
 ```json
 "hooks": {
@@ -157,13 +150,12 @@ no second live implementation to switch back to. The previous
 shell-only implementation is recoverable from this repo's git history if
 it is ever needed again.
 
-## I want the session-start, session-end and pre-compact hooks as entry points
+## The lifecycle hooks
 
 The other Claude Code hooks ship as one console script,
 `athenaeum-claude-lifecycle`, with a subcommand per hook. Installing the
-package puts it on the `PATH` next to `athenaeum-claude-hook`. A deployment
-registers these commands instead of keeping its own shell copies of the
-same logic.
+package puts it on the `PATH` next to `athenaeum-claude-hook`. The snippet
+registers `index-check`, `sidecar`, `precompact` and `session-end`.
 
 | Subcommand | Event | What it does |
 |---|---|---|
@@ -314,11 +306,11 @@ surfacing it early does not substitute for that.
 
 ```bash
 # 1. Build the index
-bash examples/claude-code/session-start-recall.sh
+athenaeum reindex --path ~/knowledge
 
 # 2. Simulate a prompt (stdin is JSON)
 echo '{"prompt":"tell me about innovation accounting","session_id":"test"}' \
-  | bash examples/claude-code/user-prompt-recall.sh
+  | athenaeum-claude-hook
 ```
 
 Expected: a single-line JSON object with a `hookSpecificOutput` key

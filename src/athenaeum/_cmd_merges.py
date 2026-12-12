@@ -1158,9 +1158,8 @@ def _add_revalidate_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
     revalidate_p = sub.add_parser(
         "revalidate",
         help=(
-            "Re-validate existing unresolved merge proposals against the "
-            "CURRENT suppression gate and archive stale ones (issue athenaeum#481). "
-            "Dry-run by default; pass --apply to write."
+            "Re-validate existing unresolved merge proposals against the CURRENT suppression gate "
+            "and archive stale ones. Dry-run by default; pass --apply to write."
         ),
     )
     add_path_json_args(revalidate_p)
@@ -1179,13 +1178,11 @@ def _add_recompare_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
     recompare_p = sub.add_parser(
         "recompare",
         help=(
-            "Re-run the five-verdict comparator over every unresolved merge "
-            "proposal and record a verdict per source pair in the verdict "
-            "ledger (issue athenaeum#715). Dry-run by default; --apply writes to "
-            "the LEDGER only — this command never approves, rejects, or "
-            "archives a proposal, and PII-hazard proposals always route to a "
-            "human regardless of verdict. --apply acquires the run lock and "
-            "exits 75 if another process already holds it (issue athenaeum#2456)."
+            "Re-run the five-verdict comparator over every unresolved merge proposal and record a "
+            "verdict per source pair in the verdict ledger. Dry-run by default; --apply writes to "
+            "the LEDGER only — this command never approves, rejects, or archives a proposal, and "
+            "PII-hazard proposals always route to a human regardless of verdict. --apply acquires "
+            "the run lock and exits 75 if another process already holds it."
         ),
     )
     add_path_json_args(recompare_p)
@@ -1210,11 +1207,10 @@ def _add_scrub_pii_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
     scrub_p = sub.add_parser(
         "scrub-pii",
         help=(
-            "Redact contact data out of merge-proposal bodies in place "
-            "(issue athenaeum#1276). The zero-LLM purge path for a stale "
-            "`draft_merged_body` left behind by `storage migrate-pii`: it "
-            "clears the values without approving, rejecting or withdrawing "
-            "the merge. Dry-run by default; --apply writes."
+            "Redact contact data out of merge-proposal bodies in place. The zero-LLM purge path "
+            "for a stale `draft_merged_body` left behind by `storage migrate-pii`: it clears the "
+            "values without approving, rejecting or withdrawing the merge. Dry-run by default; "
+            "--apply writes."
         ),
     )
     add_path_json_args(scrub_p)
@@ -1231,10 +1227,9 @@ def _add_scrub_pii_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
         type=Path,
         default=None,
         help=(
-            "Adjudicated PII allowlist (default: `wiki/_pii-allowlist.yml`, "
-            "issue athenaeum#936). A value with a reasoned entry there is not "
-            "PII and is left untouched; an anchored regex `pattern` entry "
-            "(issue athenaeum#2007) is honoured the same way."
+            "Adjudicated PII allowlist (default: `wiki/_pii-allowlist.yml`). A value with a "
+            "reasoned entry there is not PII and is left untouched; an anchored regex `pattern` "
+            "entry is honoured the same way."
         ),
     )
     return scrub_p
@@ -1244,10 +1239,9 @@ def _add_propose_fold_subparser(sub: argparse._SubParsersAction) -> argparse.Arg
     fold_p = sub.add_parser(
         "propose-fold",
         help=(
-            "Propose folding one or more source pages INTO a named canonical "
-            "page (issue athenaeum#747). Derives merge_target_name from the "
-            "canonical page's `name:` and write_kind from the corpus — no "
-            "hand-built proposal. Dry-run by default; --apply to queue."
+            "Propose folding one or more source pages INTO a named canonical page. Derives "
+            "merge_target_name from the canonical page's `name:` and write_kind from the corpus — "
+            "no hand-built proposal. Dry-run by default; --apply to queue."
         ),
     )
     add_path_json_args(fold_p)
@@ -1307,10 +1301,9 @@ def _add_revoke_merge_rejection_subparser(
     revoke_p = sub.add_parser(
         "revoke-merge-rejection",
         help=(
-            "Revoke a merge_rejected_with link between two pages (issue "
-            "athenaeum#2546) — the explicit operator action that reverses a "
-            "prior `resolve_merge(reject)` ruling. Dry-run by default; "
-            "--apply to write."
+            "Revoke a merge_rejected_with link between two pages — the explicit operator action "
+            "that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to "
+            "write."
         ),
     )
     add_path_json_args(revoke_p)
@@ -1361,8 +1354,8 @@ def _add_provenance_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
     provenance_p = sub.add_parser(
         "provenance",
         help=(
-            "List EXECUTED merges from `wiki/_merge_provenance.jsonl` "
-            "(issue athenaeum#425) — which source pages each merge relied on."
+            "List EXECUTED merges from `wiki/_merge_provenance.jsonl` — which source pages each "
+            "merge relied on."
         ),
     )
     add_path_json_args(provenance_p)

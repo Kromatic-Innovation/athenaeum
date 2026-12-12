@@ -397,9 +397,8 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
     c_parser = subparsers.add_parser(
         "calibration",
         help=(
-            "Tier-audit calibration: per-tier sampled/reviewed/overturned "
-            "summary, and record a human confirm/overturn of an audit item "
-            "(issue athenaeum#438)."
+            "Tier-audit calibration: per-tier sampled/reviewed/overturned summary, and record a "
+            "human confirm/overturn of an audit item."
         ),
     )
     c_parser.set_defaults(func=cmd_calibration)
@@ -415,9 +414,8 @@ def add_calibration_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     na_p = c_sub.add_parser(
         "close-not-applicable",
-        help="Close pending default_acceptance audit items as not applicable "
-        "(dry run unless --apply); they then count toward no rate "
-        "(issue athenaeum#2079).",
+        help="Close pending default_acceptance audit items as not applicable (dry run unless "
+        "--apply); they then count toward no rate.",
     )
     add_path_json_args(na_p)
     na_p.add_argument(

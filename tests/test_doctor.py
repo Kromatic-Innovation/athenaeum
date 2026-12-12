@@ -623,7 +623,7 @@ def test_no_api_key_is_pending_key_mode_and_names_fix(
     key_mode = next(r for r in results if r.name == "key_mode")
     assert key_mode.status == "warn"
     assert "regex" in key_mode.detail
-    assert "supplying-an-api-key" in key_mode.fix
+    assert "Supplying an API key" in key_mode.fix
 
 
 def test_cached_config_env_key_satisfies_key_mode(

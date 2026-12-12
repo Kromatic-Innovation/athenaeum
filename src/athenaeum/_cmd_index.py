@@ -49,21 +49,18 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # reindex command (issue athenaeum#349) — rebuild the search index out-of-band.
     rebuild_parser = subparsers.add_parser(
         "reindex",
-        help="Rebuild the search index (FTS5 or vector, per config). "
-        "--incremental (default) applies only the athenaeum#348 hash-diff delta; "
-        "--full rebuilds from scratch. The incremental delta is keyed off each "
-        "file's whole-content hash, not off how its frontmatter is parsed, so a "
-        "page whose on-disk text has not changed since it was last indexed is "
-        "hash-matched and skipped even after a parser fix lands -- an index "
-        "built before the block-list aliases:/tags: parser fix (commit "
-        "324bb3c4) keeps stale, empty aliases/tags columns for any page an "
-        "--incremental run does not otherwise touch. Only --full re-parses "
-        "every page from scratch and refills them. To check the result, run "
-        "`SELECT COUNT(*) FROM wiki WHERE aliases != ''` against "
-        "cache-dir/wiki-index.db (swap in tags for the other column). The "
-        "vector backend disables onnxruntime's telemetry client at import, "
-        "before it can start its background worker thread, to prevent a "
-        "shutdown-time crash in that thread (athenaeum#1899).",
+        help="Rebuild the search index (FTS5 or vector, per config). --incremental (default) "
+        "applies only the hash-diff delta; --full rebuilds from scratch. The incremental "
+        "delta is keyed off each file's whole-content hash, not off how its frontmatter is "
+        "parsed, so a page whose on-disk text has not changed since it was last indexed is "
+        "hash-matched and skipped even after a parser fix lands -- an index built before the "
+        "block-list aliases:/tags: parser fix keeps stale, empty aliases/tags columns for any "
+        "page an --incremental run does not otherwise touch. Only --full re-parses every page "
+        "from scratch and refills them. To check the result, run `SELECT COUNT(*) FROM wiki "
+        "WHERE aliases != ''` against cache-dir/wiki-index.db (swap in tags for the other "
+        "column). The vector backend disables onnxruntime's telemetry client at import, "
+        "before it can start its background worker thread, to prevent a shutdown-time crash "
+        "in that thread.",
     )
     rebuild_parser.add_argument(
         "--path",
@@ -88,17 +85,16 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--incremental",
         action="store_true",
         help=(
-            "Apply only the changed/added/deleted hash-diff delta (issue "
-            "athenaeum#348). This is the DEFAULT; the flag makes it explicit."
+            "Apply only the changed/added/deleted hash-diff delta. This is the DEFAULT; the flag "
+            "makes it explicit."
         ),
     )
     reindex_mode.add_argument(
         "--full",
         action="store_true",
         help=(
-            "Wipe and fully rebuild instead of applying only the "
-            "changed/added/deleted delta (issue athenaeum#348). Use for seeding or "
-            "after an embedding-model change; default is incremental."
+            "Wipe and fully rebuild instead of applying only the changed/added/deleted delta. Use "
+            "for seeding or after an embedding-model change; default is incremental."
         ),
     )
     rebuild_parser.add_argument(
@@ -107,10 +103,9 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         type=_iso_date,
         default=None,
         metavar="YYYY-MM-DD",
-        help="Issue athenaeum#308: build an as-of index reflecting the wiki as it stood "
-        "on this date (pages outside their [valid_from, valid_until] window then "
-        "are excluded). Always a full build; point --cache-dir at a scratch "
-        "directory so the live index is not overwritten, then "
+        help="Build an as-of index reflecting the wiki as it stood on this date (pages outside "
+        "their [valid_from, valid_until] window then are excluded). Always a full build; "
+        "point --cache-dir at a scratch directory so the live index is not overwritten, then "
         "`recall --cache-dir <that>`. Unset = today (the normal live index).",
     )
     _add_lock_args(rebuild_parser)
@@ -123,10 +118,9 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # now but valid then), never touching the live wiki or raw tree.
     compile_parser = subparsers.add_parser(
         "compile",
-        help="Issue athenaeum#359: recompile a historical wiki snapshot as-of a past "
-        "date into a scratch --out dir (compile-as-of). Distinct from the "
-        "read-time `recall/reindex --as-of` filter — this re-runs the C3 "
-        "blend so members expired now but valid then are re-included. "
+        help="Recompile a historical wiki snapshot as-of a past date into a scratch --out dir "
+        "(compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this "
+        "re-runs the C3 blend so members expired now but valid then are re-included. "
         "Deterministic (no LLM); never mutates the live wiki or raw tree.",
     )
     compile_parser.add_argument(
@@ -166,9 +160,9 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # are populated, so the operator-only seed (athenaeum#454) is never a precondition.
     registry_parser = subparsers.add_parser(
         "registry",
-        help="Issue athenaeum#453: compile the source-handle registry.json (entity uid "
-        "→ handle set) from wiki entity frontmatter. Deterministic, no LLM; "
-        "emits a well-formed registry even when no handles are populated yet.",
+        help="Compile the source-handle registry.json (entity uid → handle set) from wiki entity "
+        "frontmatter. Deterministic, no LLM; emits a well-formed registry even when no "
+        "handles are populated yet.",
     )
     registry_parser.add_argument(
         "--path",
@@ -199,16 +193,15 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # remembered fact recallable now, decoupled from the nightly `run`.
     ingest_parser = subparsers.add_parser(
         "ingest",
-        help="Compile new/changed raw intake into the wiki on demand "
-        "(issue athenaeum#349). --incremental (default) compiles only files new/"
-        "changed since the last ingest; --full recompiles. When a compile ran, the "
-        "one-line JSON summary carries phase_durations: each librarian phase the "
-        "run reached, with wall_s and cpu_s (process-wide CPU seconds), in run "
-        "order, including a run stopped early by its deadline. The summary's "
-        "new_or_changed counts compile intake only: raw files not yet in the ingest "
-        "stamp, leaving out raw/answers/ (decision-answer records, applied in place "
-        "and never compiled) and any directory listed in librarian.non_intake_sources; "
-        "a second run with no new compile intake reports 0.",
+        help="Compile new/changed raw intake into the wiki on demand. --incremental (default) "
+        "compiles only files new/changed since the last ingest; --full recompiles. When a "
+        "compile ran, the one-line JSON summary carries phase_durations: each librarian phase "
+        "the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, "
+        "including a run stopped early by its deadline. The summary's new_or_changed counts "
+        "compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ "
+        "(decision-answer records, applied in place and never compiled) and any directory "
+        "listed in librarian.non_intake_sources; a second run with no new compile intake "
+        "reports 0.",
     )
     ingest_parser.add_argument(
         "--path",
@@ -238,8 +231,7 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--session",
         type=str,
         default=None,
-        help="Scope the new/changed detection to one originSessionId "
-        "(the SessionEnd use-case, issue athenaeum#350).",
+        help="Scope the new/changed detection to one originSessionId (the SessionEnd use-case).",
     )
     ingest_parser.add_argument(
         "--raw",
@@ -247,19 +239,16 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         nargs="+",
         metavar="PATH|GLOB",
         default=None,
-        help="Targeted compile (issue athenaeum#3223): compile ONLY these raw "
-        "files, given as paths or globs resolved against the raw root "
-        "(<knowledge-root>/raw); repeatable. A path outside the raw root is "
-        "refused with a non-zero exit. Any other pending raw file is left "
-        "untouched and unstamped, and the corpus-wide phases (wiki-dedupe, "
-        "name-collision, auto-memory, page recompile and the other late "
-        "phases) are skipped. Prints an outcome per named file (created, "
-        "updated, retained, dropped, failed, deferred, held, not-found, "
-        "not-entity-intake), then refreshes the search index so `recall` "
-        "finds the result. With --dry-run it runs the compile in no-write "
-        "mode (no wiki page, raw deletion, stamp or index write) and reports "
-        "the same outcomes; a file that needs an LLM tier reports "
-        "would-reach-tier2-3. Cannot be combined with --session, --full, "
+        help="Targeted compile: compile ONLY these raw files, given as paths or globs resolved "
+        "against the raw root (<knowledge-root>/raw); repeatable. A path outside the raw root "
+        "is refused with a non-zero exit. Any other pending raw file is left untouched and "
+        "unstamped, and the corpus-wide phases (wiki-dedupe, name-collision, auto-memory, "
+        "page recompile and the other late phases) are skipped. Prints an outcome per named "
+        "file (created, updated, retained, dropped, failed, deferred, held, not-found, "
+        "not-entity-intake), then refreshes the search index so `recall` finds the result. "
+        "With --dry-run it runs the compile in no-write mode (no wiki page, raw deletion, "
+        "stamp or index write) and reports the same outcomes; a file that needs an LLM tier "
+        "reports would-reach-tier2-3. Cannot be combined with --session, --full, "
         "--incremental, --if-triggered or --evaluate-only.",
     )
     ingest_parser.add_argument(
@@ -278,38 +267,33 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     ingest_parser.add_argument(
         "--if-triggered",
         action="store_true",
-        help="Additive control signal (issue athenaeum#909): before compiling, "
-        "evaluate the configured reasoning-tier triggers (backlog file "
-        "count / bytes, elapsed interval, nightly backstop — "
-        "librarian.reasoning_triggers.*) against LIVE state. When none "
-        "fired, does NOT compile — prints the same one-line JSON summary "
-        "carrying trigger=\"none\" and exits 0 (cheap, side-effect-free: "
-        "no lock taken). When one fired but today's spend already meets a "
-        "per-day spending limit, it does not compile either: it prints the "
-        "same summary carrying trigger=\"per-day-spend-limit\" and the limit "
-        "reached, exits 0 without taking the lock or calling a model, and "
-        "logs a WARNING once per accounting day (the next accounting day "
-        "runs normally). When one fired and there is room to spend, runs the normal incremental "
-        "ingest exactly as without this flag, with the firing trigger's "
-        "name in the summary, and — on a clean non-dry-run completion — "
-        "advances the reasoning-trigger last-run stamp used by the "
-        "elapsed-interval and nightly-backstop checks. This adds a "
-        "control signal to the existing on-demand poke; it is not a "
-        "second way for data to enter, and it never forces a full "
-        "recompile (always --incremental's budgeted, resumable path).",
+        help="Additive control signal: before compiling, evaluate the configured reasoning-tier "
+        "triggers (backlog file count / bytes, elapsed interval, nightly backstop — "
+        "librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT "
+        'compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 '
+        "(cheap, side-effect-free: no lock taken). When one fired but today's spend already "
+        "meets a per-day spending limit, it does not compile either: it prints the same "
+        'summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 '
+        "without taking the lock or calling a model, and logs a WARNING once per accounting "
+        "day (the next accounting day runs normally). When one fired and there is room to "
+        "spend, runs the normal incremental ingest exactly as without this flag, with the "
+        "firing trigger's name in the summary, and — on a clean non-dry-run completion — "
+        "advances the reasoning-trigger last-run stamp used by the elapsed-interval and "
+        "nightly-backstop checks. This adds a control signal to the existing on-demand poke; "
+        "it is not a second way for data to enter, and it never forces a full recompile "
+        "(always --incremental's budgeted, resumable path).",
     )
     ingest_parser.add_argument(
         "--evaluate-only",
         action="store_true",
-        help="Lock-free public trigger-evaluation mode (issue athenaeum#1001): "
-        "evaluate the configured reasoning-tier triggers against LIVE state "
-        "and print the verdict, then exit — NEVER takes .athenaeum.lock and "
-        "NEVER compiles, even when a trigger fired (unlike --if-triggered, "
-        "which compiles on a fire). Reads the exact same reasoning-trigger "
-        "stamp --if-triggered completion writes. Exit codes: 2 = a trigger "
-        "fired, 0 = none fired, 1 = an error occurred evaluating (mirrors "
-        "this repo's dry-run-found-something ternary, e.g. `athenaeum "
-        "decay-sweep`/`athenaeum repair`). Cannot be combined with --if-triggered.",
+        help="Lock-free public trigger-evaluation mode: evaluate the configured reasoning-tier "
+        "triggers against LIVE state and print the verdict, then exit — NEVER takes "
+        ".athenaeum.lock and NEVER compiles, even when a trigger fired (unlike "
+        "--if-triggered, which compiles on a fire). Reads the exact same reasoning-trigger "
+        "stamp --if-triggered completion writes. Exit codes: 2 = a trigger fired, 0 = none "
+        "fired, 1 = an error occurred evaluating (mirrors this repo's dry-run-found-something "
+        "ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Cannot be combined with "
+        "--if-triggered.",
     )
     ingest_parser.add_argument(
         "--verbose",
@@ -332,9 +316,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # with zero LLM cost and no reindex.
     session_end_parser = subparsers.add_parser(
         "session-end",
-        help="Change-gated ingest + reindex for SessionEnd (issue athenaeum#350): "
-        "compile this session's new raw intake, then refresh the index — a "
-        "fast no-op (no LLM, no reindex) when nothing changed.",
+        help="Change-gated ingest + reindex for SessionEnd: compile this session's new raw intake, "
+        "then refresh the index — a fast no-op (no LLM, no reindex) when nothing changed.",
     )
     session_end_parser.add_argument(
         "--path",
@@ -351,8 +334,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         dest="incremental",
         action="store_true",
         default=None,
-        help="Compile only raw new/changed since the last ingest and apply the "
-        "athenaeum#348 index delta. This is the DEFAULT.",
+        help="Compile only raw new/changed since the last ingest and apply the index delta. This "
+        "is the DEFAULT.",
     )
     session_end_mode.add_argument(
         "--full",

@@ -83,16 +83,35 @@ class TestResolveHookBudgetSeconds:
 # hook's foreground budget.
 # ---------------------------------------------------------------------------
 
-#: Which `settings-snippet.json` hook command substrings share the one
-#: foreground budget (issue athenaeum#2204's own ruling: ONE shared
-#: default, not a per-hook table). `wiki-context-inject.sh` /
-#: `pre-compact-save.sh` do fixed, cheap, unrelated work (a cwd grep, a
-#: reminder string) and were deliberately left out of this issue's redesign
-#: -- see the PR body's "Reversible defaults" section.
-_BUDGET_SHARING_COMMAND_SUBSTRINGS: tuple[str, ...] = (
-    "session-start-recall.sh",
-    "user-prompt-recall.sh",
+#: Which `settings-snippet.json` hook commands share the one foreground
+#: budget (issue athenaeum#2204's own ruling: ONE shared default, not a
+#: per-hook table). Matched on the command's first word's basename plus,
+#: for a console script, its subcommand/flag, so the decision-queue
+#: `athenaeum-claude-hook --session-start` nudge (a fixed, cheap read with
+#: its own short timeout) is not mistaken for the per-turn recall hook.
+#: `wiki-context-inject.sh` / `pre-compact-save.sh` and their packaged
+#: `sidecar` / `precompact` counterparts do fixed, cheap, unrelated work and
+#: were deliberately left out of athenaeum#2204's redesign. Since
+#: athenaeum#3393 the shipped snippet wires the packaged console scripts;
+#: the shell-kit names stay here for a deployment that still copies them.
+_BUDGET_SHARING_SCRIPTS: frozenset[str] = frozenset(
+    {"session-start-recall.sh", "user-prompt-recall.sh"}
 )
+
+
+def _shares_budget(command: str) -> bool:
+    words = command.split()
+    if not words:
+        return False
+    name = Path(words[0]).name
+    rest = words[1:]
+    if name in _BUDGET_SHARING_SCRIPTS:
+        return True
+    if name == "athenaeum-claude-hook":
+        return "--session-start" not in rest
+    if name == "athenaeum-claude-lifecycle":
+        return bool(rest) and rest[0] == "index-check"
+    return False
 
 
 def _iter_hook_commands(snippet: dict) -> list[tuple[str, int | None]]:
@@ -108,16 +127,21 @@ def _iter_hook_commands(snippet: dict) -> list[tuple[str, int | None]]:
     return out
 
 
+def budget_sharing_commands(snippet: dict) -> list[str]:
+    """Every hook command in *snippet* that shares the foreground budget."""
+    return [command for command, _ in _iter_hook_commands(snippet) if _shares_budget(command)]
+
+
 def budget_violations(snippet: dict, budget_seconds: int) -> list[str]:
-    """Hook commands (matching :data:`_BUDGET_SHARING_COMMAND_SUBSTRINGS`)
-    whose snippet timeout is LOWER than *budget_seconds*, or missing
-    entirely (no `timeout` key is a Claude Code host default this check
-    cannot see into, so it counts as a violation here rather than a silent
-    pass). One string per violation, naming the command and the numbers.
+    """Budget-sharing hook commands (see :func:`_shares_budget`) whose
+    snippet timeout is LOWER than *budget_seconds*, or missing entirely (no
+    `timeout` key is a Claude Code host default this check cannot see into,
+    so it counts as a violation here rather than a silent pass). One string
+    per violation, naming the command and the numbers.
     """
     violations: list[str] = []
     for command, timeout in _iter_hook_commands(snippet):
-        if not any(sub in command for sub in _BUDGET_SHARING_COMMAND_SUBSTRINGS):
+        if not _shares_budget(command):
             continue
         if timeout is None or timeout < budget_seconds:
             violations.append(
@@ -131,7 +155,39 @@ class TestSnippetTimeoutCoversBudget:
     def test_real_snippet_covers_the_real_budget(self) -> None:
         snippet = json.loads(SETTINGS_SNIPPET.read_text(encoding="utf-8"))
         budget = resolve_hook_budget_seconds(None)
+        # Not vacuous: the shipped snippet wires the per-turn recall hook and
+        # the SessionStart index check, both of which share the budget.
+        shared = budget_sharing_commands(snippet)
+        assert any(c.startswith("athenaeum-claude-hook ") for c in shared), shared
+        assert any("index-check" in c for c in shared), shared
         assert budget_violations(snippet, budget) == []
+
+    def test_session_start_nudge_does_not_share_the_budget(self) -> None:
+        """`athenaeum-claude-hook --session-start` is a cheap queue read with
+        a 5-second timeout; it must not be held to the per-turn budget."""
+        snippet = {
+            "hooks": {
+                "SessionStart": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "athenaeum-claude-hook --session-start",
+                                "timeout": 5,
+                            },
+                            {
+                                "type": "command",
+                                "command": "athenaeum-claude-hook 2>/dev/null || true",
+                                "timeout": 5,
+                            },
+                        ]
+                    }
+                ]
+            }
+        }
+        violations = budget_violations(snippet, 10)
+        assert len(violations) == 1
+        assert "--session-start" not in violations[0]
 
     def test_guard_detects_a_lower_timeout(self) -> None:
         """Negative control: the comparison itself must be able to fail --

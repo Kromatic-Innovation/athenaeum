@@ -28,10 +28,9 @@ def add_relate_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``relate``."""
     parser = subparsers.add_parser(
         "relate",
-        help="Set or remove the parent/child page relation by hand (issue "
-        "athenaeum#2535). `--child <uid> --parent <uid>` attaches it "
-        "(via: manual); `--child <uid> --detach` removes it. Runs under "
-        "the run lock; exits 75 while another process holds it.",
+        help="Set or remove the parent/child page relation by hand. `--child <uid> --parent <uid>` "
+        "attaches it (via: manual); `--child <uid> --detach` removes it. Runs under the run "
+        "lock; exits 75 while another process holds it.",
     )
     parser.add_argument("--child", required=True, metavar="UID", help="The child page's uid.")
     group = parser.add_mutually_exclusive_group(required=True)

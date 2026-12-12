@@ -82,6 +82,33 @@ _FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "pre_2387_served_
 #: in the default served text, sanctioned or not.
 _SANCTIONED_DELETION_2438 = " — the generalized primitive behind `athenaeum people`"
 
+#: athenaeum#3393 scrubbed tracker references out of the served copy (the
+#: ``instructions`` string and the ``recall`` description). Like the deletion
+#: above, these byte-exact replacements are the ONLY sanctioned deltas from the
+#: athenaeum#2387 golden, applied to the golden before comparing, so the class
+#: still fails on any other drift in the default served text.
+_SANCTIONED_EDITS_3393 = (
+    (" (issue athenaeum#964). Need every", ". Need every"),
+    (" (issue athenaeum#965). Use", ". Use"),
+    (" (issue athenaeum#169). Use", ". Use"),
+    (", issue athenaeum#401). Sensitive", "). Sensitive"),
+    (
+        " directly (issues athenaeum#864, athenaeum#883, athenaeum#885, athenaeum#886).",
+        " directly.",
+    ),
+    (" instead (issue athenaeum#907): a JSON", " instead: a JSON"),
+    ("remainder (issue athenaeum#2538). Both", "remainder. Both"),
+)
+
+
+def _sanctioned(text: str) -> str:
+    """*text* (a golden field) with every sanctioned scrub edit applied."""
+    text = text.replace(_SANCTIONED_DELETION_2438, "")
+    for old, new in _SANCTIONED_EDITS_3393:
+        text = text.replace(old, new)
+    return text
+
+
 #: Phrasings that would turn an instruction into a promise. Not an exhaustive
 #: content review — that is the reviewer criterion this backs up — but these
 #: are the words a well-meaning edit reaches for, and each would be false:
@@ -232,14 +259,14 @@ class TestDefaultPathIsByteIdentical:
     def test_served_instructions_match_the_pre_change_bytes(
         self, corpus: Path, golden: dict[str, str]
     ) -> None:
-        expected = golden["instructions"].replace(_SANCTIONED_DELETION_2438, "")
+        expected = _sanctioned(golden["instructions"])
         assert _server(corpus).instructions == expected
 
     def test_served_recall_description_matches_the_pre_change_bytes(
         self, corpus: Path, golden: dict[str, str]
     ) -> None:
         served = _tool_descriptions(_server(corpus))["recall"]
-        assert served == golden["recall_description"]
+        assert served == _sanctioned(golden["recall_description"])
 
     def test_capture_helper_agrees_with_the_golden_on_both_fields(
         self, corpus: Path, golden: dict[str, str]
@@ -247,8 +274,8 @@ class TestDefaultPathIsByteIdentical:
         """The capture path the golden was produced through, re-run here."""
         captured = _capture_served_text(corpus, corpus.parent / "cache")
         assert captured == {
-            "instructions": golden["instructions"].replace(_SANCTIONED_DELETION_2438, ""),
-            "recall_description": golden["recall_description"],
+            "instructions": _sanctioned(golden["instructions"]),
+            "recall_description": _sanctioned(golden["recall_description"]),
         }
 
     @pytest.mark.parametrize(
@@ -272,9 +299,9 @@ class TestDefaultPathIsByteIdentical:
         steering and must not get it.
         """
         server = _server(corpus, **policy_kwargs)
-        expected = golden["instructions"].replace(_SANCTIONED_DELETION_2438, "")
+        expected = _sanctioned(golden["instructions"])
         assert server.instructions == expected
-        assert _tool_descriptions(server)["recall"] == golden["recall_description"]
+        assert _tool_descriptions(server)["recall"] == _sanctioned(golden["recall_description"])
 
 
 class TestRemoteProfileInstructions:
@@ -315,8 +342,8 @@ class TestRemoteProfileInstructions:
         drift apart as the shared half is edited.
         """
         remote = _tool_descriptions(_remote_server(corpus))["recall"]
-        assert remote.endswith(golden["recall_description"])
-        lead = remote[: len(remote) - len(golden["recall_description"])]
+        assert remote.endswith(_sanctioned(golden["recall_description"]))
+        lead = remote[: len(remote) - len(_sanctioned(golden["recall_description"]))]
         assert lead.strip(), "the remote description added no lead at all"
         assert re.search(r"call `recall` before answering", lead, re.IGNORECASE), lead
 

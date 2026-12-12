@@ -108,9 +108,8 @@ def add_axiom_subparser(subparsers: argparse._SubParsersAction) -> None:
     a_parser = subparsers.add_parser(
         "axiom",
         help=(
-            "Axiom governance: explicit human-approved promotion/demotion "
-            "of memory_class: axiom pages, plus the assignment audit "
-            "(issue athenaeum#434)."
+            "Axiom governance: explicit human-approved promotion/demotion of memory_class: axiom "
+            "pages, plus the assignment audit."
         ),
     )
     a_parser.set_defaults(func=cmd_axiom)
@@ -129,9 +128,8 @@ def add_axiom_subparser(subparsers: argparse._SubParsersAction) -> None:
     promote_p.add_argument(
         "--scope",
         default=None,
-        help='Optional context scope (e.g. "applies to resume work"). '
-        "Stored + surfaced; enforcement is a consumer's concern (out of "
-        "scope for athenaeum#434).",
+        help='Optional context scope (e.g. "applies to resume work"). Stored + surfaced; '
+        "enforcement is a consumer's concern.",
     )
 
     demote_p = a_sub.add_parser(

@@ -17,7 +17,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum access break-glass revoke`](#athenaeum-access-break-glass-revoke) (command) — End a break-glass grant now.
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's head hash.
-- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
 - [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
 - [`athenaeum attribution ack-observe-report`](#athenaeum-attribution-ack-observe-report) (command) — Acknowledge one contact-surface-lint --attribution observe report as clean, for the `auto` preflight (design §9.3).
@@ -38,12 +38,12 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum calibration summary`](#athenaeum-calibration-summary) (command) — Per-tier calibration counts (sampled / reviewed / overturned). The default_acceptance tier is retired: human answers are no longer sampled, so any default_acceptance rows are historical.
 - [`athenaeum claims`](#athenaeum-claims) (command) — Detect claims restated across distinct wiki entities (read-only). Default --find prints a YAML report.
 - [`athenaeum codex-context`](#athenaeum-codex-context) (command) — Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static context file)
-- [`athenaeum compile`](#athenaeum-compile) (command) — : recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+- [`athenaeum compile`](#athenaeum-compile) (command) — Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
 - [`athenaeum contact-surface-lint`](#athenaeum-contact-surface-lint) (command) — Read-only contact-surface report: page-less records, shared values, and observed-source mismatches. --attribution adds a report-mode attribution backfill; --attribution --escalate adds the shadow escalation sweep. Prints counts and uids only, never a value.
-- [`athenaeum context`](#athenaeum-context) (command) — Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core,
+- [`athenaeum context`](#athenaeum-context) (command) — Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core
 - [`athenaeum convergence`](#athenaeum-convergence) (command) — Quarterly self-tuning-loop convergence report: supply (dimension-proposal approvals) vs. demand (unregistered-dimension signal), labelled convergence/abandonment/cyc_failure_mode/insufficient_data.
 - [`athenaeum correct-notes`](#athenaeum-correct-notes) (command) — Move or drop individual Notes lines on a person/company page, e.g. lines misfiled onto a first-name match-magnet page, or drop a whole ## section by its section_id. Default is APPLY: every bullet/section id and move target in --batch is resolved against one snapshot of the page, and the whole batch is written only when every record resolves. --dry-run reports counts only and changes nothing. Makes no LLM call.
-- [`athenaeum corrections-trust-dryrun`](#athenaeum-corrections-trust-dryrun) (command) — Experimental (may change or be removed without a deprecation cycle; the trust-graph design is under reconsideration). Read-only: list every tier-0 field correction whose verdict would change if librarian.source_trust_edges were enabled (TG3). Never mutates the store; works with the flag off.
+- [`athenaeum corrections-trust-dryrun`](#athenaeum-corrections-trust-dryrun) (command) — Experimental (may change or be dropped without a deprecation cycle; the trust-graph design is under reconsideration). Read-only: list every tier-0 field correction whose verdict would change if librarian.source_trust_edges were enabled. Never mutates the store; works with the flag off.
 - [`athenaeum decay-sweep`](#athenaeum-decay-sweep) (command) — Archive expired bucket:daily wiki pages. Default is dry-run (prints kill-list + retained-list); --apply git-archives the kill-list in a two-commit pair and rebuilds the recall index.
 - [`athenaeum decisions`](#athenaeum-decisions) (group) — One unified 'human decisions needed' list — pending questions AND merges, each tagged by type, every item framed with its reversibility class, proposed default and response schema. Modes: list, next, count, scan-retractions, raise-confirmation, answer, budget, digest, review, challenge-coordinate, migrate, revalidate, recompare, scrub-pii, propose-fold, provenance, unfold.
 - [`athenaeum decisions answer`](#athenaeum-decisions-answer) (command) — Answer one queue item with a JSON object, validated against that item's published response_schema. Refuses a schema-invalid answer without writing anything.
@@ -84,7 +84,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum enable`](#athenaeum-enable) (command) — Undo 'athenaeum disable' — restore all background work.
 - [`athenaeum entity`](#athenaeum-entity) (group) — One-call read of a SINGLE entity's page by uid, for any entity class, with an explicit --include-sensitive flag (default off). The generic form of `person`; prints the same JSON object shape.
 - [`athenaeum entity rename`](#athenaeum-entity-rename) (command) — Rename a wiki page by uid: sets name:, records the previous name in aliases: (deduplicated), refreshes the recall index, and writes a provenance record. Dry-run by default; --apply writes.
-- [`athenaeum enumerate`](#athenaeum-enumerate) (command) — Enumerate every entity of a declared type matching field predicates — no query text. The generalized form of the former `athenaeum people` (removed) — see docs/design/recall-architecture.md's capability-parity table.
+- [`athenaeum enumerate`](#athenaeum-enumerate) (command) — Enumerate every entity of a declared type matching field predicates — no query text.
 - [`athenaeum explain-routing`](#athenaeum-explain-routing) (command) — Read-only preview: resolved provider/model/batch/price per model knob. Prints what 'athenaeum run' would actually use for this athenaeum.yaml + environment -- no LLM call, no file processed, no routing behavior changed.
 - [`athenaeum fold-lint`](#athenaeum-fold-lint) (command) — Read-only check of the two fold-graph invariants: the folded_into graph is acyclic, and every fold set has exactly one live canonical page.
 - [`athenaeum fold-migrate`](#athenaeum-fold-migrate) (command) — One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
@@ -106,7 +106,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum measure ordinary-night`](#athenaeum-measure-ordinary-night) (command) — Ordinary-night steady-state table: measured load + amortized comparator-regime assumptions vs the nightly call/wall-clock budgets.
 - [`athenaeum measure push-floor-sweep`](#athenaeum-measure-push-floor-sweep) (command) — Read-only, zero-spend offline sweep of candidate push relevance floors against a recall-metrics gold set and a push-ledger file. For each backend, population (interactive/headless, from the session transcript's entrypoint) and floor it reports required-page coverage, pushed-irrelevant share (by cause with --causes) and pushed tokens per push, each with a session-cluster interval, and names the strictest floor that loses no gold 'required' page the unfloored push delivered. Output is counts, rates and floor values only.
 - [`athenaeum measure shadow-linkage`](#athenaeum-measure-shadow-linkage) (command) — Shadow-mode complete-linkage cluster population over the live wiki store: embeddings only, zero LLM calls, read-only.
-- [`athenaeum measure shadow-parity`](#athenaeum-measure-shadow-parity) (command) — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier (; the live-corpus route is).
+- [`athenaeum measure shadow-parity`](#athenaeum-measure-shadow-parity) (command) — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier.
 - [`athenaeum memory-class`](#athenaeum-memory-class) (group) — Memory-taxonomy class maintenance: backfill the memory_class: frontmatter axis across the wiki.
 - [`athenaeum memory-class backfill`](#athenaeum-memory-class-backfill) (command) — Assign memory_class: to pages that lack it — deterministic type-rule map, plus an optional classifier pass over the residual. Dry-run unless --apply. Never overwrites an existing value and never mints 'axiom'.
 - [`athenaeum outbound-lint`](#athenaeum-outbound-lint) (command) — Scan outbound-destined text for PII (emails/phones) before it ships; flag findings (default) or --redact them. Offline, deterministic.
@@ -124,7 +124,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum push-metrics record`](#athenaeum-push-metrics-record) (command) — Record one hook-path push: the fire-and-forget entry point the per-turn UserPromptSubmit recall hook calls with the session id and the ids it actually injected. Writes a push record tagged source=hook, distinct from an explicit MCP `recall` push (no source key) and the [`athenaeum context`](#athenaeum-context) sidecar adapter (source=sidecar). Always exits 0 — see this subcommand's own docstring.
 - [`athenaeum push-metrics sample-for-labelling`](#athenaeum-push-metrics-sample-for-labelling) (command) — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
 - [`athenaeum push-metrics score-used`](#athenaeum-push-metrics-score-used) (command) — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
-- [`athenaeum push-metrics tail`](#athenaeum-push-metrics-tail) (command) — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
+- [`athenaeum push-metrics tail`](#athenaeum-push-metrics-tail) (command) — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See 'push-metrics tail — the public NDJSON contract' in https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/configuration.md for the documented --json record shape, schema version, and compatibility note.
 - [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
 - [`athenaeum query-topics`](#athenaeum-query-topics) (command) — Extract substantive search topics from a prompt (Haiku). Used by the UserPromptSubmit hook to rewrite queries before FTS5/vector search. Prints one topic per line to stdout; empty output means fall back to the caller's built-in extractor.
 - [`athenaeum quiesce`](#athenaeum-quiesce) (command) — Pause `ingest --if-triggered` without touching the run lock: --for/--reason sets a sentinel, --release clears it, --status reads it. A cooperative alternative to `launchctl bootout` for corpus write lanes.
@@ -139,15 +139,15 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum recompile apply`](#athenaeum-recompile-apply) (command) — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - [`athenaeum recompile candidates`](#athenaeum-recompile-candidates) (command) — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
 - [`athenaeum recompile generic-headings`](#athenaeum-recompile-generic-headings) (command) — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
-- [`athenaeum recompile list`](#athenaeum-recompile-list) (command) — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
+- [`athenaeum recompile list`](#athenaeum-recompile-list) (command) — List recompile plans. --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - [`athenaeum recompile plan`](#athenaeum-recompile-plan) (command) — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - [`athenaeum recompile show`](#athenaeum-recompile-show) (command) — Print a recorded plan by its plan id.
 - [`athenaeum recompile undo`](#athenaeum-recompile-undo) (command) — Undo an applied recompile plan: restores every page the apply touched from its recorded pre-image and deletes the sub-pages it created. If any touched page changed since the apply, it writes nothing and raises a decision item carrying a diff per changed page; if another page already links to a created sub-page, it refuses and reports how many such links there are. Runs under the run lock; exits 75 while another process holds it.
 - [`athenaeum reconcile`](#athenaeum-reconcile) (command) — Retire pending raw-intake files whose content is already materialized in the wiki (dual-write cleanup). Default is dry-run; pass --apply to remove.
 - [`athenaeum recover-parked`](#athenaeum-recover-parked) (command) — One-shot recovery of observations parked by refused oversize merges: 'restore' writes the raw files listed in a manifest back from git history so the next librarian run ingests them; 'resolve' then archives the matching pending questions once their files have been consumed. Dry-run unless --apply. Counts only on stdout.
-- [`athenaeum recovery-yield`](#athenaeum-recovery-yield) (command) — Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited counters, basis split, resolved threshold, and (AC4) the corpus share of type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no side effects.
-- [`athenaeum registry`](#athenaeum-registry) (command) — : compile the source-handle registry.json (entity uid → handle set) from wiki entity frontmatter. Deterministic, no LLM; emits a well-formed registry even when no handles are populated yet.
-- [`athenaeum reindex`](#athenaeum-reindex) (command) — Rebuild the search index (FTS5 or vector, per config). --incremental (default) applies only the hash-diff delta; --full rebuilds from scratch. The incremental delta is keyed off each file's whole-content hash, not off how its frontmatter is parsed, so a page whose on-disk text has not changed since it was last indexed is hash-matched and skipped even after a parser fix lands -- an index built before the block-list aliases:/tags: parser fix (commit 324bb3c4) keeps stale, empty aliases/tags columns for any page an --incremental run does not otherwise touch. Only --full re-parses every page from scratch and refills them. To check the result, run `SELECT COUNT(*) FROM wiki WHERE aliases != ''` against cache-dir/wiki-index.db (swap in tags for the other column). The vector backend disables onnxruntime's telemetry client at import, before it can start its background worker thread, to prevent a shutdown-time crash in that thread.
+- [`athenaeum recovery-yield`](#athenaeum-recovery-yield) (command) — Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited counters, basis split, resolved threshold, and the corpus share of type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no side effects.
+- [`athenaeum registry`](#athenaeum-registry) (command) — Compile the source-handle registry.json (entity uid → handle set) from wiki entity frontmatter. Deterministic, no LLM; emits a well-formed registry even when no handles are populated yet.
+- [`athenaeum reindex`](#athenaeum-reindex) (command) — Rebuild the search index (FTS5 or vector, per config). --incremental (default) applies only the hash-diff delta; --full rebuilds from scratch. The incremental delta is keyed off each file's whole-content hash, not off how its frontmatter is parsed, so a page whose on-disk text has not changed since it was last indexed is hash-matched and skipped even after a parser fix lands -- an index built before the block-list aliases:/tags: parser fix keeps stale, empty aliases/tags columns for any page an --incremental run does not otherwise touch. Only --full re-parses every page from scratch and refills them. To check the result, run `SELECT COUNT(*) FROM wiki WHERE aliases != ''` against cache-dir/wiki-index.db (swap in tags for the other column). The vector backend disables onnxruntime's telemetry client at import, before it can start its background worker thread, to prevent a shutdown-time crash in that thread.
 - [`athenaeum relate`](#athenaeum-relate) (command) — Set or remove the parent/child page relation by hand. `--child <uid> --parent <uid>` attaches it (via: manual); `--child <uid> --detach` removes it. Runs under the run lock; exits 75 while another process holds it.
 - [`athenaeum relevance-policy`](#athenaeum-relevance-policy) (group) — List the effective relevance-policy rules (always/never capture rules from wiki/_schema/relevance-policy.md) in evaluation order, last match wins. An `always` rule also protects matching pages from retire, decay-sweep and audit retirement candidates. Read-only.
 - [`athenaeum relevance-policy report`](#athenaeum-relevance-policy-report) (command) — List existing wiki pages that match each `never` rule (read-only; a new `never` rule applies forward only) and how many live pages each `always` rule protects from retirement.
@@ -259,7 +259,7 @@ The hash-chained access decision log.
 Subcommands:
 
 - `athenaeum access log export-head` — Print the chain's head hash.
-- `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+- `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
 
 ## `athenaeum access log export-head`
 
@@ -272,7 +272,7 @@ Print the chain's head hash.
 
 ## `athenaeum access log verify`
 
-Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or removed (a row edited in canonical form shows at the row after it).
+Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -441,7 +441,7 @@ Record a human-approved axiom promotion for a wiki page slug.
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--reason` | — | — | Why this page is being promoted to axiom. |
-| `--scope` | — | — | Optional context scope (e.g. "applies to resume work"). Stored + surfaced; enforcement is a consumer's concern (out of scope for). |
+| `--scope` | — | — | Optional context scope (e.g. "applies to resume work"). Stored + surfaced; enforcement is a consumer's concern. |
 | `--slug` | — | — | The wiki page slug being promoted. |
 
 ## `athenaeum bounce-contract`
@@ -523,7 +523,7 @@ Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static co
 
 ## `athenaeum compile`
 
-: recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
+Recompile a historical wiki snapshot as-of a past date into a scratch --out dir (compile-as-of). Distinct from the read-time `recall/reindex --as-of` filter — this re-runs the C3 blend so members expired now but valid then are re-included. Deterministic (no LLM); never mutates the live wiki or raw tree.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -546,7 +546,7 @@ Read-only contact-surface report: page-less records, shared values, and observed
 
 ## `athenaeum context`
 
-Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core,
+Build one sidecar context envelope (ranked candidates + rendered text) for a prompt — the agent-neutral core
 
 **Positional arguments:**
 
@@ -582,7 +582,7 @@ Move or drop individual Notes lines on a person/company page, e.g. lines misfile
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--batch` | — | — | Host-path JSON batch file: {source_uid, batch_id, created_at, records: [{bullet_id, action: 'move'\|'drop', target_uid?, note?} \| {section_id, action: 'drop', note?}]}. A record carries exactly one of bullet_id (move/drop a Notes line) or section_id (drop a whole ## heading's span, -- action must be 'drop', there is no section move). Never read from raw/ -- see the module docstring for why that boundary matters here. A batch_id already present in the ledger makes the whole batch a no-op. |
+| `--batch` | — | — | Host-path JSON batch file: {source_uid, batch_id, created_at, records: [{bullet_id, action: 'move'\|'drop', target_uid?, note?} \| {section_id, action: 'drop', note?}]}. A record carries exactly one of bullet_id (move/drop a Notes line) or section_id (drop a whole ## heading's span; action must be 'drop', there is no section move). Never read from raw/ -- see the module docstring for why that boundary matters here. A batch_id already present in the ledger makes the whole batch a no-op. |
 | `--dry-run` | off (flag absent) | — | Report counts only (records by action, refusals, body characters and file bytes against their respective thresholds) and write nothing. Without this flag the command applies. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
@@ -590,7 +590,7 @@ Move or drop individual Notes lines on a person/company page, e.g. lines misfile
 
 ## `athenaeum corrections-trust-dryrun`
 
-Experimental (may change or be removed without a deprecation cycle; the trust-graph design is under reconsideration). Read-only: list every tier-0 field correction whose verdict would change if librarian.source_trust_edges were enabled (TG3). Never mutates the store; works with the flag off.
+Experimental (may change or be dropped without a deprecation cycle; the trust-graph design is under reconsideration). Read-only: list every tier-0 field correction whose verdict would change if librarian.source_trust_edges were enabled. Never mutates the store; works with the flag off.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1083,7 +1083,7 @@ One-call read of a SINGLE entity's page by uid, for any entity class, with an ex
 | `--class` | `person` | — | The page's `type:` (person, vendor, …). Selects which excluded SURFACE is read — a `person` page's record lives on the `pii` surface — while the page itself is resolved by uid whatever its type. Default: person. |
 | `--include-sensitive` | off (flag absent) | — | Include the actual sensitive values (default: off — withheld fields carry a redaction marker instead). The same flag, under the same name, as `recall --include-sensitive`. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--uid` | — | — | The entity's durable uid. Required for the default read mode (enforced in cmd_entity, not by argparse —: a nested `rename` sub-action below needs its OWN, independently required `--uid`, and argparse's PARSER-nargs subparsers action swallows every token after the sub-action name, including any `--uid` meant for THIS parser — so this one can no longer be `required=True` at the argparse level without breaking `entity rename --uid...`). |
+| `--uid` | — | — | The entity's durable uid. Required for the default read mode (enforced in cmd_entity, not by argparse: a nested `rename` sub-action below needs its OWN, independently required `--uid`, and argparse's PARSER-nargs subparsers action swallows every token after the sub-action name, including any `--uid` meant for THIS parser — so this one can no longer be `required=True` at the argparse level without breaking `entity rename --uid...`). |
 | `--usage-class` | `[]` | observed, provider, unclassified | Return only values of this usage class (repeatable; one of observed, provider, unclassified). Default: every value, each carrying its class. |
 
 Subcommands:
@@ -1110,7 +1110,7 @@ Rename a wiki page by uid: sets name:, records the previous name in aliases: (de
 
 ## `athenaeum enumerate`
 
-Enumerate every entity of a declared type matching field predicates — no query text. The generalized form of the former `athenaeum people` (removed) — see docs/design/recall-architecture.md's capability-parity table.
+Enumerate every entity of a declared type matching field predicates — no query text.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1119,12 +1119,12 @@ Enumerate every entity of a declared type matching field predicates — no query
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
 | `--cursor` | — | — | Opaque continuation token from a prior call's `next_cursor`. |
 | `--field` | `[]` | — | Additional declared field to include per hit (repeatable), beyond the always-present uid/type/name. |
-| `--include-sensitive` | off (flag absent) | — | Required to predicate or select `google_contact_*` fields (AC amendment 1). The same flag, under the same name, as `recall --include-sensitive`. NOT required for `do_not_email` (ungated by). |
+| `--include-sensitive` | off (flag absent) | — | Required to predicate or select `google_contact_*` fields. The same flag, under the same name, as `recall --include-sensitive`. NOT required for `do_not_email`. |
 | `--include-split` | off (flag absent) | — | Include split-created sub-pages (`via: split`) — excluded by default since they inherit their parent's type. Pages attached via attach/fold/manual are always listed. |
 | `--limit` | `50` | — | Max rows to return (default: 50; 0 = unlimited). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--sort` | `name` | — | Frontmatter field to sort by (default: name). |
-| `--type` | — | — | Declared entity type (a page's `type:`). Call `athenaeum query entity-schema`-equivalent (the MCP `entity_schema` tool) to discover this deployment's classes. An unrecognized value does not error — the response's `known_classes` names what this deployment DOES have. |
+| `--type` | — | — | Declared entity type (a page's `type:`). Use the MCP `entity_schema` tool to discover this deployment's classes. An unrecognized value does not error — the response's `known_classes` names what this deployment DOES have. |
 | `--where` | `[]` | — | Field predicate, AND-combined, repeatable. KIND is one of eq, ne, substring, regex (eq/substring/regex all compare case-insensitively). FIELD may be a comma-separated ORDERED fallback list, OR-combined (e.g. current_company,linkedin_company_at_connect:substring:Acme). |
 
 ## `athenaeum explain-routing`
@@ -1167,9 +1167,9 @@ Opt-in: discover existing Claude Code memory across projects and offer to compil
 | `--cache-dir` | — | — | Cache directory holding the resumable import-memory state (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--max-calls` | `100` | — | Cap API calls this run (default 100, same ruling as --max-files). |
-| `--max-files` | `20` | — | Cap files compiled this run (default 20, ruling 3 — same cap as). Raise it for a larger batch; re-running with no flag change resumes where the cap stopped. |
+| `--max-files` | `20` | — | Cap files compiled this run (default 20). Raise it for a larger batch; re-running with no flag change resumes where the cap stopped. |
 | `--path`, `--knowledge-root` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). |
-| `--project` | — | — | Select a discovered project by its scope name (the directory name under the Claude Code projects root). Repeatable. Given at least once, this bypasses the interactive picker entirely — the scripts/tests path (ruling 4). Omitted: an interactive picker runs, with nothing selected by default. |
+| `--project` | — | — | Select a discovered project by its scope name (the directory name under the Claude Code projects root). Repeatable. Given at least once, this bypasses the interactive picker entirely — the scripts/tests path. Omitted: an interactive picker runs, with nothing selected by default. |
 | `--projects-root` | — | — | Override the Claude Code projects root to scan (default: ~/.claude/projects, honoring CLAUDE_CONFIG_DIR). For tests/scripts. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--yes` | off (flag absent) | — | Skip the 'proceed?' confirmation after the cost/cap summary prints. Does NOT select any project by itself — selection still requires --project or an interactive pick. |
@@ -1222,12 +1222,12 @@ Initialize a new knowledge directory
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--force` | off (flag absent) | — | Overwrite existing template files at the destination; no backup is created (only applies with --with-templates and/or --with-rules). |
-| `--no-history` | off (flag absent) | — | Keep plain files: write `storage.history: none` into the new athenaeum.yaml and create no git repository (no git command runs). Without a repository there are no history-based commands; removed content is recoverable from the undo area within librarian.undo_window_days, then through your storage medium. |
+| `--no-history` | off (flag absent) | — | Keep plain files: write `storage.history: none` into the new athenaeum.yaml and create no git repository (no git command runs). Without a repository there are no history-based commands; deleted content is recoverable from the undo area within librarian.undo_window_days, then through your storage medium. |
 | `--owner-name` | — | — | Also record the owner: create the owner's person page and write owner.uid into athenaeum.yaml -- the same code path as 'athenaeum owner set --name'. Omit to configure no owner. |
 | `--path` | `~/knowledge` | — | Target directory (default: ~/knowledge) |
 | `--rules-dest` | — | — | Override the shape-rules destination directory (default: <path>/rules). |
 | `--templates-dest` | — | — | Override the templates destination directory (default: <path>/templates). |
-| `--with-rules` | off (flag absent) | — | Also copy bundled EXAMPLE shape rules into <path>/rules/. Every example ships 'mode: observe' -- installing them changes nothing until you review wiki/_shape_rule_dispositions.jsonl and edit a copy to 'mode: live'. See docs/design/shape-rules.md. |
+| `--with-rules` | off (flag absent) | — | Also copy bundled EXAMPLE shape rules into <path>/rules/. Every example ships 'mode: observe' -- installing them changes nothing until you review wiki/_shape_rule_dispositions.jsonl and edit a copy to 'mode: live'. See https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/shape-rules.md. |
 | `--with-templates` | off (flag absent) | — | Also copy bundled entity-author templates (person/company/project/concept/source) into <path>/templates/. |
 
 ## `athenaeum intake`
@@ -1302,7 +1302,7 @@ Subcommands:
 - `athenaeum measure ordinary-night` — Ordinary-night steady-state table: measured load + amortized comparator-regime assumptions vs the nightly call/wall-clock budgets.
 - `athenaeum measure push-floor-sweep` — Read-only, zero-spend offline sweep of candidate push relevance floors against a recall-metrics gold set and a push-ledger file. For each backend, population (interactive/headless, from the session transcript's entrypoint) and floor it reports required-page coverage, pushed-irrelevant share (by cause with --causes) and pushed tokens per push, each with a session-cluster interval, and names the strictest floor that loses no gold 'required' page the unfloored push delivered. Output is counts, rates and floor values only.
 - `athenaeum measure shadow-linkage` — Shadow-mode complete-linkage cluster population over the live wiki store: embeddings only, zero LLM calls, read-only.
-- `athenaeum measure shadow-parity` — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier (; the live-corpus route is).
+- `athenaeum measure shadow-parity` — Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier.
 
 ## `athenaeum measure backlog-price`
 
@@ -1310,9 +1310,9 @@ Backlog price sheet with a decision-inflow sensitivity table.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--backlog-count` | — | — | Operator-supplied override for the backlog file count (AC3(a)). Omit to re-derive it from the live raw/ tree (default). When supplied, the snapshot records backlog_count_source=operator-supplied. |
+| `--backlog-count` | — | — | Operator-supplied override for the backlog file count. Omit to re-derive it from the live raw/ tree (default). When supplied, the snapshot records backlog_count_source=operator-supplied. |
 | `--cache-dir` | — | — | Cache directory holding the spend ledger (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
-| `--calls-per-file` | — | — | Operator-supplied override for calls/file (AC3(b)). Omit to re-derive it from the spend ledger (default). When supplied, the snapshot records calls_per_file_source=operator-supplied. |
+| `--calls-per-file` | — | — | Operator-supplied override for calls/file. Omit to re-derive it from the spend ledger (default). When supplied, the snapshot records calls_per_file_source=operator-supplied. |
 | `--docs-path` | `docs/measurements/memory-model-measurements.md` | — | Where the snapshot section is written/appended (default: docs/measurements/memory-model-measurements.md). |
 | `--dry-run` | off (flag absent) | — | Compute and display the measurement without writing to --docs-path. |
 | `--human-daily-budget` | `20` | — | Human decisions/day the sensitivity table paces against (default: 20, per the issue's stated budget). |
@@ -1321,7 +1321,7 @@ Backlog price sheet with a decision-inflow sensitivity table.
 | `--prefilter-excluded-fraction` | — | — | Fraction of the backlog a write-refusal/retention-pack pre-filter would exclude (that classifier does not exist yet in this codebase — omit to report the 'with prefilter' column as n/a). |
 | `--six-month-days` | `182` | — | Day count marking the 6-month horizon a sensitivity row can breach (default: 182). |
 | `--summary-log` | — | — | Path to a nightly log file containing 'librarian-run-summary' lines, used to derive wall-clock/file. Omit to report wall-clock figures as not-yet-measurable (no fabricated figure). |
-| `--wall-clock-per-file-seconds` | — | — | Operator-supplied override for wall-clock/file (AC3(c)). Omit to re-derive it from --summary-log (default). When supplied, the snapshot records wall_clock_source=operator-supplied. |
+| `--wall-clock-per-file-seconds` | — | — | Operator-supplied override for wall-clock/file. Omit to re-derive it from --summary-log (default). When supplied, the snapshot records wall_clock_source=operator-supplied. |
 
 ## `athenaeum measure coordinate-coverage`
 
@@ -1343,7 +1343,7 @@ Ordinary-night steady-state table: measured load + amortized comparator-regime a
 | `--audit-sampling-calls-per-night` | `0.0` | — | — |
 | `--audit-sampling-seconds-per-night` | `0.0` | — | — |
 | `--cache-dir` | — | — | Cache directory holding the spend ledger (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
-| `--calls-per-file` | — | — | Operator-supplied override for calls/file (AC5). Omit to re-derive it from the spend ledger (default). When supplied, the snapshot records calls_per_file_source=operator-supplied. |
+| `--calls-per-file` | — | — | Operator-supplied override for calls/file. Omit to re-derive it from the spend ledger (default). When supplied, the snapshot records calls_per_file_source=operator-supplied. |
 | `--comparator-amortization-nights` | `7` | — | — |
 | `--comparator-calls-per-pair` | `1.0` | — | — |
 | `--comparator-pair-count` | — | — | Artifact 1's measured comparator_pair_count (complete-linkage), amortized over --comparator-amortization-nights to derive comparator-pairs-per-night. Overridden by --comparator-pairs-per-night if both are given. |
@@ -1351,7 +1351,7 @@ Ordinary-night steady-state table: measured load + amortized comparator-regime a
 | `--comparator-seconds-per-pair` | `0.0` | — | — |
 | `--docs-path` | `docs/measurements/memory-model-measurements.md` | — | Where the snapshot section is written/appended (default: docs/measurements/memory-model-measurements.md). |
 | `--dry-run` | off (flag absent) | — | Compute and display the measurement without writing to --docs-path. |
-| `--files-per-day` | — | — | Operator-supplied override for files/day of ordinary intake (AC5). Omit to re-derive it from the trailing --intake-window-days scan of raw/ (default). When supplied, the snapshot records files_per_day_source=operator-supplied. |
+| `--files-per-day` | — | — | Operator-supplied override for files/day of ordinary intake. Omit to re-derive it from the trailing --intake-window-days scan of raw/ (default). When supplied, the snapshot records files_per_day_source=operator-supplied. |
 | `--intake-window-days` | `14` | — | Trailing window (days) files/day-of-intake is measured over (default: 14). |
 | `--invalidation-wave-calls-per-night` | `0.0` | — | — |
 | `--invalidation-wave-seconds-per-night` | `0.0` | — | — |
@@ -1362,7 +1362,7 @@ Ordinary-night steady-state table: measured load + amortized comparator-regime a
 | `--total-nights` | — | — | — |
 | `--ttl-recheck-calls-per-night` | `0.0` | — | — |
 | `--ttl-recheck-seconds-per-night` | `0.0` | — | — |
-| `--wall-clock-per-file-seconds` | — | — | Operator-supplied override for wall-clock/file (AC5). Omit to re-derive it from --summary-log (default). When supplied, the snapshot records wall_clock_source=operator-supplied. |
+| `--wall-clock-per-file-seconds` | — | — | Operator-supplied override for wall-clock/file. Omit to re-derive it from --summary-log (default). When supplied, the snapshot records wall_clock_source=operator-supplied. |
 
 ## `athenaeum measure push-floor-sweep`
 
@@ -1372,7 +1372,7 @@ Read-only, zero-spend offline sweep of candidate push relevance floors against a
 |---|---|---|---|
 | `--causes` | — | — | Optional cause-label YAML: 'version: 1' and 'labels', a mapping of page id to cause. Without it the pushed-irrelevant share is one bucket. |
 | `--floor` | — | — | Floors to try for one backend (fts5, keyword or vector). Repeatable. Default: deciles of that backend's observed scores. The exact score of the weakest delivered required page is always added. |
-| `--gold-set` | — | — | Recall-metrics gold-set YAML (docs/design/recall-metrics.md); tasks are joined to ledger rows by session_id. |
+| `--gold-set` | — | — | Recall-metrics gold-set YAML (format: https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/recall-metrics.md); tasks are joined to ledger rows by session_id. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of Markdown. |
 | `--projects-root` | — | — | Claude Code transcript root, read only for each gold session's entrypoint (default: CLAUDE_CONFIG_DIR env's `projects` dir, else ~/.claude/projects). A session without a transcript is 'unknown'. |
 | `--push-ledger` | — | — | Push-ledger JSONL file (_push_records.jsonl). Rows without per-item scores are counted and excluded. |
@@ -1392,11 +1392,11 @@ Shadow-mode complete-linkage cluster population over the live wiki store: embedd
 
 ## `athenaeum measure shadow-parity`
 
-Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier (; the live-corpus route is).
+Run the C4 detector and the cluster comparator over the SAME corpus and report their verdict agreement matrix + call multiplier.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--cases` | — | — | A corpus YAML in the eval case shape (repeatable). Required — the live-corpus route (--path) is and is not wired here. |
+| `--cases` | — | — | A corpus YAML in the eval case shape (repeatable). Required — the live-corpus route (--path) is not wired here. |
 | `--dry-run` | off (flag absent) | — | Projection only: zero paid calls, nothing written. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--max-usd` | — | — | Hard cost ceiling in USD — aborts before the run starts if the projected lower-bound cost already exceeds it, or mid-run as soon as observed spend crosses it (partial report is still written). |
@@ -1505,7 +1505,7 @@ Subcommands:
 - `athenaeum push-metrics record` — Record one hook-path push: the fire-and-forget entry point the per-turn UserPromptSubmit recall hook calls with the session id and the ids it actually injected. Writes a push record tagged source=hook, distinct from an explicit MCP `recall` push (no source key) and the `athenaeum context` sidecar adapter (source=sidecar). Always exits 0 — see this subcommand's own docstring.
 - `athenaeum push-metrics sample-for-labelling` — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
 - `athenaeum push-metrics score-used` — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
-- `athenaeum push-metrics tail` — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
+- `athenaeum push-metrics tail` — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See 'push-metrics tail — the public NDJSON contract' in https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/configuration.md for the documented --json record shape, schema version, and compatibility note.
 
 ## `athenaeum push-metrics baseline`
 
@@ -1617,7 +1617,7 @@ Score the `used` heuristic (push_metrics.determine_references) against a human-l
 
 ## `athenaeum push-metrics tail`
 
-Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
+Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See 'push-metrics tail — the public NDJSON contract' in https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/configuration.md for the documented --json record shape, schema version, and compatibility note.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1692,15 +1692,15 @@ Search the wiki from the shell (one tab-separated hit per line)
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--as-of` | — | — | : temporal 'as-of' view. Return the wiki as it stood on this date — pages outside their [valid_from, valid_until] window then are excluded; a fact valid then but expired now is included. Builds a throwaway as-of index in a scratch cache dir (indexed backends) or filters at query time (keyword); the live index is untouched. Unset = today. |
-| `--audience` | — | — | : run recall under a restricted read scope. Comma-separated role/group ids; only pages tagged for one of these roles (or 'access: open') are returned. Unset = owner = full access. Exercises the identical filter path as `serve --audience`. |
+| `--as-of` | — | — | Temporal 'as-of' view. Return the wiki as it stood on this date — pages outside their [valid_from, valid_until] window then are excluded; a fact valid then but expired now is included. Builds a throwaway as-of index in a scratch cache dir (indexed backends) or filters at query time (keyword); the live index is untouched. Unset = today. |
+| `--audience` | — | — | Run recall under a restricted read scope. Comma-separated role/group ids; only pages tagged for one of these roles (or 'access: open') are returned. Unset = owner = full access. Exercises the identical filter path as `serve --audience`. |
 | `--backend` | — | keyword, fts5, vector | Override configured backend (default: read from athenaeum.yaml) |
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
-| `--include-sensitive` | off (flag absent) | — | : also resolve each matching entity's SENSITIVE fields — contact data for a person, and whatever else the operator routes off-corpus for any other class. Appended to each hit line as tab-separated `field=value` pairs; a withheld field appears as `field=[redacted:N]` so withheld never looks like absent. Default off, and free when off: no excluded surface is scanned at all. The join runs strictly AFTER the audience and recallable filters, so it can never widen what this command returns. |
-| `--json` | off (flag absent) | — | : print a free-text query's hits as one JSON array (one object per hit: score, filename, preview, uid, type, uncompiled) instead of tab-separated lines. A handle-shaped query already prints JSON and is unchanged. Sensitive fields (--include-sensitive) are not joined into the array. |
+| `--include-sensitive` | off (flag absent) | — | Also resolve each matching entity's SENSITIVE fields — contact data for a person, and whatever else the operator routes off-corpus for any other class. Appended to each hit line as tab-separated `field=value` pairs; a withheld field appears as `field=[redacted:N]` so withheld never looks like absent. Default off, and free when off: no excluded surface is scanned at all. The join runs strictly AFTER the audience and recallable filters, so it can never widen what this command returns. |
+| `--json` | off (flag absent) | — | Print a free-text query's hits as one JSON array (one object per hit: score, filename, preview, uid, type, uncompiled) instead of tab-separated lines. A handle-shaped query already prints JSON and is unchanged. Sensitive fields (--include-sensitive) are not joined into the array. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--top-k` | `5` | — | Maximum results to return (default: 5) |
-| `--type` | `[]` | — | : narrow to one or more entity classes (a page's `type:`), repeatable (OR semantics). Opaque, NOT validated against wiki/_schema/types.md — see the MCP `entity_schema` tool for the declared/observed registry. Unset = every class (default, unchanged behavior). An unrecognized value prints the deployment's known classes instead of a bare 'no results'. |
+| `--type` | `[]` | — | Narrow to one or more entity classes (a page's `type:`), repeatable (OR semantics). Opaque, NOT validated against wiki/_schema/types.md — see the MCP `entity_schema` tool for the declared/observed registry. Unset = every class (default, unchanged behavior). An unrecognized value prints the deployment's known classes instead of a bare 'no results'. |
 | `--usage-class` | `[]` | observed, provider, unclassified | With --include-sensitive, return only sensitive values of this usage class (repeatable; one of observed, provider, unclassified). Matches `entity --usage-class`. Default: every value. |
 
 ## `athenaeum receipts`
@@ -1762,7 +1762,7 @@ Subcommands:
 - `athenaeum recompile apply` — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - `athenaeum recompile candidates` — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
 - `athenaeum recompile generic-headings` — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
-- `athenaeum recompile list` — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
+- `athenaeum recompile list` — List recompile plans. --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - `athenaeum recompile plan` — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - `athenaeum recompile show` — Print a recorded plan by its plan id.
 - `athenaeum recompile undo` — Undo an applied recompile plan: restores every page the apply touched from its recorded pre-image and deletes the sub-pages it created. If any touched page changed since the apply, it writes nothing and raises a decision item carrying a diff per changed page; if another page already links to a created sub-page, it refuses and reports how many such links there are. Runs under the run lock; exits 75 while another process holds it.
@@ -1802,7 +1802,7 @@ Find active pages whose name is a configured generic document heading (Open Ques
 
 ## `athenaeum recompile list`
 
-List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
+List recompile plans. --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1883,16 +1883,16 @@ One-shot recovery of observations parked by refused oversize merges: 'restore' w
 
 ## `athenaeum recovery-yield`
 
-Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited counters, basis split, resolved threshold, and (AC4) the corpus share of type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no side effects.
+Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited counters, basis split, resolved threshold, and the corpus share of type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no side effects.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory the signal sidecar lives under (default: ~/.cache/athenaeum) |
-| `--path` | `~/knowledge` | — | Knowledge directory for the AC4 corpus scan (default: ~/knowledge). The signal fields are reported regardless of whether this exists. |
+| `--path` | `~/knowledge` | — | Knowledge directory for the corpus scan (default: ~/knowledge). The signal fields are reported regardless of whether this exists. |
 
 ## `athenaeum registry`
 
-: compile the source-handle registry.json (entity uid → handle set) from wiki entity frontmatter. Deterministic, no LLM; emits a well-formed registry even when no handles are populated yet.
+Compile the source-handle registry.json (entity uid → handle set) from wiki entity frontmatter. Deterministic, no LLM; emits a well-formed registry even when no handles are populated yet.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1902,11 +1902,11 @@ Read-only readout of the auto-memory origin-recovery yield signal: recovered/unc
 
 ## `athenaeum reindex`
 
-Rebuild the search index (FTS5 or vector, per config). --incremental (default) applies only the hash-diff delta; --full rebuilds from scratch. The incremental delta is keyed off each file's whole-content hash, not off how its frontmatter is parsed, so a page whose on-disk text has not changed since it was last indexed is hash-matched and skipped even after a parser fix lands -- an index built before the block-list aliases:/tags: parser fix (commit 324bb3c4) keeps stale, empty aliases/tags columns for any page an --incremental run does not otherwise touch. Only --full re-parses every page from scratch and refills them. To check the result, run `SELECT COUNT(*) FROM wiki WHERE aliases != ''` against cache-dir/wiki-index.db (swap in tags for the other column). The vector backend disables onnxruntime's telemetry client at import, before it can start its background worker thread, to prevent a shutdown-time crash in that thread.
+Rebuild the search index (FTS5 or vector, per config). --incremental (default) applies only the hash-diff delta; --full rebuilds from scratch. The incremental delta is keyed off each file's whole-content hash, not off how its frontmatter is parsed, so a page whose on-disk text has not changed since it was last indexed is hash-matched and skipped even after a parser fix lands -- an index built before the block-list aliases:/tags: parser fix keeps stale, empty aliases/tags columns for any page an --incremental run does not otherwise touch. Only --full re-parses every page from scratch and refills them. To check the result, run `SELECT COUNT(*) FROM wiki WHERE aliases != ''` against cache-dir/wiki-index.db (swap in tags for the other column). The vector backend disables onnxruntime's telemetry client at import, before it can start its background worker thread, to prevent a shutdown-time crash in that thread.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--as-of` | — | — | : build an as-of index reflecting the wiki as it stood on this date (pages outside their [valid_from, valid_until] window then are excluded). Always a full build; point --cache-dir at a scratch directory so the live index is not overwritten, then `recall --cache-dir <that>`. Unset = today (the normal live index). |
+| `--as-of` | — | — | Build an as-of index reflecting the wiki as it stood on this date (pages outside their [valid_from, valid_until] window then are excluded). Always a full build; point --cache-dir at a scratch directory so the live index is not overwritten, then `recall --cache-dir <that>`. Unset = today (the normal live index). |
 | `--backend` | — | fts5, vector | Override configured backend (default: read from athenaeum.yaml) |
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
@@ -1961,14 +1961,14 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--backfill-sources` | off (flag absent) | — | Re-classify memories whose source was DEFAULTED to `claude:inferred` against their origin transcript: user-stated / agent-observed upgrades, else confirm inferred. |
 | `--board-marker` | `mural-board-summary/` | — | --board-retellings: a footnote source containing this text counts as one board citation (default: mural-board-summary/). |
 | `--board-retellings` | off (flag absent) | — | List live pages citing at least --min-board-sources board-summary records: the pages most likely to retell boards instead of summarising them. Read-only by default; with --flag-recompile --apply, marks each `needs_split: true` so `athenaeum recompile` (the LLM condensing path) picks it up. A page genuinely about a workshop or engagement that cites many board summaries is listed too; raise --min-board-sources, or skip such pages, before --flag-recompile --apply. Not included in --all. |
-| `--bounce-fold` | off (flag absent) | — | Fold slug-keyed bounce marks stranded by the pre- resolve path onto the person record that already lists the same address. Not included in --all — see module docstring. |
+| `--bounce-fold` | off (flag absent) | — | Fold slug-keyed bounce marks stranded by an older resolve path onto the person record that already lists the same address. Not included in --all — see module docstring. |
 | `--contact-records` | off (flag absent) | — | Fold contact records left behind by earlier merges onto the canonical uid's record, and retire slug-only duplicate copies of a uid's record. A copy holding values or facts the uid-named copy lacks is folded onto it first. Counts (and, for page-less uids, bare uids) only. Duplicates whose names or per-address validity differ are reported, never touched. Page-less uids with no merge record are reported, and retired only with --retire-pageless --apply. Not included in --all. |
 | `--contacts-root` | — | — | --bounce-fold / --contact-records: override the contacts surface root (defaults to the configured `pii` entity-class surface under --knowledge-root). |
 | `--flag-recompile` | off (flag absent) | — | --board-retellings --apply: mark each listed page `needs_split: true` so it becomes a page-recompile candidate. Dry-run only counts. |
-| `--fold-targets` | off (flag absent) | — | Rewrite a tombstone's dangling bare-slug `folded_into` (one stamped before 's fix, naming no file when the canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) slugs are reported, never touched. Not included in --all. |
+| `--fold-targets` | off (flag absent) | — | Rewrite a tombstone's dangling bare-slug `folded_into` (naming no file when the canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) slugs are reported, never touched. Not included in --all. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--knowledge-root` | — | — | Knowledge root for --backfill-sources / --bounce-fold (default: ~/knowledge); auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
-| `--legacy-source-slugs` | off (flag absent) | — | Migrate legacy bare-slug `source:` values to typed `script:<slug>` form (/ design-lock §5). |
+| `--legacy-source-slugs` | off (flag absent) | — | Migrate legacy bare-slug `source:` values to typed `script:<slug>` form. |
 | `--limit` | — | — | --backfill-sources: cap memories acted on per run (bounded resumable batch). Idempotency makes the resume implicit. |
 | `--min-board-sources` | `10` | — | --board-retellings: minimum board-summary citations (default 10). |
 | `--projects-root` | — | — | Transcript root for --backfill-sources (default: ~/.claude/projects). |
@@ -2029,7 +2029,7 @@ Run the librarian pipeline
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--allow-degraded` | off (flag absent) | — | Exit 0 even when the run stopped early for a resource reason (budget / spend-ceiling / entity-share) AND committed ZERO files -- the DEGRADED REFUSAL, which otherwise exits EXIT_LIBRARIAN_REFUSAL (3) by default so a cron wrapper can tell 'compiled nothing' apart from success by exit code alone. The 'librarian-run-degraded reason=... files=0...' marker line is still logged at ERROR either way -- this flag controls only the exit code, not the log line. Opt-in escape hatch for a deliberate deterministic-phases-only / budget-starved run. --strict-budget takes precedence if both are set (see its help). Full exit-code contract: docs/reference/exit-codes.md. |
+| `--allow-degraded` | off (flag absent) | — | Exit 0 even when the run stopped early for a resource reason (budget / spend-ceiling / entity-share) AND committed ZERO files -- the DEGRADED REFUSAL, which otherwise exits EXIT_LIBRARIAN_REFUSAL (3) by default so a cron wrapper can tell 'compiled nothing' apart from success by exit code alone. The 'librarian-run-degraded reason=... files=0...' marker line is still logged at ERROR either way -- this flag controls only the exit code, not the log line. Opt-in escape hatch for a deliberate deterministic-phases-only / budget-starved run. --strict-budget takes precedence if both are set (see its help). Full exit-code contract: https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/exit-codes.md. |
 | `--batch-mode`, `--no-batch-mode` | — | — | Submit tier-2/tier-3 LLM calls via the Anthropic Messages Batch API at a 50%% token discount. Latency-tolerant: most batches finish within an hour, 24h worst case — intended for the nightly run. --no-batch-mode forces the synchronous path even when the env/yaml default is on. Default: ATHENAEUM_BATCH_MODE env, then athenaeum.yaml librarian.batch_mode, then off. |
 | `--cluster-only` | off (flag absent) | — | Only run C2 auto-memory discovery + clustering — skip the entity tier pipeline. Writes the cluster JSONL report and exits. Useful for validating the cluster output before C3. |
 | `--dry-run` | off (flag absent) | — | Run pipeline without writing files or committing |
@@ -2038,14 +2038,14 @@ Run the librarian pipeline
 | `--knowledge-root`, `--path` | — | — | Knowledge git repo root (default: ~/knowledge). --path is an alias, matching init/status/serve. |
 | `--max-api-calls` | — | — | Maximum estimated API calls per run (default: ATHENAEUM_MAX_API_CALLS env, then athenaeum.yaml librarian.max_api_calls, then 800) |
 | `--max-files` | — | — | Stop after processing this many raw files (default: ATHENAEUM_MAX_FILES env, then athenaeum.yaml librarian.max_files, then 50) |
-| `--max-runtime` | — | — | Run-level wall-clock deadline in seconds. On trip the run commits partial progress, releases the lock, and exits 75 (EXIT_GRACEFUL_PARTIAL, resumable; — 124 is reserved for an external kill, e.g. coreutils timeout, and is never returned by this internal check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file loop. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full exit-code contract: docs/reference/exit-codes.md. |
+| `--max-runtime` | — | — | Run-level wall-clock deadline in seconds. On trip the run commits partial progress, releases the lock, and exits 75 (EXIT_GRACEFUL_PARTIAL, resumable; 124 is reserved for an external kill, e.g. coreutils timeout, and is never returned by this internal check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file loop. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full exit-code contract: https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/exit-codes.md. |
 | `--merge-only` | off (flag absent) | — | Only run C3 cluster merge — read the canonical cluster JSONL from the last C2 run and emit wiki/auto-*.md entries. Skips discovery, clustering, and the entity tier pipeline. |
 | `--no-live-session-guard` | off (flag absent) | — | Disable the move-then-retire live-session guard: a memory file whose scope's owning Claude Code session is not provably closed is normally held rather than retired. Overrides the athenaeum.yaml librarian.live_session_guard toggle (default on). Held files are always counted and named in the run summary and --dry-run report, never silently skipped. |
-| `--no-retire` | off (flag absent) | — | Skip the move-then-retire pass: raw auto-memory is neither moved into the wiki nor git-removed. Overrides the athenaeum.yaml librarian.retire toggle (default on). See the README 'Data lifecycle & upgrade impact' section. |
+| `--no-retire` | off (flag absent) | — | Skip the move-then-retire pass: raw auto-memory is neither moved into the wiki nor deleted from git. Overrides the athenaeum.yaml librarian.retire toggle (default on). See https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/guides/upgrading.md. |
 | `--pull` | off (flag absent) | — | Before the run starts, invoke `git pull --ff-only --autostash` on the knowledge repo using the operator's ambient git credentials, so the run compiles against origin's latest. Overrides the athenaeum.yaml librarian.pull_before_run toggle (default off). No-op on --dry-run. A pull failure (e.g. diverged history that --ff-only rejects) is reported as a non-fatal warning; the run proceeds against the local tree. |
 | `--push` | off (flag absent) | — | After a successful run that produced at least one commit, invoke `git push` on the knowledge repo using the operator's ambient git credentials. Overrides the athenaeum.yaml librarian.push_after_run toggle (default off). No-op on --dry-run or when the run produced no commits. A push failure is reported as a non-fatal warning; commits remain local and the next run retries (`git push` is idempotent). |
 | `--raw-root` | — | — | Raw intake directory (default: ~/knowledge/raw) |
-| `--run-type` | — | — | Declare which caller invoked this run, for spend-ledger attribution: `athenaeum spend --by-provider` groups ledger rows by this value, so an operator can tell a scheduled nightly compile's burn apart from an interactive session's. Default: ATHENAEUM_RUN_TYPE env, then 'librarian' (unchanged pre- behavior). The nightly wrapper — which lives in a different repo, not this one — is expected to set the env var rather than pass this flag, since an env var is easier for an external cron/launchd invocation to set; pass 'librarian-nightly' for that case. |
+| `--run-type` | — | — | Declare which caller invoked this run, for spend-ledger attribution: `athenaeum spend --by-provider` groups ledger rows by this value, so an operator can tell a scheduled nightly compile's burn apart from an interactive session's. Default: ATHENAEUM_RUN_TYPE env, then 'librarian'. The nightly wrapper — which lives in a different repo, not this one — is expected to set the env var rather than pass this flag, since an env var is easier for an external cron/launchd invocation to set; pass 'librarian-nightly' for that case. |
 | `--strict-budget` | off (flag absent) | — | Exit nonzero (1) when the run trips the API call budget (the DEGRADED path) instead of the default 0. Opt-in, for exit-code-based alerting; the warning summary and deferred-work manifest are written either way. Broader than a zero-progress refusal (fires on ANY deferral, not just a zero-files one) and wins if both this and --allow-degraded are set. |
 | `--verbose`, `-v` | off (flag absent) | — | Enable debug logging |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 3600 (a real run waits for a live holder, before --max-runtime starts counting; --wait 0 fails fast; --dry-run takes no lock). Exit 75 when still held. |
@@ -2112,13 +2112,13 @@ Start the MCP memory server
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--audience` | — | — | : pin this server to a restricted read scope. Comma-separated role/group ids (e.g. 'operations,voltaire'). The recall tool then returns only pages tagged for one of these roles (plus 'access: open' pages); untagged/confidential/personal pages are withheld. Unset = owner = full access. Overrides ATHENAEUM_AUDIENCE and serve.audience in athenaeum.yaml. |
+| `--audience` | — | — | Pin this server to a restricted read scope. Comma-separated role/group ids (e.g. 'operations,voltaire'). The recall tool then returns only pages tagged for one of these roles (plus 'access: open' pages); untagged/confidential/personal pages are withheld. Unset = owner = full access. Overrides ATHENAEUM_AUDIENCE and serve.audience in athenaeum.yaml. |
 | `--audit-log` | — | — | Path to the per-call remote audit log. Only written under --transport http with auth configured: one JSON line per tool call naming the verified caller, the tool, a digest of its arguments (never the argument text) and which page uids came back (never page text). Refused calls (bad token, scope, non-allowlisted identity) are recorded too. Overrides ATHENAEUM_SERVE_AUDIT_LOG and serve.audit_log in athenaeum.yaml. Unset = <cache-dir>/remote-audit.jsonl. |
 | `--auth-allowed-identities` | — | — | Comma-separated allowlist of identities permitted to use this server: `sub` claim values, or email addresses the issuer marked verified. A token that verifies but presents no allowlisted identity is refused with the same 401 an invalid token gets. Required with --auth-issuer; an empty list is refused rather than read as 'anyone the issuer vouches for'. Overrides ATHENAEUM_SERVE_AUTH_ALLOWED_IDENTITIES and serve.auth.allowed_identities in athenaeum.yaml. |
 | `--auth-issuer` | — | — | Make --transport http an OAuth 2.1 RESOURCE SERVER delegating to this external authorization server. The value is the issuer identifier a bearer token's `iss` claim must carry; its key set is read from <issuer>/.well-known/jwks.json. athenaeum never issues a token, stores a credential or shows a consent screen. Setting this (with --auth-resource and --auth-allowed-identities) is also what lifts the loopback-only bind restriction. Overrides ATHENAEUM_SERVE_AUTH_ISSUER and serve.auth.issuer in athenaeum.yaml. Unset = no auth = loopback only. |
 | `--auth-resource` | — | — | This server's canonical public URL -- the ONE audience this process serves. Every token's `aud` claim must equal it, it is the `resource` advertised in the RFC 9728 protected resource metadata, and it is what a client passes as the `resource` parameter when requesting a token. Never read back from a token claim or a request parameter: one process, one audience. Required with --auth-issuer. Overrides ATHENAEUM_SERVE_AUTH_RESOURCE and serve.auth.resource in athenaeum.yaml. |
 | `--auth-scopes` | — | — | Rename the two OAuth scopes this server requires, as `read=<name>,write=<name>`. A read tool call must carry the read scope and a write tool call the write scope, where read/write is each tool's own readOnlyHint annotation. Both roles are required and must differ. Overrides ATHENAEUM_SERVE_AUTH_SCOPES and serve.auth.scopes in athenaeum.yaml. Unset = athenaeum:read / athenaeum:write. |
-| `--cache-dir` | — | — | Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum).: serve previously hardcoded ~/.cache/athenaeum and ignored ATHENAEUM_CACHE_DIR, so recall could serve a stale/empty index when the compiler wrote elsewhere. |
+| `--cache-dir` | — | — | Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). Point it at the directory the compiler writes to, so recall does not serve a stale or empty index. |
 | `--host` | — | — | Bind address for --transport http (default: 127.0.0.1). While no auth issuer is configured only a loopback address literal is accepted: any 127.0.0.0/8 address, the IPv6 loopback [::1] (brackets optional), or an IPv4-mapped IPv6 loopback. Every other address, and every hostname (names are never resolved), is refused with a non-zero exit before anything binds. Ignored under stdio. Overrides ATHENAEUM_SERVE_HOST and serve.host in athenaeum.yaml. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). |
 | `--path-prefix` | `/mcp` | — | URL path the streamable HTTP endpoint is mounted at (default: /mcp). Ignored under stdio. CLI-only: unlike --transport, --host and --port this knob has no environment variable and no athenaeum.yaml key. |
@@ -2207,7 +2207,7 @@ storage.mapping completeness lint + the deferred (read_policy, adapter) pair che
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--corpus` | — | — | Corpus root to scan for sensitivity_class: frontmatter (default: the --path knowledge root). Always caller-supplied — this lint never falls back to a hardcoded or environment-derived path ('s own AC). |
+| `--corpus` | — | — | Corpus root to scan for sensitivity_class: frontmatter (default: the --path knowledge root). Always caller-supplied — this lint never falls back to a hardcoded or environment-derived path. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON findings instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge); also the default corpus root. |
 
@@ -2217,7 +2217,7 @@ Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixe
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--allowlist` | — | — | Adjudicated allowlist of values that are NOT PII (service accounts, tagged test addresses, example-domain placeholders, identifier/timestamp digit runs the phone axis misreads). Each entry needs a non-empty reason, and is either an exact `value` or an anchored regex `pattern` matched via re.fullmatch -- e.g. a domain-level entry covering every localpart at that domain with one entry. Default: <knowledge-root>/wiki/_pii-allowlist.yml. A missing file means nothing is adjudicated. The allowlist is excluded from its own scan (unblocking). |
+| `--allowlist` | — | — | Adjudicated allowlist of values that are NOT PII (service accounts, tagged test addresses, example-domain placeholders, identifier/timestamp digit runs the phone axis misreads). Each entry needs a non-empty reason, and is either an exact `value` or an anchored regex `pattern` matched via re.fullmatch -- e.g. a domain-level entry covering every localpart at that domain with one entry. Default: <knowledge-root>/wiki/_pii-allowlist.yml. A missing file means nothing is adjudicated. The allowlist is excluded from its own scan. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON findings instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
 
@@ -2241,13 +2241,13 @@ Move archival contact data (emails/phones) off entity pages to the excluded surf
 | `--all` | off (flag absent) | — | Bulk: migrate every entity page (top-level wiki/*.md, skipping _-prefixed queue/index/archive files) that carries contact data. Idempotent — re-running skips already-migrated pages, so a run that dies halfway resumes cleanly with no double-writes. |
 | `--apply` | off (flag absent) | — | Write the changes (rewrite the origin page + create the excluded contact record). Without this flag the command is a dry-run that prints what would change and writes nothing. In bulk mode the dry-run prints a summary (pages affected, records to create), not one diff per page. |
 | `--glob` | — | — | Bulk: migrate every file under wiki/ matching PATTERN (supports recursive ** globs; not restricted to *.md), e.g. an archive to redact in place. Same idempotent/resumable semantics as --all. |
-| `--list-deferred` | off (flag absent) | — | List the pages the rename slice deferred (ambiguous local-part) with their reason, instead of only counting them. This is the operator's manual-naming worklist — deliberately never guesses a display name, so the deferred set is work a human has to do and needs to be enumerable. |
+| `--list-deferred` | off (flag absent) | — | List the pages the rename slice deferred (ambiguous local-part) with their reason, instead of only counting them. This is the operator's manual-naming worklist — the rename deliberately never guesses a display name, so the deferred set is work a human has to do and needs to be enumerable. |
 | `--page` | — | — | Path to a single live entity wiki page to migrate. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
 | `--reindex` | off (flag absent) | — | After a successful --apply, rebuild the search index so the migrated contact data is no longer recallable. Rewriting a page changes its content hash, so an incremental reindex evicts the stale index entry and re-embeds the scrubbed text — WITHOUT this, --apply leaves the pre-migration text live in the index and every migrated address stays reachable via recall. Ignored on a dry-run (nothing changed to reindex). |
-| `--rename-name-email` | off (flag absent) | — | Also migrate the name-is-an-email population: a page whose name:/preferred_name: IS an email address (the carve-out) is renamed to a display name derived from the local-part (e.g. jane.doe@example.com -> 'Jane Doe'), the address is moved to the excluded contact record, and inbound [[wikilink]]s are rewritten to the new slug. An ambiguous local-part (role address, +tag, initial-blob, numeric/opaque) is left unrenamed and counted as a residual rather than guessed at. Scoped by whichever target selector is in use (--page / --all / --glob); combines with the ordinary contact-data migration in the same run unless --rename-only is given. |
-| `--rename-only` | off (flag absent) | — | Run ONLY the name-is-an-email rename slice; skip the body-text contact-data migration entirely. Implies --rename-name-email. Use this when the body-migration pass would act on findings you do not want migrated — e.g. while the phone axis still carries detector false positives, where a full --all --apply would redact real prose (; the failure mode spent two restore passes repairing). |
-| `--rename-to` | — | — | Operator-supplied display name for a --page rename. refuses to GUESS a name from an ambiguous local-part, but offered no way to supply one — so the deferred population had no route through the tool and could only be hand-edited, which skips the excluded record, the slug rename and the inbound-link rewrite. This is a human asserting the name, so it bypasses the confidence gate by design. Requires --page and --rename-name-email (or --rename-only). |
+| `--rename-name-email` | off (flag absent) | — | Also migrate the name-is-an-email population: a page whose name:/preferred_name: IS an email address is renamed to a display name derived from the local-part (e.g. jane.doe@example.com -> 'Jane Doe'), the address is moved to the excluded contact record, and inbound [[wikilink]]s are rewritten to the new slug. An ambiguous local-part (role address, +tag, initial-blob, numeric/opaque) is left unrenamed and counted as a residual rather than guessed at. Scoped by whichever target selector is in use (--page / --all / --glob); combines with the ordinary contact-data migration in the same run unless --rename-only is given. |
+| `--rename-only` | off (flag absent) | — | Run ONLY the name-is-an-email rename slice; skip the body-text contact-data migration entirely. Implies --rename-name-email. Use this when the body-migration pass would act on findings you do not want migrated — e.g. while the phone axis still carries detector false positives, where a full --all --apply would redact real prose. |
+| `--rename-to` | — | — | Operator-supplied display name for a --page rename. The rename refuses to GUESS a name from an ambiguous local-part; this flag supplies one, where the only alternative is a hand-edit, which skips the excluded record, the slug rename and the inbound-link rewrite. This is a human asserting the name, so it bypasses the confidence gate by design. Requires --page and --rename-name-email (or --rename-only). |
 
 ## `athenaeum storage move-type`
 
@@ -2330,7 +2330,7 @@ Meaning-based subject: population over the comparator-eligible wiki pages (conce
 | `--cache-dir` | — | — | Cache directory holding the spend ledger consulted for the per-day ceiling (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum). Collection mode only. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--from-report` | — | — | Replay PATH's decisions (zero LLM spend, no LLM client constructed). Requires --apply; refused otherwise. Refuses unless --path is a git repository, the run lock can be acquired, and no target page has uncommitted changes. Warns (does not refuse) when no `athenaeum quiesce` sentinel is active. Never commits -- the operator commits. |
-| `--include-raw-members` | — | — | : additionally run meaning-based subject population over the raw auto-memory cluster members named in this clusters JSONL file (see `athenaeum measure coordinate-coverage --clusters`), additive to the wiki-page pass above -- same dry-run-by-default, --resume, spend-ceiling, fail-closed, and --from-report --apply contract. Collection mode only; a replayed --from-report --apply always applies every row a report carries, wiki or raw, with no separate flag needed. |
+| `--include-raw-members` | — | — | Additionally run meaning-based subject population over the raw auto-memory cluster members named in this clusters JSONL file (see `athenaeum measure coordinate-coverage --clusters`), additive to the wiki-page pass above -- same dry-run-by-default, --resume, spend-ceiling, fail-closed, and --from-report --apply contract. Collection mode only; a replayed --from-report --apply always applies every row a report carries, wiki or raw, with no separate flag needed. |
 | `--json` | off (flag absent) | — | Emit a machine-readable JSON summary instead of plain text. |
 | `--limit` | — | — | Stop after this many NEWLY-decided pages this run (a deliberate, zero-error pause -- never counts a replayed --resume row). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). |
@@ -2349,7 +2349,7 @@ Report the two-surface divergence for a REGISTERED field (wiki frontmatter vs. t
 | `--field` | — | bounced, do_not_email | Registered field to check. |
 | `--json` | off (flag absent) | — | Emit the report as JSON instead of plain text. Carries the same opaque handles — no addresses or names in either form. |
 | `--path` | `~/knowledge` | — | Knowledge-base root to report on. Both surfaces are resolved from it (the contacts/excluded surface through the configured storage mapping). |
-| `--report-only` | off (flag absent) | — | Preserve the pre- exit-0-unless-unreadable contract for interactive inspection: never fail on divergence, only on an unreadable surface. Do not pass this from an unattended caller — it is exactly the inert behavior generalizes past. |
+| `--report-only` | off (flag absent) | — | Preserve the older exit-0-unless-unreadable contract for interactive inspection: never fail on divergence, only on an unreadable surface. Do not pass this from an unattended caller — a divergence would go unnoticed. |
 | `--wiki-root` | — | — | Override the wiki surface root (defaults to <path>/wiki). |
 
 ## `athenaeum test-mcp`
@@ -2407,7 +2407,7 @@ Per-claim usage report (pushed / referenced / last-referenced) computed from the
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--claim-id` | — | — | Report usage for a single claim id only. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
-| `--path`, `--knowledge-root` | `~/knowledge` | — | Knowledge directory whose wiki/ AC4-relocated push-records ledger this report reads (default: ~/knowledge).. |
+| `--path`, `--knowledge-root` | `~/knowledge` | — | Knowledge directory whose wiki/ push-records ledger this report reads (default: ~/knowledge). |
 | `--since` | — | — | Window lower bound: relative (7d/24h/30m/2w) or absolute ISO-8601. Default: the whole ledger. |
 
 ## `athenaeum verdicts`
@@ -2467,9 +2467,9 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--editor` | — | — | Command used to open a clicked page (default: subl). Split with shell-like quoting and executed as an argv list, never via a shell. |
-| `--json` | off (flag absent) | — | Print the viewer payload (what /data.json serves) once to stdout as one JSON object, then exit 0 without binding a port or opening a browser. On a ledger failure exits 1 with the reason on stderr and nothing on stdout. Shape: docs/reference/data-formats.md ('Viewer payload'). |
+| `--json` | off (flag absent) | — | Print the viewer payload (what /data.json serves) once to stdout as one JSON object, then exit 0 without binding a port or opening a browser. On a ledger failure exits 1 with the reason on stderr and nothing on stdout. Shape: https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/reference/data-formats.md ('Viewer payload'). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--poll-interval` | `3.0` | — | Seconds between the served page's automatic /data.json polls, so a live session updates without a manual reload (default: 3.0s). Each poll is a full ledger drain, so lower this with care. Pass 0 to disable polling (manual reload only, the pre- behaviour); an operator can also pause/resume live updates from the page itself. |
+| `--poll-interval` | `3.0` | — | Seconds between the served page's automatic /data.json polls, so a live session updates without a manual reload (default: 3.0s). Each poll is a full ledger drain, so lower this with care. Pass 0 to disable polling (manual reload only); an operator can also pause/resume live updates from the page itself. |
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
 | `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |

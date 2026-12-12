@@ -114,10 +114,9 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
     t_parser = subparsers.add_parser(
         "triage",
         help=(
-            "Agent triage lane over the unified decision queue (issue "
-            "athenaeum#1995): prepares authority items for the human, "
-            "absorbs research-resolvable competence items through the "
-            "same `decisions answer` interface. Modes: run, report."
+            "Agent triage lane over the unified decision queue: prepares authority items for the "
+            "human, absorbs research-resolvable competence items through the same `decisions "
+            "answer` interface. Modes: run, report."
         ),
     )
     t_parser.set_defaults(func=_cmd_triage_dispatch)

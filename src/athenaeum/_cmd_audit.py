@@ -210,9 +210,9 @@ def add_audit_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``audit``."""
     parser = subparsers.add_parser(
         "audit",
-        help="Read-and-reason audit pass over wiki pages: stamps last_audited/"
-        "audit_version, fills determinable valid_from/valid_until/claimed_scope "
-        "(issue athenaeum#1624). Dry-run by default; --apply writes.",
+        help="Read-and-reason audit pass over wiki pages: stamps last_audited/audit_version, fills "
+        "determinable valid_from/valid_until/claimed_scope. Dry-run by default; --apply "
+        "writes.",
     )
     parser.add_argument(
         "--path",
@@ -279,11 +279,11 @@ def add_audit_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--stale",
         action="store_true",
-        help="Report mode (issue athenaeum#1630): list pages whose last_audited "
-        "is missing/older than audit.stale_after_days, or whose audit_version "
-        "is behind the current version, oldest/never-audited first. Read-only "
-        "-- ignores --apply/--batch/--sample/--seed/--uids/--mechanical-dry-run; "
-        "honors --path/--json/--limit.",
+        help="Report mode: list pages whose last_audited is missing/older than "
+        "audit.stale_after_days, or whose audit_version is behind the current version, "
+        "oldest/never-audited first. Read-only -- ignores "
+        "--apply/--batch/--sample/--seed/--uids/--mechanical-dry-run; honors "
+        "--path/--json/--limit.",
     )
     _add_lock_args(parser)
     parser.set_defaults(func=cmd_audit)

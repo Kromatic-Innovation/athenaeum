@@ -116,7 +116,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
@@ -716,13 +716,10 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_parser = subparsers.add_parser(
         "push-metrics",
         help=(
-            "Push-precision + coverage baseline: compute/record the "
-            "precision snapshot, sample sessions for a human-reviewed "
-            "coverage-audit worksheet (issue athenaeum#711), record a "
-            "single hook-path push (issue athenaeum#1478), stream the "
-            "documented NDJSON tail contract over the ledgers (issue "
-            "athenaeum#1479), and sample/score the `used` heuristic "
-            "against human labels (issue athenaeum#2302)."
+            "Push-precision + coverage baseline: compute/record the precision snapshot, sample "
+            "sessions for a human-reviewed coverage-audit worksheet, record a single hook-path "
+            "push, stream the documented NDJSON tail contract over the ledgers, and sample/score "
+            "the `used` heuristic against human labels."
         ),
     )
     p_parser.set_defaults(func=cmd_push_metrics)
@@ -772,34 +769,29 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
     baseline_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Compute and display the baseline without writing to "
-        "--docs-path. This is the read-only way to check whether a baseline "
-        "is computable (issue athenaeum#795) — combine with --json for a "
-        "read-only machine-readable inspection. Note: --json alone does NOT "
-        "suppress the write; use --dry-run for that.",
+        help="Compute and display the baseline without writing to --docs-path. This is the "
+        "read-only way to check whether a baseline is computable — combine with --json for a "
+        "read-only machine-readable inspection. Note: --json alone does NOT suppress the "
+        "write; use --dry-run for that.",
     )
     baseline_p.add_argument(
         "--exclude-session",
         action="append",
         default=None,
         metavar="SESSION_ID",
-        help="Exclude a KNOWN-synthetic session id (e.g. one that ran the "
-        "test suite and leaked fixture pushes into the ledger, issue "
-        "athenaeum#791) from the precision/session counts. Repeatable. "
-        "Excluded sessions and their record counts are always reported, "
-        "never silently dropped. Accepts the full session id or an "
-        "unambiguous prefix of exactly one known session id (issue "
-        "athenaeum#987); a value matching zero or multiple known session "
-        "ids is a hard error (exit 1), never a silent zero-effect success.",
+        help="Exclude a KNOWN-synthetic session id (e.g. one that ran the test suite and leaked "
+        "fixture pushes into the ledger) from the precision/session counts. Repeatable. "
+        "Excluded sessions and their record counts are always reported, never silently "
+        "dropped. Accepts the full session id or an unambiguous prefix of exactly one known "
+        "session id; a value matching zero or multiple known session ids is a hard error "
+        "(exit 1), never a silent zero-effect success.",
     )
 
     coverage_p = p_sub.add_parser(
         "coverage-audit",
-        help="Sample N sessions' push records into a worksheet of the "
-        "structural facts hash-only records support (candidate-pool size, "
-        "tier/scope concentration, filter removal, policy-set bounds) — "
-        "never a per-candidate marking or a measured miss rate "
-        "(athenaeum#1036).",
+        help="Sample N sessions' push records into a worksheet of the structural facts hash-only "
+        "records support (candidate-pool size, tier/scope concentration, filter removal, "
+        "policy-set bounds) — never a per-candidate marking or a measured miss rate.",
     )
     _add_common(coverage_p)
     coverage_p.add_argument(
@@ -825,21 +817,18 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="append",
         default=None,
         metavar="SESSION_ID",
-        help="Exclude a KNOWN-synthetic session id (same semantics as "
-        "`baseline --exclude-session`, issue athenaeum#791) from being "
-        "sampled and from other sessions' candidate lists. Repeatable. "
-        "Excluded sessions and their record counts are always reported, "
-        "never silently dropped. Accepts the full session id or an "
-        "unambiguous prefix of exactly one known session id (issue "
-        "athenaeum#987); a value matching zero or multiple known session "
-        "ids is a hard error (exit 1), never a silent zero-effect success.",
+        help="Exclude a KNOWN-synthetic session id (same semantics as `baseline "
+        "--exclude-session`) from being sampled and from other sessions' candidate lists. "
+        "Repeatable. Excluded sessions and their record counts are always reported, never "
+        "silently dropped. Accepts the full session id or an unambiguous prefix of exactly "
+        "one known session id; a value matching zero or multiple known session ids is a hard "
+        "error (exit 1), never a silent zero-effect success.",
     )
 
     liveness_p = p_sub.add_parser(
         "liveness",
-        help="Read-only assertion (issue athenaeum#1422): PASS if any of the "
-        "most recent --window rows is sidecar-tagged, FAIL (exit 1) if "
-        "--window rows exist and none is, INCONCLUSIVE (exit 0) if fewer "
+        help="Read-only assertion: PASS if any of the most recent --window rows is sidecar-tagged, "
+        "FAIL (exit 1) if --window rows exist and none is, INCONCLUSIVE (exit 0) if fewer "
         "than --window rows are recorded (including an absent ledger).",
     )
     _add_common(liveness_p)
@@ -852,13 +841,11 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
     )
     record_p = p_sub.add_parser(
         "record",
-        help="Record one hook-path push (issue athenaeum#1478): the "
-        "fire-and-forget entry point the per-turn UserPromptSubmit recall "
-        "hook calls with the session id and the ids it actually injected. "
-        "Writes a push record tagged source=hook, distinct from an "
-        "explicit MCP `recall` push (no source key) and the `athenaeum "
-        "context` sidecar adapter (source=sidecar, issue athenaeum#1362). "
-        "Always exits 0 — see this subcommand's own docstring.",
+        help="Record one hook-path push: the fire-and-forget entry point the per-turn "
+        "UserPromptSubmit recall hook calls with the session id and the ids it actually "
+        "injected. Writes a push record tagged source=hook, distinct from an explicit MCP "
+        "`recall` push (no source key) and the `athenaeum context` sidecar adapter "
+        "(source=sidecar). Always exits 0 — see this subcommand's own docstring."
     )
     _add_common(record_p)
     record_p.add_argument(
@@ -897,12 +884,11 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     tail_p = p_sub.add_parser(
         "tail",
-        help="Stream NDJSON — one object per push record and per "
-        "reference-determination record, newest-last (issue athenaeum#1479). "
-        "Read-only; never mutates the ledgers. See "
-        "docs/reference/configuration.md ('push-metrics tail — the public "
-        "NDJSON contract') for the documented --json record shape, schema "
-        "version, and compatibility note.",
+        help="Stream NDJSON — one object per push record and per reference-determination record, "
+        "newest-last. Read-only; never mutates the ledgers. See "
+        "'push-metrics tail — the public NDJSON contract' in "
+        f"{DOCS_URL}reference/configuration.md "
+        "for the documented --json record shape, schema version, and compatibility note.",
     )
     _add_common(tail_p)
     tail_p.add_argument(
@@ -936,18 +922,16 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=int,
         default=None,
         metavar="N",
-        help="With --reference-only: emit the latest reference record of each "
-        "of the last N distinct sessions, oldest first, reading only the end "
-        "of the reference ledger (issue athenaeum#3733). 0 emits nothing. "
-        "Ignores --session/--since; cannot be combined with --follow.",
+        help="With --reference-only: emit the latest reference record of each of the last N "
+        "distinct sessions, oldest first, reading only the end of the reference ledger. 0 "
+        "emits nothing. Ignores --session/--since; cannot be combined with --follow.",
     )
 
     sample_p = p_sub.add_parser(
         "sample-for-labelling",
-        help="Stratified sample of pushed pages, by session-length bucket "
-        "and population, written as a labelling-ready JSONL worksheet "
-        "(athenaeum#2302). Tooling only — never fills in the relevant/"
-        "changed_work judgments itself.",
+        help="Stratified sample of pushed pages, by session-length bucket and population, written "
+        "as a labelling-ready JSONL worksheet. Tooling only — never fills in the "
+        "relevant/changed_work judgments itself.",
     )
     _add_common(sample_p)
     sample_p.add_argument(
@@ -996,10 +980,9 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     score_p = p_sub.add_parser(
         "score-used",
-        help="Score the `used` heuristic (push_metrics.determine_references) "
-        "against a human-labelled file: precision, recall, and the "
-        "relevant/irrelevant breakdown of unused pushes, with Wilson "
-        "confidence intervals (athenaeum#2302).",
+        help="Score the `used` heuristic (push_metrics.determine_references) against a "
+        "human-labelled file: precision, recall, and the relevant/irrelevant breakdown of "
+        "unused pushes, with Wilson confidence intervals.",
     )
     _add_common(score_p)
     score_p.add_argument(
@@ -1037,17 +1020,14 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
     )
     follow_through_p = p_sub.add_parser(
         "follow-through",
-        help="Per-pushed-page classification (issue athenaeum#2301): joins "
-        "the push ledger to the pushing sessions' own transcripts and "
-        "reports, in counts and rates only (no session ids, page ids, page "
-        "text or query text), whether each pushed page was opened "
-        "afterward (via recall/read_entity/a file read), cited without "
-        "opening, neither, or opened in a session that never pushed it. "
-        "Only an open AFTER the push counts as following it. No model "
-        "calls. Segmented by session length (user turns) and by "
-        "interactive-vs-headless, a launch-surface proxy read from the "
-        "transcript 'entrypoint' field (see athenaeum.follow_through's "
-        "module docstring).",
+        help="Per-pushed-page classification: joins the push ledger to the pushing sessions' own "
+        "transcripts and reports, in counts and rates only (no session ids, page ids, page "
+        "text or query text), whether each pushed page was opened afterward (via "
+        "recall/read_entity/a file read), cited without opening, neither, or opened in a "
+        "session that never pushed it. Only an open AFTER the push counts as following it. No "
+        "model calls. Segmented by session length (user turns) and by "
+        "interactive-vs-headless, a launch-surface proxy read from the transcript "
+        "'entrypoint' field (see athenaeum.follow_through's module docstring).",
     )
     follow_through_p.add_argument(
         "--cache-dir",
@@ -1087,13 +1067,11 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     pull_diag_p = p_sub.add_parser(
         "pull-diagnosis",
-        help="Per turn window that received a proactive push (issue "
-        "athenaeum#3032): how often the agent pulled, from athenaeum "
-        "(recall/read_entity calls) or from native auto-memory (a read of a "
-        "topic file under projects/<scope>/memory/), and whether the recall "
-        "tool was deferred behind tool search or its server failed. Counts "
-        "and rates only (no session ids, page ids, paths or text); no model "
-        "calls; read-only.",
+        help="Per turn window that received a proactive push: how often the agent pulled, from "
+        "athenaeum (recall/read_entity calls) or from native auto-memory (a read of a topic "
+        "file under projects/<scope>/memory/), and whether the recall tool was deferred "
+        "behind tool search or its server failed. Counts and rates only (no session ids, page "
+        "ids, paths or text); no model calls; read-only.",
     )
     pull_diag_p.add_argument(
         "--cache-dir",

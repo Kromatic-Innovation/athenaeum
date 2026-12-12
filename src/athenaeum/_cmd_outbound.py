@@ -114,9 +114,8 @@ def add_outbound_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum outbound-lint`` on ``subparsers`` (issue athenaeum#455)."""
     parser = subparsers.add_parser(
         "outbound-lint",
-        help="Scan outbound-destined text for PII (emails/phones) before it "
-        "ships; flag findings (default) or --redact them. Offline, "
-        "deterministic (issue athenaeum#455).",
+        help="Scan outbound-destined text for PII (emails/phones) before it ships; flag findings "
+        "(default) or --redact them. Offline, deterministic.",
     )
 
     src = parser.add_mutually_exclusive_group()

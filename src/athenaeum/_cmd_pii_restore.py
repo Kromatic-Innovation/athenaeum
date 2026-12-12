@@ -50,9 +50,8 @@ def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum pii-restore`` and its flags on *subparsers*."""
     p = subparsers.add_parser(
         "pii-restore",
-        help="Anchored PII-restore: recover non-PII tokens a "
-        "[contact redacted -> excluded surface] marker replaced, via "
-        "rename-following and retro-filename history lookup (issue athenaeum#1037). "
+        help="Anchored PII-restore: recover non-PII tokens a [contact redacted -> excluded "
+        "surface] marker replaced, via rename-following and retro-filename history lookup. "
         "Default is dry-run; pass --apply to write fixes.",
     )
     p.add_argument(
@@ -82,10 +81,10 @@ def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reindex",
         action="store_true",
-        help="After a successful --apply, rebuild the search index so restored "
-        "text replaces corrupted text in the vector/fts5 index (issue athenaeum#1037). "
-        "Rewriting a page changes its content hash -- WITHOUT this, --apply "
-        "leaves the corrupted prose live in the index. Ignored on a dry-run.",
+        help="After a successful --apply, rebuild the search index so restored text replaces "
+        "corrupted text in the vector/fts5 index. Rewriting a page changes its content hash "
+        "-- WITHOUT this, --apply leaves the corrupted prose live in the index. Ignored on a "
+        "dry-run.",
     )
     p.add_argument(
         "--limit",

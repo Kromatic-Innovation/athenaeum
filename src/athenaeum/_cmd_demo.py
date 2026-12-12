@@ -566,11 +566,10 @@ def add_demo_subparser(subparsers: argparse._SubParsersAction) -> None:
             "the session id, picks a free port, and opens a browser."
         ),
         description=(
-            "One-command launch of the localhost-only recall viewer (issue "
-            "athenaeum#1525). Run with no arguments inside a Claude Code "
-            "session and it scopes itself to that session, binds a free port, "
-            "and opens the page. Equivalent to `athenaeum viewer --session "
-            "<this session>` with the ceremony removed."
+            "One-command launch of the localhost-only recall viewer. Run with no arguments inside "
+            "a Claude Code session and it scopes itself to that session, binds a free port, and "
+            "opens the page. Equivalent to `athenaeum viewer --session <this session>` without the "
+            "extra steps."
         ),
     )
     demo_p.add_argument(
@@ -620,14 +619,12 @@ def add_demo_subparser(subparsers: argparse._SubParsersAction) -> None:
     demo_p.add_argument(
         "--list-sessions",
         action="store_true",
-        help="Print sessions with recall activity (newest last-activity "
-        "first), including an items-pushed count and whether each has ended, "
-        "then exit 0 without binding a port or starting a server (issue "
-        "athenaeum#1531). The count sums pushed_count across the session's "
-        "push records, so an item pushed on N turns counts N times -- it is "
-        "not distinct pages, which is what the viewer's header counts (issue "
-        "athenaeum#1543). Use this to find a session worth demoing, then pass "
-        "its id via --session.",
+        help="Print sessions with recall activity (newest last-activity first), including an "
+        "items-pushed count and whether each has ended, then exit 0 without binding a port or "
+        "starting a server. The count sums pushed_count across the session's push records, so "
+        "an item pushed on N turns counts N times -- it is not distinct pages, which is what "
+        "the viewer's header counts. Use this to find a session worth demoing, then pass its "
+        "id via --session.",
     )
     demo_p.add_argument(
         "--limit",
