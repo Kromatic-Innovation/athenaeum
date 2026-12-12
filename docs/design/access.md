@@ -261,6 +261,25 @@ it: nothing else is substituted. The librarian asks for the store at the default
 storage location. An unknown `store:` name allows nothing (a typo must not open
 a store to every provider); a location no store claims has no condition.
 
+### Filing a note with the submitter's rights
+
+`athenaeum.routing.file_note` files a note into stores using what the
+*submitter* may do, never what the librarian may do. The note lands in
+`intake:<submitter>`. `athenaeum.access.filing_context(record, target)` reads
+the submitter's grants again at filing time and is capped at `write` and
+`propose`; it carries `replayed` and may be called from `file_note` only (a
+test scans the source for this). A submitter with no grants files nothing and
+the note is not classified.
+
+The classifier is offered only the providers every store the submitter can
+write or propose to allows; when none is left, classification uses rules only.
+Automatic filing needs `auto_file_for` to name the submitter, `write`, and a
+store that is not a publishing store (`publishing` set). Other readable
+candidates become private suggestions; a publishing store is confirmed only
+through a local channel. Holding only `propose` files a proposal, unless the
+store sets `propose: false`. A candidate the submitter can neither write to,
+propose to nor read is dropped silently.
+
 ## 6. The source label: an immutable core plus a receiver envelope
 
 *Shipped* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one

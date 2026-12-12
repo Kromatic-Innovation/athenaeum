@@ -30,6 +30,11 @@ Exported:
   providers a store's content may be sent to (its ``llm`` list; the
   intersection across stores). Routines ask it and pass the answer to the
   provider module, which imports no access code (athenaeum#3297).
+* :func:`filing_context`, :class:`FilingContext`, :class:`FilingRecord` and
+  :func:`is_local_channel` from :mod:`athenaeum.access.filing` (named so that it
+  does not shadow the facade function ``athenaeum.access.filing_context``): what
+  a note's submitter may do in a target store at filing time, capped at write and
+  propose. Only :func:`athenaeum.routing.file_note` may call it (athenaeum#3299).
 * :mod:`athenaeum.access.install_key`, the per-installation Ed25519 key, as
   ``athenaeum.access.install_key`` (athenaeum#3290).
 * :func:`authorizer`, :class:`AccessAuthorizer` and :func:`authorizing` from
@@ -68,6 +73,12 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
+    from athenaeum.access.filing import (
+        FilingContext,
+        FilingRecord,
+        filing_context,
+        is_local_channel,
+    )
     from athenaeum.access.policy import Policy, PolicyError, compile_policy, load_policy
     from athenaeum.access.predicate import can
     from athenaeum.access.principals import (
@@ -105,6 +116,10 @@ __all__ = [
     "Decision",
     "decide",
     "allowed_providers",
+    "FilingContext",
+    "FilingRecord",
+    "filing_context",
+    "is_local_channel",
     "LABELS_NOT_VERIFIES_SENTENCE",
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
@@ -183,6 +198,7 @@ _VOCAB_NAMES = frozenset(
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
+_FILING_NAMES = frozenset({"FilingContext", "FilingRecord", "filing_context", "is_local_channel"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 
 
@@ -203,6 +219,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import decision
 
         return getattr(decision, name)
+    if name in _FILING_NAMES:
+        from athenaeum.access import filing
+
+        return getattr(filing, name)
     if name in _POLICY_NAMES:
         from athenaeum.access import policy
 

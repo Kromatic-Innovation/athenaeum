@@ -235,6 +235,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.routing.file_note` files a note into stores with the submitter's
+  rights, never the librarian's. The note lands in `intake:<submitter>`; the
+  classifier is offered only the model providers every store the submitter can
+  write or propose to allows (none left means rules only); automatic filing
+  goes only into a non-publishing store whose `auto_file_for` names the
+  submitter and where the submitter holds `write`; every other readable
+  candidate becomes a private suggestion, a publishing store is confirmed only
+  through a local channel, and a submitter holding only `propose` gets a
+  proposal filed. A submitter with no grants (a leaver) files nothing. The
+  grants are read again at filing time by `athenaeum.access.filing_context`,
+  capped at `write` and `propose`, carrying `replayed`, and callable only from
+  `file_note`. A store's `publishing:` now also accepts `true` or `false`
+  (athenaeum#3299).
 - `athenaeum.access.xqueue` is the cross-store question queue (athenaeum#3302). When
   the deployment has an `access:` block with `detector: {read: true}`, a page pair the
   wiki dedup pass finds on two stores is queued as a question holding the two page
