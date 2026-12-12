@@ -489,6 +489,7 @@ wb05-mcp-memory,tests/test_mcp_steered_recall.py
 wb24-metrics,tests/test_measure_cli.py
 wb25-ops-host,tests/test_measure_contradiction_baseline.py
 wb22-subjects-owner,tests/test_measure_coordinate_coverage_cli.py
+wb22-subjects-owner,tests/test_measure_reporting_open_store.py
 wx-shared,tests/test_measure_retrieval_entry_point.py
 wx-shared,tests/test_measure_session_shapes.py
 wb24-metrics,tests/test_measurement_docs.py

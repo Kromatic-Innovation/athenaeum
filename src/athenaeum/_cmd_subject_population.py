@@ -342,7 +342,12 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 
 
 def _cmd_apply_from_report(args: argparse.Namespace) -> int:
+    from athenaeum.storage import facade_for
+
     knowledge_root = _resolve_knowledge_root(args)
+    # Held for the whole command, so the page and registry writes below run under the
+    # root's open store (athenaeum#3851) rather than whatever the process table kept.
+    store = facade_for(knowledge_root)  # noqa: F841
     if not _has_history(knowledge_root):
         print(f"error: {knowledge_root} is not a git repository", file=sys.stderr)
         return 1
