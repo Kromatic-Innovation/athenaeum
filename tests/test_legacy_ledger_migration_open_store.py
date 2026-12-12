@@ -9,6 +9,7 @@ unbound branch of ``DirView._access``, while the migration itself still happens.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -77,3 +78,52 @@ def test_negative_control_unbound_without_the_store(
 
     ops = {w.op for w in writes.from_modules("spend.py")}
     assert {"put", "delete"} <= ops, writes.describe()
+
+
+def _assert_migrated(wiki_root: Path, resolved: Path, filename: str) -> None:
+    assert resolved.read_text(encoding="utf-8") == RECORDS
+    assert not (wiki_root / filename).exists()
+    assert not (wiki_root / (filename + ".migrating")).exists()
+
+
+@pytest.mark.parametrize(("resolve", "filename"), CASES)
+def test_cache_dir_inside_the_knowledge_root_still_migrates(
+    tmp_path: Path, resolve: Callable[..., Path], filename: str
+) -> None:
+    """A cache dir inside the knowledge root cannot share it with an open store, so the
+    migration opens none and completes as it always did."""
+    wiki_root = tmp_path / "kr" / "wiki"
+    cache_dir = tmp_path / "kr" / "cache"
+    wiki_root.mkdir(parents=True)
+    cache_dir.mkdir()
+    (wiki_root / filename).write_text(RECORDS, encoding="utf-8")
+
+    resolved = resolve(wiki_root, cache_dir=cache_dir)
+
+    assert resolved == cache_dir / filename
+    _assert_migrated(wiki_root, resolved, filename)
+
+
+@pytest.mark.parametrize(("resolve", "filename"), CASES)
+def test_a_thread_with_no_ambient_caller_still_migrates(
+    tmp_path: Path, resolve: Callable[..., Path], filename: str
+) -> None:
+    """The store refuses every call with no caller, so the migration opens none and
+    completes as it always did."""
+    wiki_root, cache_dir = _roots(tmp_path)
+    (wiki_root / filename).write_text(RECORDS, encoding="utf-8")
+    out: list[Path] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            out.append(resolve(wiki_root, cache_dir=cache_dir))
+        except BaseException as exc:  # noqa: BLE001 - re-asserted below
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+
+    assert errors == []
+    _assert_migrated(wiki_root, out[0], filename)

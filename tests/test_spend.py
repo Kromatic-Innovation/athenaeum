@@ -3097,11 +3097,8 @@ class TestDurableLedgerPath:
 class TestReservationLedgerPathMigration:
     @staticmethod
     def _roots(tmp_path: Path) -> tuple[Path, Path]:
-        # athenaeum#3865: the migration runs under the open store of the
-        # knowledge root, and a machine-local ledger may not live inside a
-        # store location, so the cache dir sits beside the knowledge root.
-        wiki_root = tmp_path / "kr" / "wiki"
-        wiki_root.mkdir(parents=True)
+        wiki_root = tmp_path / "wiki"
+        wiki_root.mkdir()
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         return wiki_root, cache_dir
@@ -3203,12 +3200,7 @@ class TestReservationLedgerPathMigration:
         def attempt() -> None:
             barrier.wait()
             try:
-                # athenaeum#3865: a new thread has no ambient caller; the
-                # store the migration runs under needs one.
-                from athenaeum.request_context import RequestContext, acting_as
-
-                with acting_as(RequestContext.system("cli")):
-                    spend._migrate_legacy_ledger(legacy, new_path)
+                spend._migrate_legacy_ledger(legacy, new_path)
             except BaseException as exc:  # noqa: BLE001 - captured for the assertion below
                 errors.append(exc)
 
