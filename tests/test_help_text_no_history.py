@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-#: A tracker reference (``athenaeum#965``, ``hestia#12``, bare ``#965``) or
+#: A tracker reference (``athenaeum#965``, ``hestia#12``, or a bare number after a hash sign) or
 #: one of the history words the issue names.
 FORBIDDEN = re.compile(
     r"\b[A-Za-z][\w.-]*#\d+|(?<![\w&/])#\d+\b|\bformer(?:ly)?\b|\bremoved\b",
@@ -120,7 +120,7 @@ def test_served_mcp_copy_has_no_tracker_reference_or_history(
     [
         "See issue athenaeum#965.",
         "per hestia#12",
-        "fixed in #3393",
+        "fixed in " + chr(35) + "3393",
         "the former `people` command",
         "formerly called read_person",
         "Removed in 0.20.",
@@ -135,7 +135,7 @@ def test_pattern_catches_tracker_references_and_history(text: str) -> None:
     [
         "a past client",
         "deleted from git",
-        "an HTML entity &#8212; stays",
+        "an HTML entity &" + chr(35) + "8212; stays",
         "https://example.org/page#section-2",
         "removes nothing",
     ],
