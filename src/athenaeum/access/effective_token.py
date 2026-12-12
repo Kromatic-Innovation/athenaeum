@@ -26,15 +26,18 @@ Rules, by store kind and item:
     asserter is not ``self`` at ``declared``, or any token at ``local-account``) is
     unchanged.
 
-Callers apply this to the **incoming** claim only. A stored page value carries no
-label (``field_sources`` holds the source only), so re-typing it would demote every
+Callers apply this to the **incoming** claim only, and store the incoming claim's
+write under the effective token (``claude:ada``, not ``user:ada``), so a remote claim
+of ``user`` never becomes a tier-1 incumbent. A stored page value carries no label
+(``field_sources`` holds the source only), so re-typing an incumbent would demote every
 stored ``user`` value, an operator's own included, and let a remote claim newly
-overwrite it. An incumbent keeps the rank its own source token gives it
-(athenaeum#3294, operator ruling: incoming claims only). The cost: a stored value a
-remote caller wrote as ``user`` before this change keeps tier 1 until it is corrected
-locally.
+overwrite it. An incumbent keeps the rank its own source token gives it (athenaeum#3294,
+operator ruling: incoming claims only). The cost: a value a remote caller wrote as
+``user`` before this change keeps tier 1 until it is corrected locally. A rule here
+can only demote: a token already ranked below ``claude`` keeps its rank.
 
-The declared claim stays in the record: nothing here rewrites a stored source.
+The declared claim stays in the record (the batch envelope and the correction result
+keep the source as declared): nothing here rewrites an already stored source.
 
 Layering: L3 (access). Imports the policy and vocabularies of this package and the
 L1 source parser.
@@ -47,6 +50,7 @@ from typing import Any
 
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.vocab import AsserterKind, Authorship
+from athenaeum.precedence import source_rank
 from athenaeum.provenance import parse_source
 
 __all__ = ["effective_source", "effective_source_token"]
@@ -112,7 +116,8 @@ def effective_source_token(
     label = record.get(_LABEL_KEY)
     if isinstance(label, Mapping):
         if _self_declared(label) or (token in _TIER_ONE and _declared(label)):
-            return _DEMOTED
+            # Only ever a demotion: a token already below `claude` keeps its rank.
+            return _DEMOTED if source_rank(f"{token}:x") < source_rank(f"{_DEMOTED}:x") else token
         return token
     return _DEMOTED if token in _TIER_ONE else token
 

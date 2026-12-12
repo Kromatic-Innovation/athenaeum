@@ -102,10 +102,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `witnessed` item at authorship `local-account` (the command line, a hook, a
   hand edit or a scheduled routine) and any other labelled token are unchanged.
   The stored source is not rewritten, so the declared claim stays in the
-  record. Only the incoming claim is re-typed: a stored value keeps the rank its
-  own source token gives it, so no remote claim can newly overwrite a value an
-  operator already holds. The cost: a stored value that a remote caller wrote
-  as `user` before this change keeps tier 1 until it is corrected locally. A
+  record (the correction result and its id keep the source as declared). Only
+  the incoming claim is re-typed, and a write that applies is stored under the
+  effective token (`claude:ada`, not `user:ada`), so a remote claim of `user`
+  never becomes a tier-1 incumbent. A stored value keeps the rank its own
+  source token gives it: no remote claim can newly overwrite a value an operator
+  already holds, and nothing already stored is rewritten. The cost: a value that
+  a remote caller wrote as `user` before this change keeps tier 1 until it is
+  corrected locally. The `self`-at-`declared` rule only demotes: a token already
+  ranked below `claude` (`script`, `model-prior`, `unsourced`) keeps its rank. A
   single-user install with no `access:` block ranks exactly as before.
   `athenaeum.access` gains `effective_source_token` and `effective_source`;
   `athenaeum.precedence` is unchanged.

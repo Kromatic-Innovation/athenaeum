@@ -25,18 +25,22 @@ effective token:
 The stored source is not rewritten: the declared claim stays in the record, and
 only the rank changes.
 
-Only the incoming claim is re-ranked. A stored value keeps the rank its own
-source token gives it, so a remote caller cannot newly overwrite a value an
-operator already holds, whatever source type the caller declares.
+Only the incoming claim is re-ranked, and a write that applies is stored under
+the effective token: a remote `user:ada` that wins is stored as `claude:ada`, so
+it never becomes a tier-1 incumbent that blocks later claims. A stored value
+keeps the rank its own source token gives it, so a remote caller cannot newly
+overwrite a value an operator already holds, whatever source type the caller
+declares. Nothing already stored is rewritten. A write from the command line, a
+hook, a hand edit or a scheduled routine is stored as written and ranks tier 1.
 
 **What to check.** A correction that relied on a remote `user:` claim winning a
 conflict now ranks as `claude`, so it ties with other `claude` claims and is
 decided by the date tie-break, or is deferred as before.
 
-**A known cost: older remote `user` values stay at tier 1.** A page records only
+**A known cost: values a remote caller wrote as `user` before this change stay at tier 1.** A page records only
 the source of a stored value, not who wrote it, so the stored value cannot be
 told apart by how it was written. A value that a remote caller stored as `user`
-before this change therefore keeps tier 1 until it is corrected locally (from the
+before this change therefore keeps tier 1 (new remote writes are stored as `claude`) until it is corrected locally (from the
 command line, or by editing the file on the machine that holds the store). Review
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.

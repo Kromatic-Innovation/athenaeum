@@ -303,3 +303,103 @@ def test_remote_remove_does_not_displace_stored_user_value(
 def test_effective_source_is_applied_to_incoming_only() -> None:
     """The applier has no incumbent re-typing helper: a stored source is passed as is."""
     assert not hasattr(corrections, "_effective_existing_source")
+
+
+@pytest.mark.parametrize("token", ["script", "model-prior", "unsourced"])
+def test_self_declared_rule_only_demotes(token: str, multi: dict[str, Any]) -> None:
+    """A token already ranked below ``claude`` keeps its rank rather than being raised."""
+    record = _record(f"{token}:x", SELF_DECLARED)
+    assert access.effective_source_token(record, multi) == token
+    assert source_rank(access.effective_source(record, multi)) == source_rank(f"{token}:x") > 6
+    # A token above claude is still demoted.
+    assert access.effective_source_token(_record("api:x", SELF_DECLARED), multi) == "claude"
+
+
+def _stored_source(text: str, field: str = "role") -> str:
+    import re
+
+    match = re.search(rf"field_sources:\n(?:.*\n)*?\s+{field}: '?([^'\n]+)'?", text)
+    assert match, text
+    return match.group(1)
+
+
+def test_remote_user_write_is_stored_as_claude_and_never_becomes_tier_one(
+    tmp_path, content_reader, multi
+) -> None:
+    """Write then incumbent: a demoted remote ``user:`` write must not outrank later claims."""
+    from athenaeum.storage import load_entity_index
+    from tests.test_corrections import _envelope, _fields_config, _write_page
+
+    wiki = tmp_path / "wiki"
+    _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+    fields = _fields_config(role={"shape": "scalar", "writers": ["w"]})
+    cfg = {**multi, **fields}
+
+    def go(source: str, label: dict[str, Any], value: str) -> str:
+        envelope = _envelope(submitter="w")
+        envelope["athenaeum_source"] = label
+        record = {
+            "record": "correction",
+            "target": {"uid": "person-a"},
+            "op": "set",
+            "field": "role",
+            "value": value,
+            "source": source,
+            "observed_at": "2099-01-01T00:00:00Z",
+        }
+        result = corrections.process_correction_record(
+            record,
+            envelope,
+            index=load_entity_index(wiki, reader=content_reader),
+            knowledge_root=tmp_path,
+            registry_entities={},
+            config=cfg,
+        )
+        return result.disposition
+
+    # Step 1: a remote user claim into an empty field applies, and is stored as claude.
+    assert go("user:ada", REMOTE_DECLARED, "v1") == "applied"
+    text = (wiki / "p.md").read_text()
+    assert _stored_source(text).startswith("claude:ada"), text
+    # Step 2: later remote claims are ranked against claude, not tier 1.
+    assert go("linkedin:x", REMOTE_DECLARED, "v2") == "applied"
+    assert "role: v2" in (wiki / "p.md").read_text()
+
+
+def test_local_operator_user_write_stores_and_ranks_tier_one(
+    tmp_path, content_reader, multi
+) -> None:
+    from athenaeum.storage import load_entity_index
+    from tests.test_corrections import _envelope, _fields_config, _write_page
+
+    wiki = tmp_path / "wiki"
+    _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+    cfg = {**multi, **_fields_config(role={"shape": "scalar", "writers": ["w"]})}
+
+    def go(source: str, label: dict[str, Any], value: str) -> str:
+        envelope = _envelope(submitter="w")
+        envelope["athenaeum_source"] = label
+        record = {
+            "record": "correction",
+            "target": {"uid": "person-a"},
+            "op": "set",
+            "field": "role",
+            "value": value,
+            "source": source,
+            "observed_at": "2099-01-01T00:00:00Z",
+        }
+        return corrections.process_correction_record(
+            record,
+            envelope,
+            index=load_entity_index(wiki, reader=content_reader),
+            knowledge_root=tmp_path,
+            registry_entities={},
+            config=cfg,
+        ).disposition
+
+    assert go("user:ada", LOCAL_ACCOUNT, "v1") == "applied"
+    text = (wiki / "p.md").read_text()
+    assert _stored_source(text).startswith("user:ada"), text
+    assert go("linkedin:x", REMOTE_DECLARED, "v2") != "applied"
+    assert go("api:crm", REMOTE_DECLARED, "v2") != "applied"
+    assert "role: v1" in (wiki / "p.md").read_text()

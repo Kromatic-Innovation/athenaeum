@@ -1712,6 +1712,11 @@ def _process_correction_record(
     field_name = effective.get("field")
     value = effective.get("value")
     source = effective.get("source")
+    # What a write stores: the source re-typed to the token it ranks by, so a demoted
+    # remote claim of `user` is stored as `claude:...` and never becomes a tier-1
+    # incumbent (athenaeum#3294). `source` itself stays as declared, for the
+    # correction id and the result.
+    stored_source = _effective_incoming_source(source, envelope, config)
     observed_at = effective.get("observed_at")
     note = str(effective.get("note") or "")
 
@@ -2021,7 +2026,7 @@ def _process_correction_record(
             entity_type=resolution.entity_type,
             handle_key=resolution.handle_key,
             handle_value=resolution.handle_value,
-            source=source,
+            source=stored_source,
             today=today,
         )
         try:
@@ -2380,7 +2385,7 @@ def _process_correction_record(
             merged_read = dict(base)
             merged_read[write_field] = value
             fs = dict(merged_read.get("field_sources") or {})
-            fs[write_field] = source
+            fs[write_field] = stored_source
             merged_read["field_sources"] = fs
         elif op == "add":
             merged_list = list(base.get(write_field) or [])
@@ -2389,7 +2394,7 @@ def _process_correction_record(
             merged_read[write_field] = merged_list
             fs = dict(merged_read.get("field_sources") or {})
             fs_list = [e for e in (fs.get(write_field) or []) if isinstance(e, dict)]
-            fs_list.append({"value": value, "source": source})
+            fs_list.append({"value": value, "source": stored_source})
             fs[write_field] = fs_list
             merged_read["field_sources"] = fs
         else:  # remove
