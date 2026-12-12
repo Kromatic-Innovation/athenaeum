@@ -136,7 +136,7 @@ from athenaeum.memory_discovery import (
     discover_project_memories,
     estimate_cost,
 )
-from athenaeum.storage import ANY, BackendKeyError, dir_view, load_config, local
+from athenaeum.storage import ANY, BackendKeyError, dir_view, facade_for, load_config, local
 
 if TYPE_CHECKING:
     from athenaeum.storage import RunLock
@@ -1032,6 +1032,10 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
     local.ensure_cache_root(cache_dir)
     config = load_config(knowledge_root) if local.probe(knowledge_root).is_dir else None
     provider = resolve_provider(config)
+    if local.probe(knowledge_root).is_dir:
+        # Open the store before any staging write so it runs under the root's owner
+        # and is gated and screened (athenaeum#3848); held for the whole command.
+        store = facade_for(knowledge_root, config)  # noqa: F841
 
     discovered = discover_project_memories(args.projects_root)
 
