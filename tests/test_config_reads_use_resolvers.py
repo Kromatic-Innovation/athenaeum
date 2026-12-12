@@ -141,6 +141,10 @@ _GAP = (
     "a resolver defined outside config.py, so the generated reference omits "
     "the key; known gap, to be moved into config.py"
 )
+_UNRESOLVED = (
+    "the key has no resolver anywhere and is not in the generated reference; "
+    "known gap, needs a resolver in config.py"
+)
 
 #: ``(path under src/athenaeum, function, dotted key)`` -> why the read stands.
 ALLOWED: dict[tuple[str, str, str], str] = {
@@ -153,7 +157,7 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "access.identity.provider",
     ): _OWN_BLOCK,
     ("claude_code_lifecycle.py", "_config_lines", "search_backend"): _BYPASS,
-    ("claude_code_lifecycle.py", "_config_lines", "vector.provider"): _GAP,
+    ("claude_code_lifecycle.py", "_config_lines", "vector.provider"): _UNRESOLVED,
     ("clusters.py", "resolve_cluster_output_path", "librarian.cluster_output"): _GAP,
     ("clusters.py", "resolve_rotation_retention", "librarian.rotation_retention"): _GAP,
     (
@@ -291,7 +295,26 @@ def test_the_previously_bypassing_keys_now_go_through_resolvers() -> None:
         "librarian.type_gate_allowed_types",
         "librarian.type_gate_excluded_keys",
         "librarian.create_name_escalate_max_chars",
-        "decisions.notify",
         "auto_recall",
     ):
         assert key not in reads, key
+
+
+def test_notify_settings_are_read_through_the_resolver(tmp_path: Path, monkeypatch) -> None:
+    # load_settings names its mapping ``raw``, which the scan above does not treat
+    # as configuration, so this read is checked by calling it instead.
+    from athenaeum import decision_notify
+
+    seen: list[object] = []
+    real = decision_notify.resolve_decisions_notify
+
+    def spy(config):
+        seen.append(config)
+        return real(config)
+
+    monkeypatch.setattr(decision_notify, "resolve_decisions_notify", spy)
+    path = tmp_path / "notify.yaml"
+    path.write_text("decisions:\n  attention: push\n  notify:\n    trigger: daily\n")
+    settings = decision_notify.load_settings(path)
+    assert seen == [{"decisions": {"attention": "push", "notify": {"trigger": "daily"}}}]
+    assert settings.trigger == "daily"

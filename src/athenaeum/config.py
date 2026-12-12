@@ -11793,8 +11793,9 @@ def resolve_auto_recall(config: dict[str, Any] | None) -> bool:
     ``AUTO_RECALL`` in its cached settings file, which the per-turn hook reads (the hook-shell
     ``AUTO_RECALL`` variable overrides it for one session; see the environment
     reference). Accepts a yaml boolean or any of the on/off spellings
-    (``1``/``true``/``yes``/``on``, ``0``/``false``/``no``/``off``, any case);
-    an unset or unrecognised value reads as on.
+    (``1``/``true``/``yes``/``on``, ``0``/``false``/``no``/``off``, any case).
+    An empty value reads as off and an unset or unrecognised one as on, which is
+    how the per-turn hook reads the cached value.
 
     Precedence: yaml ``auto_recall`` > code default (on).
     """

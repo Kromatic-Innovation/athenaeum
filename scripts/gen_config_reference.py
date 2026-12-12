@@ -641,6 +641,16 @@ _YAML_PATH_DECLARED: dict[str, str | None] = {
 }
 
 
+#: Resolvers whose key is read from a file other than ``athenaeum.yaml``. The
+#: generic precedence text would name ``athenaeum.yaml``, which for these keys
+#: is the place the value is refused, so the text is stated here instead.
+_PRECEDENCE_OVERRIDES: dict[str, str] = {
+    "resolve_decisions_notify": (
+        "per-user `notify.yaml` > code default (never read from `athenaeum.yaml`)"
+    ),
+}
+
+
 def _find_yaml_path(info: _ResolverInfo) -> str | None:
     exact = _select_exact_key(info.name, info.docstring)
     if exact:
@@ -843,6 +853,7 @@ def generate() -> str:
                 precedence = "environment variable > code default"
             else:
                 precedence = "code default only (no yaml key or env var of its own)"
+            precedence = _PRECEDENCE_OVERRIDES.get(r.name, precedence)
 
             rows.append(
                 {
