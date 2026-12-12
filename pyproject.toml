@@ -280,6 +280,7 @@ athenaeum-claude-lifecycle = "athenaeum.claude_code_lifecycle:main"
 Homepage = "https://github.com/Kromatic-Innovation/athenaeum"
 Repository = "https://github.com/Kromatic-Innovation/athenaeum"
 Issues = "https://github.com/Kromatic-Innovation/athenaeum/issues"
+Documentation = "https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/athenaeum"]
