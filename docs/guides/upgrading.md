@@ -16,14 +16,15 @@ effective token:
 
 | Item | Ranks as |
 | --- | --- |
-| Labelled, asserter `self` at authorship `declared`, any source type | `claude` (tier 6) |
+| Labelled, asserter `self` at authorship `declared`, a source type ranking above `claude` (`script`, `model-prior` and `unsourced` rank below it and keep their rank) | `claude` (tier 6) |
 | Labelled `user` or `witnessed`, authorship `declared` (a remote agent's claim) | `claude` (tier 6) |
 | Labelled `user` or `witnessed`, authorship `local-account` (command line, hook, hand edit, scheduled routine) | unchanged |
 | Unlabelled legacy item whose source is `user` or `witnessed` | `claude` (tier 6) |
 | Any other labelled source type | unchanged |
 
-The stored source is not rewritten: the declared claim stays in the record, and
-only the rank changes.
+Already-stored values are untouched. A new remote write that applies is stored
+under the effective token (`claude:ada`, not `user:ada`). The declared source
+survives in the batch envelope and in the correction result.
 
 Only the incoming claim is re-ranked, and a write that applies is stored under
 the effective token: a remote `user:ada` that wins is stored as `claude:ada`, so
