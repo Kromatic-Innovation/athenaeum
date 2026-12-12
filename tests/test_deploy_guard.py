@@ -1433,7 +1433,7 @@ def _poll(cond, timeout: float = 30.0) -> bool:  # type: ignore[no-untyped-def]
 
 
 def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> None:
-    # Quine's orphan sequence (#3880 review 6309263438): only the guard's own
+    # Quine's orphan sequence (athenaeum#3880 review 6309263438): only the guard's own
     # PID gets SIGTERM mid-rebuild; the rebuild and its pip run on as orphans.
     # The lock must still read as live (they are recorded in it), so a sync run
     # now leaves .venv/.venv.old alone, and the orphan's rollback restores the
@@ -1473,7 +1473,7 @@ def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> 
     assert not (repo / ".venv.old").exists()
 
 
-# (#3870's isolated `import athenaeum` check is replaced on this branch by the
+# (athenaeum#3870's isolated `import athenaeum` check is replaced on this branch by the
 # shared install check, ATHENAEUM_VERIFY_FN: its rollback is pinned by
 # test_rebuild_runs_the_shared_check_and_keeps_the_old_venv, and the check's
 # own -I by test_verify_imports_are_isolated_from_the_cwd.)
@@ -2133,7 +2133,7 @@ def test_both_scripts_use_the_one_shared_check() -> None:
         assert "athenaeum_extra_module" not in (GUARD.parent / name).read_text()
 
 
-# --- #3883 quine review 6309246263 -------------------------------------------
+# --- athenaeum#3883 quine review 6309246263 -------------------------------------------
 
 
 def _long_nospace_dir(base: Path) -> Path:
@@ -2187,7 +2187,7 @@ def test_verify_fails_loudly_on_an_unreadable_trampoline(tmp_path: Path) -> None
 def test_verify_rejects_a_same_directory_python_that_is_a_different_interpreter(
     tmp_path: Path,
 ) -> None:
-    # The #3870 in-place re-point leftover: bin/python3.12 in the venv, but a
+    # The athenaeum#3870 in-place re-point leftover: bin/python3.12 in the venv, but a
     # different real interpreter (different file, different bytes) than
     # bin/python. Same directory is not enough.
     venv = _fake_install(tmp_path, _ALL_SCRIPTS)
@@ -2225,7 +2225,7 @@ def test_verify_imports_are_isolated_from_the_cwd(tmp_path: Path) -> None:
 
 def _mixed_keep_repo(tmp_path: Path) -> tuple[Path, Path]:
     """A deploy checkout whose venv keeps its interpreter (plan keep) but whose
-    pip names another python: the live-deploy shape (#3883 review)."""
+    pip names another python: the live-deploy shape (athenaeum#3883 review)."""
     repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
     base = _fake_interpreter(tmp_path / "base313" / "python3.13", "3.13")
     venv = repo / ".venv"
@@ -2297,7 +2297,7 @@ def test_verify_suite_shapes_under_bin_bash(tmp_path: Path) -> None:
     assert rc != 0 and "chroma" in err
 
 
-# --- #3880 quine review 6309626798 -------------------------------------------
+# --- athenaeum#3880 quine review 6309626798 -------------------------------------------
 
 
 @pytest.mark.parametrize(
