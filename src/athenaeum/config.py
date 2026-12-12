@@ -7659,6 +7659,48 @@ def resolve_sensitivity_classes(config: dict[str, Any] | None) -> dict[str, dict
 
 VALID_SENSITIVITY_ROUTING_ACTIONS = ("route", "off")
 
+#: The sensitivity class that holds contact details: the built-in class whose
+#: recognisers are ``email``, ``phone`` and ``street-address``
+#: (:data:`athenaeum.sensitivity._BUILTIN_CLASSES`). ``access.contact_details``
+#: decides where its values live (athenaeum#3304).
+CONTACT_DETAILS_CLASS = "pii"
+
+#: The rule name a ``contact_details: {protect: <location>}`` route decision
+#: carries, so a reader can tell it from a ``storage.routes`` rule.
+CONTACT_DETAILS_PROTECT_RULE = "access.contact_details.protect"
+
+
+def resolve_contact_details(config: dict[str, Any] | None) -> tuple[str, str | None] | None:
+    """The deployment's ``access.contact_details`` choice (athenaeum#3304).
+
+    Returns ``("protect", <location>)`` when the access block routes
+    contact-class values to a vault location, ``("readable", None)`` when it
+    leaves them in place, and ``None`` when no choice is written (no
+    ``access:`` block, or one without the key). The full block is validated by
+    :func:`athenaeum.access.load_policy`; this resolver reads only the one key,
+    so the storage seam can honour it without importing the access package.
+
+    Raises :class:`SensitivityRoutingConfigError` for a value that is neither
+    ``readable`` nor a mapping with exactly one key, ``protect``, naming a
+    location: an unreadable choice must never fall through to "not protected".
+    """
+    if not isinstance(config, dict):
+        return None
+    section = config.get("access")
+    if not isinstance(section, dict) or "contact_details" not in section:
+        return None
+    value = section["contact_details"]
+    if value == "readable":
+        return ("readable", None)
+    if isinstance(value, dict) and set(value) == {"protect"}:
+        location = value["protect"]
+        if isinstance(location, str) and location.strip():
+            return ("protect", location.strip())
+    raise SensitivityRoutingConfigError(
+        f"access.contact_details={value!r} is invalid; expected 'readable' or "
+        "{protect: <location>}."
+    )
+
 
 class SensitivityRoutingConfigError(ValueError):
     """Raised when the ``sensitivity.routing`` config block is invalid.
@@ -7698,9 +7740,15 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
     turning routing on is read as "protect it" unless the operator
     explicitly opts the class out).
 
+    ``access.contact_details: {protect: <location>}`` (athenaeum#3304) forces
+    the contact class (:data:`CONTACT_DETAILS_CLASS`) to ``route``. With the
+    switch otherwise off it sets ``enabled`` and switches every other defined
+    class ``off``, so only contact details are routed.
+
     Raises :class:`SensitivityRoutingConfigError` on a malformed ``enabled``
     value (yaml value that isn't a bool, or an env value that isn't
-    ``true``/``false``) or an unknown per-class ``action`` — fail loud, no
+    ``true``/``false``), a malformed ``access.contact_details``, or an unknown
+    per-class ``action`` — fail loud, no
     silent fallback, matching :class:`athenaeum.screening.ScreeningConfigError`
     / :class:`athenaeum.storage.StorageConfigError`'s existing posture.
     """
@@ -7749,6 +7797,19 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
                 f"ATHENAEUM_SENSITIVITY_ROUTING_ENABLED={env!r} is invalid; "
                 "expected 1/true/yes/on or 0/false/no/off."
             ) from exc
+
+    # athenaeum#3304: ``access.contact_details: {protect: <location>}`` routes the
+    # contact class whatever the global switch says. When the switch is off, it
+    # turns routing on for that class alone: every other defined class is
+    # switched off, so it is screened exactly as it was before.
+    choice = resolve_contact_details(config)
+    if choice is not None and choice[0] == "protect":
+        if not enabled:
+            enabled = True
+            others = set(classes) | set(resolve_sensitivity_classes(config))
+            for name in others - {CONTACT_DETAILS_CLASS}:
+                classes[name] = {"action": "off"}
+        classes[CONTACT_DETAILS_CLASS] = {"action": "route"}
 
     return {"enabled": enabled, "classes": classes}
 

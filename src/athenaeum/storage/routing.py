@@ -73,8 +73,11 @@ from typing import Any, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum.config import (
+    CONTACT_DETAILS_CLASS,
+    CONTACT_DETAILS_PROTECT_RULE,
     HISTORY_VALUES,
     StorageConfigError,
+    resolve_contact_details,
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
@@ -1322,7 +1325,24 @@ def route_for_sensitivity_class(
 
     ``None`` means "no rule": the caller keeps its own fallback, so a class with
     no rule behaves as it did before ``storage.routes`` existed.
+
+    The contact class (``pii``) under ``access.contact_details: {protect:
+    <location>}`` goes to that location, ahead of any ``storage.routes`` rule
+    for it: the access policy's choice is the one in force (athenaeum#3304).
+
+    Raises:
+        StorageConfigError: ``access.contact_details`` is malformed, or names an
+            unknown location.
     """
+    if sensitivity_class == CONTACT_DETAILS_CLASS:
+        try:
+            choice = resolve_contact_details(config)
+        except ValueError as exc:
+            raise StorageConfigError(str(exc)) from exc
+        if choice is not None and choice[0] == "protect" and choice[1] is not None:
+            return _decision_for_adapter_names(
+                (choice[1],), CONTACT_DETAILS_PROTECT_RULE, config
+            )
     for route in configured_routes(config):
         if route.sensitivity_class == sensitivity_class:
             if route.discard:

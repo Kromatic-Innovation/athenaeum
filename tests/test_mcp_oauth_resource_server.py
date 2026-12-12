@@ -610,6 +610,8 @@ class TestAnIssuerLiftsTheNonLoopbackRefusal:
         f"    resource: {RESOURCE}\n"
         "    allowed_identities:\n"
         f"      - {ALLOWED_SUBJECT}\n"
+        # athenaeum#3304: an authenticated HTTP server is a shared deployment.
+        "access:\n  version: 2\n  contact_details: readable\n"
     )
 
     def test_without_an_issuer_a_routable_bind_is_still_refused(
@@ -660,6 +662,10 @@ class TestAnIssuerLiftsTheNonLoopbackRefusal:
     def test_the_lift_takes_the_cli_flags_too(
         self, corpus: Path, fake_server: _RunRecorder
     ) -> None:
+        # athenaeum#3304: an authenticated HTTP server is a shared deployment.
+        (corpus / "athenaeum.yaml").write_text(
+            "access:\n  version: 2\n  contact_details: readable\n", encoding="utf-8"
+        )
         rc = main(
             [
                 "serve",

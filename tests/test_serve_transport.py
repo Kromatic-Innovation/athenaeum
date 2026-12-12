@@ -740,6 +740,11 @@ class TestRemoteProfileRefusesAnUnsetAudience:
         audience_server: _CreateRecorder,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
+        # athenaeum#3304: a role audience makes the deployment shared.
+        (knowledge_dir / "athenaeum.yaml").write_text(
+            "search_backend: keyword\naccess:\n  version: 2\n  contact_details: readable\n",
+            encoding="utf-8",
+        )
         argv = ["serve", "--path", str(knowledge_dir), *_REMOTE, "--audience", "ops,Dev"]
         assert main(argv) == 0
         assert "[audience] dev, ops" in capsys.readouterr().err

@@ -91,6 +91,28 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **BREAKING:** a deployment that can admit more than one principal refuses
+  to start without an `access:` policy, and without an explicit
+  `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a
+  deployment as shared when it serves HTTP with an auth issuer (a single-user
+  install included), when it pins an audience other than `owner`, or when its
+  `access:` policy grants a right beyond the owner. Both refusals name
+  `athenaeum access migrate` and the locations that hold contact details
+  today. The built-in `pii` class no longer carries a read policy (it was
+  `{access: personal}`); it keeps its recognisers and routes.
+  `contact_details: {protect: <location>}` routes the class to that vault
+  location, whose grants then decide who reads it, whether or not
+  `sensitivity.routing.enabled` is on (other classes keep that switch);
+  `contact_details: readable` leaves the values in place. A `protect` location
+  must be a known storage location outside the corpus, and it takes
+  precedence over a `storage.routes` rule for `pii`. A single-user install is
+  not refused and reads nothing differently: `serve` shows a one-time notice
+  that the built-in policy was removed, and `athenaeum status` shows the
+  choice on a `Contact details:` line. **Upgrading:** a shared deployment runs
+  `athenaeum access migrate --apply` (if it has no `access:` block yet) and
+  then adds `contact_details:` to the block; a configured class that
+  `inherits: pii` and relied on the built-in read policy must now set
+  `read_policy.access` itself, or the configuration is refused.
 - Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
   an engine-written `athenaeum_source` label (athenaeum#3293). It is added by
   the command line, the hooks and every MCP tool call, as the last

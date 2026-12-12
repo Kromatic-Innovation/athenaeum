@@ -86,7 +86,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.config import resolve_sensitivity_classes
+from athenaeum.config import CONTACT_DETAILS_CLASS, resolve_sensitivity_classes
 from athenaeum.pii import (
     _BARE_PHONE_MIN_DIGITS,
     _EMAIL_RE,
@@ -585,11 +585,17 @@ class SensitivityClass:
     "empty ``recognizers: []`` is honoured literally" rule) — this is also
     what an unset ``recognizers:`` key resolves to, since there is no
     fallback source for it to inherit from.
+
+    ``read_policy`` is ``None`` only for a built-in class the configuration
+    does not redefine: built-in classes carry recognisers and routes but no
+    read policy (athenaeum#3304). ``None`` places no class-level limit on a
+    read; the location that holds a value, and the page that names it, decide.
+    Every class the configuration defines must still resolve one.
     """
 
     name: str
     recognizers: tuple[str, ...]
-    read_policy: ReadPolicy
+    read_policy: ReadPolicy | None
 
 
 #: The shipped default sensitivity class (design note §5) — this module's own
@@ -598,10 +604,14 @@ class SensitivityClass:
 #: ``sensitivity.classes.pii`` config entry overrides this block WHOLESALE
 #: (recognisers and read_policy alike, not merged field-by-field — design
 #: note §3.1's "config wins" rule for classes has no partial-merge case).
+#:
+#: The class has recognisers and no read policy (athenaeum#3304 removed the
+#: built-in ``{access: personal}``). Where contact details live is the access
+#: policy's ``contact_details`` choice: ``{protect: <location>}`` routes the
+#: class to a vault location, ``readable`` leaves it in place.
 _BUILTIN_CLASSES: dict[str, dict[str, Any]] = {
-    "pii": {
+    CONTACT_DETAILS_CLASS: {
         "recognizers": ["email", "phone", "street-address"],
-        "read_policy": {"access": "personal"},
     },
 }
 
@@ -684,10 +694,13 @@ def available_classes(config: dict[str, Any] | None) -> dict[str, SensitivityCla
       module's fail-loud posture (matching
       :class:`athenaeum.storage.StorageConfigError` /
       :class:`athenaeum.screening.ScreeningConfigError`) treats the two
-      identically rather than silently defaulting.
+      identically rather than silently defaulting. The one exception is a
+      built-in class the configuration does not redefine, which carries no
+      read policy and resolves to ``read_policy=None`` (athenaeum#3304).
     """
     raw_by_name: dict[str, dict[str, Any]] = dict(_BUILTIN_CLASSES)
-    raw_by_name.update(resolve_sensitivity_classes(config))
+    configured = resolve_sensitivity_classes(config)
+    raw_by_name.update(configured)
 
     recognizers = available_recognizers(config)
     read_policy_cache: dict[str, dict[str, Any]] = {}
@@ -720,6 +733,12 @@ def available_classes(config: dict[str, Any] | None) -> dict[str, SensitivityCla
             bound.append(rec_name)
 
         policy = _resolve_read_policy(name, raw_by_name, read_policy_cache, [])
+        if not policy and name in _BUILTIN_CLASSES and name not in configured:
+            # A built-in class carries no read policy (athenaeum#3304).
+            classes[name] = SensitivityClass(
+                name=name, recognizers=tuple(bound), read_policy=None
+            )
+            continue
         access = policy.get("access")
         if not isinstance(access, str) or access.strip() not in _ACCESS_RANK:
             raise SensitivityConfigError(

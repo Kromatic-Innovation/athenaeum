@@ -233,18 +233,30 @@ class TestReadPolicyAdapterPairs:
         assert len(findings) == 1
         assert findings[0].kind == FINDING_POLICY_MISMATCH
 
-    def test_builtin_pii_class_fires_when_left_unmapped(self) -> None:
-        # Fresh install, no sensitivity/storage config at all: pii's
-        # read_policy.access is "personal" (restricted) but with no
-        # storage.mapping.pii entry it resolves to the DEFAULT adapter,
-        # which is embedded=True. This is a real, honest finding — an
-        # unconfigured install has NOT actually excluded pii from the
-        # corpus (see docs/design/sensitivity-class-vocabulary.md §5: exclusion
-        # requires the operator to set storage.mapping.pii: excluded) — not
-        # a bug in the check. Asserted explicitly so a future change to
-        # either default is caught rather than silently changing this
-        # lint's default-install behavior.
-        findings = lint_read_policy_adapter_pairs(None)
+    def test_builtin_pii_class_has_no_read_policy_to_pair(self) -> None:
+        # athenaeum#3304 removed the built-in class's read policy
+        # (``{access: personal}``): with nothing restricted at the class level
+        # there is no (read_policy, adapter) pair to report, mapped or not.
+        # Where contact details live is the access policy's contact_details
+        # choice now, which this lint does not read.
+        assert lint_read_policy_adapter_pairs(None) == []
+
+    def test_a_redefined_restricted_pii_class_still_fires_when_left_unmapped(self) -> None:
+        # An operator who redefines pii with a restricted read policy gets the
+        # old finding back: the class believes it is restricted, but with no
+        # storage.mapping.pii entry it resolves to the embedded default adapter.
+        findings = lint_read_policy_adapter_pairs(
+            {
+                "sensitivity": {
+                    "classes": {
+                        "pii": {
+                            "recognizers": ["email"],
+                            "read_policy": {"access": "personal"},
+                        }
+                    }
+                }
+            }
+        )
         assert len(findings) == 1
         assert findings[0].class_name == "pii"
 
