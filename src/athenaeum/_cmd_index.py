@@ -34,7 +34,7 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
-from athenaeum.storage import dir_view, local
+from athenaeum.storage import dir_view, facade_for, local
 
 if TYPE_CHECKING:
     from athenaeum.quiesce import QuiesceState
@@ -495,12 +495,22 @@ def cmd_registry(args: argparse.Namespace) -> int:
         sys.stdout.write(text)
         return 0
 
+    # athenaeum#3850: the registry and the stale-sidecar sweep are writes; open the
+    # store so they resolve to it. facade_for loads the root's configuration itself
+    # (config=None) and keeps the facade in its process-level table, so it stays open
+    # for the rest of the command although the result is not kept here.
+    facade_for(knowledge_root)
+
     out_path = (
         local.probe(args.out.expanduser()).resolved
         if args.out is not None
         else knowledge_root / "registry.json"
     )
-    dir_view(out_path.parent).files.put(out_path.name, text.encode("utf-8"))
+    if out_path.is_relative_to(knowledge_root):
+        dir_view(out_path.parent).files.put(out_path.name, text.encode("utf-8"))
+    else:
+        # An operator-named file outside the knowledge root: no store owns it.
+        local.export(out_path).write(text)
     # athenaeum#2714: page-body address sidecar, built in the same pass so an
     # email-shaped recall can fall back to it without scanning bodies per query.
     # athenaeum#3477: it is a private cache file (the ``body_email_index`` kind), not a

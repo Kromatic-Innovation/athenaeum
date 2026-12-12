@@ -65,7 +65,7 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         release_quarantine,
         requeue_legacy_quarantine,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -88,7 +88,9 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         if not args.apply:
             print(f"  would move {rec.get('quarantine_path')} -> raw/{rec.get('original_path')}")
             return 0
-        acquired = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        config = load_config(knowledge_root)
+        facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under the store
+        acquired = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(acquired, int):
             return acquired
         try:
@@ -108,7 +110,9 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
 
     lock: RunLock | None = None
     if args.apply:
-        acquired = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        config = load_config(knowledge_root)
+        facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under the store
+        acquired = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired

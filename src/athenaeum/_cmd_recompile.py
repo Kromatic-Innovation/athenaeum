@@ -232,7 +232,7 @@ def _cmd_generic_headings(args: argparse.Namespace) -> int:
         find_generic_heading_pages,
         flag_generic_heading_pages,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -242,6 +242,7 @@ def _cmd_generic_headings(args: argparse.Namespace) -> int:
 
     written = 0
     if args.apply:
+        facade_for(knowledge_root, config)  # athenaeum#3850: the flag write runs under the store
         acquired = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(acquired, int):
             return acquired

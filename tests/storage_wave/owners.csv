@@ -598,6 +598,7 @@ wb17-recall-surfaces,tests/test_push_why_pushed_3731.py
 wb27-cli-ledgers,tests/test_python_dash_m.py
 wb16-search-index,tests/test_python_range_ci_wiring.py
 wb09-retire-erasure,tests/test_quarantine.py
+wb09-retire-erasure,tests/test_quarantine_registry_open_store.py
 wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py

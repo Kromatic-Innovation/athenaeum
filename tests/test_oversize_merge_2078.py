@@ -393,7 +393,11 @@ class TestAC5RecoverParked:
         out = capsys.readouterr().out
         assert "restored:" in out and "needs_refetch:" in out and "Box" not in out
         restored = root / "raw" / "drive" / "note.md"
-        assert restored.read_text() == "the parked observation"
+        # The open store adopts the restored raw item, so it now carries the
+        # engine's source label (athenaeum#3850); the observation itself is intact.
+        from athenaeum.access.source import strip_label
+
+        assert strip_label(restored.read_text())[0].strip() == "the parked observation"
 
         # not yet ingested -> nothing closes
         assert main(["recover-parked", "resolve", *base, "--apply"]) == 0
