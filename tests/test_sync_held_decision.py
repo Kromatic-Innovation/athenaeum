@@ -204,6 +204,48 @@ def test_an_answer_is_refused_when_the_page_moved_or_the_text_is_unusable(env: E
     assert env.h.second.head() == head and env.queue()[0]["disposition"] == "pending"
 
 
+# -- a store that does not grant compile refuses the answer's write (athenaeum#3864) --
+
+
+def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(env: Env) -> None:
+    env.contested()
+    integrate_remote(env.h.second.root, "main", env.settings())
+    (rec,) = env.queue()
+    # The owner may still answer, but the declaration no longer grants compile.
+    (env.h.second.root / "wiki" / "_store" / "access.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "store_id": STORE,
+                "roles": {"owner": {"rights": ["read", "answer"], "members": [ME]}},
+                "sync": {"mode": "integrate"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    head = env.h.second.head()
+    page_before = env.pages_text()
+    with pytest.raises(HeldDecisionRefused) as refused:
+        answer_held_decision(
+            env.h.second.root,
+            env.kr,
+            store_id=STORE,
+            decision_id=rec["id"],
+            answer="take-local",
+            mounts=resolve_mounts(env.kr, env.config),
+            asserter=ME,
+        )
+    assert refused.value.code == "no_compile"
+    message = str(refused.value)
+    assert rec["id"] in message and STORE in message  # what was refused
+    assert "does not grant this install compile" in message  # why
+    assert "nothing was written" in message
+    assert "grant compile" in message and "_store/access.yaml" in message  # what to do
+    assert "Traceback" not in message
+    assert env.h.second.head() == head and env.pages_text() == page_before
+    assert env.queue()[0]["disposition"] == "pending"
+
+
 # -- AC5: deferred is not filed -----------------------------------------------
 
 
