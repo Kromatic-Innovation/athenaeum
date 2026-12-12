@@ -40,7 +40,7 @@ from athenaeum.authority import (
     load_authority_manifest,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
-from athenaeum.storage import ConflictError, dir_view, load_config
+from athenaeum.storage import ConflictError, dir_view, facade_for, load_config
 from athenaeum.storage import local as _local_storage
 
 #: Attempts the convert write makes (each re-reads and re-converts the page) before
@@ -143,6 +143,9 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if args.apply:
+        # Open the store of the knowledge root so the write below is gated by it.
+        facade_for(knowledge_root)
     files = dir_view(page_path.parent).files
     for _attempt in range(_CONVERT_ATTEMPTS):
         # The version is taken before the page is read, so the write below can only

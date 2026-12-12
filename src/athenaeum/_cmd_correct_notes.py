@@ -101,7 +101,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         dry_run_report,
         load_batch,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -166,6 +166,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
+        facade_for(knowledge_root, cfg)  # the page and ledger writes run under an open store
         outcome = apply_batch(wiki_root, envelope)
     except NoteCorrectionError as exc:
         print(f"error: refusing to apply: {exc}", file=sys.stderr)

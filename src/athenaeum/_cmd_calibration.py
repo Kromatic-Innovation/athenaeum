@@ -63,7 +63,7 @@ from athenaeum.reasoning_tiers import (
     get_t2_model,
     read_reasoning_tier_decisions,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 # Issue athenaeum#518: the message shown when the reasoning-tier subsystem is not
 # enabled — an explicit state so an operator never mistakes a permanent
@@ -256,6 +256,8 @@ def _cmd_close_not_applicable(args: argparse.Namespace) -> int:
         return 1
     apply = bool(getattr(args, "apply", False))
     closed = []
+    if apply and pending:
+        facade_for(wiki_root.parent)  # the ledger appends run under an open store
     for r in pending:
         if apply:
             record_audit_not_applicable(
@@ -363,6 +365,7 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "review"
+    facade_for(wiki_root.parent, config)  # the ledger append runs under an open store
     try:
         record = record_audit_review(
             wiki_root,
