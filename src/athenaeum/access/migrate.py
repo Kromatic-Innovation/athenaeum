@@ -50,7 +50,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -706,6 +706,19 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     hosts, read_only_clients = _hosts(config)
     pages = _gather_pages(config, knowledge_root)
     adapters = available_adapters(config)
+    if MAIN_STORE in adapters:
+        raise MigrationRefused(
+            f"a storage location named {MAIN_STORE!r} already exists; the policy uses that "
+            "name for the default wiki's store, so rename the location before migrating"
+        )
+    # A surface whose adapter has ``recallable: false`` is dropped from every recall, so a
+    # served identity reads none of its pages today: no read is granted there and its pages
+    # are not counted as already readable.
+    non_recallable = {
+        name
+        for name, adapter in adapters.items()
+        if name != DEFAULT_ADAPTER_NAME and not adapter.corpus_policy.recallable
+    }
 
     # -- surfaces and their declarations
     surface_names = sorted({*adapters, *(p.surface for p in pages)} - {DEFAULT_ADAPTER_NAME})
@@ -820,7 +833,9 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
 
     # -- grants
     grants: list[dict[str, Any]] = [{"to": "owner", "role": _FULL_ROLE, "on": list(stores)}]
-    declared = _declaration_grants(declarations, directory, store_of, grants, unmapped, notes)
+    declared = _declaration_grants(
+        declarations, directory, store_of, grants, unmapped, notes, non_recallable
+    )
     if read_only_clients:
         # The read-only marker is not carried: each client becomes a plain public host.
         # Identity grants from the allow-list are read only, but a declared role can give
@@ -854,7 +869,10 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
     # a pin every principal is bounded by it on a declared store, not only the mapped ones.
     pinned = audience is not None or pin_unknown
     unmapped_served = any(u.source == "serve.auth.allowed_identities" for u in unmapped)
-    pin_everyone = pinned and unmapped_served and bool(governed)
+    # The allow-list may also come from the environment or a flag, which cannot be seen
+    # here. With no entry in the file at all, any declared principal may be a served one.
+    allow_list_in_file = bool(identities) or unmapped_served
+    pin_everyone = pinned and bool(governed) and (unmapped_served or not allow_list_in_file)
 
     def rule_for(
         label: str, base: Callable[[PageInfo], bool], *, served: bool = False
@@ -863,6 +881,8 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
         pin = served or pin_everyone
 
         def before(page: PageInfo) -> bool:
+            if page.surface in non_recallable:
+                return False
             if page.surface in governed:
                 declared_ok = readable.get(page.surface, False) or page.surface in declared.everyone
                 # A served recall filters every mounted page by the audience pin, a
@@ -892,7 +912,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             # an unset audience serves the whole corpus today; the two owner-only
             # locations stay owner-only, which narrows that read
             visible += [n for n in created_names if n not in governed | owner_only_stores]
-            visible += [store_of[n] for n in surface_names if n not in governed]
+            visible += [store_of[n] for n in surface_names if n not in governed | non_recallable]
         else:
             visible += [
                 n for n, roles in sorted(created.items()) if roles & audience and n not in governed
@@ -902,7 +922,22 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             grants.append({"to": label, "role": _READER_ROLE, "on": visible})
     for label in sorted(set(declared.read) - seen_labels):
         subjects.append(Subject(label, False, (), rule_for(label, lambda _page: False)))
-    if pin_everyone:
+    if non_recallable:
+        notes.append(
+            "surfaces with recallable: false ("
+            + ", ".join(sorted(non_recallable))
+            + ") are dropped from every served recall, so no identity is granted read there and "
+            "their pages are not counted as readable today"
+        )
+    if pin_everyone and not allow_list_in_file:
+        notes.append(
+            "serve.auth.allowed_identities is not set in athenaeum.yaml (it may be supplied by "
+            "the environment or a flag, which cannot be seen here), so any principal a "
+            "_store/access.yaml names may be a served one: the audience pin bounds every "
+            "principal on a declared store, and a declared grant on a page the pin hides fails "
+            "the check"
+        )
+    elif pin_everyone:
         notes.append(
             "an allow-listed entry could not be mapped and may be any principal a "
             "_store/access.yaml names, so the audience pin bounds every principal on a "
@@ -989,11 +1024,13 @@ def _declaration_grants(
     grants: list[dict[str, Any]],
     unmapped: list[Unmapped],
     notes: list[str],
+    non_recallable: Collection[str] = (),
 ) -> _Declared:
     """Turn each valid declaration's roles into grants and say who may read where.
 
-    Dropped on purpose, and noted: the ``answer`` right (the engine has no such right)
-    and members that carry a ``purpose``.
+    Dropped on purpose, and noted: the ``answer`` right (the engine has no such right),
+    members that carry a ``purpose``, and the ``read`` right on a surface in
+    *non_recallable*.
     """
     out = _Declared()
     held = out.read
@@ -1025,6 +1062,12 @@ def _declaration_grants(
             rights = sorted(
                 {_DECLARATION_RIGHTS[r].value for r in role.rights if r in _DECLARATION_RIGHTS}
             )
+            if surface in non_recallable and "read" in rights:
+                rights.remove("read")
+                notes.append(
+                    f"{surface}: role {role.name!r} holds read, but {surface} is not recallable, "
+                    "so the read is dropped"
+                )
             if "answer" in role.rights:
                 notes.append(
                     f"{surface}: role {role.name!r} holds the answer right, which the engine does "

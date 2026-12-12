@@ -66,6 +66,11 @@ hold for the server, so it reads the pin from the file, and:
   the pages both the declaration and the audience pin allow. If the declaration
   would grant it a page the pin hides, the check fails and nothing is applied:
   narrow the declaration or move that page first.
+- The allow-list can also be set outside the file (the environment or a flag). If
+  there is a pin and a declared store but the file has no
+  `serve.auth.allowed_identities`, any principal a declaration names may be a
+  served one, so the pin bounds every principal on a declared store, as for an
+  entry that cannot be mapped (see below). The plan says so.
 - If nothing suggests a pin, the plan takes it that the server serves the whole
   corpus. A pin passed only as `--audience`, or set in the server's own
   environment, cannot be seen: write it to `serve.audience` before you migrate.
@@ -104,6 +109,13 @@ hand. Fix the registry and plan again before you apply: once applied, a second
 Under an audience pin, an entry that cannot be mapped may be any principal a
 store's `_store/access.yaml` names. The pin then bounds every principal on a
 declared store, so a declared grant on a page the pin hides fails the check.
+
+## Names the migration will not overwrite
+
+The policy names the default wiki's store `main`. If a storage location is already
+named `main`, the migration refuses. It also refuses when a location it would
+create (`shared`, `unclassified`, `owner-only` or an `aud-*` name) is already taken.
+Rename the existing location first.
 
 ## The read-set check
 
@@ -173,8 +185,12 @@ A migration is not run twice: once the file has a versioned `access:` block,
   is not moved. In an audience-using install (a pin in the file, or an unknown
   pin as above) no allow-listed identity is granted that surface's location
   unless its own `_store/access.yaml` says otherwise. In an install that is not
-  audience-using, the served process shows every surface to every allow-listed
-  identity today, so those identities are granted read on it.
+  audience-using, the served process shows every surface whose storage
+  adapter is recallable to every allow-listed identity today, so those
+  identities are granted read on each such surface. A surface whose adapter has
+  `corpus_policy.recallable: false` is dropped from every served recall: it is
+  granted to no identity, its pages are not counted as readable today, a `read`
+  right a declaration gives on it is dropped, and the plan says so.
 - **Old settings stay.** The audience pin and the allow-lists are left in
   `athenaeum.yaml`; the migration does not remove them.
 

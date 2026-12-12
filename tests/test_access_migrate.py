@@ -1098,7 +1098,9 @@ def test_a_rebound_sub_maps_only_to_the_principal_it_is_linked_to_now(tmp_path: 
     assert plan.check.ok
 
 
-def _pinned_declared_store(tmp_path: Path, *team_pages: tuple[str, list[str]]) -> Any:
+def _pinned_declared_store(
+    tmp_path: Path, *team_pages: tuple[str, list[str]], allow_list: bool = True
+) -> Any:
     """`serve.audience: [ops]`, ada allow-listed and a declared reader of the team store."""
     root = tmp_path / "kb"
     _page(root, "wiki-1.md", access="open")
@@ -1127,7 +1129,10 @@ def _pinned_declared_store(tmp_path: Path, *team_pages: tuple[str, list[str]]) -
     config = _config(
         root,
         owner={"asserter": {"iss": ISS, "sub": "u-owner"}},
-        serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
+        serve={
+            "audience": ["ops"],
+            "auth": {"issuer": ISS, **({"allowed_identities": ["u-ada"]} if allow_list else {})},
+        },
         storage={
             "adapters": {
                 "team": {
@@ -1149,6 +1154,27 @@ def test_the_pin_still_bounds_an_identity_on_a_declared_store(tmp_path: Path) ->
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
     assert "t-fin.md" in " ".join(ada.widened)
     assert any("_store/access.yaml" in n and "audience pin" in n for n in plan.notes)
+
+
+def test_a_pin_without_a_file_allow_list_bounds_every_declared_principal(
+    tmp_path: Path,
+) -> None:
+    # No allow-list in the file: it may come from the environment, so ada may be a served
+    # identity. The pin hides t-fin from her today, so the declared grant must fail the check.
+    plan = _pinned_declared_store(
+        tmp_path, ("t-ops", ["ops"]), ("t-fin", ["finance"]), allow_list=False
+    )
+    assert not plan.check.ok
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert "t-fin.md" in " ".join(ada.widened)
+    assert any("allowed_identities is not set" in n for n in plan.notes)
+
+
+def test_a_pin_without_a_file_allow_list_still_migrates_when_the_pin_shows_the_store(
+    tmp_path: Path,
+) -> None:
+    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]), allow_list=False)
+    assert plan.check.ok, [r for r in plan.check.rows if r.widened]
 
 
 def test_a_declared_store_the_pin_fully_shows_still_migrates(tmp_path: Path) -> None:
@@ -1248,3 +1274,69 @@ def test_an_unmapped_entry_with_a_store_the_pin_fully_shows_still_migrates(
         tmp_path, [{"iss": ISS, "sub": "u-bram"}], [("t-ops", ["ops"])]
     )
     assert plan.check.ok, [r for r in plan.check.rows if r.widened]
+
+
+def _surface_root(
+    tmp_path: Path, adapters: dict[str, Any], serve: dict[str, Any] | None = None
+) -> tuple[Path, dict[str, Any]]:
+    root = tmp_path / "kb"
+    _page(root, "wiki-1.md", access="open")
+    for name in adapters:
+        (root / name).mkdir(parents=True)
+        (root / name / f"{name}-1.md").write_text(
+            f"---\nuid: {name}-1\ntype: note\nname: {name}\n---\n\nB.\n", encoding="utf-8"
+        )
+    _principals(root)
+    config = _config(
+        root,
+        serve=serve or {"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
+        storage={
+            "adapters": {
+                name: {"backing_store": "markdown", "surface_root": name, "corpus_policy": policy}
+                for name, policy in adapters.items()
+            }
+        },
+    )
+    return root, config
+
+
+def test_a_non_recallable_surface_gets_no_read_grant_and_is_not_readable_before(
+    tmp_path: Path,
+) -> None:
+    all_true = {"embedded": True, "recallable": True, "merge_eligible": True}
+    root, config = _surface_root(
+        tmp_path, {"notes": all_true, "vault": {**all_true, "recallable": False}}
+    )
+    plan = plan_migration(config, root)
+    granted = {g["to"]: g["on"] for g in plan.block["grants"] if g["to"] == "person:ada"}
+    assert "notes" in granted["person:ada"] and "vault" not in granted["person:ada"]
+    ada = next(r for r in plan.check.rows if r.subject == "person:ada")
+    assert ada.before == 2  # the wiki page and the notes page; the vault page is not counted
+    assert plan.check.ok
+    assert any("recallable: false" in n and "vault" in n for n in plan.notes)
+    # the baseline is what protects: a grant on the vault would be caught as a widened read
+    block = {
+        **plan.block,
+        "grants": [*plan.block["grants"], {"to": "person:ada", "role": "reader", "on": ["vault"]}],
+    }
+    bad = check_read_sets(block, plan.pages, plan.layout, plan.subjects)
+    assert not bad.ok
+    assert any("vault-1.md" in " ".join(r.widened) for r in bad.rows)
+
+
+def test_a_declared_read_on_a_non_recallable_surface_is_dropped(tmp_path: Path) -> None:
+    root, config = _declared_store_root(tmp_path, ["read", "propose"])
+    config["storage"]["adapters"]["team"]["corpus_policy"]["recallable"] = False
+    plan = plan_migration(config, root)
+    grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
+    assert ("person:ada", ("propose",)) in grants
+    assert not any("read" in rights for _, rights in grants)
+    assert any("not recallable" in n for n in plan.notes)
+    assert plan.check.ok
+
+
+def test_an_existing_location_named_main_is_refused(tmp_path: Path) -> None:
+    all_true = {"embedded": True, "recallable": True, "merge_eligible": True}
+    root, config = _surface_root(tmp_path, {"main": all_true})
+    with pytest.raises(MigrationRefused, match="'main' already exists"):
+        plan_migration(config, root)
