@@ -136,7 +136,7 @@ from athenaeum.memory_discovery import (
     discover_project_memories,
     estimate_cost,
 )
-from athenaeum.storage import ANY, BackendKeyError, dir_view, load_config, local
+from athenaeum.storage import ANY, BackendKeyError, dir_view, facade_for, load_config, local
 
 if TYPE_CHECKING:
     from athenaeum.storage import RunLock
@@ -619,7 +619,50 @@ def _staged_path(knowledge_root: Path, project: ProjectMemory, file: MemoryFile)
     return knowledge_root / "raw" / "auto-memory" / project.scope / file.path.name
 
 
-def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) -> Path:
+class _OutsideStore(Exception):
+    """A staged destination whose resolved target no store location owns."""
+
+    def __init__(self, scope: str, target: Path) -> None:
+        super().__init__(f"scope {scope!r} leads to {target}, outside the knowledge store")
+        self.scope = scope
+        self.target = target
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """True when *a* and *b* are the same file (same resolved path, or same inode)."""
+    pa, pb = local.probe(a), local.probe(b)
+    if pa.resolved == pb.resolved:
+        return True
+    return bool(pa.exists and pb.exists and os.path.samefile(a, b))
+
+
+def _check_scope(dest: Path, file: MemoryFile, store: Any, scope: str) -> tuple[Path, bool]:
+    """Resolve *dest*'s scope directory once and check the open store owns it.
+
+    Returns ``(scope_target, bridged)``. ``bridged`` is a ``setup-symlinks.sh``
+    scope: the destination IS the source file, already in raw intake, so a copy
+    would rewrite identical bytes. Otherwise a symlinked scope is accepted only when
+    its resolved target is inside the open store (a store location, or a folder
+    declared under ``storage.intake_roots``); anything else raises
+    :class:`_OutsideStore` and is never written (athenaeum#3848).
+    """
+    scope_target = local.probe(dest.parent).resolved
+    if _same_file(scope_target / dest.name, file.path):
+        return scope_target, True
+    try:
+        store.ref_for_path(scope_target / dest.name)
+    except ValueError:
+        raise _OutsideStore(scope, scope_target) from None
+    return scope_target, False
+
+
+def _stage_file(
+    knowledge_root: Path,
+    project: ProjectMemory,
+    file: MemoryFile,
+    *,
+    store: Any | None = None,
+) -> Path:
     """Copy *file* into ``<knowledge_root>/raw/auto-memory/<scope>/<name>``.
 
     The SAME location an operator's manual symlink convention already uses
@@ -646,11 +689,20 @@ def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) 
     (which captured the pre-staging mtime) and re-stage forever.
     """
     dest = _staged_path(knowledge_root, project, file)
+    external_root = file.path.parent
+    if store is not None:
+        scope_target, bridged = _check_scope(dest, file, store, project.scope)
+        if bridged:
+            return dest
+        # Only a target the store owns (checked just above, resolved once) is
+        # trusted as the view's external root; a storeless call keeps the source's
+        # own directory.
+        external_root = scope_target
     source = local.host_dir("claude_projects", root=file.path.parent).file(file.path.name)
     content = _decode_text(source.read())
     # The staged scope directory may be the symlink ``setup-symlinks.sh`` made to the
     # project's memory directory, which the view then writes through.
-    view = dir_view(knowledge_root / "raw", external_roots=[file.path.parent])
+    view = dir_view(knowledge_root / "raw", external_roots=[external_root])
     view.files.put(
         f"auto-memory/{project.scope}/{file.path.name}",
         content.encode("utf-8"),
@@ -772,6 +824,17 @@ def _print_batch_files(
             print(f"      ... and {len(names) - per_project} more", file=out)
 
 
+def _report_refused_scopes(refused_scopes: dict[str, Path]) -> None:
+    for scope, target in refused_scopes.items():
+        print(
+            f"import-memory: scope {scope!r} leads to {target}, which is outside the "
+            "knowledge store; its files were not staged and not marked imported. "
+            "Declare that folder under storage.intake_roots (a run of `athenaeum "
+            "run` records existing links) or point the scope inside the store.",
+            file=sys.stderr,
+        )
+
+
 def run_import(
     *,
     knowledge_root: Path,
@@ -788,6 +851,7 @@ def run_import(
     compile_fn: Callable[..., int] | None = None,
     provider_check: Callable[[str], str | None] | None = None,
     out: Any = sys.stdout,
+    store: Any | None = None,
 ) -> int:
     """Orchestrate selection, the cost/cap prompt, and a capped compile batch.
 
@@ -818,6 +882,24 @@ def run_import(
     pending = _pending_files(selected, state)
     total_files = sum(p.file_count for p in selected)
     already_done = total_files - len(pending)
+    # Decide refusals BEFORE batching, so the cap, the cost estimate and the
+    # "left for the next run" count cover only files that can be staged: a refused
+    # scope must not fill every batch and starve the healthy ones (athenaeum#3848).
+    refused_scopes: dict[str, Path] = {}
+    refused_files = 0
+    if store is not None:
+        stageable = []
+        for project, file in pending:
+            try:
+                dest = _staged_path(knowledge_root, project, file)
+                _check_scope(dest, file, store, project.scope)
+            except _OutsideStore as exc:
+                refused_scopes.setdefault(exc.scope, exc.target)
+                refused_files += 1
+                continue
+            stageable.append((project, file))
+        pending = stageable
+        _report_refused_scopes(refused_scopes)
     held_done = sum(
         1
         for project in selected
@@ -850,7 +932,7 @@ def run_import(
 
     if not pending:
         print("Nothing left to import for the selected projects.", file=out)
-        return 0
+        return EXIT_INCOMPLETE if refused_files else 0
 
     if provider_check is not None:
         problem = provider_check(provider)
@@ -874,8 +956,21 @@ def run_import(
         batch = pending[:batch_size]
         left_after_cap = len(pending) - len(batch)
 
+        staged_batch: list[tuple[ProjectMemory, MemoryFile]] = []
+        raced_scopes: dict[str, Path] = {}
         for project, file in batch:
-            _stage_file(knowledge_root, project, file)
+            try:
+                _stage_file(knowledge_root, project, file, store=store)
+            except _OutsideStore as exc:
+                # The scope link changed between the pre-check and the write.
+                raced_scopes.setdefault(exc.scope, exc.target)
+                refused_files += 1
+                continue
+            staged_batch.append((project, file))
+        _report_refused_scopes(raced_scopes)
+        batch = staged_batch
+        if not batch:
+            return EXIT_INCOMPLETE
 
         compile = compile_fn or _default_compile_batch
         compile_started = time.time()
@@ -1018,7 +1113,7 @@ def run_import(
                 f"{remaining} file(s) left for the next run (cap reached).",
                 file=out,
             )
-        return 0
+        return EXIT_INCOMPLETE if refused_files else 0
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
@@ -1032,6 +1127,11 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
     local.ensure_cache_root(cache_dir)
     config = load_config(knowledge_root) if local.probe(knowledge_root).is_dir else None
     provider = resolve_provider(config)
+    store = None
+    if local.probe(knowledge_root).is_dir:
+        # Open the store before any staging write so it runs under the root's owner
+        # and is gated and screened (athenaeum#3848); held for the whole command.
+        store = facade_for(knowledge_root, config)
 
     discovered = discover_project_memories(args.projects_root)
 
@@ -1049,4 +1149,5 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
         max_calls=args.max_calls,
         acquire_lock=_do_acquire,
         provider_check=check_provider_usable,
+        store=store,
     )
