@@ -156,6 +156,7 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_authorizer.py
+wb19-sync-federation,tests/test_access_break_glass.py
 wb19-sync-federation,tests/test_access_cross_store.py
 wb19-sync-federation,tests/test_access_decision.py
 wb19-sync-federation,tests/test_access_directory.py

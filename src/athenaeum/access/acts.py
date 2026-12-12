@@ -9,9 +9,9 @@ when the actor holds the right and the channel is local** (``cli``, ``stdio``,
 under any profile or audience.
 
 The registry (:data:`ACTS`) names each act this install has, the right it needs and
-the surface it arrives by. A surface that has no act today (erase, identities,
-break-glass) has no entry; the rights exist in the vocabulary and no surface yet
-carries them.
+the surface it arrives by. A surface that has no act today (erase, identities) has no
+entry; the rights exist in the vocabulary and no surface yet carries them. Break-glass
+is the one administration act with a surface, ``athenaeum access break-glass``.
 
 Attribution
 -----------
@@ -119,6 +119,12 @@ ACTS: Mapping[str, Act] = _acts(
         "mcp",
         "edit the relevance policy (over HTTP: file a proposal only)",
         http_proposal_only=True,
+    ),
+    Act(
+        "access break-glass",
+        Right.BREAK_GLASS,
+        "cli",
+        "grant, list or revoke an emergency read grant (athenaeum.access.admin)",
     ),
     Act(
         "decisions answer",

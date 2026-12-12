@@ -3,6 +3,8 @@ access_audit,private,baseline
 access_decision_log,private,born in access (athenaeum#3291: no pre-storage writer)
 access_decision_head,private,born in access (athenaeum#3291: no pre-storage writer)
 access_decision_lock,private,born in access (athenaeum#3291: no pre-storage writer)
+access_break_glass,private,born in access (athenaeum#3298: no pre-storage writer)
+access_break_glass_reason,private,born in access (athenaeum#3298: no pre-storage writer)
 access_xqueue,private,born in access (athenaeum#3302: no pre-storage writer)
 audit_log,private,baseline
 auto_memory_manifest,umask,baseline
