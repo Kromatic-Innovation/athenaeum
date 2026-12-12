@@ -331,6 +331,7 @@ wx-shared,tests/test_decision_provider.py
 wb04-pending-merges,tests/test_decision_subject_naming.py
 wb07-decisions-verdicts,tests/test_decisions_answer_coordinate_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli.py
+wb07-decisions-verdicts,tests/test_decisions_cli_open_store_3854.py
 wb07-decisions-verdicts,tests/test_decisions_core.py
 wb07-decisions-verdicts,tests/test_decisions_migration.py
 wb07-decisions-verdicts,tests/test_decisions_moved_merges_cli.py

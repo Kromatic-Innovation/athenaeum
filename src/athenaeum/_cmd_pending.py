@@ -465,7 +465,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     from athenaeum.decision_answers import apply_decision_answers
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
 
     target, target_exists = _probe_target(args.path)
     if not target_exists:
@@ -490,6 +490,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     refused = refuse_if_undeclared(cfg, target)
     if refused is not None:
         return refused
+
+    facade_for(target, cfg)  # athenaeum#3854: the answer writes run under the store
 
     # Issue athenaeum#210/#330: build the LLM client via the provider seam so free-text
     # answers trigger the LLM-backed source-edit proposer. Returns None for the
