@@ -3668,8 +3668,7 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 fields — contact data for a person, and whatever the operator
                 routes off-corpus for any other entity class. This is
                 the sanctioned way to read sensitive data for a hit you found
-                here; do not open an excluded surface directly
-                (``docs/design/one-way-in-one-way-out.md`` section 3). Default ``False``, and
+                here; do not open an excluded surface directly. Default ``False``, and
                 free when unset: no excluded surface is scanned at all.
                 `read_entity` takes the same flag under the same name.
 
@@ -3835,7 +3834,7 @@ def read_entity_tool_docstring() -> str:
 
         The sanctioned way to read an
         entity's EXCLUDED fields when you already have its uid — do not open an
-        excluded surface directly (``docs/design/one-way-in-one-way-out.md`` §3). Use
+        excluded surface directly. Use
         ``recall(include_sensitive=True)`` instead when you are searching rather than
         resolving a uid you already hold; both reach the same read.
 
@@ -5365,8 +5364,7 @@ def create_server(
                 the reply says so and the server logs a warning.
                 It is **not** a per-claim provenance
                 source — pass ``sources`` for that.
-            sources: Per-claim provenance (see
-                ``docs/design/provenance-shape.md``). Three accepted shapes:
+            sources: Per-claim provenance. Three accepted shapes:
 
                 - scalar ``"<type>:<ref>"`` (e.g.
                   ``"api:apollo:2026-05-09"``) — wiki-level default,
@@ -5383,7 +5381,6 @@ def create_server(
                 inference), and logs a server-side warning either way.
                 Always declare a source.
                 The default also stamps ``model:`` / ``originSessionId:``
-                (``docs/design/provenance-shape.md`` §10.6)
                 so a later audit can trace WHICH model guessed and in WHICH
                 session — never overriding either if already present in
                 ``content``'s own frontmatter.

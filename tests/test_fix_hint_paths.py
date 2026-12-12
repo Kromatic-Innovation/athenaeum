@@ -85,7 +85,16 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     pytest.importorskip("build", reason="`build` not installed; `pip install athenaeum[dev]`")
     outdir = tmp_path_factory.mktemp("dist")
     built = subprocess.run(
-        [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(outdir), str(_REPO_ROOT)],
+        [
+            sys.executable,
+            "-m",
+            "build",
+            "--wheel",
+            "--no-isolation",
+            "--outdir",
+            str(outdir),
+            str(_REPO_ROOT),
+        ],
         capture_output=True,
         text=True,
     )
@@ -135,7 +144,8 @@ def test_no_hint_prints_a_repository_relative_path(installed_wheel: Path, tmp_pa
 
 def test_path_patterns_catch_what_they_are_for() -> None:
     """Negative controls for the two patterns above."""
-    assert _ABS_PATH.findall("merge /x/y/settings-snippet.json into /h/s.json — see https://e.org/a/b") == [
+    hint = "merge /x/y/settings-snippet.json into /h/s.json — see https://e.org/a/b"
+    assert _ABS_PATH.findall(hint) == [
         "/x/y/settings-snippet.json",
         "/h/s.json",
     ]
