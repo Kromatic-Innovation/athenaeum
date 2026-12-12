@@ -17,6 +17,8 @@ effective token:
 | Item | Ranks as |
 | --- | --- |
 | Labelled, asserter `self` at authorship `declared` | `claude` (tier 6) |
+| Labelled `user` or `witnessed`, authorship `declared` (a remote agent's claim) | `claude` (tier 6) |
+| Labelled `user` or `witnessed`, authorship `local-account` (your own command line or local stdio) | unchanged |
 | Unlabelled legacy item whose source is `user` or `witnessed` | `claude` (tier 6) |
 | Third-party, service or script source | its own type, unchanged |
 

@@ -95,9 +95,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   principal, a claim of `user` or `witnessed` no longer ranks at precedence
   tier 1 on its own word (athenaeum#3294). Field corrections and
   supersession rank a claim by its effective token: an item whose label names
-  its asserter as `self` at authorship `declared`, and an unlabelled legacy
-  item whose source is `user` or `witnessed`, rank as `claude` (tier 6); a
-  third-party, service or script token is unchanged. The stored source is not
+  its asserter as `self` at authorship `declared`, a `user` or `witnessed`
+  item whose label carries authorship `declared` (a remote agent's claim),
+  and an unlabelled legacy item whose source is `user` or `witnessed`, rank
+  as `claude` (tier 6); a `user` or `witnessed` item at `local-account` (the
+  operator's own command line or local stdio call), and any third-party,
+  service or script token, are unchanged. The stored source is not
   rewritten, so the declared claim stays in the record. A page's own
   unlabelled `user:` value is a legacy item too, so on such an install a
   remote correction no longer defers to it by rank. A single-user install

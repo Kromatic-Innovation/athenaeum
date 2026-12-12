@@ -15,6 +15,11 @@ Rules, by store kind and item:
 
   * an item whose engine-written label (:mod:`athenaeum.access.source`) names its
     asserter as ``self`` at authorship ``declared`` ranks as ``claude``;
+  * a ``user`` or ``witnessed`` token on an item whose label carries authorship
+    ``declared`` ranks as ``claude`` whatever the asserter kind (``self`` or
+    ``agent-inference``): a remote caller's claim of ``user`` is only a claim.
+    The same token at ``local-account`` (the operator's own command line or
+    local stdio call) is unchanged;
   * an unlabelled legacy item whose token is ``user`` or ``witnessed`` ranks as
     ``claude``;
   * every other token (third-party, service, script, ...) is unchanged.
@@ -66,6 +71,11 @@ def _token(source: Any) -> str | None:
     return ref.type if ref is not None else None
 
 
+def _declared(label: Mapping[str, Any]) -> bool:
+    asserter = label.get("asserter")
+    return isinstance(asserter, Mapping) and asserter.get("authorship") == Authorship.DECLARED.value
+
+
 def _self_declared(label: Mapping[str, Any]) -> bool:
     asserter = label.get("asserter")
     if not isinstance(asserter, Mapping):
@@ -91,7 +101,9 @@ def effective_source_token(
         return token
     label = record.get(_LABEL_KEY)
     if isinstance(label, Mapping):
-        return _DEMOTED if _self_declared(label) else token
+        if _self_declared(label) or (token in _TIER_ONE and _declared(label)):
+            return _DEMOTED
+        return token
     return _DEMOTED if token in _TIER_ONE else token
 
 
