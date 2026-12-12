@@ -4745,6 +4745,44 @@ def create_server(
 
     mcp.add_middleware(_ActingAsRequestPrincipal())
 
+    class _ListByCallerRights(_FastMCPMiddleware):
+        """``tools/list`` over HTTP shows a caller only the tools its own rights allow.
+
+        athenaeum#3296. A second layer on top of the construction-time narrowing in
+        ``_register_tool``: it can only remove tools. The rights are those the access
+        module finds this caller holds on some store (``access.listing_rights``: its
+        id, groups, ``anyone``, the delegation ceiling), so a reader with no ``write``
+        grant is not shown ``remember`` while a writer is. Listing is a convenience;
+        a call to a tool left out is still decided by its own check. Installed only
+        over HTTP, and does nothing on a single-user install (no ``access:`` block).
+        """
+
+        async def on_list_tools(self, context: Any, call_next: Any) -> Any:
+            tools = await call_next(context)
+            try:
+                principal = _resolve_principal()
+            except Exception:  # noqa: BLE001 - an unresolvable caller is anonymous here
+                principal = None
+            held = _access.listing_rights(
+                _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir),
+                _request_context(context, principal),
+            )
+            if held is None:
+                return tools
+            kept = []
+            for tool in tools:
+                needed = _access.required_tool_right(tool.name, http=True)
+                if needed is None or needed in held:
+                    kept.append(tool)
+            return kept
+
+    if (
+        _listing_over_http
+        and isinstance(_listing_policy, _access.Policy)
+        and not _listing_policy.is_single_owner
+    ):
+        mcp.add_middleware(_ListByCallerRights())
+
     def _act_caller() -> _RequestContext:
         """The caller of the act being served: the request's own, else a stdio/HTTP default."""
         ambient = _current_caller()

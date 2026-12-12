@@ -30,9 +30,10 @@ Exported:
   providers a store's content may be sent to (its ``llm`` list; the
   intersection across stores). Routines ask it and pass the answer to the
   provider module, which imports no access code (athenaeum#3297).
-* :func:`tool_listed` and :func:`obtainable_rights` from
-  :mod:`athenaeum.access.exposure`: whether an MCP server lists a tool, derived from
-  the rights its policy could grant anyone on some store (athenaeum#3296).
+* :func:`tool_listed`, :func:`obtainable_rights`, :func:`listing_rights` and
+  :func:`rights_held` from :mod:`athenaeum.access.exposure`: whether an MCP server
+  lists a tool, from the rights its policy could grant anyone (at construction) and
+  the rights one caller holds (per ``tools/list`` request) (athenaeum#3296).
 * :func:`filing_context`, :class:`FilingContext`, :class:`FilingRecord` and
   :func:`is_local_channel` from :mod:`athenaeum.access.filing` (named so that it
   does not shadow the facade function ``athenaeum.access.filing_context``): what
@@ -79,7 +80,13 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
-    from athenaeum.access.exposure import obtainable_rights, tool_listed
+    from athenaeum.access.exposure import (
+        listing_rights,
+        obtainable_rights,
+        required_tool_right,
+        rights_held,
+        tool_listed,
+    )
     from athenaeum.access.filing import (
         FilingContext,
         FilingRecord,
@@ -150,7 +157,10 @@ __all__ = [
     "WriterRegistry",
     "WriterRegistryError",
     "can",
+    "listing_rights",
     "obtainable_rights",
+    "required_tool_right",
+    "rights_held",
     "tool_listed",
     "load_configured_principals",
     "load_principals",
@@ -208,7 +218,9 @@ _VOCAB_NAMES = frozenset(
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
-_EXPOSURE_NAMES = frozenset({"obtainable_rights", "tool_listed"})
+_EXPOSURE_NAMES = frozenset(
+    {"listing_rights", "obtainable_rights", "required_tool_right", "rights_held", "tool_listed"}
+)
 _FILING_NAMES = frozenset({"FilingContext", "FilingRecord", "filing_context", "is_local_channel"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 

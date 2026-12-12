@@ -73,6 +73,10 @@ def mark_decision_items(envelope: dict) -> dict:
         payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
         text = _texts(item, ("summary",))
         text.update(_texts(payload, _DECISION_PAYLOAD_FIELDS))
+        presentation = item.get("presentation")
+        if isinstance(presentation, dict):
+            for key, value in _texts(presentation, ("context",)).items():
+                text[f"presentation_{key}"] = value
         origin = payload.get("source") or payload.get("batch_ref") or payload.get("sources")
         out.append(_with(item, text, _label(origin, str(item.get("type") or "decision"))))
     return {**envelope, "items": out}

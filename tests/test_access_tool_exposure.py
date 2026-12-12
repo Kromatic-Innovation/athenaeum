@@ -101,21 +101,106 @@ def test_an_http_reader_without_write_sees_no_write_tools(corpus: Path) -> None:
 
 
 def test_propose_lists_the_propose_tools_but_not_remember(corpus: Path) -> None:
-    config = _config(("anyone", ["read"]), ("everyone", ["propose"]))
+    config = _config(("anyone", ["read", "propose"]))
     names = _names(corpus, config, transport="http")
     assert names == READ_TOOLS | {"raise_decision", "set_capture_rule"}
 
 
 def test_write_lists_remember(corpus: Path) -> None:
-    names = _names(corpus, _config(("owner", ["read", "write"])), transport="http")
+    names = _names(corpus, _config(("anyone", ["read", "write"])), transport="http")
     assert names == READ_TOOLS | {"remember"}
+
+
+def test_a_reader_is_not_shown_write_tools_another_grantee_holds(corpus: Path) -> None:
+    """Mixed grants: `owner` may write, `anyone` may only read. The anonymous HTTP
+    caller is answered per request, from its own grants, and sees no write tool."""
+    config = _config(("owner", ["read", "write"]), ("anyone", ["read"]))
+    assert _names(corpus, config, transport="http") == READ_TOOLS
+
+
+def _authorizer(tmp_path: Path, config: dict[str, Any]) -> Any:
+    from athenaeum.access.authorization import AccessAuthorizer
+    from athenaeum.access.principals import Link, Principal, PrincipalRegistry
+
+    registry = PrincipalRegistry(
+        version=2,
+        principals=(
+            Principal(id="person:ada", label="Ada", kind="person"),
+            Principal(id="person:bob", label="Bob", kind="person"),
+        ),
+        links=(
+            Link(identity_key=("https://idp.example", "ada"), principal_id="person:ada"),
+            Link(identity_key=("https://idp.example", "bob"), principal_id="person:bob"),
+        ),
+    )
+    return AccessAuthorizer(config, tmp_path, cache_dir=tmp_path / "cache", principals=registry)
+
+
+def test_listing_rights_differ_by_caller(tmp_path: Path) -> None:
+    config = _config(("person:ada", ["read", "write"]), ("anyone", ["read"]))
+    authz = _authorizer(tmp_path, config)
+    ada = access.context.http(("https://idp.example", "ada"), "app")
+    bob = access.context.http(("https://idp.example", "bob"), "app")
+    nobody = access.context.http(None, None, verified=False)
+    assert access.listing_rights(authz, ada) == {Right.READ, Right.WRITE}
+    assert access.listing_rights(authz, bob) == {Right.READ}
+    assert access.listing_rights(authz, nobody) == {Right.READ}
+
+
+def test_a_delegation_ceiling_narrows_the_listing(tmp_path: Path) -> None:
+    config = _config(("person:ada", ["read", "write"]))
+    authz = _authorizer(tmp_path, config)
+    capped = access.context.http(("https://idp.example", "ada"), "app", scopes=["read"])
+    assert access.listing_rights(authz, capped) == {Right.READ}
+
+
+def test_a_group_grant_lists_the_tools_for_its_members() -> None:
+    from athenaeum.access.decision import AccessContext
+
+    policy = access.compile_policy(_config(("group:staff", ["read", "propose"]))["access"])
+    member = AccessContext(
+        policy=policy, principal_id="person:bob", known=True, active=True, groups=("staff",)
+    )
+    outsider = AccessContext(policy=policy, principal_id="person:cy", known=True, active=True)
+    assert access.rights_held(member) == {Right.READ, Right.PROPOSE}
+    assert access.rights_held(outsider) == frozenset()
+
+
+def test_no_per_caller_narrowing_without_an_access_block(tmp_path: Path) -> None:
+    authz = _authorizer(tmp_path, SINGLE_USER)
+    caller = access.context.http(None, None, verified=False)
+    assert access.listing_rights(authz, caller) is None
+
+
+def test_the_per_caller_filter_only_removes_tools_and_the_call_is_still_checked(
+    corpus: Path,
+) -> None:
+    """A tool left out of the listing is still refused by its own check when called."""
+    config = _config(("owner", ["read", "write"]), ("anyone", ["read"]))
+    assert "remember" not in _names(corpus, config, transport="http")
+    # `remember` is registered (some grantee may write) and listed to a writer; an
+    # anonymous caller's call is still decided by the per-call check, not by the list.
+    from athenaeum.request_context import acting_as
+    from athenaeum.storage.authz import AccessDenied
+
+    config = _config(("owner", ["read", "write"]), ("anyone", ["read"]))
+    with acting_as(access.context.http(None, None, verified=False)):
+        try:
+            result = _call_on(
+                corpus, config, "remember", {"transport": "http"}, content="hello", source="t"
+            )
+        except AccessDenied:
+            return
+    assert "hello" not in "".join(
+        p.read_text(errors="ignore") for p in (corpus / "raw").rglob("*") if p.is_file()
+    ), result
 
 
 @pytest.mark.parametrize(
     "config",
     [
         SINGLE_USER,
-        _config(("owner", ["read", "write", "propose", "approve", "manage-policy"])),
+        _config(("anyone", ["read", "write", "propose", "approve", "manage-policy"])),
     ],
 )
 def test_act_tools_are_absent_over_http(corpus: Path, config: dict[str, Any]) -> None:
@@ -129,7 +214,7 @@ def test_a_local_server_lists_every_tool_and_refuses_at_the_call(corpus: Path) -
 
 
 def test_serve_tools_still_narrows(corpus: Path) -> None:
-    config = _config(("owner", ["read", "write"]))
+    config = _config(("anyone", ["read", "write"]))
     narrowed = build_remote_policy(tools=frozenset({"recall", "remember"}))
     assert _names(corpus, config, transport="http", remote_policy=narrowed) == {
         "recall",
@@ -144,6 +229,12 @@ def test_serve_tools_still_narrows(corpus: Path) -> None:
 
 
 def _call(corpus: Path, config: dict[str, Any], name: str, **kwargs: Any) -> Any:
+    return _call_on(corpus, config, name, {}, **kwargs)
+
+
+def _call_on(
+    corpus: Path, config: dict[str, Any], name: str, server_args: dict[str, Any], **kwargs: Any
+) -> Any:
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
@@ -152,6 +243,7 @@ def _call(corpus: Path, config: dict[str, Any], name: str, **kwargs: Any) -> Any
         wiki_root=corpus / "wiki",
         cache_dir=corpus.parent / "cache",
         config=config,
+        **server_args,
     )
 
     async def _run() -> Any:
@@ -223,8 +315,52 @@ def test_queue_text_helpers_type_every_listing() -> None:
     assert g["pending_total"] == 1
 
 
+def _paths_containing(value: Any, needle: str, path: str = "") -> list[str]:
+    if isinstance(value, str):
+        return [path] if needle in value else []
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in _paths_containing(v, needle, f"{path}.{k}")]
+    if isinstance(value, list | tuple):
+        return [
+            p for i, v in enumerate(value) for p in _paths_containing(v, needle, f"{path}[{i}]")
+        ]
+    return []
+
+
 def test_untrusted_text_never_leaks_into_other_instruction_fields(corpus: Path) -> None:
+    (corpus / "wiki" / "_pending_questions.md").write_text(
+        "# Pending Questions\n\n"
+        '## [2026-04-20] Entity: "Widget Co" (from raw/auto-memory/widget.md)\n'
+        "- [ ] " + INJECTION + "\n"
+        "**Conflict type**: principled\n"
+        "**Description**: " + INJECTION + "\n",
+        encoding="utf-8",
+    )
     out = _call(corpus, SINGLE_USER, "list_pending_decisions")
-    assert set(out) >= {"items", "total", "offset", "limit", "next_offset"}
+    found = _paths_containing(out, INJECTION)
+    assert ".items[0].untrusted_text.summary" in found, found
+    # Only the typed field and the pre-existing raw fields carry it; nothing the tool
+    # composes (the label, the type, the envelope) does.
+    raw = (
+        ".items[0].untrusted_text.",
+        ".items[0].summary",
+        ".items[0].payload.",
+        ".items[0].context_bundle.",  # existing fields that carry the raw text
+        ".items[0].presentation.context",
+    )
+    for path in found:
+        assert path.startswith(raw), path
+    assert ".items[0].source_label" not in found
+    assert not _paths_containing(out["items"][0]["source_label"], INJECTION)
+
     digest = _call(corpus, SINGLE_USER, "queue_digest")
+    for path in _paths_containing(digest, INJECTION):
+        assert ".actionable_now[" in path, path
+        assert path.endswith((".summary", "untrusted_text.summary")), path
     assert INJECTION not in str(digest.get("headline", ""))
+
+    questions = _call(corpus, SINGLE_USER, "list_pending_questions")
+    for path in _paths_containing(questions, INJECTION):
+        assert path.startswith(
+            (".items[0].untrusted_text.", ".items[0].question", ".items[0].description")
+        ), path

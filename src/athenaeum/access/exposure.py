@@ -1,39 +1,59 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which MCP tools a server lists: those a caller could use (athenaeum#3296, epic athenaeum#3282).
 
-A tool is listed when the context it is served in could hold the tool's required
+A tool is listed when the context it is served to could hold the tool's required
 right somewhere, and the operator's ``serve.tools`` allowlist does not exclude it
 (the allowlist only ever narrows; it is applied by
-:meth:`athenaeum.remote_policy.RemotePolicy.tool_enabled`). A tool nobody could
-use is absent from ``tools/list``: a caller cannot tell "this deployment does
-not have that tool" from "you may not use it".
+:meth:`athenaeum.remote_policy.RemotePolicy.tool_enabled`). Listing is a
+convenience, never the control: every call is still decided by its own check, so a
+caller who names an unlisted tool is refused exactly as before.
 
-"Could hold the right somewhere" is a question about the policy, not about one
-resource: some grant in the ``access:`` block carries the right for some grantee on
-some store. The per-request decision (:func:`athenaeum.access.decide`) still
-runs on every call; listing only removes tools no grant could ever allow.
+"Could hold the right somewhere" is a question about the caller and the policy, not
+about one resource: some grant that applies to THIS caller (its own id, its groups,
+``everyone``, ``anyone``, ``owner``, ``operator``; the delegation ceiling, host and
+identity conditions as :func:`athenaeum.access.decide` reads them) carries the right
+on some store. Two layers, each only narrowing:
 
-* The server applies this over HTTP only. A local (stdio) server lists every tool and
-  refuses a call the actor holds no right for.
+1. At server construction (:func:`tool_listed`): a tool no grant could give ANY
+   caller is never registered. Over HTTP an act is never registered either (it needs a
+   local channel). An invalid ``access:`` block is not read as a grant: only ``read``
+   is obtainable.
+2. Per request, over HTTP (:func:`listing_rights`): the ``tools/list`` answer is
+   filtered to the rights that caller holds, so a reader with no ``write`` grant is
+   not shown a write tool while a writer is.
+
 * A single-user install (no ``access:`` block) holds every right, so every tool is
-  listed exactly as before. Over HTTP an act is never listed (an act needs a local
-  channel).
-* An invalid ``access:`` block is not read as a grant: only ``read`` is obtainable
-  (the owner's ``read`` and ``manage-policy``; ``manage-policy`` is an act).
+  listed exactly as before (over HTTP, minus the acts), to every caller.
+* The server applies both layers over HTTP only. A local (stdio) server lists every
+  tool and refuses a call the actor holds no right for.
 * Over HTTP ``set_capture_rule`` only files a proposal, so it needs ``propose``;
   from a local channel it applies the rule and needs ``manage-policy``.
 
-Layering: L3 (access). Imports the access package's own modules only.
+Layering: L3 (access). Imports the access package's own modules and the tier-0
+request context.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
+from athenaeum.access.decision import AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError
 from athenaeum.access.vocab import Right
 
-__all__ = ["TOOL_RIGHTS", "obtainable_rights", "required_tool_right", "tool_listed"]
+if TYPE_CHECKING:
+    from athenaeum.access.authorization import AccessAuthorizer
+    from athenaeum.request_context import RequestContext
+
+__all__ = [
+    "TOOL_RIGHTS",
+    "listing_rights",
+    "obtainable_rights",
+    "required_tool_right",
+    "rights_held",
+    "tool_listed",
+]
 
 #: The right each MCP tool needs, by tool name. The three tools that answer a
 #: queue item and ``set_capture_rule`` are acts (see ``athenaeum.access.acts``).
@@ -95,3 +115,34 @@ def tool_listed(name: str, policy: Policy | PolicyError | None, *, http: bool) -
     if right is None:
         return True
     return right in obtainable_rights(policy, http=http)
+
+
+def rights_held(ctx: AccessContext) -> frozenset[Right]:
+    """Every right the caller *ctx* holds on at least one store of its policy.
+
+    Asked of :func:`athenaeum.access.decide` once per right and store, so grantee
+    matching (id, groups, ``everyone``, ``anyone``, ``owner``, ``operator``), the
+    agent-for-person rule, the delegation ceiling and the store conditions are
+    exactly the per-call ones. A caller the policy cannot be read for holds nothing.
+    """
+    policy = ctx.policy
+    if not isinstance(policy, Policy):
+        return frozenset()
+    stores = tuple(policy.stores) or ("main",)
+    return frozenset(
+        right
+        for right in Right
+        if any(decide(ctx, right, f"store:{name}").allowed for name in stores)
+    )
+
+
+def listing_rights(authorizer: AccessAuthorizer, caller: RequestContext) -> frozenset[Right] | None:
+    """The rights *caller* holds somewhere, or ``None`` when listing is not narrowed per caller.
+
+    ``None`` for a single-user install (every caller sees every tool, as before) and
+    for an invalid policy (the construction-time listing already left only ``read``).
+    """
+    if authorizer.single_user or not isinstance(authorizer.policy, Policy):
+        return None
+    resolved = authorizer.resolve_caller(caller)
+    return frozenset() if resolved is None else rights_held(resolved.ctx)
