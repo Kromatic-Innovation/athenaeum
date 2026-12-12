@@ -261,11 +261,15 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
   lock_rc=0
   athenaeum_venv_lock_acquire "$dir" || lock_rc=$?  # `||`: set -e must not exit here
   if [ "$lock_rc" = "$ATHENAEUM_VENV_BUSY" ]; then
-    echo "deploy-sync: ${dir}/.venv is being rebuilt by another run; not reinstalling. Re-run after it finishes." >&2
+    echo "deploy-sync: ${dir}/.venv is locked by another deploy run (PID above); not reinstalling. Retry after it finishes. If no deploy is running: rm -rf ${dir}/.venv.lock" >&2
     exit 1
   fi
-  [ "$lock_rc" = 0 ] || { echo "deploy-sync: cannot take ${dir}/.venv.lock" >&2; exit 1; }
-  trap 'athenaeum_venv_lock_release "$dir"' EXIT  # released on every exit below
+  case "$lock_rc" in
+    0 | 2 | 3) ;;
+    *) echo "deploy-sync: cannot take ${dir}/.venv.lock" >&2; exit 1 ;;
+  esac
+  # Drops only this process's record, on every exit below (idempotent).
+  trap 'athenaeum_venv_lock_release "$dir"' EXIT
   # `.venv/bin/python -m pip`, never `.venv/bin/pip` (athenaeum#3870): a bin/pip
   # shebang can name a different interpreter than bin/python, and whatever it
   # names becomes the interpreter the deploy runs on.
@@ -281,7 +285,9 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
     constraints="$(_ds_constraints_flag "$dir")"
     # shellcheck disable=SC2086 # intentional: $constraints is either empty
     # or "-c requirements-ci.txt" and must split into two argv words.
-    ( cd "$dir" && "$venv_py" -m pip install -q -e ".[${extras}]" $constraints )
+    # As a registered worker of the lock: if this script alone is killed, the
+    # pip it started still holds the lock until it ends.
+    ( cd "$dir" && athenaeum_venv_run_registered "$dir" "$venv_py" -m pip install -q -e ".[${extras}]" $constraints )
     # Prove the reinstall left a working install (athenaeum#3871): shared with
     # deploy-guard.sh in lib/deploy-verify.sh.
     verify="${ATHENAEUM_SYNC_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"${extras}\"}"

@@ -1249,7 +1249,8 @@ def test_restore_parked_is_a_no_op_while_a_live_holder_has_the_lock(
         holder.kill()
         holder.wait()
     assert r.returncode == 75, r.stderr  # ATHENAEUM_VENV_BUSY
-    assert "in progress" in r.stderr
+    assert f"held by live pid {holder.pid}" in r.stderr
+    assert "rm -rf" in r.stderr  # the manual remedy rides on every busy message
     # Nothing touched: the live run's half-built .venv and its parked original.
     assert (tree / ".venv" / "partial").read_text() == "x\n"
     assert (tree / ".venv.old" / "marker").read_text() == "old\n"
@@ -1373,7 +1374,7 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
         )
         # The sync left the live rebuild's directories alone.
         assert sync.returncode != 0
-        assert "being rebuilt by another run" in sync.stderr, sync.stderr
+        assert "locked by another deploy run" in sync.stderr, sync.stderr
         assert (repo / ".venv.old" / "marker").exists()
     finally:
         hold.touch()
@@ -1384,6 +1385,195 @@ def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> Non
     assert (repo / ".venv" / "marker").read_text() == "old\n"
     assert not (repo / ".venv.old").exists()
     assert not (repo / ".venv.lock").exists()
+
+
+def _plain_sync_env(repo: Path, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ATHENAEUM_", "FAKE_"))}
+    env.update(
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_SYNC_FETCH": "0",
+            "ATHENAEUM_PYTHON": sys.executable,
+            # the fake venvs here have no console scripts; the install check
+            # has its own tests (athenaeum#3871)
+            "ATHENAEUM_SYNC_VERIFY_CMD": "true",
+            **extra,
+        }
+    )
+    return env
+
+
+def _run_sync(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(GUARD.parent / "deploy-sync.sh")], env=env, capture_output=True, text=True
+    )
+
+
+def _live_records(lock: Path) -> list[Path]:
+    return [p for p in lock.glob("w.*")] if lock.exists() else []
+
+
+def _poll(cond, timeout: float = 30.0) -> bool:  # type: ignore[no-untyped-def]
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> None:
+    # Quine's orphan sequence (#3880 review 6309263438): only the guard's own
+    # PID gets SIGTERM mid-rebuild; the rebuild and its pip run on as orphans.
+    # The lock must still read as live (they are recorded in it), so a sync run
+    # now leaves .venv/.venv.old alone, and the orphan's rollback restores the
+    # ORIGINAL venv instead of deleting the one a sync had put back.
+    import signal
+
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    hold = tmp_path / "release-pip"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ATHENAEUM_")}
+    env.update(
+        {
+            "ATHENAEUM_GUARD_FETCH": "0",
+            **_guard_env(repo, new_py),
+            "FAKE_PIP_HOLD": str(hold),
+            "FAKE_PIP_FAIL": "1",
+        }
+    )
+    guard = subprocess.Popen(
+        ["bash", str(GUARD)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    lock = repo / ".venv.lock"
+    try:
+        _wait_for(Path(f"{hold}.started"), guard)  # type: ignore[arg-type]
+        os.kill(guard.pid, signal.SIGTERM)
+        guard.wait(timeout=30)
+        assert _live_records(lock), "the orphaned rebuild must still be recorded"
+        sync = _run_sync(_plain_sync_env(repo))
+        assert sync.returncode != 0
+        assert "locked by another deploy run" in sync.stderr, sync.stderr
+        assert (repo / ".venv.old" / "marker").exists()  # untouched
+    finally:
+        hold.touch()
+        assert _poll(lambda: not _live_records(lock)), "orphans did not finish"
+    # The orphan's rollback restored the original: a venv exists.
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert not (repo / ".venv.old").exists()
+
+
+# (#3870's isolated `import athenaeum` check is replaced on this branch by the
+# shared install check, ATHENAEUM_VERIFY_FN: its rollback is pinned by
+# test_rebuild_runs_the_shared_check_and_keeps_the_old_venv, and the check's
+# own -I by test_verify_imports_are_isolated_from_the_cwd.)
+
+
+def test_sync_releases_the_lock_when_pip_fails(tmp_path: Path) -> None:
+    # deploy-sync runs under `set -e`: a failing pip exits the script, and the
+    # EXIT trap must still drop the lock.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    sync = _run_sync(_plain_sync_env(repo, FAKE_PIP_FAIL="1"))
+    assert sync.returncode != 0
+    assert "no onnxruntime wheel" in sync.stderr
+    assert not (repo / ".venv.lock").exists()
+
+
+def test_sync_releases_the_lock_before_stamping(tmp_path: Path) -> None:
+    # The lock covers the restore and the reinstall only; the stamp runs after
+    # the explicit release (not just at exit).
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    seen = tmp_path / "lock-during-stamp"
+    wrapper = tmp_path / "stamp-python"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'if [ -e "{repo}/.venv.lock" ]; then echo held; else echo free; fi > "{seen}"\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    sync = _run_sync(_plain_sync_env(repo, ATHENAEUM_PYTHON=str(wrapper)))
+    assert sync.returncode == 0, sync.stderr
+    assert seen.read_text() == "free\n"
+
+
+def test_sync_restores_a_venv_parked_by_a_crashed_rebuild(tmp_path: Path) -> None:
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    (repo / ".venv").rename(repo / ".venv.old")
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "partial").write_text("x\n")
+    sync = _run_sync(_plain_sync_env(repo))
+    assert sync.returncode == 0, sync.stderr
+    assert "restoring" in sync.stderr
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert (repo / ".venv" / "bin" / "chroma").exists()  # reinstalled into it
+    assert not (repo / ".venv" / "partial").exists()
+    assert not (repo / ".venv.old").exists()
+    assert not (repo / ".venv.lock").exists()
+
+
+def test_a_lock_with_no_record_is_busy_for_a_minute_then_stale(tmp_path: Path) -> None:
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()  # its owner may be between mkdir and write
+    r = _restore_parked(tree)
+    assert r.returncode == 75, r.stderr
+    assert (tree / ".venv" / "partial").exists()
+    aged = (tree / ".venv.lock").stat().st_mtime - 120
+    os.utime(tree / ".venv.lock", (aged, aged))
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_a_reused_pid_does_not_hold_the_lock(tmp_path: Path) -> None:
+    # The record carries the holder's start time: a live process with the
+    # recorded PID but a different start time is not the holder.
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()
+    (tree / ".venv.lock" / "pid").write_text(f"{os.getpid()}\nMon Jan  1 00:00:00 2001\ntok\n")
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_signalled_rebuild_stops_pip_and_releases_the_lock(
+    tmp_path: Path, signame: str
+) -> None:
+    import signal
+
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    hold = tmp_path / "release-pip"
+    env = dict(os.environ)
+    env["FAKE_PIP_HOLD"] = str(hold)
+    proc = subprocess.Popen(
+        [_BASH, "-c", f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{new_py}" -q -e .'],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    lock = tree / ".venv.lock"
+    try:
+        _wait_for(Path(f"{hold}.started"), proc)  # type: ignore[arg-type]
+        assert _poll(lambda: bool(_live_records(lock)))
+        worker = int((lock / "pid").read_text().split()[0])  # the rebuild subshell
+        pip_pid = int(_live_records(lock)[0].name.split(".", 1)[1])
+        os.kill(worker, getattr(signal, signame))
+        assert _poll(lambda: not lock.exists()), "lock not released"
+        assert _poll(lambda: subprocess.run(["kill", "-0", str(pip_pid)]).returncode != 0), (
+            "pip child survived"
+        )
+    finally:
+        hold.touch()
+        proc.wait(timeout=30)
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
 
 
 def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
