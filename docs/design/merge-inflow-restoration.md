@@ -1,5 +1,7 @@
 # Merge-inflow restoration: a `max_merge_sources` proposal
 
+**Status:** ANALYSIS, ratified. The operator raised `librarian.max_merge_sources` from 5 to 8 in the live store on 2026-08-22 (athenaeum#1093, recorded in section 5); the code default in `config.py` stays 5.
+
 Analysis for athenaeum#1030 (blocks athenaeum#787), read against the athenaeum#784
 baseline in [`reasoning-tier-measurements.md`](../measurements/reasoning-tier-measurements.md)
 and the suppression code path. **This document changes no default and flips no

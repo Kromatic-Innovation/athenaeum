@@ -1,5 +1,7 @@
 # Trust graph for sources: architecture spec (athenaeum#2145)
 
+**Status:** EXPERIMENTAL, design under reconsideration (2026-11-12). The v1 mechanism shipped and remains as built; do not build on it without operator confirmation (see the note below).
+
 > **Experimental; design under reconsideration (2026-11-12).** The source trust
 > graph (`librarian.source_trust_enabled`, `librarian.source_trust_edges`,
 > `athenaeum corrections-trust-dryrun`) may change or be removed without a

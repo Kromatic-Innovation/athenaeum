@@ -1,5 +1,7 @@
 # Security & Dependency Maintenance Posture
 
+**Status:** POLICY, in force and partly superseded by [the access model](access.md) (see the note below). The review dates it records are past; a maintainer should re-confirm it.
+
 Last reviewed: 2026-05-12. Next scheduled review: **2026-08-06**.
 
 This document records the threat model and dependency-upgrade policy for `athenaeum`. Patterned after the Kromatic games-and-tools workspace posture (origin: `plinkromatic/docs/design/security-posture.md`), adapted for this repo's published-library shape.
@@ -225,7 +227,7 @@ choosing a different entry point: `pii.read_entity` / `read_entities`; the
 (which threads `usage_classes` to the same assembly); and, on the shell,
 `athenaeum entity --usage-class` and `athenaeum recall --include-sensitive
 --usage-class`. (The person-shaped `pii.read_person` / `read_people`, the
-`read_person` MCP tool, and `athenaeum query person --usage-class` carried
+`read_person` MCP tool, and the removed `query person --usage-class` CLI command carried
 the identical filter before their removal in athenaeum#888.) A generic tool
 that had dropped the filter
 would not have been a smaller version of the same tool — it would have been a

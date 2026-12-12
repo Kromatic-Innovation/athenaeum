@@ -2,8 +2,9 @@
 
 # Deterministic Field Corrections — a conformance fast path for mechanical writers
 
-**Status:** DESIGN LOCK. Issue athenaeum#794. Not yet implemented — the librarian fast path is
-a follow-up issue in this repo (athenaeum#797).
+**Status:** DESIGN LOCK, implemented. Issue athenaeum#794. The librarian fast path
+(athenaeum#797) ships in `src/athenaeum/corrections.py`; the operational page is
+[`docs/modules/corrections.md`](../modules/corrections.md).
 
 Companion to [`docs/extending/adapter-contract.md`](../extending/adapter-contract.md) (the source → intake
 seam), [`docs/design/provenance-shape.md`](provenance-shape.md) (how attribution is

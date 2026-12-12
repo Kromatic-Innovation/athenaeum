@@ -1,5 +1,7 @@
 # PII classification policy
 
+**Status:** POLICY, implemented as a reference. The decision schema (`pii_classification_decision.py`) and verdict ledger (`pii_verdicts.py`) ship; no classifier is wired into `athenaeum run`.
+
 Issue athenaeum#689. This document is the **policy** — the domain judgment
 a classifier (human or agent) applies to decide whether a PII-shaped token
 is actually contact data. It is deliberately *not* a pipeline: the schema

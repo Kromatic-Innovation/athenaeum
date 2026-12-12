@@ -6,7 +6,7 @@
 ## What it does
 
 Raw intake is the append-only landing zone every fact passes through before it can become a
-wiki page. `remember` (MCP) and `athenaeum remember` (CLI) both write one new file under
+wiki page. The `remember` MCP tool (there is no `remember` CLI command) writes one new file under
 `raw/<source>/`; nothing edits an existing raw file in place. The librarian's compile
 pipeline reads this tree on its next run — `remember` never touches the wiki, classifies
 nothing, and never calls an LLM.
