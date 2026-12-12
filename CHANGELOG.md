@@ -408,6 +408,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The MCP `remember` tool no longer masks a failing value-routing import with
+  `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`
+  sat inside the `try` whose handler named it. It now runs first, and a failure
+  returns `Error: value routing unavailable, nothing was written: <reason>` and
+  writes nothing. The same shape in `recall`'s off-corpus step is fixed too. A test guards `src/athenaeum/` against importing an exception
+  inside the `try` that catches it.
+
 - The deploy venv refresh no longer switches a working deploy to a newer Python
   that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`
   and `scripts/deploy-sync.sh` keep the interpreter the venv was built with
