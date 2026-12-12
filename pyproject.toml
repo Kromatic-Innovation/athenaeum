@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "athenaeum"
-version = "0.35.2"
+version = "0.35.1"
 description = "Open source knowledge management pipeline — append-only intake, tiered compilation, configurable schemas"
 readme = "README.md"
 license = "Apache-2.0"
@@ -88,7 +88,13 @@ mcp = [
     "jsonschema>=4.20,<5",
 ]
 vector = [
-    "chromadb>=0.5.0,<2.0",
+    # athenaeum#3873: chromadb needs onnxruntime, which publishes no CPython 3.15
+    # wheel yet, so on 3.15 `pip install athenaeum[vector]` would die with
+    # ResolutionImpossible and no explanation. The marker lets the install succeed
+    # without chromadb there; `search._vector_unavailable_reason` then says why when
+    # the vector backend is asked for. Drop the marker once athenaeum#3345 (text
+    # embedding through the provider seam) or an onnxruntime 3.15 wheel lands.
+    'chromadb>=0.5.0,<2.0; python_version < "3.15"',
     # Issue athenaeum#542: declared explicitly — recurring_claims.py's numpy fast-path
     # (`import numpy as np  # noqa: PLC0415`) was previously an undeclared
     # dependency, riding in only transitively via chromadb.

@@ -156,6 +156,8 @@ __all__ = [
     "Caller",
     "DefaultAuthorizer",
     "using_authorizer",
+    "using_stamper",
+    "current_stamper_factory",
     "Discard",
     "NoCallerError",
     "Ref",
@@ -302,6 +304,8 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3292: what the access module's authorizer needs from the seam.
     "AuthzDecision": ("athenaeum.storage.authz", "AuthzDecision"),
     "using_authorizer": ("athenaeum.storage.authz", "using_authorizer"),
+    "using_stamper": ("athenaeum.storage.authz", "using_stamper"),
+    "current_stamper_factory": ("athenaeum.storage.authz", "current_stamper_factory"),
     "SourceStamper": ("athenaeum.storage.authz", "SourceStamper"),
     "Caller": ("athenaeum.request_context", "Caller"),
     "acting_as": ("athenaeum.request_context", "acting_as"),

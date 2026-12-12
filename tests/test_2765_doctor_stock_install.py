@@ -31,7 +31,10 @@ def no_chromadb(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _vector_config(knowledge_root: Path) -> None:
-    (knowledge_root / "athenaeum.yaml").write_text("search_backend: vector\n", encoding="utf-8")
+    """The shipped default (``vector``): no ``search_backend`` key at all. An
+    explicit ``search_backend: vector`` without chromadb is a doctor FAIL
+    (``search_backend_package``); the unset default is the stock install."""
+    (knowledge_root / "athenaeum.yaml").write_text("{}\n", encoding="utf-8")
 
 
 def test_vector_backend_without_chromadb_accepts_fts5_index(

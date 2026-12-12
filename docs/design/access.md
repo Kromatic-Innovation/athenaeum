@@ -263,8 +263,11 @@ a store to every provider); a location no store claims has no condition.
 
 ## 6. The source label: an immutable core plus a receiver envelope
 
-*Planned* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
-part that also reaches the zero-config install.
+*Shipped* (athenaeum#3293 stamper, athenaeum#3239 storage hook). This is the one
+part that also reaches the zero-config install. The stamper is
+`athenaeum.access.source`; `access.authorizing()` installs it beside the
+authorizer, and every raw item the facade or a directory view creates is
+stamped. The envelope fields (`filed`, `arrival`) are not written yet.
 
 Every raw write and every adopted drop carries `athenaeum_source`, written by
 the engine only. It has two parts.
@@ -288,12 +291,24 @@ Rules:
   produced.
 - Drops and extra intake roots are attributed to the owner on single-principal
   installs. On multi-principal installs they are attributed to their mapped
-  service, else quarantined.
-- Compile copies the core by `request_id`. A test asserts that no routine
-  rewrites it.
+  service, else quarantined. The policy has no intake-root mapping yet, so
+  today every dropped intake file on a multi-principal install is quarantined:
+  adoption leaves it where it is, unadopted, names it in the adoption report
+  and logs it.
+- A label in the bytes a caller supplies is never kept, whoever the caller is:
+  the digest is unkeyed, so it shows a changed body but not who wrote the
+  label. The only label that survives a rewrite is the one the store already
+  holds for an item it has adopted or written; its core is carried over as it
+  was. A write over a dropped file nothing has adopted yet trusts nothing in
+  it: the write adopts the new bytes, stamped as a drop. Where no screening is
+  configured nothing adopts a dropped file, so every stored raw file is read as
+  the store's own there.
+- No routine rewrites the core, and a test runs a real compile over a stamped
+  item to show it. Compiled pages do not yet record the `request_id` of the
+  raw items they came from; that link is planned.
 
-Today (shipped) a remote `remember` is authenticated but the verified identity
-never reaches the raw file, and host and device are recorded nowhere. The label
+Before the label, a remote `remember` was authenticated but the verified identity
+never reached the raw file, and host and device were recorded nowhere. The label
 closes that gap.
 
 ## 7. What a statement is worth in single-principal versus multi-principal stores

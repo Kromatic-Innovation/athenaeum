@@ -65,8 +65,11 @@ __all__ = [
     "AccessDenied",
     "AuthorizerFactory",
     "AuthzDecision",
+    "StamperFactory",
     "current_authorizer_factory",
+    "current_stamper_factory",
     "using_authorizer",
+    "using_stamper",
     "VaultReadCheck",
     "Authorizer",
     "DefaultAuthorizer",
@@ -150,7 +153,11 @@ class Authorizer(Protocol):
 
 @runtime_checkable
 class SourceStamper(Protocol):
-    """Stamps the source of a raw item as it is written or adopted (athenaeum#3239)."""
+    """Stamps the source of a raw item as it is written or adopted (athenaeum#3239).
+
+    A stamper may also define ``holds_drop(context, ref) -> bool``. When it answers true
+    for a dropped file about to be adopted, the facade does not adopt it (athenaeum#3293).
+    """
 
     def stamp(self, context: RequestContext, ref: Any, data: bytes) -> bytes: ...
 
@@ -238,3 +245,30 @@ def using_authorizer(factory: AuthorizerFactory | None) -> Iterator[AuthorizerFa
         yield factory
     finally:
         _FACTORY.reset(token)
+
+
+#: Builds the stamper of a store opened with no ``stamper=``:
+#: ``factory(config, knowledge_root)`` (athenaeum#3293).
+StamperFactory = Callable[..., SourceStamper]
+
+_STAMPER_FACTORY: contextvars.ContextVar[StamperFactory | None] = contextvars.ContextVar(
+    "athenaeum_stamper_factory", default=None
+)
+
+
+def current_stamper_factory() -> StamperFactory | None:
+    """The factory set by the innermost :func:`using_stamper`, or ``None``."""
+    return _STAMPER_FACTORY.get()
+
+
+@contextmanager
+def using_stamper(factory: StamperFactory | None) -> Iterator[StamperFactory | None]:
+    """Open every store in the block, unless given ``stamper=``, with *factory*'s stamper.
+
+    ``None`` restores :class:`NoStamper` for the block.
+    """
+    token = _STAMPER_FACTORY.set(factory)
+    try:
+        yield factory
+    finally:
+        _STAMPER_FACTORY.reset(token)
