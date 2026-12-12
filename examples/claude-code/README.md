@@ -12,7 +12,7 @@ so there is nothing to copy and no path to edit.
 | `SessionStart`     | `athenaeum-claude-hook --session-start`    | The decision queue's one-line headline when something needs you now (see "Decision-queue surface" below) |
 | `UserPromptSubmit` | `athenaeum-claude-hook`                    | Runs the hybrid FTS5+vector search and injects top-matching wiki page names |
 | `PreCompact`       | `athenaeum-claude-lifecycle precompact`    | Reminds the model to call `remember` on anything load-bearing |
-| `SessionEnd`       | `athenaeum-claude-lifecycle session-end`   | Starts a detached ingest and index rebuild and returns at once |
+| `SessionEnd`       | `athenaeum-claude-lifecycle session-end`   | Starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes |
 
 Six hook scripts also ship in this directory, as a kit for a deployment
 that wants to read or adapt the hook logic. The recommended wiring above
@@ -29,21 +29,27 @@ does not need them:
 
 ## How the sidecar works (read this first)
 
-Athenaeum has **two phases** and the hooks only handle one of them. Both
-phases must run for `remember` → `recall` to close the loop:
+Athenaeum has **two phases**. Both must run for `remember` → `recall` to
+close the loop, and the hooks run the second only if you wire `SessionEnd`:
 
 1. **Intake (immediate, hook-driven):** when Claude calls `remember`, an
    observation lands in `~/knowledge/raw/claude-session/` as a timestamped
    markdown file. The hooks and MCP server write to `raw/`.
-2. **Compile (batched, you schedule it):** `athenaeum run` reads pending
-   `raw/` files, passes them through the tiered LLM librarian, and writes
-   compiled entity pages to `~/knowledge/wiki/`. The hooks and `recall`
-   only search `wiki/`.
+2. **Compile (batched):** `athenaeum run` reads pending `raw/` files,
+   passes them through the tiered LLM librarian, and writes compiled entity
+   pages to `~/knowledge/wiki/`. The `UserPromptSubmit` and `SessionStart`
+   hooks and `recall` only search `wiki/`. The recommended `SessionEnd`
+   entry (`athenaeum-claude-lifecycle session-end`) does start a compile
+   when a session ends: a detached, change-gated, single-flight ingest of
+   the raw intake new since the last build. That ingest uses the tiered LLM
+   librarian, so it can call the model and incur spend. Leave `SessionEnd`
+   out of your settings to keep the hooks to the index and recall only, and
+   compile with `athenaeum run` yourself.
 
-There is no automatic bridge. If you `remember` five things and then
-`recall` returns nothing, the observations are safe on disk — they just
-haven't been compiled yet. Run `athenaeum run` manually, on a cron/launchd
-timer, or at session end. See "Compile raw → wiki" below.
+If you leave `SessionEnd` unwired, there is no automatic bridge. If you
+`remember` five things and then `recall` returns nothing, the observations
+are safe on disk — they just haven't been compiled yet. Run `athenaeum run`
+manually or on a cron/launchd timer. See "Compile raw → wiki" below.
 
 ## Install
 
@@ -93,11 +99,16 @@ timer, or at session end. See "Compile raw → wiki" below.
    entry rather than at the top level.
 
 4. Restart Claude Code. The session-start message should say
-   `[Knowledge] FTS5 index: N wiki pages`.
+   `[Knowledge] FTS5 index: N wiki pages`. On the very first session there
+   is no index yet: `index-check` starts a background rebuild and says
+   recall is unavailable for that session.
 
-5. Schedule periodic compilation (`raw/` → `wiki/`). The hooks alone will
-   never produce wiki pages — you need `athenaeum run` to compile the
-   observations Claude saves via `remember`. Three common options:
+5. Schedule periodic compilation (`raw/` → `wiki/`). The `SessionEnd`
+   entry compiles only the raw intake new since the last build, and only if
+   you wired it; the other hooks never produce wiki pages. To compile
+   everything on your own schedule (and if you leave `SessionEnd` out), use
+   `athenaeum run` to compile the observations Claude saves via `remember`.
+   Three common options:
 
    ```bash
    # Option A: run it manually whenever you want fresh entities

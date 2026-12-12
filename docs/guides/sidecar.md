@@ -74,7 +74,7 @@ The snippet wires these commands:
 | `SessionStart` | `athenaeum-claude-hook --session-start` | Injects the decision queue's one-line headline when something needs you now (nothing otherwise); answer with the bundled `resolve-decisions` skill or `athenaeum decisions review` |
 | `UserPromptSubmit` | `athenaeum-claude-hook` | Runs the hybrid FTS5+vector search and injects the top matching wiki page names |
 | `PreCompact` | `athenaeum-claude-lifecycle precompact` | Reminds the model to call `remember` on anything load-bearing |
-| `SessionEnd` | `athenaeum-claude-lifecycle session-end` | Starts a detached ingest and index rebuild and returns at once |
+| `SessionEnd` | `athenaeum-claude-lifecycle session-end` | Starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes |
 
 The same directory also ships a shell-script kit (`session-start-recall.sh`,
 `wiki-context-inject.sh`, `user-prompt-recall.sh`, `pre-compact-save.sh`,
