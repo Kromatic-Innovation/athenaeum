@@ -4,8 +4,9 @@
 One test per entry point that reaches the group's writers: ``ingest-answers`` (a
 contradiction verdict enacted on its source members; an approved rule proposal;
 an approved relevance-policy edit), ``decisions answer`` (an approved rule
-proposal), ``recompile apply`` (with a stale journal to roll back), ``recompile
-undo`` and the MCP ``set_capture_rule`` tool. Each drives the real entry point on a
+proposal, an approved relevance-policy edit, a queued recompile plan), ``recompile
+apply`` (with a stale journal to roll back), ``recompile undo`` and the MCP
+``set_capture_rule`` tool. Each drives the real entry point on a
 fresh knowledge root inside ``record_unbound_writes``, asserts the write happened,
 and asserts no write site of the group's modules took the unbound branch.
 """
@@ -273,7 +274,7 @@ def test_recompile_apply_writes_bound(tmp_path: Path) -> None:
     plan_id = _simple_plan(wiki)
     # A journal left behind by a killed apply: the next apply rolls it back.
     (wiki / JOURNAL_FILENAME).write_text("not json\n", encoding="utf-8")
-    _settle(tmp_path)
+    _settle(knowledge)
     with record_unbound_writes() as writes:
         argv = ["recompile", "apply", "--plan", plan_id, "--path", str(knowledge)]
         assert main(argv) == 0
@@ -288,7 +289,7 @@ def test_recompile_undo_writes_bound(tmp_path: Path) -> None:
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     plan_id, before, _sha = _applied(wiki, body=_BODY)
-    _settle(tmp_path)
+    _settle(wiki.parent)
     with record_unbound_writes() as writes:
         assert main(["recompile", "undo", plan_id, "--path", str(wiki.parent)]) == 0
     assert len(list(wiki.glob("*.md"))) == 1  # the created sub-page was deleted
