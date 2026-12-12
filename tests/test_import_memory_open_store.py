@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 import athenaeum._cmd_import_memory as mod
-from athenaeum.storage import local
 from tests.unbound_writes import record_unbound_writes
 
 
@@ -110,23 +109,50 @@ def _run(tmp_path: Path, knowledge_root: Path, projects_root: Path) -> tuple[int
 def test_a_symlinked_scope_leading_outside_the_store_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The ``setup-symlinks.sh`` layout without a declared intake root: the scope links
-    to the project's memory directory, outside every store location. Per the operator
-    ruling, nothing is written through it, the file is not marked imported, and the
+    """A scope linked to a directory that is neither inside the store nor the
+    source's own directory would be a real write outside the store: refused, per the
+    operator ruling. Nothing is written, the file is not marked imported, and the
     operator is told why."""
-    projects_root, note, knowledge_root, scope = _bridge(tmp_path)
-    assert local.probe(scope).resolved == note.parent.resolve()
-    before = {p.name: p.read_bytes() for p in note.parent.iterdir()}
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    projects_root, note, knowledge_root, scope = _bridge(tmp_path, link_to=other)
     with record_unbound_writes() as writes:
         rc, staged = _run(tmp_path, knowledge_root, projects_root)
     assert staged == []
     assert rc == mod.EXIT_INCOMPLETE
-    assert {p.name: p.read_bytes() for p in note.parent.iterdir()} == before
+    assert list(other.iterdir()) == []
     assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
     err = capsys.readouterr().err
     assert "proj-a" in err and "outside the knowledge store" in err
-    assert str(note.parent.resolve()) in err and "storage.intake_roots" in err
+    assert str(other.resolve()) in err and "storage.intake_roots" in err
     assert mod.load_state(tmp_path / "cache")["imported"] == {}
+
+
+def test_an_undeclared_bridged_scope_is_not_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``setup-symlinks.sh`` layout: the scope links to the source's own
+    directory, so the destination is the source file. No write, no refusal; the file
+    is compiled (retired by the compile, as intake does) and marked imported."""
+    projects_root, note, knowledge_root, scope = _bridge(tmp_path)
+    before = (note.read_bytes(), note.stat().st_mtime_ns)
+    seen: list[tuple[bytes, int]] = []
+    calls: list[int] = []
+
+    def _compile(root: Path, **k: object) -> int:
+        calls.append(1)
+        seen.append((note.read_bytes(), note.stat().st_mtime_ns))
+        note.unlink()
+        return 0
+
+    monkeypatch.setattr(mod, "_default_compile_batch", _compile)
+    with record_unbound_writes() as writes:
+        rc, staged = _run(tmp_path, knowledge_root, projects_root)
+    assert rc == 0
+    assert calls == [1] and seen == [before]
+    assert len(staged) == 1
+    assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
+    assert len(mod.load_state(tmp_path / "cache")["imported"]) == 1
 
 
 def test_a_symlinked_scope_leading_inside_the_store_is_bound_and_written(
@@ -144,21 +170,19 @@ def test_a_symlinked_scope_leading_inside_the_store_is_bound_and_written(
     assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
 
 
-def test_a_declared_intake_root_scope_is_not_refused(tmp_path: Path) -> None:
-    """A scope link declared under ``storage.intake_roots`` is part of the store as
-    far as ownership goes (``ref_for_path`` maps it), so it is not refused and the
-    write lands. The store treats a declared folder as read-only, so no open store
-    can bind this write: it is still recorded on the unbound branch."""
+def test_a_declared_intake_root_bridged_scope_writes_nothing(tmp_path: Path) -> None:
+    """A bridged scope declared under ``storage.intake_roots`` is the same file as its
+    source: nothing is written, so nothing is recorded on the unbound branch."""
     projects_root, note, knowledge_root, scope = _bridge(tmp_path)
     (knowledge_root / "athenaeum.yaml").write_text(
         "storage:\n  intake_roots:\n"
         f"    - link: raw/auto-memory/proj-a\n      target: {note.parent.resolve()}\n",
         encoding="utf-8",
     )
+    before = (note.read_bytes(), note.stat().st_mtime_ns)
     with record_unbound_writes() as writes:
         rc, staged = _run(tmp_path, knowledge_root, projects_root)
     assert rc == 0
     assert len(staged) == 1
-    assert [w.name for w in writes.from_modules("_cmd_import_memory.py")] == [
-        "auto-memory/proj-a/note.md"
-    ]
+    assert (note.read_bytes(), note.stat().st_mtime_ns) == before
+    assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()

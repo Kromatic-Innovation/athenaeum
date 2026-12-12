@@ -628,6 +628,14 @@ class _OutsideStore(Exception):
         self.target = target
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    """True when *a* and *b* are the same file (same resolved path, or same inode)."""
+    pa, pb = local.probe(a), local.probe(b)
+    if pa.resolved == pb.resolved:
+        return True
+    return bool(pa.exists and pb.exists and os.path.samefile(a, b))
+
+
 def _stage_file(
     knowledge_root: Path,
     project: ProjectMemory,
@@ -662,11 +670,15 @@ def _stage_file(
     """
     dest = _staged_path(knowledge_root, project, file)
     if store is not None:
-        # A symlinked scope is accepted only when its resolved target is inside the
-        # open store (a store location, or a folder declared under
+        scope_target = local.probe(dest.parent).resolved
+        if _same_file(scope_target / dest.name, file.path):
+            # A bridged scope (``setup-symlinks.sh``): the destination IS the source
+            # file, already in raw intake, so the copy would rewrite identical bytes.
+            return dest
+        # A symlinked scope is otherwise accepted only when its resolved target is
+        # inside the open store (a store location, or a folder declared under
         # ``storage.intake_roots``); a target outside it is refused, never written
         # (athenaeum#3848).
-        scope_target = local.probe(dest.parent).resolved
         try:
             store.ref_for_path(scope_target / dest.name)
         except ValueError:
