@@ -7,7 +7,8 @@ Searching and reading:
 - `recall(query=...)` ranks pages by relevance. Narrow it with `recall(type="person")` when you already know what kind of thing you are looking for.
 - `entity_schema` reports the kinds of things this deployment holds and the fields you can query on. Call it before guessing a type name.
 - `enumerate_entities(entity_type=..., predicates=...)` answers "every X that matches Y" exhaustively — no query text, no ranking. Use it instead of `recall` when you want a complete set rather than the best matches.
-- `read_entity(uid=...)` reads one page you already hold a uid for. Called as `read_entity(uid=..., include_sensitive=True)` it is also the sanctioned way to get that page's sensitive fields — a person's contact data, and whatever else the operator routes off-corpus; `recall(query=..., include_sensitive=True)` is the same flag and the same read while you are still searching. Never try to open an excluded surface any other way.
+- `read_entity(uid=...)` reads one page you already hold a uid for.
+- Sensitive fields — a person's contact data, and whatever else the operator routes off-corpus — are read through one flag, include_sensitive=True, which four tools take: `recall` resolves each hit's sensitive record while you are still searching; `read_entity` resolves one entity's when you already hold its uid; `enumerate_entities` needs it to filter on or return the google_contact_* fields; `list_pending_decisions` needs it to show a sensitive proposed value in a field-correction question. Never try to open an excluded surface any other way.
 
 Contributing back:
 

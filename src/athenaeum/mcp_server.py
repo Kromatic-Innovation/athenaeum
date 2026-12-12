@@ -4323,10 +4323,14 @@ def create_server(
             "Use `list_pending_decisions` for the unified 'human decisions "
             "needed' queue (questions + merges in one call). "
             "Sensitive/withheld fields — a person's contact data, and whatever "
-            "else the operator routes off-corpus — are read through ONE path: "
-            "`recall` with `include_sensitive=True` when you are searching, or "
-            "`read_entity` (same flag) when you already have a uid. Never open an "
-            "excluded surface directly."
+            "else the operator routes off-corpus — are read through ONE flag, "
+            "`include_sensitive=True`, which four tools take: `recall` resolves "
+            "each hit's sensitive record while you are searching; `read_entity` "
+            "resolves one entity's when you already have its uid; "
+            "`enumerate_entities` needs it to filter on or return the "
+            "google_contact_* fields; `list_pending_decisions` needs it to "
+            "show a sensitive proposed value in a field-correction question. "
+            "Never open an excluded surface directly."
         ),
     )
 
@@ -5965,6 +5969,18 @@ def create_server(
         or denied; never a value) under the tool name
         ``list_pending_decisions``. A stdio server has no such check, and the
         flag alone decides.
+
+        Args:
+            offset: Index of the first item to return (default 0).
+            limit: Maximum number of items to return; unset uses the
+                deployment's configured page size.
+            include_sensitive: Set ``True`` to show the actual proposed value
+                of a field-correction question whose field is kept in a vault,
+                instead of a redaction marker. Default ``False``. The same
+                flag, under the same name, that `recall`, `read_entity` and
+                `enumerate_entities` take. Only an owner caller gets the
+                value; on a network server the vault's read grant is checked
+                first.
         """
         from athenaeum.config import (
             resolve_decisions_max_item_context_tokens,
