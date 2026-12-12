@@ -162,6 +162,7 @@ wb19-sync-federation,tests/test_access_hosts.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
+wb19-sync-federation,tests/test_access_migrate.py
 wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py

@@ -160,6 +160,7 @@ __all__ = [
     "read_store_declaration",
     "register_kind",
     "register_store_location",
+    "remove_config",
     "resource",
     "run",
     "secret",
@@ -2489,6 +2490,11 @@ def write_config(root: Path | str, text: str) -> None:
     path = _locate(_config_kind(), root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(path, text.encode("utf-8"), private=False, guard=None)
+
+
+def remove_config(root: Path | str) -> None:
+    """Remove ``athenaeum.yaml`` at the store *root*; a missing file is not an error."""
+    _locate(_config_kind(), root=root).unlink(missing_ok=True)
 
 
 #: Named system files :func:`system_file_target` may resolve. Callers name the
