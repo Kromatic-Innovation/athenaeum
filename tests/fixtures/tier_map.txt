@@ -102,6 +102,7 @@ access.directories.ldap 3 access
 access.directories.oidc_claims 3 access
 access.directories.scim 3 access
 access.directories.static 3 access
+access.filing 3 access
 access.install_key 3 access
 access.migrate 3 access
 access.policy 3 access
@@ -319,6 +320,7 @@ retire_pages 6 routines
 retire_targets 6 routines
 retire_tombstone 6 routines
 retraction_cascade 6 routines
+routing 6 routines
 rule_examples 0 foundation
 rule_proposals 6 routines
 rules 6 routines
