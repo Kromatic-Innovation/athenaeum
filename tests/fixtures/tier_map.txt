@@ -97,6 +97,7 @@ access.authorization 3 access
 access.conformance 3 access
 access.context 3 access
 access.decision 3 access
+access.deployment 3 access
 access.directories 3 access
 access.directories.base 3 access
 access.directories.entra_graph 3 access

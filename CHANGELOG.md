@@ -91,6 +91,32 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **BREAKING:** a deployment that can admit more than one principal refuses
+  to start without an `access:` policy, and without an explicit
+  `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a
+  deployment as shared when it serves HTTP with an auth issuer (a single-user
+  install included), when it pins an audience other than `owner`, or when its
+  `access:` policy grants a right beyond the owner. Both refusals name
+  `athenaeum access migrate` and the locations the configuration sends
+  contact details to (read from configuration, not stored data: pages written
+  earlier may still hold values). The built-in `pii` class no longer carries a read policy (it was
+  `{access: personal}`); it keeps its recognisers and routes.
+  `contact_details: {protect: <location>}` routes the class to that vault
+  location, whose grants then decide who reads it, whether or not
+  `sensitivity.routing.enabled` is on (other classes keep that switch);
+  `contact_details: readable` switches routing off for the class, so new values
+  stay where they are written. Either choice overrides
+  `sensitivity.routing.classes.pii` and any `storage.routes` rule for `pii`. A
+  `protect` location must be a known storage location outside the corpus. An
+  `access:` block with no `version` is a policy error unless it is the older
+  principals-only block, which counts as no policy. A single-user install is
+  not refused and reads nothing differently: `serve` shows a one-time notice
+  that the built-in policy was removed, and `athenaeum status` shows the
+  choice on a `Contact details:` line. **Upgrading:** a shared deployment runs
+  `athenaeum access migrate --apply` (if it has no `access:` block yet) and
+  then adds `contact_details:` to the block; a configured class that
+  `inherits: pii` and relied on the built-in read policy must now set
+  `read_policy.access` itself, or the configuration is refused.
 - **BREAKING:** the owner-only decision-queue tools are no longer served by any HTTP process (athenaeum#3295). `resolve_question`, `resolve_merge` and `review_audit_item` are acts (approve an answer). Each now goes through the access module, which accepts it only from a local channel (`cli`, `stdio`, `hand-edit` or `scheduled`) and only from an actor who holds `approve`. A process run with `--transport http`, or with `serve.auth` configured, does not register them, under any profile or audience; before this, an HTTP process with no remote profile still served them. `set_capture_rule` is unchanged over HTTP and under `serve.profile: remote`: it only files a relevance-policy proposal for the operator to approve (athenaeum#3691), and performs no act there. Applying a rule from stdio is the `manage-policy` act and now needs that right under an `access:` block. Local stdio, the command line and hand-edited `- [x]` checkboxes behave as before on an install with no `access:` block. Under an `access:` block, each answer the stdio tools and `athenaeum decisions answer` write records who gave it (the agent `(owner, client)` on behalf of the owner at `declared`, or the operator at `local-account`) as `acted_by` in the answer file. Scheduled `ingest-answers`, `ingest-merges` and answer-file ingestion check that recorded actor's right, never the librarian's: `approve`, except that answering a `relevance-policy-edit` item (a capture rule proposed over HTTP) applies or discards that rule and so needs `manage-policy`, at `athenaeum decisions answer` and at ingestion alike (an attribution block that is malformed, with an unrecognised channel or proof, an empty or `unattributed` id or an unknown kind, is refused, and only a file with no block at all is the operator's hand edit; the two sidecar ingestors read the config from the knowledge root themselves when none is passed). Every approve gate, the stdio tools, `athenaeum decisions answer`, `ingest-answers`, `ingest-merges` and answer-file ingestion, also refuses when the knowledge root's `athenaeum.yaml` exists but cannot be read or parsed (the loader would otherwise fall back to defaults, which reads as a single-user install), whatever config the caller holds: the librarian never holds `approve`, whatever a grant says, and a hand-edited checkbox is the operator's. A new `athenaeum.access.acts` registers each act and attributes a hand edit that arrived by sync to the installation that signed it (an unsigned or unverifiable edit marked as synced is quarantined and never applied, on any install, `access:` block or not, because a synced edit only exists in a separately held store). `approval: {mode: local-channels}` stays the only accepted `access.approval` value, and a non-string `mode` is now refused with a policy error instead of a `TypeError`.
 - Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
   an engine-written `athenaeum_source` label (athenaeum#3293). It is added by

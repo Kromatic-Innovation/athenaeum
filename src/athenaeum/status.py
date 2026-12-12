@@ -314,6 +314,10 @@ class StatusInfo(TypedDict):
     # ``reason_ref``; never the reason text. Surfaces the emergency read access to the
     # store's owner. Empty when there is none.
     break_glass_grants: list[dict[str, Any]]
+    # Issue athenaeum#3304: the ``access.contact_details`` choice as one line --
+    # ``protect (routed to location '<name>')``, ``readable (left in place)``,
+    # ``not chosen``, or ``invalid: <reason>``.
+    contact_details: str
 
 
 #: Printed for a :data:`StatusInfo` ``page_recompile`` field whose producer
@@ -1062,7 +1066,18 @@ def status(knowledge_root: Path) -> StatusInfo:
         "storage_routes": storage_routes,
         "record_sections": _record_section_names(),
         "break_glass_grants": break_glass_grants,
+        "contact_details": _contact_details_line(config),
     }
+
+
+def _contact_details_line(config: dict[str, Any]) -> str:
+    """The ``access.contact_details`` choice as one line (athenaeum#3304)."""
+    from athenaeum import access
+
+    try:
+        return access.contact_details_choice(config).describe()
+    except ValueError as exc:
+        return f"invalid: {exc}"
 
 
 def _format_page_recompile_block(
@@ -1378,6 +1393,10 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
                 f"  {row['id']}: {row['to']} may read store {row['store']} until "
                 f"{row['expires_at']} (approved by {row['approver']}, reason {row['reason_ref']})"
             )
+    # Issue athenaeum#3304. ``.get`` keeps an older status dict formatting cleanly.
+    contact_details = info.get("contact_details")
+    if contact_details:
+        lines.append(f"Contact details:      {contact_details}")
 
     record_sections = info.get("record_sections") or []
     if record_sections:

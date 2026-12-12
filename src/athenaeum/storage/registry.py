@@ -2273,6 +2273,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="access-notices",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_notices (athenaeum#3304): the one-time access "
+        "notices this install has shown, notice key to time shown; no content",
+        face="local",
+        kind="access_notices",
+        anchor="cache",
+        path="access-notices.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-decision-lock",
         persistence_class="operational",
         operational_scope="machine-local",

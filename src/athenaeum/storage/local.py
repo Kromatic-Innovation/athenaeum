@@ -532,6 +532,9 @@ register_kind("install_key_lock", private=True, relpath="install-key.lock", apis
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
 )
+# One-time access notices an install has already shown (athenaeum#3304): notice key ->
+# the time it was shown. Holds no content.
+register_kind("access_notices", private=True, relpath="access-notices.json", apis=("state",))
 register_kind("wiki_index", private=False, relpath="wiki-index.db", apis=("sqlite",))
 register_kind(
     "wiki_dedupe_embeddings",
