@@ -1039,6 +1039,7 @@ store_decisions,_find_page,root
 store_decisions,collect_store_decisions,knowledge_root
 store_decisions,file_decision,knowledge_root
 store_decisions,load_queue,knowledge_root
+store_decisions,open_store_scope,knowledge_root
 store_decisions,queue_path,knowledge_root
 store_decisions,resolve_decision,knowledge_root
 store_decisions,resolve_mounts,knowledge_root
@@ -1080,8 +1081,9 @@ supersession,enact_supersession,wiki_root
 supersession,read_supersession_records,wiki_root
 sync_filing_checks,file_findings,knowledge_root
 sync_filing_checks,run_after_push,knowledge_root
+sync_integrate,_answer_held_decision,knowledge_root
+sync_integrate,_answer_held_decision,repo
 sync_integrate,answer_held_decision,knowledge_root
-sync_integrate,answer_held_decision,repo
 sync_integrate,make_held_filer,knowledge_root
 sync_integrate,plan_repo_syncs,knowledge_root
 tier_movement_proposals,default_tier_movement_proposals_ledger_path,wiki_root
