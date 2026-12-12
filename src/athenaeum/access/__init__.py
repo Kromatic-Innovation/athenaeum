@@ -30,6 +30,10 @@ Exported:
   providers a store's content may be sent to (its ``llm`` list; the
   intersection across stores). Routines ask it and pass the answer to the
   provider module, which imports no access code (athenaeum#3297).
+* :func:`tool_listed`, :func:`obtainable_rights`, :func:`listing_rights` and
+  :func:`rights_held` from :mod:`athenaeum.access.exposure`: whether an MCP server
+  lists a tool, from the rights its policy could grant anyone (at construction) and
+  the rights one caller holds (per ``tools/list`` request) (athenaeum#3296).
 * :func:`filing_context`, :class:`FilingContext`, :class:`FilingRecord` and
   :func:`is_local_channel` from :mod:`athenaeum.access.filing` (named so that it
   does not shadow the facade function ``athenaeum.access.filing_context``): what
@@ -90,6 +94,13 @@ if TYPE_CHECKING:
         contact_span_holders,
         shared_reasons,
         startup_refusal,
+    )
+    from athenaeum.access.exposure import (
+        listing_rights,
+        obtainable_rights,
+        required_tool_right,
+        rights_held,
+        tool_listed,
     )
     from athenaeum.access.filing import (
         FilingContext,
@@ -161,6 +172,11 @@ __all__ = [
     "WriterRegistry",
     "WriterRegistryError",
     "can",
+    "listing_rights",
+    "obtainable_rights",
+    "required_tool_right",
+    "rights_held",
+    "tool_listed",
     "load_configured_principals",
     "load_principals",
     "load_writer_registry",
@@ -224,6 +240,9 @@ _VOCAB_NAMES = frozenset(
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
+_EXPOSURE_NAMES = frozenset(
+    {"listing_rights", "obtainable_rights", "required_tool_right", "rights_held", "tool_listed"}
+)
 _FILING_NAMES = frozenset({"FilingContext", "FilingRecord", "filing_context", "is_local_channel"})
 _POLICY_NAMES = frozenset({"Policy", "PolicyError", "compile_policy", "load_policy"})
 _DEPLOYMENT_NAMES = frozenset(
@@ -256,6 +275,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import decision
 
         return getattr(decision, name)
+    if name in _EXPOSURE_NAMES:
+        from athenaeum.access import exposure
+
+        return getattr(exposure, name)
     if name in _FILING_NAMES:
         from athenaeum.access import filing
 

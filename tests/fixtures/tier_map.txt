@@ -104,6 +104,7 @@ access.directories.ldap 3 access
 access.directories.oidc_claims 3 access
 access.directories.scim 3 access
 access.directories.static 3 access
+access.exposure 3 access
 access.filing 3 access
 access.install_key 3 access
 access.migrate 3 access
@@ -283,6 +284,7 @@ push_state 4 records
 push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
+queue_text 4 records
 quiesce 1 settings
 raise_acceptance 6 routines
 raise_acceptance_ledger 4 records
