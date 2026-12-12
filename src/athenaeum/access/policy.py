@@ -256,7 +256,7 @@ def _approval(value: Any, path: str) -> str:
     mode = block.get("mode")
     if mode is None:
         raise PolicyError(f"{path}.mode", "required")
-    if mode not in _APPROVAL_MODES:
+    if not isinstance(mode, str) or mode not in _APPROVAL_MODES:
         raise PolicyError(
             f"{path}.mode",
             f"{mode!r} is not available in this version (only 'local-channels' is accepted)",

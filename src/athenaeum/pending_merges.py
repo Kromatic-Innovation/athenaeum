@@ -4275,8 +4275,17 @@ def resolve_merge(
     return response
 
 
-def ingest_resolved_merges(merges_path: Path) -> int:
+def ingest_resolved_merges(
+    merges_path: Path, *, config: dict | None = None, edit: Any = None
+) -> int:
     """Move resolved (``[x]``) blocks from primary file to archive.
+
+    Issue athenaeum#3295: under an ``access:`` block a ``[x]`` is archived only when the
+    RECORDED actor of the edit holds ``approve``: the operator for a hand edit
+    here, or (``edit``, an :class:`athenaeum.access.acts.SyncedEdit`) the
+    signing installation of one that arrived by sync, never the scheduled
+    librarian that runs this. A quarantined edit archives nothing. Without
+    ``config`` or an ``access:`` block nothing changes.
 
     Same shape as :func:`athenaeum.answers.ingest_answers` for the
     questions sidecar. Idempotent. Returns the number of merges archived
@@ -4291,6 +4300,18 @@ def ingest_resolved_merges(merges_path: Path) -> int:
     happens. This is what makes the 13 MB regressed sidecar shrink on the
     next run instead of only when a human happens to resolve a merge.
     """
+    if config is not None:
+        from athenaeum import access as _access
+
+        if not _access.acts.edit_permitted(
+            "ingest-merges", edit, config=config, knowledge_root=merges_path.parent.parent
+        ):
+            log.warning(
+                "pending_merges: the recorded actor of the edits to %s may not approve; "
+                "nothing archived",
+                merges_path.name,
+            )
+            return 0
     archive_path = merges_path.parent / "_pending_merges_archive.md"
     iso_ts = now_iso()
     archived: list[str] = []

@@ -58,20 +58,21 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.access.audit import AuditUnwritable, log_decision
-from athenaeum.access.decision import AccessContext, decide
+from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import AuthzDecision as Decision
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     DefaultAuthorizer,
     StorageAdapter,
     available_adapters,
     using_authorizer,
     using_stamper,
 )
+from athenaeum.storage import AuthzDecision as Decision
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ VaultReadCheck = Callable[[RequestContext, str], bool]
 
 __all__ = [
     "OP_RIGHTS",
+    "ActVerdict",
     "SYSTEM_PRINCIPALS",
     "AccessAuthorizer",
     "authorizer",
@@ -173,6 +175,26 @@ def _member(enum: Any, value: object, default: Any) -> Any:
         return enum(value) if value is not None else default
     except (ValueError, TypeError):
         return default
+
+
+@dataclass(frozen=True)
+class ActVerdict:
+    """The answer to "may this actor perform this act now?".
+
+    ``actor`` is the principal id the act is attributed to (an agent for a stdio
+    call, the operator for the CLI), ``on_behalf_of`` the person an agent acts
+    for, ``proof`` how strongly the actor was identified and ``channel`` the route
+    the act arrived by. ``message`` is what a refused caller is told.
+    """
+
+    allowed: bool
+    reason: Reason
+    message: str
+    actor: str | None = None
+    kind: str | None = None
+    on_behalf_of: str | None = None
+    proof: str | None = None
+    channel: str | None = None
 
 
 @dataclass(frozen=True)
@@ -380,6 +402,149 @@ class AccessAuthorizer:
             grant,
             resource=resource,
             advisories=advisories,
+        )
+
+    # -- acts ------------------------------------------------------------------
+
+    def check_act(
+        self, caller: RequestContext, right: Right, location: str = DEFAULT_ADAPTER_NAME
+    ) -> ActVerdict:
+        """Whether *caller* may perform an act needing *right*, and log the decision.
+
+        Unlike :meth:`check`, a single-user install is asked too: the caller must
+        still be the owner (or an agent acting for it) arriving by a local channel,
+        so an HTTP caller is refused in every configuration.
+        """
+        resolved = self.resolve_caller(caller)
+        if resolved is None:
+            deny = Decision.deny(f"unknown system caller {caller.system_name!r}")
+            self._logged(caller, None, right, location, deny, Reason.UNKNOWN_PRINCIPAL)
+            return ActVerdict(False, Reason.UNKNOWN_PRINCIPAL, "not-permitted")
+        return self._act_verdict(caller, resolved, right, location)
+
+    def check_recorded(
+        self,
+        actor: Mapping[str, Any] | None,
+        right: Right,
+        location: str = DEFAULT_ADAPTER_NAME,
+        *,
+        request_id: str | None = None,
+    ) -> ActVerdict:
+        """Whether the *recorded* actor of an answer may perform the act, checked at ingestion.
+
+        Scheduled ingestion runs as the librarian but the answer it applies was
+        given by someone else; the right checked is that actor's. *actor* is the
+        attribution an answer carries (``id``, ``kind``, ``proof``, ``channel``,
+        ``on_behalf_of``); ``None`` is an edit with no recorded actor (a hand edit
+        of a queue file), attributed to the operator at ``local-account``. An actor
+        who recorded a channel that is not local, or an unknown actor, holds nothing.
+        """
+        record = dict(actor or {})
+        recorded_channel = _member(Channel, record.get("channel"), Channel.HAND_EDIT)
+        ident = str(record.get("id") or "").strip()
+        operator = self._operator_id()
+        kind = str(record.get("kind") or "")
+        proof = _member(IdentityProof, record.get("proof"), IdentityProof.LOCAL_ACCOUNT)
+        policy = self.policy
+        # Ingestion is a local route; the actor's own recorded channel must be too.
+        channel = Channel.SCHEDULED if recorded_channel in LOCAL_CHANNELS else recorded_channel
+        common: dict[str, Any] = {"policy": policy, "channel": channel, "proof": proof}
+        if kind == PrincipalKind.AGENT.value:
+            person = str(record.get("on_behalf_of") or "").strip()
+            person_id = self._known_person(person)
+            known = person_id is not None
+            ctx = AccessContext(
+                principal_id=ident or "agent:unknown",
+                kind=PrincipalKind.AGENT,
+                known=known,
+                active=known,
+                person_id=person_id,
+                person_known=known,
+                person_active=known,
+                person_is_owner=person_id is not None and person_id == operator,
+                **common,
+            )
+            resolved_kind = PrincipalKind.AGENT
+        else:
+            if ident in ("", "unattributed", "owner", "operator", operator):
+                person_id = operator
+            else:
+                person_id = self._known_person(ident)
+            known = person_id is not None
+            ctx = AccessContext(
+                principal_id=person_id if known else None,
+                kind=PrincipalKind.PERSON if known else PrincipalKind.ANONYMOUS,
+                known=known,
+                active=known,
+                is_owner=known and person_id == operator,
+                **common,
+            )
+            resolved_kind = PrincipalKind.PERSON if known else PrincipalKind.ANONYMOUS
+        caller = RequestContext(
+            principal=ctx.principal_id,
+            kind=resolved_kind.value,
+            proof=proof.value,
+            channel=channel.value,
+            act_authorship=Authorship.LOCAL_ACCOUNT.value,
+            request_id=request_id,
+            on_behalf_of=str(record["on_behalf_of"]) if record.get("on_behalf_of") else None,
+        )
+        resolved = _Resolved(ctx, resolved_kind, ctx.principal_id)
+        verdict = self._act_verdict(caller, resolved, right, location)
+        if recorded_channel not in LOCAL_CHANNELS and verdict.allowed:
+            return ActVerdict(False, Reason.ACT_CHANNEL, Reason.ACT_CHANNEL.value)
+        return verdict
+
+    def _known_person(self, ident: str) -> str | None:
+        """*ident* when it is the operator or a person the principals registry lists."""
+        if not ident:
+            return None
+        if ident == self._operator_id():
+            return ident
+        registry = self._registry()
+        if registry is None:
+            return None
+        found = registry.get(ident)
+        if found is None:
+            bare = ident.partition(":")[2]
+            found = registry.get(bare) if bare else None
+        if found is None:
+            return None
+        # A grant and the policy's ``operator`` name a principal ``person:<id>`` /
+        # ``service:<id>``; the registry file lists the bare id.
+        return found.id if ":" in found.id else f"{found.kind}:{found.id}"
+
+    def _act_verdict(
+        self, caller: RequestContext, resolved: _Resolved, right: Right, location: str
+    ) -> ActVerdict:
+        resource = f"loc:{location}"
+        verdict = decide(resolved.ctx, right, resource)
+        decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
+        final = self._logged(
+            caller,
+            resolved,
+            right,
+            location,
+            decision,
+            verdict.reason,
+            verdict.grant,
+            resource=resource,
+            advisories=verdict.advisories,
+        )
+        allowed, reason, message = verdict.allowed, verdict.reason, verdict.message
+        if allowed and not final.allowed:
+            allowed, reason, message = False, Reason.AUDIT_UNWRITABLE, Reason.AUDIT_UNWRITABLE.value
+        ctx = resolved.ctx
+        actor = resolved.principal
+        return ActVerdict(
+            allowed,
+            reason,
+            message,
+            actor=("/".join(actor) if isinstance(actor, tuple) else actor),
+            kind=resolved.kind.value,
+            on_behalf_of=ctx.person_id if resolved.kind is PrincipalKind.AGENT else None,
+            proof=ctx.proof.value,
+            channel=ctx.channel.value,
         )
 
     def _logged(

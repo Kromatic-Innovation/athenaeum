@@ -153,6 +153,7 @@ wb17-recall-surfaces,tests/test_3406_triggered_ingest_spend_limit.py
 wb26-ops-health,tests/test_3407_spend_limit_reporting.py
 wa1-config,tests/test_3460_removed_key_compile.py
 wb19-sync-federation,tests/test_access.py
+wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_authorizer.py
 wb19-sync-federation,tests/test_access_cross_store.py
 wb19-sync-federation,tests/test_access_decision.py

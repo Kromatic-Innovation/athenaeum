@@ -27,6 +27,10 @@ Decision order
    The host allow-list and client type are enforced over HTTP only (see below).
 7. An act needs a local channel (``act-channel``).
 
+The librarian never holds ``approve``: whatever the grants say, a librarian
+caller is refused it (``no-grant``), so scheduled ingestion has to check the
+recorded actor of an answer instead (athenaeum#3295).
+
 Step 1b runs before any grant: when the policy configures ``hosts:`` at all,
 an HTTP caller whose client is not registered there is refused for every call
 (``host-not-allowed``).
@@ -323,6 +327,12 @@ def decide(
         return _deny(Reason.PRINCIPAL_INACTIVE, version)
     known_active = ctx.known and ctx.active
     is_agent = ctx.kind is PrincipalKind.AGENT and known_active
+
+    # 2b. the librarian runs scheduled work; it never approves anything. An answer
+    # is authorised by the actor recorded on it (athenaeum#3295), never by a
+    # grant that happens to name the librarian (or ``owner``, which it matches).
+    if ctx.kind is PrincipalKind.LIBRARIAN and right is Right.APPROVE:
+        return _deny(Reason.NO_GRANT, version)
 
     # 3. grants, before the resource is looked at
     def _evaluate(

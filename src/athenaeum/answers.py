@@ -2218,6 +2218,7 @@ def ingest_answers(
     quiet: bool = False,
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
 
@@ -2283,6 +2284,15 @@ def ingest_answers(
             thread this through degrades safely rather than silently
             dropping the answer.
 
+        edit: Issue athenaeum#3295 — who the ``[x]`` edits are attributed to when
+            they did not happen on this machine: the
+            :class:`athenaeum.access.acts.SyncedEdit` of a hand edit that
+            arrived by sync (signed, so attributed to the signing installation,
+            or unsigned, so quarantined). ``None`` (the default) is a hand
+            edit here, attributed to the operator. Under an ``access:`` block
+            the answers are applied only when THAT actor holds ``approve``;
+            this run, scheduled as the librarian, never authorises one.
+
     Returns:
         Count of answers moved to the archive on this run (a held block is
         NOT counted — it stays in ``pending_path``).
@@ -2321,6 +2331,20 @@ def ingest_answers(
                 source_roots.append(extra)
     except Exception:  # noqa: BLE001 -- config is best-effort; defaults suffice
         pass
+
+    # athenaeum#3295: the checkbox answers are the recorded actor's, not the
+    # librarian's; with no right to approve, none of them is applied.
+    from athenaeum import access as _access
+
+    if not _access.acts.edit_permitted(
+        "ingest-answers", edit, config=cfg, knowledge_root=knowledge_root
+    ):
+        log.warning(
+            "ingest_answers: the recorded actor of the edits to %s may not approve; "
+            "no answer applied",
+            pending_path.name,
+        )
+        return 0
 
     # athenaeum#2041: read ONCE per run. On, the ``resolved_by`` recorded below
     # is "human-unverified" -- the answer arrives on the human channel but the

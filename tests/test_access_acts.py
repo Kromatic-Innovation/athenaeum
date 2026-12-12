@@ -1,0 +1,681 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Acts go through the access module, from local channels only (athenaeum#3295).
+
+An act (approve, manage-policy, ...) is accepted when the actor holds the right
+and the channel is ``cli``, ``stdio``, ``hand-edit`` or ``scheduled``; never over
+HTTP. Covers: each channel, HTTP never listing or accepting an act under any
+profile or audience, scheduled ingestion attributing to the recorded actor, the
+librarian alone never authorising an answer, a synced edit attributed to the
+signing installation (unsigned quarantined), the ``approval`` policy value, and
+the single-user install keeping today's answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import access
+from athenaeum.access import acts, install_key
+from athenaeum.access.policy import PolicyError, compile_policy
+from athenaeum.access.vocab import Channel, IdentityProof, Reason, Right
+from athenaeum.decision_answers import (
+    apply_decision_answers,
+    current_fingerprints,
+    write_decision_answer,
+)
+from athenaeum.remote_policy import ACT_TOOLS, REMOTE_PROFILE, build_remote_policy
+from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.storage import local
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+from tests.test_decision_answers import _write_question_block
+
+MAIN = DEFAULT_ADAPTER_NAME
+ACT_TOOL_NAMES = ("resolve_question", "resolve_merge", "review_audit_item", "set_capture_rule")
+
+
+def _policy(grants: list[dict[str, Any]] | None = None, **extra: Any) -> dict[str, Any]:
+    block: dict[str, Any] = {
+        "version": 2,
+        "operator": "person:ada",
+        "stores": {"main": {"location": MAIN}},
+        "grants": grants
+        if grants is not None
+        else [
+            {"to": "anyone", "rights": ["read"], "on": "main"},
+            {
+                "to": "owner",
+                "rights": ["read", "compile", "approve", "manage-policy"],
+                "on": "main",
+            },
+        ],
+    }
+    block.update(extra)
+    return {"storage": {"history": "none"}, "access": block}
+
+
+SINGLE_USER: dict[str, Any] = {"storage": {"history": "none"}}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_locations() -> Any:
+    local._reset_store_locations()
+    yield
+    local._reset_store_locations()
+
+
+def _verdict(name: str, caller: RequestContext, config: dict[str, Any], root: Path) -> Any:
+    return acts.authorize(name, caller, config=config, knowledge_root=root)
+
+
+# -- the registry ------------------------------------------------------------------
+
+
+def test_registry_maps_each_tool_to_its_right() -> None:
+    assert acts.ACTS["resolve_question"].right is Right.APPROVE
+    assert acts.ACTS["resolve_merge"].right is Right.APPROVE
+    assert acts.ACTS["review_audit_item"].right is Right.APPROVE
+    assert acts.ACTS["set_capture_rule"].right is Right.MANAGE_POLICY
+    assert set(acts.TOOL_ACTS) == set(ACT_TOOL_NAMES)
+    assert all(a.right in Right.ACTS for a in acts.ACTS.values())
+
+
+def test_the_http_tool_list_mirrors_the_registry() -> None:
+    assert ACT_TOOLS == acts.TOOL_ACTS
+    assert not any(acts.serves_over_http(name) for name in acts.TOOL_ACTS)
+    assert acts.serves_over_http("recall")
+
+
+def test_acts_is_a_module_not_a_facade_function() -> None:
+    import types
+
+    assert isinstance(access.acts, types.ModuleType)
+    assert "acts" in access.__all__
+
+
+# -- each channel -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("builder", "channel"),
+    [
+        (access.context.cli, Channel.CLI),
+        (lambda: access.context.stdio("client-a"), Channel.STDIO),
+        (access.context.hand_edit, Channel.HAND_EDIT),
+    ],
+)
+def test_a_local_channel_is_accepted_for_the_operator(
+    tmp_path: Path, builder: Any, channel: Channel
+) -> None:
+    for config in (SINGLE_USER, _policy()):
+        v = _verdict("resolve_question", builder(), config, tmp_path)
+        assert v.allowed, (config, v)
+        assert v.channel == channel.value
+
+
+def test_the_scheduled_channel_is_accepted_for_a_recorded_actor(tmp_path: Path) -> None:
+    # The scheduled route checks the recorded actor's right (the operator here).
+    v = acts.authorize_recorded(
+        "ingest-answers",
+        {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "cli"},
+        config=_policy(),
+        knowledge_root=tmp_path,
+    )
+    assert v.allowed and v.channel == Channel.SCHEDULED.value
+
+
+@pytest.mark.parametrize("channel", [Channel.HTTP, Channel.FILE_DROP, Channel.ARRIVAL])
+def test_a_non_local_channel_is_refused_even_for_the_operator(
+    tmp_path: Path, channel: Channel
+) -> None:
+    caller = RequestContext(
+        principal="system:cli",
+        transport="system",
+        kind="person",
+        channel=channel.value,
+        proof=IdentityProof.LOCAL_ACCOUNT.value,
+    )
+    for config in (SINGLE_USER, _policy()):
+        v = _verdict("resolve_question", caller, config, tmp_path)
+        assert not v.allowed
+        assert v.reason is Reason.ACT_CHANNEL
+
+
+def test_manage_policy_follows_the_same_rule(tmp_path: Path) -> None:
+    assert _verdict("set_capture_rule", access.context.cli(), _policy(), tmp_path).allowed
+    no_policy_right = _policy(
+        [{"to": "owner", "rights": ["read", "approve"], "on": "main"}],
+    )
+    assert not _verdict("set_capture_rule", access.context.cli(), no_policy_right, tmp_path).allowed
+    assert _verdict("resolve_question", access.context.cli(), no_policy_right, tmp_path).allowed
+
+
+def test_an_unregistered_act_is_refused(tmp_path: Path) -> None:
+    assert not _verdict("erase-everything", access.context.cli(), SINGLE_USER, tmp_path).allowed
+
+
+# -- HTTP never lists or accepts an act ----------------------------------------------
+
+
+def _tool_names(server: Any) -> set[str]:
+    async def _list() -> set[str]:
+        return {t.name for t in await server.list_tools()}
+
+    return asyncio.run(_list())
+
+
+def _server(kb: Path, **kw: Any) -> Any:
+    pytest.importorskip("fastmcp")
+    from athenaeum.mcp_server import create_server
+
+    return create_server(raw_root=kb / "raw", wiki_root=kb / "wiki", **kw)
+
+
+@pytest.fixture
+def kb(tmp_path: Path) -> Path:
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "raw").mkdir()
+    return tmp_path
+
+
+@pytest.mark.parametrize("audience", [None, {"team"}])
+@pytest.mark.parametrize("profile", [None, REMOTE_PROFILE])
+@pytest.mark.parametrize("config", [None, _policy()])
+def test_an_http_process_never_lists_an_act(
+    kb: Path, profile: str | None, audience: set[str] | None, config: dict[str, Any] | None
+) -> None:
+    policy = build_remote_policy(profile=profile) if profile else None
+    server = _server(
+        kb, transport="http", remote_policy=policy, caller_audience=audience, config=config
+    )
+    served = _tool_names(server)
+    assert served, "the server serves tools"
+    assert not served & set(ACT_TOOL_NAMES)
+
+
+def test_an_http_process_with_no_pins_does_not_list_the_owner_only_tools(kb: Path) -> None:
+    # "audience: owner without the remote profile" used to serve them.
+    assert not _tool_names(_server(kb, transport="http", caller_audience=None)) & ACT_TOOLS
+
+
+def test_stdio_still_lists_every_act(kb: Path) -> None:
+    assert _tool_names(_server(kb)) >= set(ACT_TOOL_NAMES)
+
+
+@pytest.mark.parametrize("config", [SINGLE_USER, _policy()])
+def test_an_http_caller_is_never_accepted_for_an_act(
+    tmp_path: Path, config: dict[str, Any]
+) -> None:
+    for scopes in (None, ["approve", "manage-policy"]):
+        for person in (None, ("owner",), ("person:ada",), ("idp", "ada")):
+            for verified in (True, False):
+                caller = access.context.http(person, "client-1", scopes=scopes, verified=verified)
+                for name in acts.ACTS:
+                    v = _verdict(name, caller, config, tmp_path)
+                    assert not v.allowed, (name, person, scopes, verified)
+
+
+def test_an_http_operator_with_every_grant_is_still_refused(tmp_path: Path) -> None:
+    config = _policy([{"to": "everyone", "rights": [r.value for r in Right], "on": "main"}])
+    principals = tmp_path / "principals.yaml"
+    principals.write_text(
+        "version: 2\npeople:\n  - id: person:ada\n    label: Ada\n    identities:\n"
+        "      - {iss: https://idp.example.org, sub: u-1}\n"
+    )
+    caller = access.context.http(("https://idp.example.org", "u-1"), "client-1")
+    v = _verdict("resolve_question", caller, config, tmp_path)
+    assert not v.allowed
+
+
+def test_a_tool_call_from_an_http_caller_is_refused(kb: Path) -> None:
+    server = _server(kb)  # a stdio-style server, driven by an HTTP-channel caller
+    caller = access.context.http(("owner",), "client-1")
+
+    async def _run() -> Any:
+        return (await server.get_tool("resolve_question")).fn(id="x", answer="y")
+
+    with acting_as(caller):
+        out = asyncio.run(_run())
+    assert out["ok"] is False and out["error_code"] == "forbidden"
+
+
+# -- stdio attributes the agent, on behalf of the owner, at `declared` -----------------
+
+
+def _queue(kb: Path) -> str:
+    return _write_question_block(kb / "wiki" / "_pending_questions.md")
+
+
+def _first_question_id(kb: Path) -> str:
+    from athenaeum.answers import parse_pending_questions
+
+    return parse_pending_questions(kb / "wiki" / "_pending_questions.md")[0].id
+
+
+def test_stdio_records_the_agent_on_behalf_of_the_owner_at_declared(kb: Path) -> None:
+    config = _policy()
+    server = _server(kb, config=config)
+    _queue(kb)
+    qid = _first_question_id(kb)
+
+    async def _run() -> Any:
+        return (await server.get_tool("resolve_question")).fn(
+            id=qid, answer="yes", apply="deferred"
+        )
+
+    with acting_as(access.context.stdio("my-client")):
+        out = asyncio.run(_run())
+    assert out["ok"] is True, out
+    (path,) = sorted((kb / "raw" / "answers").glob("*.md"))
+    from athenaeum.models import parse_frontmatter
+
+    meta, _ = parse_frontmatter(path.read_text())
+    assert meta["acted_by"] == {
+        "id": "agent:owner/my-client",
+        "kind": "agent",
+        "proof": "declared",
+        "channel": "stdio",
+        "on_behalf_of": "person:ada",
+    }
+
+
+def test_a_single_user_stdio_answer_is_unchanged(kb: Path) -> None:
+    server = _server(kb)
+    _queue(kb)
+    qid = _first_question_id(kb)
+
+    async def _run() -> Any:
+        return (await server.get_tool("resolve_question")).fn(
+            id=qid, answer="yes", apply="deferred"
+        )
+
+    out = asyncio.run(_run())
+    assert out["ok"] is True, out
+    (path,) = sorted((kb / "raw" / "answers").glob("*.md"))
+    assert "acted_by" not in path.read_text()
+
+
+def test_stdio_without_the_right_is_refused(kb: Path) -> None:
+    config = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
+    server = _server(kb, config=config)
+    _queue(kb)
+    qid = _first_question_id(kb)
+
+    async def _run() -> Any:
+        return (await server.get_tool("resolve_question")).fn(
+            id=qid, answer="yes", apply="deferred"
+        )
+
+    with acting_as(access.context.stdio("my-client")):
+        out = asyncio.run(_run())
+    assert out["ok"] is False and out["error_code"] == "forbidden"
+    assert not list((kb / "raw" / "answers").glob("*.md"))
+
+
+# -- the CLI records the operator at local-account ---------------------------------------
+
+
+def _cli_answer(kb: Path, config: dict[str, Any], qid: str, monkeypatch: Any) -> int:
+    import argparse
+
+    from athenaeum import _cmd_decisions
+
+    monkeypatch.setattr(_cmd_decisions, "load_config", lambda _root: config)
+    monkeypatch.setattr(_cmd_decisions, "_resolve_knowledge_root", lambda _args: kb)
+    args = argparse.Namespace(
+        id=qid,
+        type="question",
+        answer=json.dumps({"verdict": "yes"}),
+        json=True,
+        apply="deferred",
+        path=str(kb),
+    )
+    return _cmd_decisions._cmd_answer(args)
+
+
+def test_the_cli_records_the_operator_at_local_account(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _queue(kb)
+    qid = _first_question_id(kb)
+    assert _cli_answer(kb, _policy(), qid, monkeypatch) == 0
+    (path,) = sorted((kb / "raw" / "answers").glob("*.md"))
+    from athenaeum.models import parse_frontmatter
+
+    meta, _ = parse_frontmatter(path.read_text())
+    assert meta["acted_by"]["id"] == "person:ada"
+    assert meta["acted_by"]["proof"] == "local-account"
+    assert meta["acted_by"]["channel"] == "cli"
+
+
+def test_the_cli_is_refused_when_the_operator_lacks_approve(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _queue(kb)
+    qid = _first_question_id(kb)
+    config = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
+    assert _cli_answer(kb, config, qid, monkeypatch) != 0
+    assert not list((kb / "raw" / "answers").glob("*.md"))
+
+
+def test_a_single_user_cli_answer_carries_no_attribution(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _queue(kb)
+    qid = _first_question_id(kb)
+    assert _cli_answer(kb, SINGLE_USER, qid, monkeypatch) == 0
+    (path,) = sorted((kb / "raw" / "answers").glob("*.md"))
+    assert "acted_by" not in path.read_text()
+
+
+# -- scheduled ingestion attributes to the recorded actor ---------------------------------
+
+
+def _write_answer(kb: Path, qid: str, acted_by: dict[str, str] | None) -> Path:
+    return write_decision_answer(
+        kb / "raw",
+        decision_id=qid,
+        decision_type="question",
+        verdict="yes",
+        actor="unattributed",
+        shown_fingerprint=min(current_fingerprints(kb / "wiki", "question", qid), default=""),
+        acted_by=acted_by,
+        wiki_root=kb / "wiki",
+    )
+
+
+def test_ingestion_applies_an_answer_whose_recorded_actor_holds_approve(kb: Path) -> None:
+    config = _policy()
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(
+        kb,
+        qid,
+        {
+            "id": "agent:owner/c",
+            "kind": "agent",
+            "proof": "declared",
+            "channel": "stdio",
+            "on_behalf_of": "person:ada",
+        },
+    )
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    assert [o.applied for o in report.outcomes] == [True], report.outcomes
+
+
+def test_ingestion_refuses_an_answer_whose_recorded_actor_lacks_approve(kb: Path) -> None:
+    config = _policy()
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(
+        kb, qid, {"id": "person:mallory", "kind": "person", "proof": "declared", "channel": "cli"}
+    )
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    (outcome,) = report.outcomes
+    assert not outcome.applied and outcome.error_code == "act_not_permitted"
+
+
+def test_ingestion_refuses_an_actor_that_recorded_an_http_channel(kb: Path) -> None:
+    config = _policy()
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(
+        kb, qid, {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "http"}
+    )
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    (outcome,) = report.outcomes
+    assert not outcome.applied and outcome.error_code == "act_not_permitted"
+
+
+def test_an_answer_with_no_recorded_actor_is_the_operators_hand_edit(kb: Path) -> None:
+    config = _policy()
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(kb, qid, None)
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    assert [o.applied for o in report.outcomes] == [True]
+    # ... and is refused where the operator holds no approve.
+    _queue(kb)
+    qid = _first_question_id(kb)
+    for stale in (kb / "raw" / "answers").glob("*.md"):
+        stale.unlink()
+    _write_answer(kb, qid, None)
+    poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=poor)
+    assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
+
+
+def test_a_single_user_ingestion_is_not_asked(kb: Path) -> None:
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(kb, qid, None)
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=SINGLE_USER)
+    assert [o.applied for o in report.outcomes] == [True]
+
+
+# -- the librarian alone cannot authorise an answer -------------------------------------
+
+
+@pytest.mark.parametrize("grantee", ["owner", "everyone", "anyone", "service:librarian"])
+def test_the_librarian_never_holds_approve(tmp_path: Path, grantee: str) -> None:
+    config = _policy([{"to": grantee, "rights": ["read", "approve"], "on": "main"}])
+    scheduled = access.context.scheduled()
+    v = _verdict("resolve_question", scheduled, config, tmp_path)
+    assert not v.allowed
+    assert v.kind == "librarian"
+    # the operator, under the same grants, does hold it (so it is the librarian that is refused)
+    if grantee in ("owner", "everyone", "anyone"):
+        assert _verdict("resolve_question", access.context.cli(), config, tmp_path).allowed
+
+
+def test_a_librarian_grant_does_not_authorise_an_unknown_actors_answer(kb: Path) -> None:
+    config = _policy(
+        [
+            {"to": "service:librarian", "rights": ["read", "approve"], "on": "main"},
+            {"to": "owner", "rights": ["read"], "on": "main"},
+        ]
+    )
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(kb, qid, None)  # the operator holds no approve; the librarian's grant is moot
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
+
+
+def test_a_decision_is_logged_for_the_recorded_actor(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    ok = acts.authorize_recorded(
+        "ingest-answers",
+        {"id": "person:mallory", "kind": "person", "channel": "cli"},
+        config=_policy(),
+        knowledge_root=tmp_path,
+        cache_dir=cache,
+    )
+    assert not ok.allowed
+    led = local.ledger("access_decision_log", cache_dir=cache, key="main")
+    rows = list(led.iter_reversed())
+    assert rows and rows[0]["right"] == "approve" and rows[0]["outcome"] == "denied"
+
+
+# -- checkbox approval (hand edits of a queue sidecar) --------------------------------------
+
+
+def _checked_merge_sidecar(kb: Path) -> Path:
+    from athenaeum.pending_merges import write_pending_merge
+
+    path = kb / "wiki" / "_pending_merges.md"
+    sources = []
+    for name in ("a", "b"):
+        src = kb / f"feedback_{name}.md"
+        src.write_text(f"---\nname: {name}\ntype: feedback\n---\nbody\n", encoding="utf-8")
+        sources.append(str(src))
+    path.unlink(missing_ok=True)
+    write_pending_merge(
+        path,
+        merge_target_name="merged",
+        sources=sources,
+        rationale="r",
+        draft_merged_body="body",
+        confidence=0.9,
+    )
+    path.write_text(path.read_text().replace("- [ ]", "- [x]", 1))
+    return path
+
+
+def test_a_hand_edited_merge_checkbox_is_the_operators_and_needs_approve(kb: Path) -> None:
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    path = _checked_merge_sidecar(kb)
+    poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
+    before = path.read_text()
+    assert ingest_resolved_merges(path, config=poor) == 0
+    assert path.read_text() == before, "nothing is archived or compacted"
+
+
+def test_a_hand_edited_question_checkbox_needs_the_operators_approve(kb: Path) -> None:
+    from athenaeum.answers import ingest_answers
+
+    pending = kb / "wiki" / "_pending_questions.md"
+    _queue(kb)
+    pending.write_text(pending.read_text().replace("- [ ]", "- [x]", 1) + "\n**Answer**: yes\n")
+    before = pending.read_text()
+    poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
+    assert ingest_answers(pending, kb / "raw", config=poor) == 0
+    assert pending.read_text() == before
+
+
+def test_single_user_checkbox_approval_behaves_as_before(kb: Path) -> None:
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    path = _checked_merge_sidecar(kb)
+    assert ingest_resolved_merges(path, config=SINGLE_USER) == ingest_resolved_merges(
+        _checked_merge_sidecar(kb)
+    )
+
+
+# -- an edit that arrived by sync ----------------------------------------------------------
+
+
+def _signed(tmp_path: Path, payload: bytes) -> tuple[str, bytes, bytes]:
+    cache = tmp_path / "install-cache"
+    _, fingerprint = install_key.installation_id(cache)
+    return fingerprint, install_key.public_key(cache), install_key.sign(payload, cache)
+
+
+def _registry_config(tmp_path: Path, fingerprint: str, person: str = "ada") -> dict[str, Any]:
+    principals = tmp_path / "principals.yaml"
+    principals.write_text(
+        "version: 2\n"
+        f"people:\n  - id: {person}\n    label: Someone\n"
+        "installations:\n"
+        f'  - fingerprint: "{fingerprint}"\n    label: laptop\n    person: {person}\n'
+        f"    accepted_by: {person}\n    valid_from: 2026-01-01T00:00:00Z\n"
+    )
+    config = _policy(
+        [{"to": f"person:{person}", "rights": ["read", "approve"], "on": "main"}],
+        operator="person:ada",
+    )
+    return config
+
+
+def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path: Path) -> None:
+    payload = b"- [x] approve"
+    fingerprint, pub, sig = _signed(tmp_path, payload)
+    config = _registry_config(tmp_path, fingerprint)
+    edit = acts.attribute_synced_edit(
+        payload,
+        fingerprint=fingerprint,
+        public_key=pub,
+        signature=sig,
+        config=config,
+        knowledge_root=tmp_path,
+    )
+    assert not edit.quarantined
+    assert edit.actor == {
+        "id": "ada",
+        "kind": "person",
+        "proof": "key-signed",
+        "channel": "hand-edit",
+        "installation": fingerprint,
+    }
+    config["access"]["grants"] = [{"to": "owner", "rights": ["read", "approve"], "on": "main"}]
+    config["access"]["operator"] = "person:root"
+    assert not acts.edit_permitted(
+        "ingest-answers", edit, config=config, knowledge_root=tmp_path
+    ), "ada's right is checked, and ada holds no grant under this policy"
+
+
+def test_a_signed_synced_edit_by_a_person_with_approve_is_applied(tmp_path: Path) -> None:
+    payload = b"- [x] approve"
+    fingerprint, pub, sig = _signed(tmp_path, payload)
+    config = _registry_config(tmp_path, fingerprint)
+    # the registry's person id doubles as the grantee, so ada holds approve
+    edit = acts.attribute_synced_edit(
+        payload,
+        fingerprint=fingerprint,
+        public_key=pub,
+        signature=sig,
+        config=config,
+        knowledge_root=tmp_path,
+    )
+    assert edit.actor is not None and edit.actor["id"] == "ada"
+    # `operator` is someone else here; ada's own grant is what authorises her signed edit
+    config["access"]["operator"] = "person:root"
+    assert acts.edit_permitted("ingest-answers", edit, config=config, knowledge_root=tmp_path)
+
+
+@pytest.mark.parametrize("case", ["unsigned", "tampered", "unknown-installation"])
+def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(tmp_path: Path, case: str) -> None:
+    payload = b"- [x] approve"
+    fingerprint, pub, sig = _signed(tmp_path, payload)
+    config = _registry_config(tmp_path, fingerprint)
+    kwargs: dict[str, Any] = {
+        "fingerprint": fingerprint,
+        "public_key": pub,
+        "signature": sig,
+    }
+    if case == "unsigned":
+        kwargs.update(fingerprint=None, public_key=None, signature=None)
+    elif case == "tampered":
+        payload = b"- [x] approve (changed)"
+    else:
+        config = _registry_config(tmp_path, "SHA256:someoneelse")
+    edit = acts.attribute_synced_edit(payload, config=config, knowledge_root=tmp_path, **kwargs)
+    assert edit.quarantined and edit.actor is None
+    assert not acts.edit_permitted("ingest-answers", edit, config=config, knowledge_root=tmp_path)
+
+
+def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    path = _checked_merge_sidecar(kb)
+    quarantined = acts.SyncedEdit(True, "unsigned")
+    before = path.read_text()
+    assert ingest_resolved_merges(path, config=_policy(), edit=quarantined) == 0
+    assert path.read_text() == before
+
+
+def test_a_single_user_install_never_quarantines(tmp_path: Path) -> None:
+    quarantined = acts.SyncedEdit(True, "unsigned")
+    assert acts.edit_permitted(
+        "ingest-answers", quarantined, config=SINGLE_USER, knowledge_root=tmp_path
+    )
+
+
+# -- the approval policy value ---------------------------------------------------------------
+
+
+def test_local_channels_is_the_only_accepted_approval_mode() -> None:
+    base = _policy()["access"]
+    assert compile_policy({**base, "approval": {"mode": "local-channels"}}).approval_mode == (
+        "local-channels"
+    )
+    for bad in ("proven-human", "http", "", None, ["local-channels"]):
+        with pytest.raises(PolicyError):
+            compile_policy({**base, "approval": {"mode": bad}})
+    with pytest.raises(PolicyError):
+        compile_policy({**base, "approval": {"mode": "local-channels", "extra": 1}})

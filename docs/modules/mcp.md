@@ -31,7 +31,7 @@ athenaeum test-mcp          # smoke-test the round-trip without a live session
 | `list_axiom_audit` | READ | Per-slug history of axiom promotions and demotions, so axiom status is auditable without a write tool. |
 | `scan_retraction_cascade` | WRITE | Flags completed merges that relied on a since-retracted source by appending a review item to the decision queue. Never auto-unmerges. |
 | `calibration_summary` | READ | Per-tier sampled/reviewed/overturned counts for the tiered-reasoning calibration loop. Reports "not enabled" when the opt-in is off. |
-| `set_capture_rule` | WRITE | Records a standing `always` / `never` capture rule, or a `route` rule with a `store` argument (a `store_id` or `personal`; it records where matching facts should go, nothing acts on it yet), in the relevance policy (not as a fact). Local stdio edits the policy file and audit-logs it; `--transport http` files a proposal for operator approval in the decisions queue. |
+| `set_capture_rule` | WRITE | Records a standing `always` / `never` capture rule, or a `route` rule with a `store` argument (a `store_id` or `personal`; it records where matching facts should go, nothing acts on it yet), in the relevance policy (not as a fact). Local stdio edits the policy file and audit-logs it. An act: a process served over HTTP does not list it. |
 | `remember` | WRITE | Appends a piece of knowledge to raw intake. Append-only; compiled into the wiki on the next run. |
 | `raise_decision` | WRITE | Files a new agent-raised question or confirmation into the pending-decisions queue, so a mid-session flag has somewhere durable to live. |
 | `resolve_question` | WRITE | Flips a pending question to answered and records the answer body. |

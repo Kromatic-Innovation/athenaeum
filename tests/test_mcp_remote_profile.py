@@ -106,16 +106,15 @@ REMOTE_PROFILE_SERVED_TOOLS: frozenset[str] = frozenset(
         "relevance_policy",
         "remember",
         "scan_retraction_cascade",
-        "set_capture_rule",
     }
 )
 
-#: The served tools whose MCP annotation is not read-only: the three
+#: The served tools whose MCP annotation is not read-only: the two
 #: queue-adding mutators of ``REMOTE_PROFILE_ENABLED_MUTATORS`` plus
 #: ``scan_retraction_cascade``, which appends a ``retraction`` review item to
 #: the decision queue when it finds a merge resting on a retracted source.
 REMOTE_PROFILE_SERVED_WRITE_TOOLS: frozenset[str] = frozenset(
-    {"remember", "raise_decision", "set_capture_rule", "scan_retraction_cascade"}
+    {"remember", "raise_decision", "scan_retraction_cascade"}
 )
 
 #: Per-tool ``{name: {"properties": [...], "required": [...]}}`` read off a

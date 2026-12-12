@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The registry of acts and the rule that governs them (access epic athenaeum#3282, athenaeum#3295).
+
+An *act* is a call that changes who may do what, or what is decided: approving an
+answer, editing policy or identities, erasing, breaking glass. Every act goes
+through the access module, and the rule is one sentence: **an act is accepted
+when the actor holds the right and the channel is local** (``cli``, ``stdio``,
+``hand-edit`` or ``scheduled``). Nothing served over HTTP lists or accepts an act,
+under any profile or audience.
+
+The registry (:data:`ACTS`) names each act this install has, the right it needs and
+the surface it arrives by. A surface that has no act today (erase, identities,
+break-glass) has no entry; the rights exist in the vocabulary and no surface yet
+carries them.
+
+Attribution
+-----------
+==============================  ===========================================  ==============
+route                           recorded actor                               proof
+==============================  ===========================================  ==============
+stdio MCP                       the agent ``(owner, client)``, on behalf of   declared
+                                the owner
+CLI, hand edit                  the operator                                 local-account
+scheduled ingestion             the recorded actor of the edit, never the    as recorded
+                                librarian: the librarian holds no ``approve``
+a hand edit that arrived by     the installation that signed it, resolved    key-signed
+sync in a separately held       through the principals registry; unsigned
+store                           (or signed by an unknown or revoked key) is
+                                quarantined, never applied
+==============================  ===========================================  ==============
+
+:func:`attribution` is the mapping a written answer carries; :func:`authorize_recorded`
+reads one back at ingestion and asks for *that* actor's right.
+
+Single-user installs (no ``access:`` block) keep today's answers: the owner holds every
+right, an answer file carries no attribution and :func:`needs_attribution` is false.
+
+The module is named ``acts`` and the facade has no function of that name, so
+``athenaeum.access.acts`` always resolves to this module.
+
+Layering: L3 (access). Imports the access package's own modules and the tier-0
+request context.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from athenaeum.access.authorization import AccessAuthorizer, ActVerdict, authorizer
+from athenaeum.access.decision import LOCAL_CHANNELS
+from athenaeum.access.policy import PolicyError, load_policy
+from athenaeum.access.vocab import Channel, IdentityProof, Right
+from athenaeum.request_context import RequestContext
+
+__all__ = [
+    "ACTS",
+    "LOCAL_ACT_CHANNELS",
+    "TOOL_ACTS",
+    "Act",
+    "SyncedEdit",
+    "act_named",
+    "attribute_synced_edit",
+    "attribution",
+    "authorize",
+    "authorize_recorded",
+    "edit_permitted",
+    "needs_attribution",
+    "serves_over_http",
+]
+
+#: The channels an act is accepted from.
+LOCAL_ACT_CHANNELS = LOCAL_CHANNELS
+
+
+@dataclass(frozen=True)
+class Act:
+    """One act: the right it needs and the surface it arrives by.
+
+    ``surface`` is ``mcp`` (a served tool), ``cli`` (an ``athenaeum`` command) or
+    ``ingest`` (scheduled ingestion of an edit made elsewhere).
+    """
+
+    name: str
+    right: Right
+    surface: str
+    summary: str
+
+
+def _acts(*acts: Act) -> Mapping[str, Act]:
+    return {a.name: a for a in acts}
+
+
+#: Every act this install has, by name.
+ACTS: Mapping[str, Act] = _acts(
+    Act("resolve_question", Right.APPROVE, "mcp", "answer a pending question"),
+    Act("resolve_merge", Right.APPROVE, "mcp", "approve or reject a proposed merge"),
+    Act("review_audit_item", Right.APPROVE, "mcp", "rule on a tier-audit item"),
+    Act("set_capture_rule", Right.MANAGE_POLICY, "mcp", "edit the relevance policy"),
+    Act("decisions answer", Right.APPROVE, "cli", "answer a queue item from the command line"),
+    Act("ingest-answers", Right.APPROVE, "ingest", "apply answers recorded in a queue sidecar"),
+    Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
+)
+
+#: The MCP tools that are acts. No HTTP process lists or accepts one.
+TOOL_ACTS: frozenset[str] = frozenset(name for name, a in ACTS.items() if a.surface == "mcp")
+
+
+def act_named(name: str) -> Act | None:
+    """The registered act called *name*, or ``None``."""
+    return ACTS.get(name)
+
+
+def serves_over_http(name: str) -> bool:
+    """Whether a tool called *name* may be served by an HTTP process: never, for an act."""
+    return name not in TOOL_ACTS
+
+
+def needs_attribution(config: Mapping[str, Any] | None) -> bool:
+    """Whether answers carry a recorded actor: only under an ``access:`` block.
+
+    A single-user install writes exactly the answer files it always has.
+    """
+    try:
+        policy = load_policy(dict(config) if config is not None else None)
+    except PolicyError:
+        return True
+    return not policy.is_single_owner
+
+
+def _authorizer(
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str | None,
+    cache_dir: Path | str | None,
+) -> AccessAuthorizer:
+    return authorizer(
+        dict(config) if config is not None else None,
+        knowledge_root if knowledge_root is not None else ".",
+        cache_dir=cache_dir,
+    )
+
+
+def authorize(
+    name: str,
+    caller: RequestContext,
+    *,
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+) -> ActVerdict:
+    """Decide whether *caller* may perform the registered act *name*; the decision is logged.
+
+    An unregistered name is refused. The channel the caller arrived by must be
+    local, whatever the policy says.
+    """
+    act = ACTS.get(name)
+    if act is None:
+        from athenaeum.access.vocab import Reason
+
+        return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
+    return _authorizer(config, knowledge_root, cache_dir).check_act(caller, act.right)
+
+
+def attribution(verdict: ActVerdict) -> dict[str, str]:
+    """The recorded actor an answer carries: who it is attributed to, how sure, by what route."""
+    out = {
+        "id": verdict.actor or "unattributed",
+        "kind": verdict.kind or "person",
+        "proof": verdict.proof or IdentityProof.NONE.value,
+        "channel": verdict.channel or Channel.CLI.value,
+    }
+    if verdict.on_behalf_of:
+        out["on_behalf_of"] = verdict.on_behalf_of
+    return out
+
+
+def authorize_recorded(
+    name: str,
+    actor: Mapping[str, Any] | None,
+    *,
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+) -> ActVerdict:
+    """At ingestion: the right of the *recorded* actor of an edit, never the librarian's.
+
+    *actor* is the attribution :func:`attribution` wrote, or ``None`` for an edit
+    that carries none (a hand edit), which is the operator at ``local-account``.
+    """
+    act = ACTS.get(name)
+    if act is None:
+        from athenaeum.access.vocab import Reason
+
+        return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
+    return _authorizer(config, knowledge_root, cache_dir).check_recorded(actor, act.right)
+
+
+@dataclass(frozen=True)
+class SyncedEdit:
+    """Who a hand edit that arrived by sync is attributed to.
+
+    ``quarantined`` is true for an edit that must not be applied: it carried no
+    signature, the signature did not verify, or the signing installation is not
+    one the principals registry knows (or has revoked). ``actor`` is the
+    attribution to record otherwise.
+    """
+
+    quarantined: bool
+    reason: str
+    actor: dict[str, str] | None = None
+
+
+def attribute_synced_edit(
+    payload: bytes,
+    *,
+    fingerprint: str | None,
+    public_key: bytes | None,
+    signature: bytes | None,
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str,
+) -> SyncedEdit:
+    """Attribute a hand edit that arrived by sync in a separately held store.
+
+    The edit is attributed to the installation that signed *payload* with its
+    installation key (:mod:`athenaeum.access.install_key`), resolved through the
+    principals registry to the person who accepted that installation. An unsigned
+    edit, a bad signature, an installation the registry does not list and a revoked
+    one are all quarantined. The recorded channel is ``hand-edit`` and the proof
+    ``key-signed``: the right checked later is the signing person's.
+    """
+    from athenaeum.access import install_key
+    from athenaeum.access.principals import PrincipalsError, load_configured_principals
+
+    if not fingerprint or public_key is None or not signature:
+        return SyncedEdit(True, "unsigned")
+    if not install_key.verify(fingerprint, public_key, payload, signature):
+        return SyncedEdit(True, "bad-signature")
+    try:
+        registry = load_configured_principals(Path(knowledge_root), dict(config or {}))
+    except (PrincipalsError, OSError):
+        return SyncedEdit(True, "registry-unavailable")
+    person = registry._resolve_at(("install", fingerprint))  # not `.resolve`: lint R2
+    if person is None:
+        return SyncedEdit(True, "unknown-installation")
+    return SyncedEdit(
+        False,
+        "signed",
+        {
+            "id": person.id,
+            "kind": "person",
+            "proof": IdentityProof.KEY_SIGNED.value,
+            "channel": Channel.HAND_EDIT.value,
+            "installation": fingerprint,
+        },
+    )
+
+
+def edit_permitted(
+    name: str,
+    edit: SyncedEdit | None = None,
+    *,
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+) -> bool:
+    """Whether scheduled ingestion may apply the answers a queue sidecar's edit recorded.
+
+    A hand edit on the machine that holds the store carries no actor of its own
+    (*edit* is ``None``): it is the operator's, at ``local-account``. An edit that
+    arrived by sync is attributed to the installation that signed it
+    (:func:`attribute_synced_edit`), and a quarantined one is never applied. Either
+    way the right checked is that actor's, never the librarian's. A single-user
+    install is not asked.
+    """
+    if not needs_attribution(config):
+        return True
+    if edit is not None and edit.quarantined:
+        return False
+    actor = edit.actor if edit is not None else None
+    return authorize_recorded(
+        name, actor, config=config, knowledge_root=knowledge_root, cache_dir=cache_dir
+    ).allowed
