@@ -186,3 +186,51 @@ def test_a_declared_intake_root_bridged_scope_writes_nothing(tmp_path: Path) -> 
     assert len(staged) == 1
     assert (note.read_bytes(), note.stat().st_mtime_ns) == before
     assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
+
+
+def test_a_refused_scope_does_not_starve_a_healthy_one_under_the_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused scope whose files sort first and fill the file cap must not eat
+    every batch: the healthy scope still stages, compiles and is marked imported
+    in the same run, the refused files are reported, and the exit is incomplete."""
+    projects_root = tmp_path / "claude-projects"
+    for scope, count in (("a-refused", 3), ("b-healthy", 2)):
+        mem = projects_root / scope / "memory"
+        mem.mkdir(parents=True)
+        for i in range(count):
+            (mem / f"n{i}.md").write_text(f"fact {scope} {i}\n", encoding="utf-8")
+    knowledge_root = tmp_path / "knowledge"
+    am = knowledge_root / "raw" / "auto-memory"
+    am.mkdir(parents=True)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (am / "a-refused").symlink_to(other)
+    args = _args(tmp_path, knowledge_root, projects_root)
+    args.projects = ["a-refused", "b-healthy"]
+    args.max_files = 2
+    rc = mod._cmd_import_memory(args)
+    assert rc == mod.EXIT_INCOMPLETE
+    assert list(other.iterdir()) == []
+    imported = mod.load_state(tmp_path / "cache")["imported"]
+    assert len(imported) == 2 and all("b-healthy" in k for k in imported)
+    assert not list((am / "b-healthy").glob("*.md"))  # compiled (retired by the fake)
+    err = capsys.readouterr().err
+    assert "a-refused" in err and "outside the knowledge store" in err
+
+
+def test_a_storeless_call_keeps_the_source_directory_as_the_external_root(
+    tmp_path: Path,
+) -> None:
+    """With no open store the view trusts only the source's own directory: a scope
+    linked to an unrelated directory is not followed."""
+    from athenaeum.memory_discovery import discover_project_memories
+    from athenaeum.storage import BackendKeyError
+
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    projects_root, note, knowledge_root, scope = _bridge(tmp_path, link_to=other)
+    (project,) = discover_project_memories(projects_root)
+    with pytest.raises(BackendKeyError):
+        mod._stage_file(knowledge_root, project, project.files[0])
+    assert list(other.iterdir()) == []
