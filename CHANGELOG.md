@@ -91,6 +91,29 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **BREAKING:** on an install with an `access:` block that has more than one
+  principal, an incoming claim of `user` or `witnessed` no longer ranks at
+  precedence tier 1 on its own word (athenaeum#3294). Field corrections and
+  supersession rank the incoming claim by its effective token, and these rank as
+  `claude` (tier 6): an item whose label names its asserter as `self` at
+  authorship `declared` (whatever its token), a `user` or `witnessed` item whose
+  label carries authorship `declared` (a remote agent's claim), and an
+  unlabelled legacy item whose source is `user` or `witnessed`. A `user` or
+  `witnessed` item at authorship `local-account` (the command line, a hook, a
+  hand edit or a scheduled routine) and any other labelled token are unchanged.
+  The stored source is not rewritten, so the declared claim stays in the
+  record (the correction result and its id keep the source as declared). Only
+  the incoming claim is re-typed, and a write that applies is stored under the
+  effective token (`claude:ada`, not `user:ada`), so a remote claim of `user`
+  never becomes a tier-1 incumbent. A stored value keeps the rank its own
+  source token gives it: no remote claim can newly overwrite a value an operator
+  already holds, and nothing already stored is rewritten. The cost: a value that
+  a remote caller wrote as `user` before this change keeps tier 1 until it is
+  corrected locally. The `self`-at-`declared` rule only demotes: a token already
+  ranked below `claude` (`script`, `model-prior`, `unsourced`) keeps its rank. A
+  single-user install with no `access:` block ranks exactly as before.
+  `athenaeum.access` gains `effective_source_token` and `effective_source`;
+  `athenaeum.precedence` is unchanged.
 - **BREAKING:** a deployment that can admit more than one principal refuses
   to start without an `access:` policy, and without an explicit
   `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a

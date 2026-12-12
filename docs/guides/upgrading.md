@@ -2,6 +2,50 @@
 
 # Upgrading and data lifecycle
 
+## I want to know why remote claims of `user` no longer outrank other sources
+
+This applies only to an install with an `access:` block that has more than one
+principal. A single-user install with no `access:` block ranks sources exactly
+as before.
+
+**What changed.** Field corrections and supersession used to rank a claim by
+the source type it declared, so a remote `remember` that said `user` ranked at
+tier 1, above everything but another `user` or `witnessed` claim. On a
+multi-principal install that claim is only a claim, so it is now ranked by an
+effective token:
+
+| Item | Ranks as |
+| --- | --- |
+| Labelled, asserter `self` at authorship `declared`, a source type ranking above `claude` (`script`, `model-prior` and `unsourced` rank below it and keep their rank) | `claude` (tier 6) |
+| Labelled `user` or `witnessed`, authorship `declared` (a remote agent's claim) | `claude` (tier 6) |
+| Labelled `user` or `witnessed`, authorship `local-account` (command line, hook, hand edit, scheduled routine) | unchanged |
+| Unlabelled legacy item whose source is `user` or `witnessed` | `claude` (tier 6) |
+| Any other labelled source type | unchanged |
+
+Already-stored values are untouched. A new remote write that applies is stored
+under the effective token (`claude:ada`, not `user:ada`). The declared source
+survives in the batch envelope and in the correction result.
+
+Only the incoming claim is re-ranked, and a write that applies is stored under
+the effective token: a remote `user:ada` that wins is stored as `claude:ada`, so
+it never becomes a tier-1 incumbent that blocks later claims. A stored value
+keeps the rank its own source token gives it, so a remote caller cannot newly
+overwrite a value an operator already holds, whatever source type the caller
+declares. Nothing already stored is rewritten. A write from the command line, a
+hook, a hand edit or a scheduled routine is stored as written and ranks tier 1.
+
+**What to check.** A correction that relied on a remote `user:` claim winning a
+conflict now ranks as `claude`, so it ties with other `claude` claims and is
+decided by the date tie-break, or is deferred as before.
+
+**A known cost: values a remote caller wrote as `user` before this change stay at tier 1.** A page records only
+the source of a stored value, not who wrote it, so the stored value cannot be
+told apart by how it was written. A value that a remote caller stored as `user`
+before this change therefore keeps tier 1 (new remote writes are stored as `claude`) until it is corrected locally (from the
+command line, or by editing the file on the machine that holds the store). Review
+values on a multi-principal install that carry a `user:` or `witnessed:` source
+and were not written by you.
+
 ## I want to upgrade to 0.35.0
 
 Most stores need no step beyond `athenaeum doctor` after the upgrade. One change needs

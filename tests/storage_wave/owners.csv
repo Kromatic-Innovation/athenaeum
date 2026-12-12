@@ -160,6 +160,7 @@ wb19-sync-federation,tests/test_access_break_glass.py
 wb19-sync-federation,tests/test_access_cross_store.py
 wb19-sync-federation,tests/test_access_decision.py
 wb19-sync-federation,tests/test_access_directory.py
+wb19-sync-federation,tests/test_access_effective_token.py
 wb19-sync-federation,tests/test_access_hosts.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py

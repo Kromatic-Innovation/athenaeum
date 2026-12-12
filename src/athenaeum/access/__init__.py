@@ -30,6 +30,10 @@ Exported:
   providers a store's content may be sent to (its ``llm`` list; the
   intersection across stores). Routines ask it and pass the answer to the
   provider module, which imports no access code (athenaeum#3297).
+* :func:`effective_source_token` and :func:`effective_source` from
+  :mod:`athenaeum.access.effective_token`: the precedence token a claim ranks by
+  in a given store (athenaeum#3294). Callers pass it to
+  :func:`athenaeum.precedence.source_rank`, which stays a pure primitive.
 * :func:`tool_listed`, :func:`obtainable_rights`, :func:`listing_rights` and
   :func:`rights_held` from :mod:`athenaeum.access.exposure`: whether an MCP server
   lists a tool, from the rights its policy could grant anyone (at construction) and
@@ -98,6 +102,7 @@ if TYPE_CHECKING:
         shared_reasons,
         startup_refusal,
     )
+    from athenaeum.access.effective_token import effective_source, effective_source_token
     from athenaeum.access.exposure import (
         listing_rights,
         obtainable_rights,
@@ -148,6 +153,8 @@ __all__ = [
     "Decision",
     "decide",
     "allowed_providers",
+    "effective_source",
+    "effective_source_token",
     "FilingContext",
     "FilingRecord",
     "filing_context",
@@ -244,6 +251,7 @@ _VOCAB_NAMES = frozenset(
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
 _DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
+_EFFECTIVE_NAMES = frozenset({"effective_source", "effective_source_token"})
 _EXPOSURE_NAMES = frozenset(
     {"listing_rights", "obtainable_rights", "required_tool_right", "rights_held", "tool_listed"}
 )
@@ -279,6 +287,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import decision
 
         return getattr(decision, name)
+    if name in _EFFECTIVE_NAMES:
+        from athenaeum.access import effective_token
+
+        return getattr(effective_token, name)
     if name in _EXPOSURE_NAMES:
         from athenaeum.access import exposure
 
