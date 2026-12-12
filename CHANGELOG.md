@@ -92,9 +92,32 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Changed
 
 - The MCP server instructions, under both the local and the remote profile, no longer call `recall` and `read_entity` the one path to sensitive fields: they name `include_sensitive` as the one flag and the four tools that take it (`recall`, `read_entity`, `enumerate_entities`, `list_pending_decisions`), with what each returns (athenaeum#3795). `list_pending_decisions`'s `include_sensitive` parameter now has a description in its served input schema, and a test pins that every served `include_sensitive` parameter is described.
-- CLI help text, MCP tool and parameter descriptions and the MCP server instructions no longer cite tracker issues or describe former command names and removed spellings, and no longer point at documents by a repository-relative path; a help string that names a document not shipped in the package gives its URL (athenaeum#3393). A new test fails on any tracker reference or the words "former" or "removed" in what the CLI or either MCP profile serves.
+- CLI help text, MCP tool and parameter descriptions and the MCP server instructions no longer cite tracker issues or describe former command names and removed spellings, and no longer point at documents by a repository-relative path; a help string that names a document not shipped in the package gives its URL (athenaeum#3393). A new test fails on any tracker reference, the words "former" or "removed", a `docs/` or `examples/` path, an `AC<number>` label, or a history phrase ("no longer carried", "used to carry", "were renamed", "legacy ... aliases") in what the CLI or either MCP profile serves.
 - `athenaeum doctor` and `athenaeum init` fix hints no longer print repository paths a package user does not have (athenaeum#3393). A shipped example is named at its installed location (`<site-packages>/athenaeum/examples/claude-code/...`, or a source checkout's `examples/` for an editable install), and a document not in the wheel by its URL, built from a new `Documentation` entry in the package metadata. The API-key hint now names the "Supplying an API key" section of the installed example README instead of a `README.md#supplying-an-api-key` fragment.
-- `examples/claude-code/settings-snippet.json` now wires only the packaged console scripts (`athenaeum-claude-lifecycle index-check`, `sidecar`, `precompact`, `session-end`, and `athenaeum-claude-hook` with and without `--session-start`), so there are no scripts to copy and no `/path/to/` to edit (athenaeum#3393). On a first session with no index, `index-check` starts a background rebuild instead of building the FTS5 index in the foreground as `session-start-recall.sh` did. The shell scripts still ship as a kit. Docs: the example README and the sidecar guide describe this one wiring.
+- `examples/claude-code/settings-snippet.json` now wires only the packaged console scripts (`athenaeum-claude-lifecycle index-check`, `sidecar`, `precompact`, `session-end`, and `athenaeum-claude-hook` with and without `--session-start`), so there are no scripts to copy and no `/path/to/` to edit (athenaeum#3393). On a first session with no index, `index-check` starts a background rebuild instead of building the FTS5 index in the foreground as `session-start-recall.sh` did. The snippet's `SessionEnd` entry changes too: `rebuild-index.sh` only reindexed, whereas `athenaeum-claude-lifecycle session-end` starts a detached, change-gated, single-flight rebuild that also compiles the raw intake new since the last build (an ingest through the tiered LLM librarian), so it can call the model and incur spend. An install that wants index-only behaviour leaves `SessionEnd` out; the example README, the sidecar guide and the snippet now say so. The shell scripts still ship as a kit. Docs: the example README and the sidecar guide describe this one wiring.
+- **BREAKING:** on an install with an `access:` block that has more than one
+  principal, an incoming claim of `user` or `witnessed` no longer ranks at
+  precedence tier 1 on its own word (athenaeum#3294). Field corrections and
+  supersession rank the incoming claim by its effective token, and these rank as
+  `claude` (tier 6): an item whose label names its asserter as `self` at
+  authorship `declared` (whatever its token), a `user` or `witnessed` item whose
+  label carries authorship `declared` (a remote agent's claim), and an
+  unlabelled legacy item whose source is `user` or `witnessed`. A `user` or
+  `witnessed` item at authorship `local-account` (the command line, a hook, a
+  hand edit or a scheduled routine) and any other labelled token are unchanged.
+  The stored source is not rewritten, so the declared claim stays in the
+  record (the correction result and its id keep the source as declared). Only
+  the incoming claim is re-typed, and a write that applies is stored under the
+  effective token (`claude:ada`, not `user:ada`), so a remote claim of `user`
+  never becomes a tier-1 incumbent. A stored value keeps the rank its own
+  source token gives it: no remote claim can newly overwrite a value an operator
+  already holds, and nothing already stored is rewritten. The cost: a value that
+  a remote caller wrote as `user` before this change keeps tier 1 until it is
+  corrected locally. The `self`-at-`declared` rule only demotes: a token already
+  ranked below `claude` (`script`, `model-prior`, `unsourced`) keeps its rank. A
+  single-user install with no `access:` block ranks exactly as before.
+  `athenaeum.access` gains `effective_source_token` and `effective_source`;
+  `athenaeum.precedence` is unchanged.
 - **BREAKING:** a deployment that can admit more than one principal refuses
   to start without an `access:` policy, and without an explicit
   `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a

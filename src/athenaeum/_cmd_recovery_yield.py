@@ -59,7 +59,7 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
     parser = subparsers.add_parser(
         "recovery-yield",
         help="Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited "
-        "counters, basis split, resolved threshold, and (AC4) the corpus share of "
+        "counters, basis split, resolved threshold, and the corpus share of "
         "type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no "
         "side effects.",
     )
@@ -67,7 +67,7 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory for the AC4 corpus scan (default: ~/knowledge). "
+        help="Knowledge directory for the corpus scan (default: ~/knowledge). "
         "The signal fields are reported regardless of whether this exists.",
     )
     parser.add_argument(

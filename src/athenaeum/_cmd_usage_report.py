@@ -87,7 +87,7 @@ def add_usage_report_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--knowledge-root",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory whose wiki/ AC4-relocated push-records ledger this report reads "
+        help="Knowledge directory whose wiki/ push-records ledger this report reads "
         "(default: ~/knowledge).",
     )
     p.add_argument(

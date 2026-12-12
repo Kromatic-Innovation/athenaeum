@@ -1,6 +1,6 @@
 {
   "_comment": "Add these hook entries to ~/.claude/settings.json. Every command is a console script the athenaeum package installs, so there is nothing to copy and no path to edit. If the venv that installed athenaeum is not on the PATH Claude Code's hook subprocess inherits, write each command's full path instead (for example /path/to/venv/bin/athenaeum-claude-hook).",
-  "_architecture": "SessionStart's index-check reports the index and never rebuilds in the foreground: a missing index starts a detached rebuild. UserPromptSubmit queries whatever index is ready and never waits on that background job. SessionEnd starts a detached ingest and index rebuild and returns at once.",
+  "_architecture": "SessionStart's index-check reports the index and never rebuilds in the foreground: a missing index starts a detached rebuild. UserPromptSubmit queries whatever index is ready and never waits on that background job. SessionEnd starts a detached rebuild and returns at once; the rebuild compiles raw intake new since the last build (an ingest that can call the LLM and incur spend) and then reindexes.",
   "hooks": {
     "SessionStart": [
       {
