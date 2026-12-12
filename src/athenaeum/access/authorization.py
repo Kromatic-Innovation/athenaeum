@@ -53,10 +53,12 @@ import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum.access import admin
 from athenaeum.access.audit import AuditUnwritable, log_decision
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
@@ -218,8 +220,10 @@ class AccessAuthorizer:
         cache_dir: Path | str | None = None,
         policy: Policy | PolicyError | None = None,
         principals: PrincipalRegistry | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._config = config
+        self._clock = clock
         self._root = Path(knowledge_root)
         self._cache_dir = cache_dir
         self._base = DefaultAuthorizer(config, self._root, vault_read_allowed=vault_read_allowed)
@@ -375,6 +379,7 @@ class AccessAuthorizer:
             return Decision.deny(f"unknown operation {op!r}")
         resolved = self.resolve_caller(caller)
         advisories: tuple[str, ...] = ()
+        reason_ref: str | None = None
         if resolved is None:
             decision = Decision.deny(f"unknown system caller {caller.system_name!r}")
             return self._logged(caller, None, right, location, decision, Reason.UNKNOWN_PRINCIPAL)
@@ -388,10 +393,13 @@ class AccessAuthorizer:
             reason, decision = Reason.GRANTED, base
             grant = "owner" if resolved.ctx.is_owner else None
         else:
-            verdict = decide(resolved.ctx, right, resource)
+            ctx, held = self._with_break_glass(resolved.ctx, right)
+            verdict = decide(ctx, right, resource)
             reason, grant = verdict.reason, verdict.grant
             decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
             advisories = verdict.advisories
+            if reason is Reason.GRANTED_BREAK_GLASS and grant is not None:
+                reason_ref = next((ref for _, gid, ref in held if grant.endswith(gid)), None)
         return self._logged(
             caller,
             resolved,
@@ -402,25 +410,53 @@ class AccessAuthorizer:
             grant,
             resource=resource,
             advisories=advisories,
+            reason_ref=reason_ref,
         )
+
+    def _with_break_glass(
+        self, ctx: AccessContext, right: Right
+    ) -> tuple[AccessContext, tuple[tuple[str, str, str], ...]]:
+        """*ctx* with the break-glass grants in force for its person, for a read.
+
+        Only a read consults them (a grant is read-only), and an agent carries its
+        person's. Expiry is judged here, against the clock, at decision time.
+        """
+        if right is not Right.READ:
+            return ctx, ()
+        person = ctx.person_id if ctx.kind is PrincipalKind.AGENT else ctx.principal_id
+        held = admin.active_for(person, cache_dir=self._cache_dir, now=self._now())
+        if not held:
+            return ctx, ()
+        return replace(ctx, break_glass=tuple((s, g) for s, g, _ in held)), held
+
+    def _now(self) -> datetime:
+        return self._clock() if self._clock is not None else datetime.now(UTC)
 
     # -- acts ------------------------------------------------------------------
 
     def check_act(
-        self, caller: RequestContext, right: Right, location: str = DEFAULT_ADAPTER_NAME
+        self,
+        caller: RequestContext,
+        right: Right,
+        location: str = DEFAULT_ADAPTER_NAME,
+        *,
+        resource: str | None = None,
+        reason_ref: str | None = None,
     ) -> ActVerdict:
         """Whether *caller* may perform an act needing *right*, and log the decision.
 
         Unlike :meth:`check`, a single-user install is asked too: the caller must
         still be the owner (or an agent acting for it) arriving by a local channel,
-        so an HTTP caller is refused in every configuration.
+        so an HTTP caller is refused in every configuration. *resource* names the
+        resource when it is not ``loc:<location>`` (a break-glass grant names
+        ``store:<name>``); *reason_ref* is carried into the log row.
         """
         resolved = self.resolve_caller(caller)
         if resolved is None:
             deny = Decision.deny(f"unknown system caller {caller.system_name!r}")
             self._logged(caller, None, right, location, deny, Reason.UNKNOWN_PRINCIPAL)
             return ActVerdict(False, Reason.UNKNOWN_PRINCIPAL, "not-permitted")
-        return self._act_verdict(caller, resolved, right, location)
+        return self._act_verdict(caller, resolved, right, location, resource, reason_ref)
 
     def check_recorded(
         self,
@@ -560,9 +596,15 @@ class AccessAuthorizer:
         return found.id if ":" in found.id else f"person:{found.id}"
 
     def _act_verdict(
-        self, caller: RequestContext, resolved: _Resolved, right: Right, location: str
+        self,
+        caller: RequestContext,
+        resolved: _Resolved,
+        right: Right,
+        location: str,
+        resource: str | None = None,
+        reason_ref: str | None = None,
     ) -> ActVerdict:
-        resource = f"loc:{location}"
+        resource = resource or f"loc:{location}"
         verdict = decide(resolved.ctx, right, resource)
         decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
         final = self._logged(
@@ -575,6 +617,7 @@ class AccessAuthorizer:
             verdict.grant,
             resource=resource,
             advisories=verdict.advisories,
+            reason_ref=reason_ref,
         )
         allowed, reason, message = verdict.allowed, verdict.reason, verdict.message
         if allowed and not final.allowed:
@@ -604,10 +647,20 @@ class AccessAuthorizer:
         *,
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
+        reason_ref: str | None = None,
     ) -> Decision:
         try:
             self._log(
-                caller, resolved, right, location, decision, reason, grant, resource, advisories
+                caller,
+                resolved,
+                right,
+                location,
+                decision,
+                reason,
+                grant,
+                resource,
+                advisories,
+                reason_ref,
             )
         except AuditUnwritable as exc:
             if self.single_user:
@@ -647,6 +700,7 @@ class AccessAuthorizer:
         grant: str | None,
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
+        reason_ref: str | None = None,
     ) -> None:
         adapter = self._adapters.get(location)
         sensitive = bool(adapter is not None and adapter.sensitive)
@@ -665,7 +719,7 @@ class AccessAuthorizer:
             # a decision that carried an advisory is always written: the log is
             # where a host condition that stdio could not enforce is recorded
             audit_reads=bool(advisories) or self._audit_reads(store),
-            reason_ref=advisories[0] if advisories else None,
+            reason_ref=reason_ref or (advisories[0] if advisories else None),
             right=right,
             outcome="granted" if decision.allowed else "denied",
             reason=reason,

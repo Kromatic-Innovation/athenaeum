@@ -385,6 +385,32 @@ read-only, expiring grant, created by a holder of `break-glass`, that records
 requester and approver at `declared`, keeps the reason in an admin location and
 surfaces itself to the store owner in `athenaeum status`.
 
+The four administration rights are checked separately: holding one says nothing
+about the others. `erase` and `break-glass` default to the operator on a store
+where no grant names that right; naming a holder replaces the default.
+`manage-policy` and `manage-identities` have no default holder under an
+`access:` block, so a grant names them.
+
+Break-glass is managed with `athenaeum access break-glass grant|list|revoke`,
+each an act on a local channel by a holder of `break-glass`:
+
+```
+athenaeum access break-glass grant --to person:bob --store team \
+    --expires 4h --approver person:cleo --reason-file reason.txt
+athenaeum access break-glass list
+athenaeum access break-glass revoke <grant id>
+```
+
+A grant lets one principal read one store until it expires, and nothing else:
+it never permits `propose`, `write`, `compile` or an act. A grant lasts at most
+30 days, and a request with a bad principal, duration or reason is rejected
+before the act is decided, so it logs nothing as granted. Expiry is judged when
+a read is decided, so an expired or revoked grant permits nothing. The reason
+text is kept in the cache directory, outside every store; the grant and every
+decision-log row carry only its reference. A read the grant permits is logged as
+`granted-break-glass` and always written, and `athenaeum status` lists the
+grants in force.
+
 **What local channels do not protect against.** They keep acts off the network.
 They do not stop a shell-capable agent running on the machine that holds the
 store: such an agent can run the CLI, edit a queue file or read the stores

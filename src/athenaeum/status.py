@@ -309,6 +309,11 @@ class StatusInfo(TypedDict):
     # Issue athenaeum#3179: the registered names of the sections an entity's vault
     # record can hold (``pii.RECORD_SECTIONS``).
     record_sections: list[str]
+    # Issue athenaeum#3298: the break-glass grants in force (not expired, not revoked),
+    # each ``id``, ``to``, ``store``, ``requester``, ``approver``, ``expires_at`` and
+    # ``reason_ref``; never the reason text. Surfaces the emergency read access to the
+    # store's owner. Empty when there is none.
+    break_glass_grants: list[dict[str, Any]]
     # Issue athenaeum#3304: the ``access.contact_details`` choice as one line --
     # ``protect (routed to location '<name>')``, ``readable (left in place)``,
     # ``not chosen``, or ``invalid: <reason>``.
@@ -1012,6 +1017,24 @@ def status(knowledge_root: Path) -> StatusInfo:
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: storage-route summary skipped (%s): %s", type(exc).__name__, exc)
 
+    # Issue athenaeum#3298: emergency read grants in force, shown to the owner. Only the
+    # ``athenaeum status`` command calls :func:`status` (``_cmd_lifecycle.cmd_status``), a
+    # local command on the machine that holds the store; no MCP or HTTP surface returns
+    # it, which ``tests/test_access_break_glass.py`` pins. Best-effort, same discipline as
+    # every other advisory read above.
+    break_glass_grants: list[dict[str, Any]] = []
+    try:
+        from datetime import UTC
+
+        from athenaeum import access
+
+        _now = datetime.now(UTC)
+        break_glass_grants = [
+            g.to_dict(_now) for g in access.admin.active_grants(cache_dir=resolve_cache_dir())
+        ]
+    except Exception as exc:  # noqa: BLE001 — must never break status
+        log.debug("status: break-glass grants skipped (%s): %s", type(exc).__name__, exc)
+
     return {
         "raw_pending": raw_pending,
         "entity_count": entity_count,
@@ -1042,6 +1065,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         "recent_drop_count": recent_drop_count,
         "storage_routes": storage_routes,
         "record_sections": _record_section_names(),
+        "break_glass_grants": break_glass_grants,
         "contact_details": _contact_details_line(config),
     }
 
@@ -1359,6 +1383,16 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
                     "does not reach its history"
                 )
 
+    # Issue athenaeum#3298: emergency read grants in force. ``.get`` keeps an older status
+    # dict formatting cleanly; shown only when there is one, like the other alarms above.
+    break_glass_grants = info.get("break_glass_grants") or []
+    if break_glass_grants:
+        lines.append("Break-glass grants in force:")
+        for row in break_glass_grants:
+            lines.append(
+                f"  {row['id']}: {row['to']} may read store {row['store']} until "
+                f"{row['expires_at']} (approved by {row['approver']}, reason {row['reason_ref']})"
+            )
     # Issue athenaeum#3304. ``.get`` keeps an older status dict formatting cleanly.
     contact_details = info.get("contact_details")
     if contact_details:

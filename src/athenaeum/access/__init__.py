@@ -57,6 +57,9 @@ Exported:
 * :mod:`athenaeum.access.acts`, the registry of acts (approve, manage-policy) and
   the rule that an act is accepted only from a local channel, as
   ``athenaeum.access.acts`` (athenaeum#3295).
+* :mod:`athenaeum.access.admin`, break-glass: the time-boxed, audited, read-only
+  emergency grant, and the four administration rights, as ``athenaeum.access.admin``
+  (athenaeum#3298).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
 * :func:`startup_refusal`, :func:`shared_reasons`, :func:`contact_details_choice`,
@@ -72,7 +75,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import acts, context, install_key, source, xqueue
+    from athenaeum.access import acts, admin, context, install_key, source, xqueue
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -190,6 +193,7 @@ __all__ = [
     "compile_policy",
     "load_policy",
     "acts",
+    "admin",
     "install_key",
     "source",
     "xqueue",
@@ -299,6 +303,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.acts")
+    if name == "admin":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.admin")
     if name == "install_key":
         import importlib
 

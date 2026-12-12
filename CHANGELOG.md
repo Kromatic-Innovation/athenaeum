@@ -263,6 +263,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Break-glass: `athenaeum access break-glass grant|list|revoke` (`athenaeum.access.admin`,
+  athenaeum#3298). A holder of `break-glass`, on a local channel, gives one principal a
+  read-only grant on one store that expires (`--expires 4h`; at most 30 days). The grant records the
+  requester and the approver at `declared`; the reason text (`--reason-file`) is kept in
+  the cache directory outside every store, and the decision log carries only its
+  `reason_ref`. A read it permits logs `granted-break-glass` and is always written; it
+  never permits `propose`, `write`, `compile` or any act, and an expired or revoked grant
+  permits nothing. `athenaeum status` (and its JSON) lists the grants in force. The four
+  administration rights (`manage-policy`, `manage-identities`, `erase`, `break-glass`) are
+  checked separately. Under an `access:` block, `erase` and `break-glass` now default to
+  the policy's `operator` on a store where no grant names that right; naming a holder
+  replaces the default.
 - `athenaeum.routing.file_note` files a note into stores with the submitter's
   rights, never the librarian's. The note lands in `intake:<submitter>`; the
   classifier is offered only the model providers that every store the
