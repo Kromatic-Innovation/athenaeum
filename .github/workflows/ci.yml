@@ -505,6 +505,63 @@ jobs:
             tests/test_cli_tool_bridge_roundtrip.py \
             tests/test_recall_tool_schema_parity.py
 
+  # athenaeum#3873 - does each extra RESOLVE on each Python from the floor up to
+  # the newest release? The suite runs on 3.13 only (CONTRIBUTING.md "Supported
+  # Python version"), so nothing else noticed that `athenaeum[vector]` could not
+  # resolve on 3.15 (chromadb -> onnxruntime has no 3.15 wheel). Resolve-only and
+  # uv-driven: `--python-version` resolves for that interpreter without
+  # installing it, so the job is cheap and needs no per-version setup-python.
+  # One row per (python, extra) in the job summary. Deliberately NOT in
+  # `ci-required`'s `needs:`: the newer Pythons are not declared supported, so a
+  # red there is a report, not a blocker (`continue-on-error` on every leg except
+  # the 3.13 floor, which the required jobs already cover).
+  # tests/test_python_range_ci_wiring.py pins this wiring.
+  extras-resolve:
+    name: Extras resolve (Python ${{ matrix.python-version }})
+    needs: [check_duplicate]
+    if: needs.check_duplicate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.python-version != '3.13' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Resolve each extra for Python ${{ matrix.python-version }}
+        env:
+          TARGET_PYTHON: ${{ matrix.python-version }}
+        run: |
+          python -m pip install --upgrade pip uv
+          {
+            echo "### Extras resolution on Python ${TARGET_PYTHON}"
+            echo
+            echo "| extra | resolves | chromadb in resolution |"
+            echo "|-------|----------|------------------------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for extra in mcp vector witness mcp,vector,witness; do
+            flags=()
+            IFS=, read -ra parts <<< "$extra"
+            for part in "${parts[@]}"; do flags+=(--extra "$part"); done
+            if uv pip compile pyproject.toml "${flags[@]}" --python-version "$TARGET_PYTHON" -o "resolved-${extra}.txt" 2> "resolve-${extra}.log"; then
+              if grep -qi '^chromadb==' "resolved-${extra}.txt"; then chroma=yes; else chroma=no; fi
+              echo "| \`${extra}\` | yes | ${chroma} |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              failed=1
+              echo "| \`${extra}\` | **NO** | - |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::extra '${extra}' does not resolve on Python ${TARGET_PYTHON}"
+              cat "resolve-${extra}.log"
+            fi
+          done
+          exit "$failed"
+
   # athenaeum#693 — org-agnostic public-safety leak scan, folded into the
   # required `CI Required` gate below (added to `needs:` + checked in the
   # aggregate) so a hit BLOCKS merge/promotion rather than being advisory, and

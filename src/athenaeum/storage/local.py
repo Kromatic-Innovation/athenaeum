@@ -465,6 +465,12 @@ register_kind(
 register_kind(
     "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
 )
+# The cross-store question queue (athenaeum#3302): one JSON object per store pair, kept
+# outside every store's index and recall. Holds opaque references to the two pages, never
+# a value from either store.
+register_kind(
+    "access_xqueue", private=True, relpath="access-xqueue", shape="dir", apis=("area",)
+)
 # What screening each directory-view write would have done (athenaeum#3522). Private: a
 # row names the object written (a page name is often a person's name), never a value.
 register_kind(

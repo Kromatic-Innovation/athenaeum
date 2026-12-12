@@ -61,6 +61,7 @@ from athenaeum.access.audit import AuditUnwritable, log_decision
 from athenaeum.access.decision import AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
+from athenaeum.access.source import stamper
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import AuthzDecision as Decision
@@ -69,6 +70,7 @@ from athenaeum.storage import (
     StorageAdapter,
     available_adapters,
     using_authorizer,
+    using_stamper,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -503,9 +505,13 @@ def authorizer(
 def authorizing() -> Iterator[None]:
     """Give every store opened in the block, unless given ``authorizer=``, :func:`authorizer`.
 
+    The same stores get :func:`athenaeum.access.source.stamper` unless given
+    ``stamper=``, so every raw item they write or adopt carries the engine-written
+    source label (athenaeum#3293).
+
     An entry point runs its work as ``with acting_as(caller), access.authorizing():``;
     the caller comes from :mod:`athenaeum.access.context`. Running as a caller stays
     in the entry point (a surface), never in the access package.
     """
-    with using_authorizer(authorizer):
+    with using_authorizer(authorizer), using_stamper(stamper):
         yield

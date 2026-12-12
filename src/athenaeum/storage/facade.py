@@ -69,6 +69,7 @@ from athenaeum.storage.authz import (
     SourceStamper,
     VaultReadCheck,
     current_authorizer_factory,
+    current_stamper_factory,
 )
 from athenaeum.storage.backend import (
     ANY,
@@ -210,6 +211,16 @@ class _Location:
     #: The path token of a location that has no root on disk (a memory main store,
     #: athenaeum#3517): paths under it classify to this location, nothing is opened.
     token: str | None = None
+
+
+def _dropped(caller: RequestContext) -> RequestContext:
+    """*caller* as the context of an adopted drop: the file arrived, nobody wrote it here.
+
+    A file dropped into the raw tree by an outside program was not written through the
+    store, so what it claims about itself is not the adopting routine's doing
+    (athenaeum#3293). The transport says so; the rest of the caller is kept.
+    """
+    return dataclasses.replace(caller, transport="file-drop", channel="file-drop")
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -585,6 +596,11 @@ def open_store(
                 if factory is not None
                 else DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
             )
+        if stamper is None:
+            # athenaeum#3293: the entry point's stamper (the access module's), when one
+            # is installed; otherwise raw items are stored as given.
+            stamper_factory = current_stamper_factory()
+            stamper = stamper_factory(config, root) if stamper_factory is not None else NoStamper()
         if classifier is None and _screen.routing_enabled(config):
             routing = importlib.import_module("athenaeum.sensitivity_routing")
             classifier = routing.SensitivityClassifier(config)
@@ -593,7 +609,7 @@ def open_store(
             knowledge_root=root,
             locations=locations,
             authorizer=authorizer,
-            stamper=stamper if stamper is not None else NoStamper(),
+            stamper=stamper,
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
@@ -1849,17 +1865,29 @@ class StorageFacade:
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
         self._gate(caller, op, [loc for loc, _ in targets])
         data = self._screen_apply(caller, ref, data, job)
+        stamped: dict[str, bytes] = {}
         if ref.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
+            fresh: bytes | None = None
+            for location, key in targets:
+                existing = self._stored_raw(location, key)
+                if existing is not None:
+                    stamped[location] = self._stamp_raw(caller, ref, data, existing, location)
+                    continue
+                if fresh is None:  # one label for every location a new item is written to
+                    fresh = self._stamp_raw(caller, ref, data, None, location)
+                stamped[location] = fresh
         with _undo.undo_operation():
             for location, key in targets:
                 self._undo_copy(location, key)
             written = {
-                location: self._locations[location].backend.put(key, data, expect=expect)
+                location: self._locations[location].backend.put(
+                    key, stamped.get(location, data), expect=expect
+                )
                 for location, key in targets
             }
         if ref.namespace == "raw" and op == "put":
-            self._mark_adopted(ref, [loc for loc, _ in targets], data)
+            for location, _ in targets:  # each location is recorded with its own bytes
+                self._mark_adopted(ref, [location], stamped.get(location, data))
         return written
 
     def _undo_copy(self, location: str, key: Key) -> str | None:
@@ -1989,6 +2017,72 @@ class StorageFacade:
             self._gate(caller, "put", list(job.vault_locations))
             data = job.apply(self._store_vault_record).encode("utf-8")
         return self._screen_ledger(caller, ref.namespace, ref.name, data)
+
+    def _stamp_raw(
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        existing: bytes | None,
+        location: str | None = None,
+    ) -> bytes:
+        """*data* as the raw item *ref* is stored (athenaeum#3293).
+
+        A new item is stamped. A rewrite of an item the store knows (adopted, or written
+        through it) keeps the label it stored: a stamper that defines
+        ``carry(context, ref, data, stored)`` is given the stored bytes and writes that
+        core into *data*. A rewrite of a file that is NOT known to the store (an outside
+        program dropped it and nothing has adopted it) trusts nothing in its bytes: the
+        write is the adoption of *data*, stamped as a drop, and a drop held in
+        quarantine is refused as an append to one is.
+        """
+        if existing is None:
+            return self._stamper.stamp(caller, ref, data)
+        if self._raw_unadopted(ref.name, location or ref.location, existing):
+            if self._holds_drop(caller, ref):
+                raise ScreeningError(
+                    f"raw:{ref.name} is held in quarantine: no principal is mapped to it"
+                )
+            return self._stamper.stamp(_dropped(caller), ref, data)
+        carry = getattr(self._stamper, "carry", None)
+        if carry is None:
+            return self._stamper.stamp(caller, ref, data)
+        return bytes(carry(caller, ref, data, existing))
+
+    def _raw_unadopted(self, name: str, location: str | None, stored: bytes) -> bool:
+        """Whether the stored raw file *name* is one the store has not adopted or written.
+
+        The predicate of :meth:`_adopt_raw` and ``raw.unadopted``: the file's bytes are
+        not the ones recorded in the adoption ledger. With no screening configured
+        nothing adopts a file and every stored raw file is read as the store's own.
+        """
+        if (location or DEFAULT_ADAPTER_NAME) != DEFAULT_ADAPTER_NAME:
+            return False
+        return self._screening.is_unadopted(name, stored)
+
+    def _stored_raw(self, location: str, key: Key) -> bytes | None:
+        """The bytes now stored at *key* of *location*, or ``None`` when there are none."""
+        backend = self._locations[location].backend
+        try:
+            return backend.read(key) if backend.stat(key) is not None else None
+        except NotFoundError:
+            return None
+
+    def _stamp_view_raw(
+        self,
+        name: str,
+        location: str | None,
+        data: bytes,
+        caller: RequestContext,
+        existing: bytes | None,
+    ) -> bytes:
+        """*data* as a directory view stores the raw item *name* (see :meth:`_stamp_raw`)."""
+        ref = Ref("raw", name, None, location)
+        return self._stamp_raw(caller or self._caller(), ref, data, existing, location)
+
+    def _mark_view_raw(self, name: str, location: str | None, data: bytes) -> None:
+        """Record the bytes a directory view stored for the raw item *name* as the store's."""
+        self._mark_adopted(Ref("raw", name, None, location), [location or ""], data)
 
     def _screen_for_view(
         self,
@@ -2337,6 +2431,12 @@ class StorageFacade:
                 report.needs_processing.append(item)
                 continue
             ref = Ref("raw", item, None, home)
+            if self._holds_drop(caller, ref):
+                _log.warning(
+                    "raw adoption: %s is held in quarantine: no principal is mapped to it", item
+                )
+                report.quarantined.append(item)
+                continue
             try:
                 job = _screen.build_job(
                     text,
@@ -2352,7 +2452,7 @@ class StorageFacade:
                 if job is not None:
                     self._gate(caller, "put", list(job.vault_locations))
                     screened = job.apply(self._store_vault_record)
-                out = self._stamper.stamp(caller, ref, screened.encode("utf-8"))
+                out = self._stamper.stamp(_dropped(caller), ref, screened.encode("utf-8"))
                 if out != data:
                     backend.put(key, out, expect=meta.version)
                 else:
@@ -2409,10 +2509,14 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         # Each ledger append is whole rows, so the chunk is screened row by row.
         data = self._screen_ledger(caller, ref.namespace, ref.name, data)
-        if ref.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
         for location, key in targets:
-            _backend.append(self._locations[location].backend, key, data)
+            backend = self._locations[location].backend
+            chunk = data
+            if ref.namespace == "raw" and backend.stat(key) is None:
+                # Only the write that creates an item is stamped: a chunk appended to
+                # an existing item is not a new item (athenaeum#3293).
+                chunk = self._stamper.stamp(caller, ref, data)
+            _backend.append(backend, key, chunk)
 
     def _append_screened(
         self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
@@ -2462,13 +2566,33 @@ class StorageFacade:
                 self._gate(caller, "put", list(job.vault_locations))
                 screened = job.apply(self._store_vault_record).encode("utf-8")
             kept = 0 if adopting else len(os.path.commonprefix([current, screened]))
-            out = screened[:kept] + self._stamper.stamp(caller, ref, screened[kept:])
+            # Only the write that creates an item, or adopts a dropped one, is stamped; a
+            # chunk appended to an existing item is not a new item (athenaeum#3293).
+            stamped = adopting or not current
+            tail = screened[kept:]
+            if stamped:
+                tail = self._stamper.stamp(_dropped(caller) if adopting else caller, ref, tail)
+            out = screened[:kept] + tail
             backend.put(key, out, expect=None if meta is None else meta.version)
             if home:
                 self._mark_adopted(Ref("raw", key.name, None, location), [location], out)
 
+    def _holds_drop(self, caller: RequestContext, ref: Ref) -> bool:
+        """Whether the stamper holds the dropped file *ref* back instead of adopting it.
+
+        A stamper may define ``holds_drop(context, ref)``; one that does not holds nothing.
+        A held file is not adopted: it stays where it is, out of ``raw.list``, history and
+        push, and is named in the adoption report (athenaeum#3293).
+        """
+        holds = getattr(self._stamper, "holds_drop", None)
+        return bool(holds is not None and holds(_dropped(caller), ref))
+
     def _require_adoptable(self, name: str, data: bytes) -> None:
         """Raise :class:`ScreeningError` for a raw file adoption would leave unadopted."""
+        if self._holds_drop(self._caller(), Ref("raw", name, None, DEFAULT_ADAPTER_NAME)):
+            raise ScreeningError(
+                f"raw:{name} is held in quarantine: no principal is mapped to it"
+            )
         from athenaeum.models import parse_frontmatter
 
         screening = self._screening
@@ -2942,7 +3066,7 @@ class StorageFacade:
             data = job.apply(self._store_vault_record).encode("utf-8")
         data = self._screen_ledger(caller, key.namespace, key.name, data)
         if key.namespace == "raw":
-            data = self._stamper.stamp(caller, ref, data)
+            data = self._stamp_raw(caller, ref, data, self._stored_raw(location, key), location)
         return data
 
     def _mark_applied_raw(self, steps: Sequence[_txn.Step], outcomes: Sequence[str]) -> None:

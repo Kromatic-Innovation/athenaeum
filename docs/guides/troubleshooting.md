@@ -9,7 +9,14 @@ version against the latest release (skipped offline), interpreter version,
 MCP server registration, hook presence (including whether a registered
 hook's target script actually exists on disk), which mode LLM calls run in
 (API key, Claude Code login, or the regex fallback), whether the search
-index has been built, and the last compile time. It is read-only and makes
+index has been built, and the last compile time. It also fails when a
+feature you have switched on cannot import its package: an explicit
+`search_backend: vector` without `chromadb` (extra `vector`), the witness
+ledger enabled without `athenaeum_witness` (extra `witness`), a registered
+MCP server without `mcp`/`fastmcp` (extra `mcp`), or a logged witness import
+failure newer than the last ledger write. Each message names the missing package and
+the install extra that provides it; features that are off
+are skipped. It is read-only and makes
 no writes; a failed check prints what is wrong and the command or doc that
 fixes it, and exits non-zero. Run it before working through the tables
 below.
