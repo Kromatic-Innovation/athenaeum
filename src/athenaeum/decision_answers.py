@@ -3697,8 +3697,20 @@ def _recorded_actor_refusal(
     """
     from athenaeum import access
 
-    if not access.acts.needs_attribution(config):
+    unusable = access.acts.config_unusable(wiki_root.parent)
+    if unusable is None and not access.acts.needs_attribution(config):
         return None
+    if unusable is not None:
+        message = f"the config cannot be trusted ({unusable}); not applied"
+        log.warning("decision_answers: %s: %s", answer.decision_id, message)
+        return DecisionAnswerOutcome(
+            path=path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="act_not_permitted",
+            message=message,
+        )
     verdict = access.acts.authorize_recorded(
         "ingest-answers",
         answer.acted_by or None,

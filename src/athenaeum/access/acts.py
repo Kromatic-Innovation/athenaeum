@@ -44,6 +44,7 @@ request context.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +55,8 @@ from athenaeum.access.decision import LOCAL_CHANNELS
 from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.vocab import Channel, IdentityProof, Right
 from athenaeum.request_context import RequestContext
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "ACTS",
@@ -67,6 +70,7 @@ __all__ = [
     "attribution",
     "authorize",
     "authorize_recorded",
+    "config_unusable",
     "edit_permitted",
     "load_gate_config",
     "needs_attribution",
@@ -152,26 +156,52 @@ def needs_attribution(config: Mapping[str, Any] | None) -> bool:
     return not policy.is_single_owner
 
 
+def config_unusable(knowledge_root: Path | str | None) -> str | None:
+    """Why the ``athenaeum.yaml`` of *knowledge_root* cannot be trusted, or ``None``.
+
+    :func:`athenaeum.storage.load_config` falls back to defaults on a file it cannot
+    read or parse, which would read as a single-user install. Every gate that decides
+    an act asks this first: an ``athenaeum.yaml`` that is there but unreadable, not
+    valid YAML or not a mapping is a reason to refuse, whatever config the caller
+    already holds. A missing file is fine (no config is a single-user install).
+    """
+    if knowledge_root is None:
+        return None
+    import yaml
+
+    from athenaeum.storage import read_file
+
+    try:
+        raw = read_file(Path(knowledge_root) / "athenaeum.yaml")
+        if raw is None:
+            return None
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if data is not None and not isinstance(data, dict):
+        return "athenaeum.yaml is not a mapping"
+    return None
+
+
 def load_gate_config(knowledge_root: Path | str) -> dict[str, Any]:
     """The config of *knowledge_root* for an approve gate; raises when it exists but is unusable.
 
-    :func:`athenaeum.storage.load_config` falls back to defaults on a file it cannot
-    read or parse, which would read as a single-user install. The gate must not take
-    that fallback: an ``athenaeum.yaml`` that is there but unreadable, not valid YAML
-    or not a mapping raises (``OSError``, ``ValueError`` or ``yaml.YAMLError``), and the
-    caller applies nothing.
+    Raises :class:`ValueError` with the :func:`config_unusable` reason; the caller
+    applies nothing.
     """
-    import yaml
+    from athenaeum.storage import load_config
 
-    from athenaeum.storage import load_config, read_file
+    reason = config_unusable(knowledge_root)
+    if reason is not None:
+        raise ValueError(reason)
+    return load_config(Path(knowledge_root))
 
-    root = Path(knowledge_root)
-    raw = read_file(root / "athenaeum.yaml")
-    if raw is not None:
-        data = yaml.safe_load(raw.decode("utf-8"))
-        if data is not None and not isinstance(data, dict):
-            raise ValueError("athenaeum.yaml is not a mapping")
-    return load_config(root)
+
+def _refused_unusable_config(reason: str) -> ActVerdict:
+    from athenaeum.access.vocab import Reason
+
+    log.warning("access: config cannot be trusted (%s); the act is refused", reason)
+    return ActVerdict(False, Reason.POLICY_INVALID, "not-permitted")
 
 
 def _authorizer(
@@ -204,6 +234,9 @@ def authorize(
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
+    unusable = config_unusable(knowledge_root)
+    if unusable is not None:
+        return _refused_unusable_config(unusable)
     return _authorizer(config, knowledge_root, cache_dir).check_act(caller, act.right)
 
 
@@ -238,6 +271,9 @@ def authorize_recorded(
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
+    unusable = config_unusable(knowledge_root)
+    if unusable is not None:
+        return _refused_unusable_config(unusable)
     return _authorizer(config, knowledge_root, cache_dir).check_recorded(actor, act.right)
 
 
@@ -318,6 +354,10 @@ def edit_permitted(
     way the right checked is that actor's, never the librarian's. A single-user
     install is not asked about a local edit, but a quarantined synced edit is never applied.
     """
+    unusable = config_unusable(knowledge_root)
+    if unusable is not None:
+        _refused_unusable_config(unusable)
+        return False
     if edit is not None and edit.quarantined:
         # A synced edit exists only in a separately held store, so quarantine holds
         # on every install, an `access:` block or not.

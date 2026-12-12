@@ -838,7 +838,7 @@ def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path) ->
     _write_config(
         kb,
         "access:\n  version: 2\n  operator: person:ada\n  stores:\n    main:\n"
-        f"      location: {MAIN}\n  grants:\n    - {{to: owner, rights: [read], on: main}}\n",
+        f"      location: {MAIN}\n  grants:\n    - {{to: owner, rights: [read], 'on': main}}\n",
     )
     before = path.read_text()
     assert ingest_resolved_merges(path) == 0
@@ -865,3 +865,109 @@ def test_a_single_user_ingest_with_no_config_is_unchanged(kb: Path) -> None:
 
     path = _checked_merge_sidecar(kb)
     assert ingest_resolved_merges(path) == 1
+
+
+# -- the commands: a corrupt athenaeum.yaml on an install that had an `access:` block ------
+
+ACCESS_YAML = (
+    "access:\n  version: 2\n  operator: person:ada\n  stores:\n    main:\n"
+    f"      location: {MAIN}\n  grants:\n    - {{to: owner, rights: [read, approve], 'on': main}}\n"
+)
+
+
+def _cli(argv: list[str]) -> tuple[int, str]:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    from athenaeum.cli import main as cli_main
+
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = cli_main(argv)
+    return rc, out.getvalue() + err.getvalue()
+
+
+@pytest.fixture
+def corrupt_install(kb: Path) -> Path:
+    """An install whose `access:` block grants approve, then its athenaeum.yaml is corrupted."""
+    _write_config(kb, ACCESS_YAML)
+    _write_config(kb, "access: [this is: not valid yaml\n")
+    return kb
+
+
+def test_the_working_install_is_not_refused_by_these_commands(kb: Path) -> None:
+    """Control: the same commands do apply when the config is intact."""
+    _write_config(kb, ACCESS_YAML)
+    _checked_merge_sidecar(kb)
+    rc, out = _cli(["ingest-merges", "--path", str(kb)])
+    assert rc == 0 and "Archived 1 resolved merge" in out, out
+
+
+def test_ingest_merges_command_applies_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
+    kb = corrupt_install
+    path = _checked_merge_sidecar(kb)
+    before = path.read_text()
+    rc, out = _cli(["ingest-merges", "--path", str(kb)])
+    assert rc == 0 and "Archived 0 resolved merge" in out, out
+    assert path.read_text() == before
+
+
+def test_ingest_answers_command_applies_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
+    kb = corrupt_install
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(kb, qid, None)  # a recorded answer, as `decisions answer` would leave it
+    pending = kb / "wiki" / "_pending_questions.md"
+    before = pending.read_text()
+    rc, out = _cli(["ingest-answers", "--path", str(kb)])
+    assert pending.read_text() == before, out
+    assert "- [x]" not in pending.read_text()
+
+
+def test_decisions_answer_command_writes_nothing_on_a_corrupt_config(corrupt_install: Path) -> None:
+    kb = corrupt_install
+    _queue(kb)
+    qid = _first_question_id(kb)
+    rc, out = _cli(
+        [
+            "decisions",
+            "answer",
+            "--path",
+            str(kb),
+            "--id",
+            qid,
+            "--type",
+            "question",
+            "--answer",
+            json.dumps({"verdict": "yes"}),
+            "--json",
+        ]
+    )
+    assert rc != 0, out
+    assert json.loads(out)["error_code"] == "forbidden"
+    assert not list((kb / "raw" / "answers").glob("*.md"))
+
+
+def test_apply_decision_answers_refuses_on_a_corrupt_config(corrupt_install: Path) -> None:
+    kb = corrupt_install
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(kb, qid, None)
+    # the caller holds a (stale) single-user config; the file on disk is what is not trusted
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=SINGLE_USER)
+    assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
+
+
+def test_the_stdio_tools_refuse_on_a_corrupt_config(corrupt_install: Path) -> None:
+    kb = corrupt_install
+    _queue(kb)
+    qid = _first_question_id(kb)
+    server = _server(kb, config=SINGLE_USER)
+
+    async def _run() -> Any:
+        return (await server.get_tool("resolve_question")).fn(
+            id=qid, answer="yes", apply="deferred"
+        )
+
+    out = asyncio.run(_run())
+    assert out["ok"] is False and out["error_code"] == "forbidden"

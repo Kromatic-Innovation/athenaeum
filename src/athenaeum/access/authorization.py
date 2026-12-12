@@ -459,13 +459,13 @@ class AccessAuthorizer:
                 recorded_channel = Channel(record.get("channel"))
                 proof = IdentityProof(record.get("proof"))
             except ValueError:
-                return self._refused_record(caller_id=ident, request_id=request_id)
+                return self._refused_record(right, caller_id=ident, request_id=request_id)
             if (
                 not ident
                 or ident == "unattributed"
                 or kind not in (PrincipalKind.PERSON.value, PrincipalKind.AGENT.value)
             ):
-                return self._refused_record(caller_id=ident, request_id=request_id)
+                return self._refused_record(right, caller_id=ident, request_id=request_id)
         # Ingestion is a local route; the actor's own recorded channel must be too.
         channel = Channel.SCHEDULED if recorded_channel in LOCAL_CHANNELS else recorded_channel
         common: dict[str, Any] = {"policy": policy, "channel": channel, "proof": proof}
@@ -515,7 +515,9 @@ class AccessAuthorizer:
             return ActVerdict(False, Reason.ACT_CHANNEL, Reason.ACT_CHANNEL.value)
         return verdict
 
-    def _refused_record(self, *, caller_id: str, request_id: str | None) -> ActVerdict:
+    def _refused_record(
+        self, right: Right, *, caller_id: str, request_id: str | None
+    ) -> ActVerdict:
         """The refusal of a malformed attribution block (never upgraded to the operator)."""
         reason = Reason.UNKNOWN_PRINCIPAL
         ctx = AccessContext(policy=self.policy, channel=Channel.SCHEDULED)
@@ -529,7 +531,7 @@ class AccessAuthorizer:
         self._logged(
             caller,
             resolved,
-            Right.APPROVE,
+            right,
             DEFAULT_ADAPTER_NAME,
             Decision.deny("not-permitted"),
             reason,

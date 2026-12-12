@@ -4305,8 +4305,8 @@ def ingest_resolved_merges(
 
     knowledge_root = merges_path.parent.parent
     if config is None:
-        # No caller hands one over, so read the config the knowledge root has; one
-        # that exists but fails to load fails closed rather than reading as single-user.
+        # A caller that passes no config gets the one the knowledge root has; one that
+        # exists but cannot be read or parsed fails closed rather than reading as single-user.
         try:
             config = _access.acts.load_gate_config(knowledge_root)
         except Exception as exc:  # noqa: BLE001 -- fail closed: archive nothing
