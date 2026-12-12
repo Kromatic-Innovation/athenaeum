@@ -283,9 +283,11 @@ def _stores(value: Any, path: str, host_ids: frozenset[str]) -> None:
         _string(name, path)
         store_key = f"{path}.{name}"
         block = _closed(entry, store_key, _STORE_KEYS)
-        for key in ("scope", "location", "publishing"):
+        for key in ("scope", "location"):
             if key in block:
                 _string(block[key], f"{store_key}.{key}")
+        if "publishing" in block and not isinstance(block["publishing"], bool):
+            _string(block["publishing"], f"{store_key}.publishing")
         for key in _STORE_BOOL_KEYS:
             if key in block:
                 _boolean(block[key], f"{store_key}.{key}")

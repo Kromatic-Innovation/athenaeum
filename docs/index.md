@@ -35,6 +35,9 @@ Task-shaped. *"I want to ___."* Each guide names the module page that backs it.
 - [Nightly cost and page recompile](guides/nightly-cost.md) — what the unattended nightly run spends, and how to bound or turn it off.
 - [Answering decisions](guides/decisions.md) — working the pending-questions and
   pending-merges queue.
+- [Moving to an access policy](guides/access-migration.md) — `athenaeum access migrate`: write the
+  first `access:` block from today's audience, allow-lists and store declarations, with a proof that
+  no read widens.
 - [Sidecar](guides/sidecar.md) — passive recall on every turn.
 - [Field constraints](guides/field-constraints.md) — declaring a per-type field
   constraint in `wiki/_schema/` and what happens when a write violates it.

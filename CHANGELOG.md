@@ -236,6 +236,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.routing.file_note` files a note into stores with the submitter's
+  rights, never the librarian's. The note lands in `intake:<submitter>`; the
+  classifier is offered only the model providers that every store the
+  submitter can see allows (every store they can write to, propose to or
+  read; none left means rules only), and a candidate whose `llm` list
+  excludes an offered provider is dropped. Automatic filing goes only into a
+  non-publishing store whose `auto_file_for` names the submitter and where the
+  submitter holds `write`; every other candidate becomes a private suggestion.
+  A publishing store is confirmed only by the submitter or the operator
+  through `cli`, `stdio` or `hand-edit` (a scheduled run counts only when it
+  replays a recorded hand-edit confirmation). A submitter holding only
+  `propose` gets a proposal filed. A submitter with no grants (a leaver) files
+  nothing. The grants are read again at filing time by
+  `athenaeum.access.filing_context`, capped at `write` and `propose`, carrying
+  `replayed`, and callable only from `file_note`. A store's `publishing:` now
+  also accepts `true` or `false` (athenaeum#3299).
 - `athenaeum.access.xqueue` is the cross-store question queue (athenaeum#3302). When
   the deployment has an `access:` block with `detector: {read: true}`, a page pair the
   wiki dedup pass finds on two stores is queued as a question holding the two page
@@ -264,6 +280,40 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   no API key, and no other provider is substituted. `build_llm_client` and
   `LLMClientCache.get_or_build` take an `allowed_providers` argument for this;
   the provider module imports no access code (athenaeum#3297).
+- `athenaeum access migrate [--apply]` writes the first `access:` policy from
+  today's settings without widening any read (athenaeum#3303). It reads
+  `serve.audience`, each page's `access:` and `audience:`,
+  `serve.auth.allowed_identities`, `serve.auth.allowed_clients` and each store's
+  `_store/access.yaml`, and plans the block, the storage locations it needs and
+  the page moves that fill them: each audience role becomes explicit grants to
+  the mapped principals that hold it (no grant names a directory group, so the
+  check can bound them), a restricted page moves to the location for its
+  audience set, untagged pages in an audience-using install move to an owner-only
+  `unclassified` location (never granted to an identity), open pages in an
+  audience-using install move to a `shared` location so the default wiki is
+  owner-only and a page compiled into it later is readable by no identity,
+  emails map to registry principals only with `email_verified: true` (unmapped
+  entries are reported), clients become `hosts:` (a read-only marker is not
+  carried, and the plan warns when a declaration also gives a principal a right
+  other than read), and store roles become grants. A storage location with `recallable: false` is granted to no
+  identity and counted as unreadable today, a pin with no `allowed_identities` in the file bounds every
+  declared principal, and an existing location named `main` is refused. A read-set checker proves for every known principal that the pages
+  readable after are a subset of those readable before; `--apply` takes the
+  run lock before it plans, refuses a plan that fails it, and re-reads the
+  written config and the real page layout to check again, rolling back if any
+  read widened. The audience pin is read from `athenaeum.yaml`: an
+  `ATHENAEUM_AUDIENCE` naming other roles is refused, and when the file sets
+  no pin but pages carry `audience:` tags or `serve.profile` is `remote`, the
+  served audience is unknown, so identities are granted only the `shared`
+  location and the check proves against the pages every audience reads. On a
+  store with a `_store/access.yaml`, an allow-listed identity's read before
+  is bounded by both the declaration and the pin, and every principal is when
+  an allow-list entry could not be mapped. A `sub` maps only through
+  the registry link in force now. A rollback removes an `athenaeum.yaml` the
+  migration created, and the migration record is JSON. The default is
+  a dry run that changes nothing. The old settings stay in place.
+- Docs: the new guide `docs/guides/access-migration.md` describes the migration,
+  what it maps, and what to provision afterwards (athenaeum#3303).
 - `athenaeum.access.decide(ctx, right, resource)` answers an access question
   from a compiled policy and returns a `Decision` (`allowed`, `reason`,
   `grant`, `policy_version`), in the design's fixed order: policy validity,
@@ -408,6 +458,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   exec trampoline (long paths without spaces).
 
 ### Fixed
+
+- The MCP `remember` tool no longer masks a failing value-routing import with
+  `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`
+  sat inside the `try` whose handler named it. It now runs first, and a failure
+  returns `Error: value routing unavailable, nothing was written: <reason>` and
+  writes nothing. The same shape in `recall`'s off-corpus step is fixed too. A test guards `src/athenaeum/` against importing an exception
+  inside the `try` that catches it.
 
 - The deploy venv refresh no longer switches a working deploy to a newer Python
   that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`

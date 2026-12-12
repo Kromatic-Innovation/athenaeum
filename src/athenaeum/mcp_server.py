@@ -2283,9 +2283,10 @@ def _recall_via_backend(
     # just against two different cache dirs/roots, so neither the corpus
     # nor the off-corpus index silently dominates the merge.
     off_corpus_root: Path | None = None
-    try:
-        from athenaeum import off_corpus
+    # athenaeum#3878: imported before the ``try`` whose handler names it.
+    from athenaeum import off_corpus
 
+    try:
         knowledge_root = wiki_root.parent
         off_corpus_result = off_corpus.query_off_corpus(
             config,
@@ -3379,12 +3380,19 @@ def remember_write(
     # instead of on disk. Opened on demand from the config and root the screening uses;
     # ``facade_for`` returns a live one when a caller holds it.
     store = facade_for(store_root, config)
+    # athenaeum#3878: the import sits OUTSIDE the ``try`` whose handler names
+    # ``SensitivityRoutingError``. Inside it, a failing import left the name unbound and
+    # the handler's own lookup raised ``UnboundLocalError``, masking the real failure.
+    # Fail closed: an unusable routing step writes nothing.
     try:
         from athenaeum.sensitivity_routing import (
             SensitivityRoutingError,
             screen_intake_content,
         )
+    except Exception as exc:  # noqa: BLE001 - any import-time failure must fail closed
+        return f"Error: value routing unavailable, nothing was written: {exc}"
 
+    try:
         screened_content = screen_intake_content(
             content,
             config=config,
