@@ -68,6 +68,7 @@ __all__ = [
     "authorize",
     "authorize_recorded",
     "edit_permitted",
+    "load_gate_config",
     "needs_attribution",
     "serves_over_http",
 ]
@@ -149,6 +150,28 @@ def needs_attribution(config: Mapping[str, Any] | None) -> bool:
     except PolicyError:
         return True
     return not policy.is_single_owner
+
+
+def load_gate_config(knowledge_root: Path | str) -> dict[str, Any]:
+    """The config of *knowledge_root* for an approve gate; raises when it exists but is unusable.
+
+    :func:`athenaeum.storage.load_config` falls back to defaults on a file it cannot
+    read or parse, which would read as a single-user install. The gate must not take
+    that fallback: an ``athenaeum.yaml`` that is there but unreadable, not valid YAML
+    or not a mapping raises (``OSError``, ``ValueError`` or ``yaml.YAMLError``), and the
+    caller applies nothing.
+    """
+    import yaml
+
+    from athenaeum.storage import load_config, read_file
+
+    root = Path(knowledge_root)
+    raw = read_file(root / "athenaeum.yaml")
+    if raw is not None:
+        data = yaml.safe_load(raw.decode("utf-8"))
+        if data is not None and not isinstance(data, dict):
+            raise ValueError("athenaeum.yaml is not a mapping")
+    return load_config(root)
 
 
 def _authorizer(
@@ -293,12 +316,14 @@ def edit_permitted(
     arrived by sync is attributed to the installation that signed it
     (:func:`attribute_synced_edit`), and a quarantined one is never applied. Either
     way the right checked is that actor's, never the librarian's. A single-user
-    install is not asked.
+    install is not asked about a local edit, but a quarantined synced edit is never applied.
     """
+    if edit is not None and edit.quarantined:
+        # A synced edit exists only in a separately held store, so quarantine holds
+        # on every install, an `access:` block or not.
+        return False
     if not needs_attribution(config):
         return True
-    if edit is not None and edit.quarantined:
-        return False
     actor = edit.actor if edit is not None else None
     return authorize_recorded(
         name, actor, config=config, knowledge_root=knowledge_root, cache_dir=cache_dir

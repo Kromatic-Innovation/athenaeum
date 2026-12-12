@@ -2320,16 +2320,29 @@ def ingest_answers(
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
     cfg: dict | None = config
+    if cfg is None:
+        # athenaeum#3295: the approve gate below reads the config, so a config that
+        # exists but cannot be loaded must not read as a single-user install.
+        from athenaeum import access as _access
+
+        try:
+            cfg = _access.acts.load_gate_config(knowledge_root)
+        except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
+            log.warning(
+                "ingest_answers: config under %s could not be loaded (%s: %s); "
+                "no answer applied",
+                knowledge_root,
+                type(exc).__name__,
+                exc,
+            )
+            return 0
     try:
         from athenaeum.config import resolve_extra_intake_roots
-        from athenaeum.storage import load_config
 
-        knowledge_root = raw_root.parent
-        cfg = config if config is not None else load_config(knowledge_root)
         for extra in resolve_extra_intake_roots(knowledge_root, cfg):
             if extra not in source_roots:
                 source_roots.append(extra)
-    except Exception:  # noqa: BLE001 -- config is best-effort; defaults suffice
+    except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
 
     # athenaeum#3295: the checkbox answers are the recorded actor's, not the

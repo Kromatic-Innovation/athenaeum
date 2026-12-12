@@ -436,16 +436,36 @@ class AccessAuthorizer:
         given by someone else; the right checked is that actor's. *actor* is the
         attribution an answer carries (``id``, ``kind``, ``proof``, ``channel``,
         ``on_behalf_of``); ``None`` is an edit with no recorded actor (a hand edit
-        of a queue file), attributed to the operator at ``local-account``. An actor
-        who recorded a channel that is not local, or an unknown actor, holds nothing.
+        of a queue file), attributed to the operator at ``local-account``. An attribution
+        that is there but malformed (an unrecognised channel or proof, an empty or
+        ``unattributed`` id, an unknown kind) is refused, never upgraded; so is an actor
+        who recorded a channel that is not local, and an unknown actor.
         """
-        record = dict(actor or {})
-        recorded_channel = _member(Channel, record.get("channel"), Channel.HAND_EDIT)
-        ident = str(record.get("id") or "").strip()
         operator = self._operator_id()
-        kind = str(record.get("kind") or "")
-        proof = _member(IdentityProof, record.get("proof"), IdentityProof.LOCAL_ACCOUNT)
         policy = self.policy
+        attributed = bool(actor)
+        record = dict(actor or {})
+        if not attributed:
+            # No attribution block at all: a hand edit of a queue file here, the operator's.
+            recorded_channel, proof = Channel.HAND_EDIT, IdentityProof.LOCAL_ACCOUNT
+            ident, kind = "", PrincipalKind.PERSON.value
+        else:
+            # A block that is there must be well formed. Nothing in it is guessed or
+            # upgraded: an unrecognised channel or proof, an empty or placeholder id
+            # and an unknown kind are refused.
+            ident = str(record.get("id") or "").strip()
+            kind = str(record.get("kind") or "")
+            try:
+                recorded_channel = Channel(record.get("channel"))
+                proof = IdentityProof(record.get("proof"))
+            except ValueError:
+                return self._refused_record(caller_id=ident, request_id=request_id)
+            if (
+                not ident
+                or ident == "unattributed"
+                or kind not in (PrincipalKind.PERSON.value, PrincipalKind.AGENT.value)
+            ):
+                return self._refused_record(caller_id=ident, request_id=request_id)
         # Ingestion is a local route; the actor's own recorded channel must be too.
         channel = Channel.SCHEDULED if recorded_channel in LOCAL_CHANNELS else recorded_channel
         common: dict[str, Any] = {"policy": policy, "channel": channel, "proof": proof}
@@ -466,7 +486,7 @@ class AccessAuthorizer:
             )
             resolved_kind = PrincipalKind.AGENT
         else:
-            if ident in ("", "unattributed", "owner", "operator", operator):
+            if not attributed or ident in ("owner", "operator", operator):
                 person_id = operator
             else:
                 person_id = self._known_person(ident)
@@ -494,6 +514,27 @@ class AccessAuthorizer:
         if recorded_channel not in LOCAL_CHANNELS and verdict.allowed:
             return ActVerdict(False, Reason.ACT_CHANNEL, Reason.ACT_CHANNEL.value)
         return verdict
+
+    def _refused_record(self, *, caller_id: str, request_id: str | None) -> ActVerdict:
+        """The refusal of a malformed attribution block (never upgraded to the operator)."""
+        reason = Reason.UNKNOWN_PRINCIPAL
+        ctx = AccessContext(policy=self.policy, channel=Channel.SCHEDULED)
+        caller = RequestContext(
+            principal=caller_id or None,
+            kind=PrincipalKind.ANONYMOUS.value,
+            channel=Channel.SCHEDULED.value,
+            request_id=request_id,
+        )
+        resolved = _Resolved(ctx, PrincipalKind.ANONYMOUS, caller_id or None)
+        self._logged(
+            caller,
+            resolved,
+            Right.APPROVE,
+            DEFAULT_ADAPTER_NAME,
+            Decision.deny("not-permitted"),
+            reason,
+        )
+        return ActVerdict(False, reason, "not-permitted")
 
     def _known_person(self, ident: str) -> str | None:
         """*ident* when it is the operator or a person the principals registry lists."""

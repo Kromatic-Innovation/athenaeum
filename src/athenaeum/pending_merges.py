@@ -4285,7 +4285,8 @@ def ingest_resolved_merges(
     here, or (``edit``, an :class:`athenaeum.access.acts.SyncedEdit`) the
     signing installation of one that arrived by sync, never the scheduled
     librarian that runs this. A quarantined edit archives nothing. Without
-    ``config`` or an ``access:`` block nothing changes.
+    an ``access:`` block nothing changes (``config`` is read from the knowledge
+    root when not given; a config that fails to load archives nothing).
 
     Same shape as :func:`athenaeum.answers.ingest_answers` for the
     questions sidecar. Idempotent. Returns the number of merges archived
@@ -4300,18 +4301,32 @@ def ingest_resolved_merges(
     happens. This is what makes the 13 MB regressed sidecar shrink on the
     next run instead of only when a human happens to resolve a merge.
     """
-    if config is not None:
-        from athenaeum import access as _access
+    from athenaeum import access as _access
 
-        if not _access.acts.edit_permitted(
-            "ingest-merges", edit, config=config, knowledge_root=merges_path.parent.parent
-        ):
+    knowledge_root = merges_path.parent.parent
+    if config is None:
+        # No caller hands one over, so read the config the knowledge root has; one
+        # that exists but fails to load fails closed rather than reading as single-user.
+        try:
+            config = _access.acts.load_gate_config(knowledge_root)
+        except Exception as exc:  # noqa: BLE001 -- fail closed: archive nothing
             log.warning(
-                "pending_merges: the recorded actor of the edits to %s may not approve; "
+                "pending_merges: config under %s could not be loaded (%s: %s); "
                 "nothing archived",
-                merges_path.name,
+                knowledge_root,
+                type(exc).__name__,
+                exc,
             )
             return 0
+    if not _access.acts.edit_permitted(
+        "ingest-merges", edit, config=config, knowledge_root=knowledge_root
+    ):
+        log.warning(
+            "pending_merges: the recorded actor of the edits to %s may not approve; "
+            "nothing archived",
+            merges_path.name,
+        )
+        return 0
     archive_path = merges_path.parent / "_pending_merges_archive.md"
     iso_ts = now_iso()
     archived: list[str] = []

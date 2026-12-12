@@ -312,16 +312,55 @@ def _first_question_id(kb: Path) -> str:
     return parse_pending_questions(kb / "wiki" / "_pending_questions.md")[0].id
 
 
-def test_stdio_records_the_agent_on_behalf_of_the_owner_at_declared(kb: Path) -> None:
-    config = _policy()
-    server = _server(kb, config=config)
-    _queue(kb)
-    qid = _first_question_id(kb)
+AGENT_AT_DECLARED = {
+    "id": "agent:owner/my-client",
+    "kind": "agent",
+    "proof": "declared",
+    "channel": "stdio",
+    "on_behalf_of": "person:ada",
+}
+
+
+def _seed_merge(kb: Path) -> str:
+    from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+
+    sources = []
+    for name in ("a", "b"):
+        src = kb / f"feedback_{name}.md"
+        src.write_text(f"---\nname: {name}\ntype: feedback\n---\nbody\n", encoding="utf-8")
+        sources.append(str(src))
+    merges = kb / "wiki" / "_pending_merges.md"
+    write_pending_merge(
+        merges,
+        merge_target_name="merged",
+        sources=sources,
+        rationale="r",
+        draft_merged_body="body",
+        confidence=0.9,
+    )
+    return parse_pending_merges(merges)[0].id
+
+
+@pytest.mark.parametrize("tool", ["resolve_question", "resolve_merge", "review_audit_item"])
+def test_stdio_records_the_agent_on_behalf_of_the_owner_at_declared(
+    kb: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    server = _server(kb, config=_policy())
+    if tool == "resolve_question":
+        _queue(kb)
+        kwargs: dict[str, Any] = {"id": _first_question_id(kb), "answer": "yes"}
+    elif tool == "resolve_merge":
+        kwargs = {"id": _seed_merge(kb), "decision": "approve"}
+    else:
+        import athenaeum.config as _config
+        import athenaeum.decision_answers as _da
+
+        monkeypatch.setattr(_config, "resolve_reasoning_tier_any_screen_enabled", lambda _c: True)
+        monkeypatch.setattr(_da, "preflight_audit", lambda *_a, **_k: (True, None, ""))
+        kwargs = {"id": "audit-1", "human_verdict": "confirm"}
 
     async def _run() -> Any:
-        return (await server.get_tool("resolve_question")).fn(
-            id=qid, answer="yes", apply="deferred"
-        )
+        return (await server.get_tool(tool)).fn(apply="deferred", **kwargs)
 
     with acting_as(access.context.stdio("my-client")):
         out = asyncio.run(_run())
@@ -330,13 +369,7 @@ def test_stdio_records_the_agent_on_behalf_of_the_owner_at_declared(kb: Path) ->
     from athenaeum.models import parse_frontmatter
 
     meta, _ = parse_frontmatter(path.read_text())
-    assert meta["acted_by"] == {
-        "id": "agent:owner/my-client",
-        "kind": "agent",
-        "proof": "declared",
-        "channel": "stdio",
-        "on_behalf_of": "person:ada",
-    }
+    assert meta["acted_by"] == AGENT_AT_DECLARED
 
 
 def test_a_single_user_stdio_answer_is_unchanged(kb: Path) -> None:
@@ -715,11 +748,13 @@ def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
     assert path.read_text() == before
 
 
-def test_a_single_user_install_never_quarantines(tmp_path: Path) -> None:
+def test_a_quarantined_edit_is_refused_on_a_single_user_install_too(tmp_path: Path) -> None:
+    # A synced edit only exists in a separately held store: quarantine holds on every install.
     quarantined = acts.SyncedEdit(True, "unsigned")
-    assert acts.edit_permitted(
+    assert not acts.edit_permitted(
         "ingest-answers", quarantined, config=SINGLE_USER, knowledge_root=tmp_path
     )
+    assert acts.edit_permitted("ingest-answers", None, config=SINGLE_USER, knowledge_root=tmp_path)
 
 
 # -- the approval policy value ---------------------------------------------------------------
@@ -735,3 +770,98 @@ def test_local_channels_is_the_only_accepted_approval_mode() -> None:
             compile_policy({**base, "approval": {"mode": bad}})
     with pytest.raises(PolicyError):
         compile_policy({**base, "approval": {"mode": "local-channels", "extra": 1}})
+
+
+# -- a malformed attribution is refused, never upgraded ---------------------------------
+
+GOOD = {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "cli"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**GOOD, "channel": "carrier-pigeon"},
+        {**GOOD, "channel": ""},
+        {k: v for k, v in GOOD.items() if k != "channel"},
+        {**GOOD, "proof": "trust-me"},
+        {k: v for k, v in GOOD.items() if k != "proof"},
+        {**GOOD, "id": "unattributed"},
+        {**GOOD, "id": ""},
+        {**GOOD, "id": "   "},
+        {k: v for k, v in GOOD.items() if k != "id"},
+        {**GOOD, "kind": "librarian"},
+        {**GOOD, "kind": "wizard"},
+        {k: v for k, v in GOOD.items() if k != "kind"},
+    ],
+)
+def test_a_malformed_recorded_actor_is_refused(tmp_path: Path, bad: dict[str, str]) -> None:
+    config = _policy()
+    assert acts.authorize_recorded(
+        "ingest-answers", GOOD, config=config, knowledge_root=tmp_path
+    ).allowed, "the well-formed block is accepted"
+    v = acts.authorize_recorded("ingest-answers", bad, config=config, knowledge_root=tmp_path)
+    assert not v.allowed
+
+
+def test_only_an_absent_block_is_the_operators_hand_edit(tmp_path: Path) -> None:
+    config = _policy()
+    for absent in (None, {}):
+        v = acts.authorize_recorded(
+            "ingest-answers", absent, config=config, knowledge_root=tmp_path
+        )
+        assert v.allowed and v.actor == "person:ada" and v.proof == "local-account"
+
+
+def test_a_malformed_answer_file_attribution_is_not_applied(kb: Path) -> None:
+    _queue(kb)
+    qid = _first_question_id(kb)
+    _write_answer(
+        kb,
+        qid,
+        {"id": "unattributed", "kind": "person", "proof": "local-account", "channel": "cli"},
+    )
+    report = apply_decision_answers(kb / "wiki", kb / "raw", config=_policy())
+    assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
+
+
+# -- ingestion reads the config itself and fails closed -------------------------------------
+
+
+def _write_config(root: Path, text: str) -> None:
+    (root / "athenaeum.yaml").write_text(text)
+
+
+def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path) -> None:
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    path = _checked_merge_sidecar(kb)
+    _write_config(
+        kb,
+        "access:\n  version: 2\n  operator: person:ada\n  stores:\n    main:\n"
+        f"      location: {MAIN}\n  grants:\n    - {{to: owner, rights: [read], on: main}}\n",
+    )
+    before = path.read_text()
+    assert ingest_resolved_merges(path) == 0
+    assert path.read_text() == before
+
+
+def test_a_config_that_fails_to_load_applies_nothing(kb: Path) -> None:
+    from athenaeum.answers import ingest_answers
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    merges = _checked_merge_sidecar(kb)
+    pending = kb / "wiki" / "_pending_questions.md"
+    _queue(kb)
+    pending.write_text(pending.read_text().replace("- [ ]", "- [x]", 1) + "\n**Answer**: yes\n")
+    _write_config(kb, "access: [this is: not valid yaml\n")
+    before = (merges.read_text(), pending.read_text())
+    assert ingest_resolved_merges(merges) == 0
+    assert ingest_answers(pending, kb / "raw") == 0
+    assert (merges.read_text(), pending.read_text()) == before
+
+
+def test_a_single_user_ingest_with_no_config_is_unchanged(kb: Path) -> None:
+    from athenaeum.pending_merges import ingest_resolved_merges
+
+    path = _checked_merge_sidecar(kb)
+    assert ingest_resolved_merges(path) == 1

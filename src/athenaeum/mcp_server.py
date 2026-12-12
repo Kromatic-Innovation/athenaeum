@@ -175,10 +175,12 @@ def _kill_switch_result() -> dict:
 # (non-None caller_audience) process is refused fail-closed. ``remember`` is
 # deliberately NOT guarded here — intake is write-only and screened downstream.
 #
-# Since athenaeum#3295 these three and ``set_capture_rule`` are *acts*: besides
-# the audience pin, each call asks the access module (``_act_refusal`` in
-# ``create_server``), which accepts an act only from a local channel and only
-# from an actor who holds the right. No HTTP process registers them at all.
+# Since athenaeum#3295 these three are *acts*: besides the audience pin, each call
+# asks the access module (``_act_refusal`` in ``create_server``), which accepts
+# an act only from a local channel and only from an actor who holds the right.
+# No HTTP process registers them at all. ``set_capture_rule`` is the
+# ``manage-policy`` act on a local channel; over HTTP it stays registered and
+# only files a proposal (athenaeum#3691), so it performs no act there.
 _FORBIDDEN_MSG = (
     "athenaeum: this decision-queue action is owner-only and is not available "
     "to a restricted caller_audience (issue athenaeum#538)."
@@ -6390,7 +6392,12 @@ def create_server(
             # human answerer is recorded as that answerer; otherwise the
             # placeholder stands in.
             **_answer_record_kwargs(
-                shown_fingerprint, answerer, channel, evidence, actor="unattributed"
+                shown_fingerprint,
+                answerer,
+                channel,
+                evidence,
+                actor="unattributed",
+                acted_by=recorded_actor,
             ),
         )
         return _answer_tool_response(result, id)

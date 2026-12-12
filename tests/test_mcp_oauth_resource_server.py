@@ -1102,7 +1102,7 @@ class TestAValidTokenReachesTheToolSurface:
             wiki_root=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
         )
-        # An authenticated (HTTP) server serves no act (athenaeum#3295): those four tools
+        # An authenticated (HTTP) server serves no act (athenaeum#3295): those three tools
         # are the only difference from a local one.
         from athenaeum.remote_policy import ACT_TOOLS
 
