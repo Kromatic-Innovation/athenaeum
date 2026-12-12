@@ -72,7 +72,7 @@ are still two; the way in is one.
 
 | Surface | What lives there | How a read reaches it |
 |---|---|---|
-| **Corpus surface** — the wiki, plus any configured intake roots | Compiled entity pages, the observation ledger | `recall` / the search path, the MCP read tools, `athenaeum query` |
+| **Corpus surface** — the wiki, plus any configured intake roots | Compiled entity pages, the observation ledger | `recall` / the search path, the MCP read tools, `athenaeum entity` / `athenaeum enumerate` |
 | **Excluded surfaces** — the roots that entity classes mapped to an excluded-policy adapter resolve to (`storage.mapping`); `pii` is the one this repo ships | Records held off-corpus (athenaeum#427, athenaeum#437) — contact data for a person, and, since athenaeum#883, whatever an operator routes off-corpus for any other class | **The same `recall`**, with its excluded-field parameter set (athenaeum#885) — the read a caller is already making, resolving the excluded record for the hit it already has. `pii.read_entity` / `read_entities` read one by uid when the caller has no query. Each resolves the surface root on the caller's behalf |
 
 **The excluded surface is the one that needs saying out loud**, because it
@@ -125,8 +125,8 @@ what keeps the invariant true in practice rather than only on paper. It is
 item 4 of §5's checklist taken up rather than worked around.
 
 `pii.read_person` / `read_people` (athenaeum#864, athenaeum#877) — and the
-`read_person` MCP tool and `athenaeum query person --uid ... [--include-contact]`
-CLI command — were **deprecated wrappers** (athenaeum#887) over the same read,
+`read_person` MCP tool and the `query person --uid ... [--include-contact]`
+CLI command (the `query` group is gone) — were **deprecated wrappers** (athenaeum#887) over the same read,
 kept for backward compatibility while `apollo-enrich`'s weekly job still called
 `read_people` directly. They have since been **removed** (athenaeum#888), once
 `apollo-enrich` and every other known consumer migrated to the generalized
@@ -213,7 +213,7 @@ If you are writing a client against athenaeum:
 1. **To write:** append to raw intake — as prose, or as a conformant correction
    if your writer already knows the entity, field and provenance
    ([`docs/design/field-corrections.md`](field-corrections.md)). Do not write the store.
-2. **To read the corpus:** use `recall` / the MCP read tools / `athenaeum query`.
+2. **To read the corpus:** use `recall` / the MCP read tools / `athenaeum entity` / `athenaeum enumerate`.
 3. **To read excluded fields** — a person's contact data, or whatever else the
    operator routes off-corpus for any other entity class — use **the one read
    path**, in whichever of its two shapes matches what you already have:
@@ -228,8 +228,8 @@ If you are writing a client against athenaeum:
      once for the whole batch instead of once per uid — a loop over the
      single-uid form is the shape that measured ~37 hours for one weekly job.
 
-   The person-shaped entry points — the `read_person` MCP tool, `athenaeum
-   query person --uid ... [--include-contact]`, and `pii.read_person` /
+   The person-shaped entry points — the `read_person` MCP tool, the removed
+   `query person --uid ... [--include-contact]` CLI command, and `pii.read_person` /
    `read_people` (athenaeum#864, athenaeum#877) — were **deprecated wrappers**
    over that same read (athenaeum#887) and have since been **removed**
    (athenaeum#888), once every known consumer migrated to the generic path.

@@ -1,5 +1,7 @@
 # Auto-resolving high-confidence contradictions
 
+**Status:** IMPLEMENTED (athenaeum#156). The auto-apply code ships (`resolutions.apply_auto_resolution`, applied from `tiers.py`; `tests/test_auto_resolve.py`). The detector-driven contradiction pipeline that originally fed it was retired from the live run by athenaeum#1256; see [`contradiction-detection.md`](contradiction-detection.md).
+
 When the librarian's cheap detector flags two memory snippets as
 contradictory, an Opus-backed resolver weighs them under a source-precedence
 taxonomy and writes a proposal block onto `wiki/_pending_questions.md`.
