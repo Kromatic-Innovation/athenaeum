@@ -71,7 +71,7 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
         resolve_recovered,
         restore_raw_files,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     if not local.probe(knowledge_root / "wiki").is_dir:
@@ -84,7 +84,9 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
 
     lock: RunLock | None = None
     if args.apply:
-        acquired = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        config = load_config(knowledge_root)
+        facade_for(knowledge_root, config)  # athenaeum#3850: the writes run under the store
+        acquired = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired

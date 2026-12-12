@@ -34,7 +34,7 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
-from athenaeum.storage import dir_view, local
+from athenaeum.storage import dir_view, facade_for, local
 
 if TYPE_CHECKING:
     from athenaeum.quiesce import QuiesceState
@@ -494,6 +494,10 @@ def cmd_registry(args: argparse.Namespace) -> int:
     if args.stdout:
         sys.stdout.write(text)
         return 0
+
+    # athenaeum#3850: the registry and the stale-sidecar sweep are writes; hold the
+    # store open for the command so they resolve to it.
+    facade_for(knowledge_root)
 
     out_path = (
         local.probe(args.out.expanduser()).resolved
