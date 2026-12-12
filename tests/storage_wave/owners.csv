@@ -169,6 +169,7 @@ wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
 wb19-sync-federation,tests/test_access_routing.py
 wb19-sync-federation,tests/test_access_source.py
+wb19-sync-federation,tests/test_access_tool_exposure.py
 wb19-sync-federation,tests/test_access_vocab.py
 wb05-mcp-memory,tests/test_adapter_provenance_1462.py
 wa1-config,tests/test_adaptive_thinking.py

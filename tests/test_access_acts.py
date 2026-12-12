@@ -197,7 +197,10 @@ def test_an_http_process_never_lists_an_act(
     assert served, "the server serves tools"
     assert not served & ACT_TOOLS
     # set_capture_rule is no act over HTTP: it only files a proposal (test below)
-    assert ("set_capture_rule" in served) == (profile is None or profile == REMOTE_PROFILE)
+    # With grants, it is listed only when some grant carries `propose` (none here).
+    assert ("set_capture_rule" in served) == (
+        config is None and (profile is None or profile == REMOTE_PROFILE)
+    )
 
 
 def test_an_http_process_with_no_pins_does_not_list_the_owner_only_tools(kb: Path) -> None:
@@ -216,6 +219,18 @@ def test_set_capture_rule_over_http_only_files_a_proposal(
     schema.mkdir()
     (schema / "tags.md").write_text("| Tag | Use |\n|---|---|\n| personal | x |\n")
     (schema / "types.md").write_text("| Type | Use |\n|---|---|\n| person | x |\n")
+    if config is not None:
+        # Listed over HTTP only when some grant could let a caller propose.
+        config = _policy(
+            [
+                {"to": "anyone", "rights": ["read", "propose"], "on": "main"},
+                {
+                    "to": "owner",
+                    "rights": ["read", "compile", "approve", "manage-policy"],
+                    "on": "main",
+                },
+            ]
+        )
     server = _server(kb, transport="http", config=config)
 
     async def _run() -> Any:
