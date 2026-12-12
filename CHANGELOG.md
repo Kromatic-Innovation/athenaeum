@@ -537,7 +537,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
-- The configuration reference now lists `llm.provider`, `librarian.max_api_calls`, `librarian.max_files`, `librarian.batch_mode`, `librarian.cluster_threshold`, `librarian.type_gate_allowed_types`, `librarian.type_gate_excluded_keys`, `librarian.create_name_escalate_max_chars`, `decisions.notify` and `auto_recall`: each is now read through a resolver in `athenaeum.config` with its previous default and behaviour, and a test fails on a new configuration key read outside one (athenaeum#3388).
 - The MCP `remember` tool no longer masks a failing value-routing import with
   `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`
   sat inside the `try` whose handler named it. It now runs first, and a failure
@@ -545,6 +544,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   writes nothing. The same shape in `recall`'s off-corpus step is fixed too. A test guards `src/athenaeum/` against importing an exception
   inside the `try` that catches it.
 
+- The configuration reference now lists `llm.provider`, `librarian.max_api_calls`, `librarian.max_files`, `librarian.batch_mode`, `librarian.cluster_threshold`, `librarian.type_gate_allowed_types`, `librarian.type_gate_excluded_keys`, `librarian.create_name_escalate_max_chars`, `decisions.notify` and `auto_recall`: each is now read through a resolver in `athenaeum.config` with its previous default and behaviour, and a test fails on a new configuration key read outside one (athenaeum#3388).
 - The deploy venv refresh no longer switches a working deploy to a newer Python
   that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`
   and `scripts/deploy-sync.sh` keep the interpreter the venv was built with
