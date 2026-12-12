@@ -50,6 +50,9 @@ Exported:
 * :mod:`athenaeum.access.xqueue`, the cross-store question queue, as
   ``athenaeum.access.xqueue``: a question about two stores that only readers of
   both may see (athenaeum#3302).
+* :mod:`athenaeum.access.acts`, the registry of acts (approve, manage-policy) and
+  the rule that an act is accepted only from a local channel, as
+  ``athenaeum.access.acts`` (athenaeum#3295).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
 """
@@ -59,7 +62,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import context, install_key, source, xqueue
+    from athenaeum.access import acts, context, install_key, source, xqueue
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -155,6 +158,7 @@ __all__ = [
     "verify_chain",
     "compile_policy",
     "load_policy",
+    "acts",
     "install_key",
     "source",
     "xqueue",
@@ -231,6 +235,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import authorization
 
         return getattr(authorization, name)
+    if name == "acts":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.acts")
     if name == "install_key":
         import importlib
 

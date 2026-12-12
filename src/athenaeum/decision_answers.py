@@ -456,6 +456,11 @@ class DecisionAnswer:
     #: ``{strength, ref}`` as recorded; empty when none. Read
     #: :attr:`evidence_strength` for the strength that applies.
     evidence: dict[str, Any] = field(default_factory=dict)
+    #: Issue athenaeum#3295: the recorded actor of the act that wrote this
+    #: answer, under an ``access:`` block -- ``{id, kind, proof, channel,
+    #: on_behalf_of?, installation?}``. Empty for a single-user install's file
+    #: and for a hand-written one, which is the operator's.
+    acted_by: dict[str, str] = field(default_factory=dict)
 
     @property
     def answerer_kind(self) -> str:
@@ -562,6 +567,7 @@ def render_decision_answer(
     answerer: Mapping[str, Any] | None = None,
     channel: Mapping[str, Any] | None = None,
     evidence: Mapping[str, Any] | None = None,
+    acted_by: Mapping[str, str] | None = None,
 ) -> str:
     """Render a decision-answer raw-intake record (athenaeum#908 D1 format).
 
@@ -636,6 +642,9 @@ def render_decision_answer(
     if actor and actor.strip():
         meta["actor"] = actor.strip()
     meta.update(record_fields)
+    if acted_by:
+        # athenaeum#3295: who the act is attributed to, read back at ingestion.
+        meta["acted_by"] = {str(k): str(v) for k, v in acted_by.items() if v}
 
     frontmatter = yaml.safe_dump(
         meta, sort_keys=False, allow_unicode=True, default_flow_style=False
@@ -663,6 +672,7 @@ def write_decision_answer(
     answerer: Mapping[str, Any] | None = None,
     channel: Mapping[str, Any] | None = None,
     evidence: Mapping[str, Any] | None = None,
+    acted_by: Mapping[str, str] | None = None,
     config: dict | None = None,
     wiki_root: Path | None = None,
 ) -> Path:
@@ -756,6 +766,7 @@ def write_decision_answer(
         answerer=answerer,
         channel=channel,
         evidence=evidence,
+        acted_by=acted_by,
     )
 
     stem = f"{filename_ts}-{decision_type}-{decision_id}"
@@ -1400,6 +1411,10 @@ def _load_decision_answer(path: Path) -> DecisionAnswer | None:
         raise MalformedDecisionAnswer(
             f"{path}: answer_version 2 requires shown_fingerprint"
         )
+    raw_acted_by = meta.get("acted_by")
+    if raw_acted_by is not None and not isinstance(raw_acted_by, dict):
+        raise MalformedDecisionAnswer(f"{path}: acted_by must be a mapping")
+    acted_by = {str(k): str(v) for k, v in (raw_acted_by or {}).items() if v is not None}
     answerer = dict(record.get("answerer") or {})
     actor = str(raw_actor).strip()
     if not actor and answerer.get("kind") == ANSWERER_HUMAN:
@@ -1421,6 +1436,7 @@ def _load_decision_answer(path: Path) -> DecisionAnswer | None:
         answerer=answerer,
         channel=dict(record.get("channel") or {}),
         evidence=dict(record.get("evidence") or {}),
+        acted_by=acted_by,
     )
 
 
@@ -3669,6 +3685,56 @@ def _answer_order_key(path: Path, answer: "DecisionAnswer | None") -> tuple[str,
     return (stem, 0)
 
 
+def _recorded_actor_refusal(
+    wiki_root: Path, path: Path, answer: DecisionAnswer, config: dict | None
+) -> DecisionAnswerOutcome | None:
+    """Refuse an answer whose RECORDED actor does not hold the right it needs (athenaeum#3295).
+
+    Scheduled ingestion applies answers as the librarian, which holds no
+    ``approve`` of its own; the right checked is the recorded actor's. That right
+    is ``approve``, except for a ``relevance-policy-edit`` item, whose answer applies
+    or discards a capture rule and needs ``manage-policy``
+    (:data:`athenaeum.access.acts.DECISION_TYPE_RIGHTS`). A
+    single-user install (no ``access:`` block) is not asked: its answer files carry
+    no attribution and its owner holds every right.
+    """
+    from athenaeum import access
+
+    unusable = access.acts.config_unusable(wiki_root.parent)
+    if unusable is None and not access.acts.needs_attribution(config):
+        return None
+    if unusable is not None:
+        message = f"the config cannot be trusted ({unusable}); not applied"
+        log.warning("decision_answers: %s: %s", answer.decision_id, message)
+        return DecisionAnswerOutcome(
+            path=path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=False,
+            error_code="act_not_permitted",
+            message=message,
+        )
+    verdict = access.acts.authorize_recorded(
+        "ingest-answers",
+        answer.acted_by or None,
+        config=config,
+        knowledge_root=wiki_root.parent,
+        decision_type=answer.decision_type,
+    )
+    if verdict.allowed:
+        return None
+    message = f"the recorded actor may not give this answer ({verdict.message}); not applied"
+    log.warning("decision_answers: %s: %s", answer.decision_id, message)
+    return DecisionAnswerOutcome(
+        path=path,
+        decision_id=answer.decision_id,
+        decision_type=answer.decision_type,
+        applied=False,
+        error_code="act_not_permitted",
+        message=message,
+    )
+
+
 def _apply_loaded_answer(
     wiki_root: Path,
     path: Path,
@@ -3730,6 +3796,12 @@ def _apply_loaded_answer(
             error_code="schema_invalid",
             message=message,
         )
+
+    # Issue athenaeum#3295: under an ``access:`` block, the answer is authorised by
+    # the actor recorded on it, never by the librarian that happens to apply it.
+    not_permitted = _recorded_actor_refusal(wiki_root, path, answer, config)
+    if not_permitted is not None:
+        return not_permitted
 
     # Issue athenaeum#2530: the section 4 preflight -- stale fingerprint,
     # fingerprint-less answer on an authority item, agent on an authority
