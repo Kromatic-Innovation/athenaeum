@@ -52,8 +52,8 @@ def add_owner_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum owner`` and its ``set`` mode."""
     parser = subparsers.add_parser(
         "owner",
-        help="Manage the knowledge-base owner identity (issue athenaeum#2652). "
-        "'set' creates the owner's person page and records owner.uid.",
+        help="Manage the knowledge-base owner identity. 'set' creates the owner's person page and "
+        "records owner.uid.",
     )
     parser.set_defaults(func=cmd_owner)
     sub = parser.add_subparsers(dest="owner_target")

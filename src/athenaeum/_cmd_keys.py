@@ -46,8 +46,8 @@ def add_keys_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum keys`` and its ``show`` / ``rotate`` / ``revoke`` modes."""
     parser = subparsers.add_parser(
         "keys",
-        help="Show, rotate or revoke this installation's signing key (issue athenaeum#3290). "
-        "The key is made on first use; its fingerprint is the installation id.",
+        help="Show, rotate or revoke this installation's signing key. The key is made on first "
+        "use; its fingerprint is the installation id.",
     )
     parser.set_defaults(func=cmd_keys)
     sub = parser.add_subparsers(dest="keys_action")

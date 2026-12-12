@@ -49,10 +49,9 @@ def add_explain_routing_subparser(subparsers: argparse._SubParsersAction) -> Non
     """Register ``explain-routing``."""
     parser = subparsers.add_parser(
         "explain-routing",
-        help="Read-only preview: resolved provider/model/batch/price per "
-        "model knob (issue athenaeum#1176). Prints what 'athenaeum run' would "
-        "actually use for this athenaeum.yaml + environment -- no LLM call, "
-        "no file processed, no routing behavior changed.",
+        help="Read-only preview: resolved provider/model/batch/price per model knob. Prints what "
+        "'athenaeum run' would actually use for this athenaeum.yaml + environment -- no LLM "
+        "call, no file processed, no routing behavior changed.",
     )
     parser.add_argument(
         "--path",

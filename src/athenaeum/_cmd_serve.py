@@ -49,21 +49,19 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory (default: ~/knowledge). The raw/wiki roots "
-        "default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / "
-        "KNOWLEDGE_WIKI_PATH environment variables override them individually "
-        "(drop-in parity with the legacy knowledge-mcp server, issue athenaeum#355).",
+        help="Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw "
+        "and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables "
+        "override them individually (drop-in parity with the legacy knowledge-mcp server).",
     )
     serve_parser.add_argument(
         "--audience",
         type=str,
         default=None,
-        help="Issue athenaeum#312: pin this server to a restricted read scope. "
-        "Comma-separated role/group ids (e.g. 'operations,voltaire'). The "
-        "recall tool then returns only pages tagged for one of these roles "
-        "(plus 'access: open' pages); untagged/confidential/personal pages "
-        "are withheld. Unset = owner = full access. Overrides "
-        "ATHENAEUM_AUDIENCE and serve.audience in athenaeum.yaml.",
+        help="Pin this server to a restricted read scope. Comma-separated role/group ids (e.g. "
+        "'operations,voltaire'). The recall tool then returns only pages tagged for one of "
+        "these roles (plus 'access: open' pages); untagged/confidential/personal pages are "
+        "withheld. Unset = owner = full access. Overrides ATHENAEUM_AUDIENCE and "
+        "serve.audience in athenaeum.yaml.",
     )
     # Issue athenaeum#2383: the three serve-time remote-profile pins. Help text
     # carries no issue ref on purpose -- `scripts/gen_cli_reference.py` strips
@@ -115,11 +113,9 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--cache-dir",
         type=Path,
         default=None,
-        help="Cache directory holding the compiled index (default: "
-        "ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). Issue athenaeum#521: serve "
-        "previously hardcoded ~/.cache/athenaeum and ignored ATHENAEUM_CACHE_DIR, "
-        "so recall could serve a stale/empty index when the compiler wrote "
-        "elsewhere.",
+        help="Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else "
+        "~/.cache/athenaeum). Point it at the directory the compiler writes to, so recall "
+        "does not serve a stale or empty index.",
     )
     serve_parser.add_argument(
         "--transport",

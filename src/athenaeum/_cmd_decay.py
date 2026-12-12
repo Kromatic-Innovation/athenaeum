@@ -31,10 +31,9 @@ def add_decay_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     parser = subparsers.add_parser(
         "decay-sweep",
-        help="Archive expired bucket:daily wiki pages (issue athenaeum#904). "
-        "Default is dry-run (prints kill-list + retained-list); --apply "
-        "git-archives the kill-list in a two-commit pair and rebuilds the "
-        "recall index.",
+        help="Archive expired bucket:daily wiki pages. Default is dry-run (prints kill-list + "
+        "retained-list); --apply git-archives the kill-list in a two-commit pair and rebuilds "
+        "the recall index.",
     )
     parser.add_argument(
         "--apply",

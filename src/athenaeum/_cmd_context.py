@@ -107,8 +107,8 @@ def cmd_context(args: argparse.Namespace) -> int:
 def add_context_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "context",
-        help="Build one sidecar context envelope (ranked candidates + rendered "
-        "text) for a prompt — the agent-neutral core, issue athenaeum#1358",
+        help="Build one sidecar context envelope (ranked candidates + rendered text) for a prompt "
+        "— the agent-neutral core"
     )
     parser.add_argument(
         "prompt", nargs="?", default=None, help="The prompt text (omit to read JSON from stdin)"

@@ -138,9 +138,8 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
     migrate_p = s_sub.add_parser(
         "migrate-pii",
         help=(
-            "Move archival contact data (emails/phones) off entity pages to "
-            "the athenaeum#427 excluded surface, leaving durable identifiers only. "
-            "Single page (--page) or bulk (--all / --glob)."
+            "Move archival contact data (emails/phones) off entity pages to the excluded surface, "
+            "leaving durable identifiers only. Single page (--page) or bulk (--all / --glob)."
         ),
     )
     migrate_p.add_argument(
@@ -193,43 +192,35 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--reindex",
         action="store_true",
         help=(
-            "After a successful --apply, rebuild the search index so the "
-            "migrated contact data is no longer recallable (issue athenaeum#502). "
-            "Rewriting a page changes its content hash, so an incremental "
-            "reindex evicts the stale index entry and re-embeds the scrubbed "
-            "text — WITHOUT this, --apply leaves the pre-migration text live in "
-            "the index and every migrated address stays reachable via recall. "
-            "Ignored on a dry-run (nothing changed to reindex)."
+            "After a successful --apply, rebuild the search index so the migrated contact data is "
+            "no longer recallable. Rewriting a page changes its content hash, so an incremental "
+            "reindex evicts the stale index entry and re-embeds the scrubbed text — WITHOUT this, "
+            "--apply leaves the pre-migration text live in the index and every migrated address "
+            "stays reachable via recall. Ignored on a dry-run (nothing changed to reindex)."
         ),
     )
     migrate_p.add_argument(
         "--rename-name-email",
         action="store_true",
         help=(
-            "Also migrate the name-is-an-email population (issue athenaeum#505): a page "
-            "whose name:/preferred_name: IS an email address (the athenaeum#502 carve-"
-            "out) is renamed to a display name derived from the local-part "
-            "(e.g. jane.doe@example.com -> 'Jane Doe'), the address is moved to "
-            "the excluded contact record, and inbound [[wikilink]]s are "
-            "rewritten to the new slug. An ambiguous local-part (role address, "
-            "+tag, initial-blob, numeric/opaque) is left unrenamed and counted "
-            "as a residual rather than guessed at. Scoped by whichever target "
-            "selector is in use (--page / --all / --glob); combines with the "
-            "ordinary contact-data migration in the same run unless "
-            "--rename-only is given."
+            "Also migrate the name-is-an-email population: a page whose name:/preferred_name: IS "
+            "an email address is renamed to a display name derived from the local-part (e.g. "
+            "jane.doe@example.com -> 'Jane Doe'), the address is moved to the excluded contact "
+            "record, and inbound [[wikilink]]s are rewritten to the new slug. An ambiguous "
+            "local-part (role address, +tag, initial-blob, numeric/opaque) is left unrenamed and "
+            "counted as a residual rather than guessed at. Scoped by whichever target selector is "
+            "in use (--page / --all / --glob); combines with the ordinary contact-data migration "
+            "in the same run unless --rename-only is given."
         ),
     )
     migrate_p.add_argument(
         "--rename-only",
         action="store_true",
         help=(
-            "Run ONLY the name-is-an-email rename slice (issue athenaeum#505); skip the "
-            "body-text contact-data migration entirely. Implies "
-            "--rename-name-email. Use this when the body-migration pass would "
-            "act on findings you do not want migrated — e.g. while the phone "
-            "axis still carries detector false positives, where a full "
-            "--all --apply would redact real prose (issue athenaeum#745; the failure "
-            "mode athenaeum#691 spent two restore passes repairing)."
+            "Run ONLY the name-is-an-email rename slice; skip the body-text contact-data migration "
+            "entirely. Implies --rename-name-email. Use this when the body-migration pass would "
+            "act on findings you do not want migrated — e.g. while the phone axis still carries "
+            "detector false positives, where a full --all --apply would redact real prose."
         ),
     )
     migrate_p.add_argument(
@@ -237,36 +228,30 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         metavar="NAME",
         default=None,
         help=(
-            "Operator-supplied display name for a --page rename (issue athenaeum#745). "
-            "athenaeum#505 refuses to GUESS a name from an ambiguous local-part, but "
-            "offered no way to supply one — so the deferred population had no "
-            "route through the tool and could only be hand-edited, which skips "
-            "the excluded record, the slug rename and the inbound-link "
-            "rewrite. This is a human asserting the name, so it bypasses the "
-            "confidence gate by design. Requires --page and --rename-name-email "
-            "(or --rename-only)."
+            "Operator-supplied display name for a --page rename. The rename refuses to GUESS a "
+            "name from an ambiguous local-part; this flag supplies one, where the only alternative "
+            "is a hand-edit, which skips the excluded record, the slug rename and the inbound-link "
+            "rewrite. This is a human asserting the name, so it bypasses the confidence gate by "
+            "design. Requires --page and --rename-name-email (or --rename-only)."
         ),
     )
     migrate_p.add_argument(
         "--list-deferred",
         action="store_true",
         help=(
-            "List the pages the rename slice deferred (ambiguous local-part) "
-            "with their reason, instead of only counting them. This is the "
-            "operator's manual-naming worklist — athenaeum#505 deliberately never "
-            "guesses a display name, so the deferred set is work a human has "
-            "to do and needs to be enumerable (issue athenaeum#745)."
+            "List the pages the rename slice deferred (ambiguous local-part) with their reason, "
+            "instead of only counting them. This is the operator's manual-naming worklist — the "
+            "rename deliberately never guesses a display name, so the deferred set is work a human "
+            "has to do and needs to be enumerable."
         ),
     )
 
     lint_p = s_sub.add_parser(
         "lint-pii",
         help=(
-            "Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/"
-            "archive/_-prefixed and .bak files included) for an inline email/"
-            "phone; exit non-zero on any finding (issue athenaeum#495). Also "
-            "reports raw/ retention as a separate, non-gating count (issue "
-            "athenaeum#1049)."
+            "Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixed and "
+            ".bak files included) for an inline email/phone; exit non-zero on any finding. Also "
+            "reports raw/ retention as a separate, non-gating count."
         ),
     )
     lint_p.add_argument(
@@ -289,12 +274,12 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
             "accounts, tagged test addresses, example-domain placeholders, "
             "identifier/timestamp digit runs the phone axis misreads). Each "
             "entry needs a non-empty reason, and is either an exact `value` "
-            "or (issue athenaeum#2007) an anchored regex `pattern` matched "
+            "or an anchored regex `pattern` matched "
             "via re.fullmatch -- e.g. a domain-level entry covering every "
             "localpart at that domain with one entry. Default: "
             f"<knowledge-root>/wiki/{PII_ALLOWLIST_FILENAME}. A missing file "
             "means nothing is adjudicated. The allowlist is excluded from its "
-            "own scan (issue athenaeum#936, unblocking athenaeum#437)."
+            "own scan."
         ),
     )
 
@@ -390,12 +375,10 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
     lint_mapping_p = s_sub.add_parser(
         "lint-mapping",
         help=(
-            "storage.mapping completeness lint + the deferred (read_policy, "
-            "adapter) pair check (issue athenaeum#993): every sensitivity class "
-            "the scanned corpus carries must have a live storage.mapping "
-            "entry naming a real adapter; exit non-zero on a gap. Advisory-"
-            "only D4 policy-mismatch findings are also reported but never "
-            "fail the gate on their own."
+            "storage.mapping completeness lint + the deferred (read_policy, adapter) pair check: "
+            "every sensitivity class the scanned corpus carries must have a live storage.mapping "
+            "entry naming a real adapter; exit non-zero on a gap. Advisory-only D4 policy-mismatch "
+            "findings are also reported but never fail the gate on their own."
         ),
     )
     lint_mapping_p.add_argument(
@@ -409,10 +392,9 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help=(
-            "Corpus root to scan for sensitivity_class: frontmatter "
-            "(default: the --path knowledge root). Always caller-supplied — "
-            "this lint never falls back to a hardcoded or environment-"
-            "derived path (issue athenaeum#993's own AC)."
+            "Corpus root to scan for sensitivity_class: frontmatter (default: the --path knowledge "
+            "root). Always caller-supplied — this lint never falls back to a hardcoded or "
+            "environment-derived path."
         ),
     )
     lint_mapping_p.add_argument(

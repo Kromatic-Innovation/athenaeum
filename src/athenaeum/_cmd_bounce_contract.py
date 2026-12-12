@@ -99,9 +99,8 @@ def add_bounce_contract_subparser(subparsers: argparse._SubParsersAction) -> Non
     """Register ``athenaeum bounce-contract`` on ``subparsers`` (issue athenaeum#854)."""
     parser = subparsers.add_parser(
         "bounce-contract",
-        help="Check whether a candidate raw-intake note would be recognized "
-        "by the Tier-0 hard-bounce gate, before submitting it. Read-only, "
-        "offline, deterministic (issue athenaeum#854).",
+        help="Check whether a candidate raw-intake note would be recognized by the Tier-0 "
+        "hard-bounce gate, before submitting it. Read-only, offline, deterministic.",
     )
 
     src = parser.add_mutually_exclusive_group()

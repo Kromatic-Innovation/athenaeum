@@ -471,11 +471,10 @@ def add_subject_population_subparser(subparsers: argparse._SubParsersAction) -> 
 
     parser = subparsers.add_parser(
         "subject-population",
-        help="Meaning-based subject: population over the comparator-eligible "
-        "wiki pages (concept/reference/principle) -- the operator CLI over "
-        "athenaeum.subject_population (issue athenaeum#1944). Default is "
-        "dry run (streams a JSONL report); apply happens separately, from "
-        "that report, via --from-report PATH --apply.",
+        help="Meaning-based subject: population over the comparator-eligible wiki pages "
+        "(concept/reference/principle) -- the operator CLI over athenaeum.subject_population. "
+        "Default is dry run (streams a JSONL report); apply happens separately, from that "
+        "report, via --from-report PATH --apply.",
     )
     parser.add_argument(
         "--path",
@@ -523,14 +522,12 @@ def add_subject_population_subparser(subparsers: argparse._SubParsersAction) -> 
         type=Path,
         default=None,
         metavar="CLUSTERS_PATH",
-        help="Issue athenaeum#1946: additionally run meaning-based subject "
-        "population over the raw auto-memory cluster members named in "
-        "this clusters JSONL file (see `athenaeum measure "
-        "coordinate-coverage --clusters`), additive to the wiki-page pass "
-        "above -- same dry-run-by-default, --resume, spend-ceiling, "
-        "fail-closed, and --from-report --apply contract. Collection mode "
-        "only; a replayed --from-report --apply always applies every row "
-        "a report carries, wiki or raw, with no separate flag needed.",
+        help="Additionally run meaning-based subject population over the raw auto-memory cluster "
+        "members named in this clusters JSONL file (see `athenaeum measure "
+        "coordinate-coverage --clusters`), additive to the wiki-page pass above -- same "
+        "dry-run-by-default, --resume, spend-ceiling, fail-closed, and --from-report --apply "
+        "contract. Collection mode only; a replayed --from-report --apply always applies "
+        "every row a report carries, wiki or raw, with no separate flag needed.",
     )
     parser.add_argument(
         "--apply",

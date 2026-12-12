@@ -47,12 +47,11 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
         "drain",
         help="Supervised API+batch drain of the raw-intake backlog (cost-guarded)",
         description=(
-            "Loop intake windows through the API + Batch path (issue athenaeum#236, 50% "
-            "token discount) until the raw backlog empties or the cumulative "
-            "--max-usd ceiling trips. Forces provider=api, batch mode, and an "
-            "unbounded run (batch block-polls; a finite deadline kills the run "
-            "mid-batch). Requires ANTHROPIC_API_KEY in the environment "
-            "(athenaeum performs no credential handling)."
+            "Loop intake windows through the API + Batch path (50% token discount) until the raw "
+            "backlog empties or the cumulative --max-usd ceiling trips. Forces provider=api, batch "
+            "mode, and an unbounded run (batch block-polls; a finite deadline kills the run "
+            "mid-batch). Requires ANTHROPIC_API_KEY in the environment (athenaeum performs no "
+            "credential handling)."
         ),
     )
     parser.add_argument(
@@ -60,12 +59,12 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=_positive_float,
         required=True,
         metavar="N",
-        help="Mandatory cost ceiling in USD applied CUMULATIVELY across the whole "
-        "drain (not per window). Maps onto the athenaeum#378 spend.max_usd_per_run ceiling "
-        "for each window as the remaining budget. The per-day dollar limit "
-        "(spend.max_usd_per_day, default 20) still applies to every window, so a "
-        "--max-usd above it stops at the per-day limit; the drain warns when that "
-        "is so, and ATHENAEUM_SPEND_MAX_USD_PER_DAY raises it for this drain.",
+        help="Mandatory cost ceiling in USD applied CUMULATIVELY across the whole drain (not per "
+        "window). Maps onto the spend.max_usd_per_run ceiling for each window as the "
+        "remaining budget. The per-day dollar limit (spend.max_usd_per_day, default 20) still "
+        "applies to every window, so a --max-usd above it stops at the per-day limit; the "
+        "drain warns when that is so, and ATHENAEUM_SPEND_MAX_USD_PER_DAY raises it for this "
+        "drain.",
     )
     parser.add_argument(
         "--max-files",
