@@ -971,3 +971,196 @@ def test_the_stdio_tools_refuse_on_a_corrupt_config(corrupt_install: Path) -> No
 
     out = asyncio.run(_run())
     assert out["ok"] is False and out["error_code"] == "forbidden"
+
+
+# -- answering a proposed policy edit is the manage-policy act --------------------------------
+#
+# A capture rule proposed over HTTP (``set_capture_rule`` files a ``relevance-policy-edit``
+# queue item) is applied by answering that item. Applying a rule is ``manage-policy``, so
+# answering the item needs ``manage-policy`` too, at the CLI and at ingestion; ``approve``
+# alone, which answers every other queue item, is not enough.
+
+_TAGS = "| Tag | U |\n|---|---|\n| personal | x |\n"
+_TYPES = "| Type | D |\n|---|---|\n| person | x |\n"
+_APPROVE_ONLY = [{"to": "owner", "rights": ["read", "approve"], "on": "main"}]
+_POLICY_ONLY = [{"to": "owner", "rights": ["read", "manage-policy"], "on": "main"}]
+
+
+def test_the_right_an_answer_needs_follows_its_decision_type() -> None:
+    for name in ("decisions answer", "ingest-answers"):
+        assert acts.required_right(name, "relevance-policy-edit") is Right.MANAGE_POLICY
+        assert acts.required_right(name, "question") is Right.APPROVE
+        assert acts.required_right(name, "merge") is Right.APPROVE
+        assert acts.required_right(name) is Right.APPROVE
+    # Only the queue-answering acts follow the item; a tool act keeps its own right.
+    assert acts.required_right("resolve_question", "relevance-policy-edit") is Right.APPROVE
+    assert acts.required_right("ingest-merges", "relevance-policy-edit") is Right.APPROVE
+    assert acts.required_right("erase-everything", "relevance-policy-edit") is None
+    assert set(acts.DECISION_TYPE_RIGHTS.values()) <= set(Right.ACTS)
+
+
+@pytest.fixture
+def policy_kb(tmp_path: Path) -> Path:
+    schema = tmp_path / "wiki" / "_schema"
+    schema.mkdir(parents=True)
+    (schema / "tags.md").write_text(_TAGS)
+    (schema / "types.md").write_text(_TYPES)
+    (tmp_path / "raw").mkdir()
+    return tmp_path
+
+
+def _proposed_rule(kb: Path) -> str:
+    from athenaeum.relevance_policy_edit import file_rule_edit_proposal
+
+    record, created = file_rule_edit_proposal(kb / "wiki", "never", tag="personal")
+    assert created
+    return str(record["id"])
+
+
+def _policy_file(kb: Path) -> Path:
+    from athenaeum.relevance_policy import POLICY_FILENAME
+
+    return kb / "wiki" / "_schema" / POLICY_FILENAME
+
+
+def _answer_proposal(kb: Path, proposal_id: str, verdict: str = "approve") -> Path:
+    return write_decision_answer(
+        kb / "raw",
+        decision_id=proposal_id,
+        decision_type="relevance-policy-edit",
+        verdict=verdict,
+        shown_fingerprint=min(
+            current_fingerprints(kb / "wiki", "relevance-policy-edit", proposal_id), default=""
+        ),
+        wiki_root=kb / "wiki",
+    )
+
+
+@pytest.mark.parametrize("verdict", ["approve", "reject"])
+def test_ingestion_refuses_a_policy_edit_answer_from_an_actor_with_approve_only(
+    policy_kb: Path, verdict: str
+) -> None:
+    from athenaeum.relevance_policy_edit import list_pending_proposals
+
+    proposal_id = _proposed_rule(policy_kb)
+    _answer_proposal(policy_kb, proposal_id, verdict)
+    report = apply_decision_answers(
+        policy_kb / "wiki", policy_kb / "raw", config=_policy(_APPROVE_ONLY)
+    )
+    (outcome,) = report.outcomes
+    assert not outcome.applied and outcome.error_code == "act_not_permitted"
+    assert not _policy_file(policy_kb).exists()
+    assert [r["id"] for r in list_pending_proposals(policy_kb / "wiki")] == [proposal_id]
+
+
+def test_ingestion_applies_a_policy_edit_answer_from_an_actor_with_manage_policy(
+    policy_kb: Path,
+) -> None:
+    from athenaeum.relevance_policy import load_relevance_policy
+
+    proposal_id = _proposed_rule(policy_kb)
+    _answer_proposal(policy_kb, proposal_id)
+    report = apply_decision_answers(
+        policy_kb / "wiki", policy_kb / "raw", config=_policy(_POLICY_ONLY)
+    )
+    assert [o.applied for o in report.outcomes] == [True], report.outcomes
+    assert load_relevance_policy(policy_kb / "wiki").resolve(tags=["personal"]) == "never"
+
+
+def test_a_single_user_policy_edit_answer_is_applied_as_before(policy_kb: Path) -> None:
+    proposal_id = _proposed_rule(policy_kb)
+    _answer_proposal(policy_kb, proposal_id)
+    report = apply_decision_answers(policy_kb / "wiki", policy_kb / "raw", config=SINGLE_USER)
+    assert [o.applied for o in report.outcomes] == [True], report.outcomes
+    assert _policy_file(policy_kb).exists()
+
+
+def _cli_policy_answer(
+    kb: Path, config: dict[str, Any], proposal_id: str, monkeypatch: Any
+) -> int:
+    import argparse
+
+    from athenaeum import _cmd_decisions
+
+    monkeypatch.setattr(_cmd_decisions, "load_config", lambda _root: config)
+    monkeypatch.setattr(_cmd_decisions, "_resolve_knowledge_root", lambda _args: kb)
+    args = argparse.Namespace(
+        id=proposal_id,
+        type="relevance-policy-edit",
+        answer=json.dumps({"verdict": "approve"}),
+        json=True,
+        apply="deferred",
+        path=str(kb),
+    )
+    return _cmd_decisions._cmd_answer(args)
+
+
+def test_the_cli_refuses_a_policy_edit_answer_without_manage_policy(
+    policy_kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal_id = _proposed_rule(policy_kb)
+    assert _cli_policy_answer(policy_kb, _policy(_APPROVE_ONLY), proposal_id, monkeypatch) != 0
+    assert not list((policy_kb / "raw" / "answers").glob("*.md"))
+
+
+def test_the_cli_records_a_policy_edit_answer_with_manage_policy(
+    policy_kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal_id = _proposed_rule(policy_kb)
+    assert _cli_policy_answer(policy_kb, _policy(_POLICY_ONLY), proposal_id, monkeypatch) == 0
+    assert len(list((policy_kb / "raw" / "answers").glob("*.md"))) == 1
+
+
+def test_the_decision_log_records_manage_policy_for_a_policy_edit_answer(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    verdict = acts.authorize_recorded(
+        "ingest-answers",
+        None,
+        config=_policy(_APPROVE_ONLY),
+        knowledge_root=tmp_path,
+        cache_dir=cache,
+        decision_type="relevance-policy-edit",
+    )
+    assert not verdict.allowed
+    led = local.ledger("access_decision_log", cache_dir=cache, key="main")
+    rows = list(led.iter_reversed())
+    assert rows and rows[0]["right"] == "manage-policy" and rows[0]["outcome"] == "denied"
+
+
+# -- who a recorded person id resolves to -------------------------------------------------------
+
+
+def _registry_people(tmp_path: Path) -> dict[str, Any]:
+    (tmp_path / "principals.yaml").write_text(
+        "version: 2\n"
+        "people:\n  - id: ada\n    label: Ada\n  - id: bea\n    label: Bea\n"
+        "services:\n  - id: robot\n    label: Robot\n    owner: ada\n"
+    )
+    return _policy(
+        [{"to": "everyone", "rights": ["read", "approve"], "on": "main"}],
+        operator="person:root",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ident", "allowed"),
+    [
+        ("person:bea", True),  # a registry person, spelled as grants spell it
+        ("bea", True),  # the bare registry id
+        ("wizard:bea", False),  # any other prefix is not a person spelling
+        ("service:bea", False),
+        ("robot", False),  # a service is never a recorded person
+        ("person:robot", False),
+        ("person:nobody", False),
+    ],
+)
+def test_a_recorded_person_resolves_only_through_the_person_prefix(
+    tmp_path: Path, ident: str, allowed: bool
+) -> None:
+    verdict = acts.authorize_recorded(
+        "ingest-answers",
+        {"id": ident, "kind": "person", "proof": "local-account", "channel": "cli"},
+        config=_registry_people(tmp_path),
+        knowledge_root=tmp_path,
+    )
+    assert verdict.allowed is allowed, verdict

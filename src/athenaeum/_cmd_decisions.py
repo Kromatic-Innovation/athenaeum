@@ -951,10 +951,11 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
 
-    # athenaeum#3295: answering is an `approve` act. The command line is a local
-    # channel and records the operator at `local-account`; a policy that does not
-    # give the operator `approve` refuses it. A single-user install is unchanged
-    # (no attribution is written).
+    # athenaeum#3295: answering is an `approve` act (a `relevance-policy-edit` item is
+    # `manage-policy`: its answer applies or discards a capture rule). The command
+    # line is a local channel and records the operator at `local-account`; a policy
+    # that does not give the operator that right refuses it. A single-user install
+    # is unchanged (no attribution is written).
     from athenaeum import access
 
     act_verdict = access.acts.authorize(
@@ -962,6 +963,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         access.context.cli(),
         config=config,
         knowledge_root=knowledge_root,
+        decision_type=applier_type,
     )
     if not act_verdict.allowed:
         return _answer_refusal(

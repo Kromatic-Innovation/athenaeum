@@ -70,10 +70,12 @@ __all__ = [
     "attribution",
     "authorize",
     "authorize_recorded",
+    "DECISION_TYPE_RIGHTS",
     "config_unusable",
     "edit_permitted",
     "load_gate_config",
     "needs_attribution",
+    "required_right",
     "serves_over_http",
 ]
 
@@ -97,6 +99,9 @@ class Act:
     #: local operator later approves (``set_capture_rule``, athenaeum#3691). It is
     #: still listed over HTTP; applying a rule is the act, and arrives only locally.
     http_proposal_only: bool = False
+    #: True for an act that answers a queue item of any decision type. The right it
+    #: needs then depends on the item (:data:`DECISION_TYPE_RIGHTS`), ``right`` otherwise.
+    by_decision_type: bool = False
 
 
 def _acts(*acts: Act) -> Mapping[str, Act]:
@@ -115,8 +120,20 @@ ACTS: Mapping[str, Act] = _acts(
         "edit the relevance policy (over HTTP: file a proposal only)",
         http_proposal_only=True,
     ),
-    Act("decisions answer", Right.APPROVE, "cli", "answer a queue item from the command line"),
-    Act("ingest-answers", Right.APPROVE, "ingest", "apply answers recorded in a queue sidecar"),
+    Act(
+        "decisions answer",
+        Right.APPROVE,
+        "cli",
+        "answer a queue item from the command line",
+        by_decision_type=True,
+    ),
+    Act(
+        "ingest-answers",
+        Right.APPROVE,
+        "ingest",
+        "apply answers recorded in a queue sidecar",
+        by_decision_type=True,
+    ),
     Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
 )
 
@@ -129,6 +146,28 @@ TOOL_ACTS: frozenset[str] = frozenset(
 PROPOSAL_ONLY_OVER_HTTP: frozenset[str] = frozenset(
     name for name, a in ACTS.items() if a.http_proposal_only
 )
+
+
+#: Queue items whose answer is not an ``approve`` act. Answering a
+#: ``relevance-policy-edit`` item (a capture rule proposed over HTTP through
+#: ``set_capture_rule``) applies or discards that rule, which is the ``manage-policy``
+#: act: the same right a direct local ``set_capture_rule`` needs. Every other decision
+#: type is ``approve``.
+DECISION_TYPE_RIGHTS: Mapping[str, Right] = {"relevance-policy-edit": Right.MANAGE_POLICY}
+
+
+def required_right(name: str, decision_type: str | None = None) -> Right | None:
+    """The right the act *name* needs, for a queue item of *decision_type*; ``None`` if unregistered.
+
+    *decision_type* matters only for an act that answers queue items
+    (``decisions answer``, ``ingest-answers``); it is ignored for every other act.
+    """
+    act = ACTS.get(name)
+    if act is None:
+        return None
+    if act.by_decision_type and decision_type is not None:
+        return DECISION_TYPE_RIGHTS.get(decision_type, act.right)
+    return act.right
 
 
 def act_named(name: str) -> Act | None:
@@ -223,21 +262,26 @@ def authorize(
     config: Mapping[str, Any] | None,
     knowledge_root: Path | str | None = None,
     cache_dir: Path | str | None = None,
+    decision_type: str | None = None,
 ) -> ActVerdict:
-    """Decide whether *caller* may perform the registered act *name*; the decision is logged.
+    """Decide whether *caller* may perform the registered act *name*.
 
     An unregistered name is refused. The channel the caller arrived by must be
-    local, whatever the policy says.
+    local, whatever the policy says. For an act that answers a queue item, the
+    right checked follows the item's *decision_type* (:func:`required_right`).
+    The decision is written to the access decision log; a refusal because the
+    ``athenaeum.yaml`` cannot be trusted goes to the Python logger only, since the
+    decision log is configured from that same file.
     """
-    act = ACTS.get(name)
-    if act is None:
+    right = required_right(name, decision_type)
+    if right is None:
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
     unusable = config_unusable(knowledge_root)
     if unusable is not None:
         return _refused_unusable_config(unusable)
-    return _authorizer(config, knowledge_root, cache_dir).check_act(caller, act.right)
+    return _authorizer(config, knowledge_root, cache_dir).check_act(caller, right)
 
 
 def attribution(verdict: ActVerdict) -> dict[str, str]:
@@ -260,21 +304,24 @@ def authorize_recorded(
     config: Mapping[str, Any] | None,
     knowledge_root: Path | str | None = None,
     cache_dir: Path | str | None = None,
+    decision_type: str | None = None,
 ) -> ActVerdict:
     """At ingestion: the right of the *recorded* actor of an edit, never the librarian's.
 
     *actor* is the attribution :func:`attribution` wrote, or ``None`` for an edit
     that carries none (a hand edit), which is the operator at ``local-account``.
+    For an act that answers a queue item, the right checked follows the item's
+    *decision_type* (:func:`required_right`). Logging is as for :func:`authorize`.
     """
-    act = ACTS.get(name)
-    if act is None:
+    right = required_right(name, decision_type)
+    if right is None:
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
     unusable = config_unusable(knowledge_root)
     if unusable is not None:
         return _refused_unusable_config(unusable)
-    return _authorizer(config, knowledge_root, cache_dir).check_recorded(actor, act.right)
+    return _authorizer(config, knowledge_root, cache_dir).check_recorded(actor, right)
 
 
 @dataclass(frozen=True)

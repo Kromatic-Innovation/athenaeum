@@ -549,13 +549,15 @@ class AccessAuthorizer:
             return None
         found = registry.get(ident)
         if found is None:
-            bare = ident.partition(":")[2]
-            found = registry.get(bare) if bare else None
-        if found is None:
+            # Only the ``person:`` prefix is a spelling of a registry person; any
+            # other prefix (``service:``, ``agent:``, a typo) is not stripped.
+            prefix, sep, bare = ident.partition(":")
+            found = registry.get(bare) if sep and prefix == "person" and bare else None
+        if found is None or found.kind != PrincipalKind.PERSON.value:
             return None
-        # A grant and the policy's ``operator`` name a principal ``person:<id>`` /
-        # ``service:<id>``; the registry file lists the bare id.
-        return found.id if ":" in found.id else f"{found.kind}:{found.id}"
+        # A grant and the policy's ``operator`` name a person ``person:<id>``; the
+        # registry file lists the bare id. A service is never a recorded person.
+        return found.id if ":" in found.id else f"person:{found.id}"
 
     def _act_verdict(
         self, caller: RequestContext, resolved: _Resolved, right: Right, location: str

@@ -3688,10 +3688,13 @@ def _answer_order_key(path: Path, answer: "DecisionAnswer | None") -> tuple[str,
 def _recorded_actor_refusal(
     wiki_root: Path, path: Path, answer: DecisionAnswer, config: dict | None
 ) -> DecisionAnswerOutcome | None:
-    """Refuse an answer whose RECORDED actor does not hold ``approve`` (athenaeum#3295).
+    """Refuse an answer whose RECORDED actor does not hold the right it needs (athenaeum#3295).
 
     Scheduled ingestion applies answers as the librarian, which holds no
-    ``approve`` of its own; the right checked is the recorded actor's. A
+    ``approve`` of its own; the right checked is the recorded actor's. That right
+    is ``approve``, except for a ``relevance-policy-edit`` item, whose answer applies
+    or discards a capture rule and needs ``manage-policy``
+    (:data:`athenaeum.access.acts.DECISION_TYPE_RIGHTS`). A
     single-user install (no ``access:`` block) is not asked: its answer files carry
     no attribution and its owner holds every right.
     """
@@ -3716,10 +3719,11 @@ def _recorded_actor_refusal(
         answer.acted_by or None,
         config=config,
         knowledge_root=wiki_root.parent,
+        decision_type=answer.decision_type,
     )
     if verdict.allowed:
         return None
-    message = f"the recorded actor may not approve this answer ({verdict.message}); not applied"
+    message = f"the recorded actor may not give this answer ({verdict.message}); not applied"
     log.warning("decision_answers: %s: %s", answer.decision_id, message)
     return DecisionAnswerOutcome(
         path=path,
