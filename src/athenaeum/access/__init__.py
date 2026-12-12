@@ -39,6 +39,9 @@ Exported:
   ``with acting_as(access.context.cli()), access.authorizing():`` (or the
   builder that fits them),
   so every store opened there asks :func:`decide` and logs the decision.
+* :mod:`athenaeum.access.source`, the engine-written source label of every raw item
+  and the stamper that writes it, as ``athenaeum.access.source`` (athenaeum#3293).
+  :func:`authorizing` installs the stamper beside the authorizer.
 * :mod:`athenaeum.access.xqueue`, the cross-store question queue, as
   ``athenaeum.access.xqueue``: a question about two stores that only readers of
   both may see (athenaeum#3302).
@@ -51,7 +54,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import context, install_key, xqueue
+    from athenaeum.access import context, install_key, source, xqueue
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -138,6 +141,7 @@ __all__ = [
     "compile_policy",
     "load_policy",
     "install_key",
+    "source",
     "xqueue",
 ]
 
@@ -211,6 +215,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.install_key")
+    if name == "source":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.source")
     if name == "xqueue":
         import importlib
 

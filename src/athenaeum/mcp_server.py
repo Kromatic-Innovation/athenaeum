@@ -3382,6 +3382,17 @@ def remember_write(
         return f"Error: value routing failed, nothing was written: {exc}"
 
     replaced_notes: list[str] = []
+    # athenaeum#3293: the engine writes `athenaeum_source`; a caller's own is dropped, and
+    # the reply says so (the stamper drops it again if one is still on the bytes).
+    from athenaeum import access as _access_source
+
+    screened_content, caller_label = _access_source.source.strip_label(screened_content)
+    if caller_label:
+        log.warning("remember: dropped a caller-supplied athenaeum_source")
+        replaced_notes.append(
+            "The note's own `athenaeum_source:` was dropped, because the engine writes "
+            "that label."
+        )
     final_content = _inject_provenance_frontmatter(
         screened_content,
         wiki_source,

@@ -91,6 +91,41 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
+  an engine-written `athenaeum_source` label (athenaeum#3293). It is added by
+  the command line, the hooks and every MCP tool call, as the last
+  frontmatter key (the first line's JSON key for a `.jsonl`), and no other
+  byte of the item changes. The core records the request id, signing time,
+  store, transport, submitter, who it was on behalf of, the asserter with its
+  authorship, host, device and a digest of the body. The verified remote
+  principal now reaches the item, and what a caller passed as `_asserter`,
+  `_on_behalf_of` or `_model` is copied under `declared`, not trusted as the
+  engine's own. Authorship is `declared` for an agent, `local-account` for the
+  command line, hooks and scheduled routines and `unknown` for a drop. A
+  caller-supplied `athenaeum_source` is dropped, logged and named in the
+  `remember` reply, whoever the caller is: the engine never trusts a label
+  in the bytes it is given, because the digest is unkeyed and anyone can
+  compute it. The only label that survives a rewrite is the one the store
+  already holds for an item it has adopted or written: a write over such an
+  item, through the facade, a transaction or a directory view, carries the
+  stored core over as it was, so no routine rewrites a core (a compile run
+  leaves every raw item's core byte-identical). A write over a dropped file
+  that nothing has adopted yet trusts nothing in it: the write adopts the new
+  bytes, stamped as a drop (a drop a multi-principal install holds is refused).
+  Where no screening is configured nothing adopts a dropped file, so every
+  stored raw file is read as the store's own there. A raw item a directory view creates (import-memory, the
+  correction batch writer, correction handoffs, drop restore) is stamped
+  too. Pages do not yet record the `request_id` of the raw items they were
+  compiled from. Only the write that creates
+  an item is stamped, not an append to one that exists; files starting with
+  `_` and files that are not `.md` or `.jsonl` are not items. On a
+  multi-principal install (an `access:` block) a dropped intake file is
+  attributed to the service mapped to its intake root; the policy has no
+  such mapping yet, so every dropped file is held in quarantine: adoption
+  leaves it where it is, unadopted, names it in the adoption report as
+  `quarantined` and logs it. A single-principal install attributes every
+  drop to its owner.
+
 - `chromadb` in the `vector` extra is now marked `python_version < "3.15"`, so
   `pip install athenaeum[vector]` succeeds on Python 3.15 (where `onnxruntime`
   has no wheel) instead of failing with `ResolutionImpossible`. Selecting
