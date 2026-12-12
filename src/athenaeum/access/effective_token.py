@@ -18,11 +18,16 @@ Rules, by store kind and item:
   * a ``user`` or ``witnessed`` token on an item whose label carries authorship
     ``declared`` ranks as ``claude`` whatever the asserter kind (``self`` or
     ``agent-inference``): a remote caller's claim of ``user`` is only a claim.
-    The same token at ``local-account`` (the operator's own command line or
-    local stdio call) is unchanged;
+    The same token at ``local-account`` (the command line, a hook, a hand edit or a
+    scheduled routine, as the stamper labels them) is unchanged;
   * an unlabelled legacy item whose token is ``user`` or ``witnessed`` ranks as
     ``claude``;
-  * every other token (third-party, service, script, ...) is unchanged.
+  * every other labelled item (a token other than ``user`` or ``witnessed`` whose
+    asserter is not ``self`` at ``declared``, or any token at ``local-account``) is
+    unchanged.
+
+A stored page value carries no label (``field_sources`` holds the source only), so an
+incumbent is always read as a legacy item.
 
 The declared claim stays in the record: nothing here rewrites a stored source.
 

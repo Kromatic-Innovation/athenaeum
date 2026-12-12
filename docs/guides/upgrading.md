@@ -16,21 +16,27 @@ effective token:
 
 | Item | Ranks as |
 | --- | --- |
-| Labelled, asserter `self` at authorship `declared` | `claude` (tier 6) |
+| Labelled, asserter `self` at authorship `declared`, any source type | `claude` (tier 6) |
 | Labelled `user` or `witnessed`, authorship `declared` (a remote agent's claim) | `claude` (tier 6) |
-| Labelled `user` or `witnessed`, authorship `local-account` (your own command line or local stdio) | unchanged |
+| Labelled `user` or `witnessed`, authorship `local-account` (command line, hook, hand edit, scheduled routine) | unchanged |
 | Unlabelled legacy item whose source is `user` or `witnessed` | `claude` (tier 6) |
-| Third-party, service or script source | its own type, unchanged |
+| Any other labelled source type | unchanged |
 
 The stored source is not rewritten: the declared claim stays in the record, and
 only the rank changes.
 
 **What to check.** A correction that relied on a remote `user:` claim winning a
-conflict now ties with, or loses to, other claims of the same effective rank, and
-is decided by the date tie-break or deferred as before. A page's own unlabelled
-`user:` value counts as a legacy item, so a remote correction no longer defers to
-it by rank alone. If you need a value to hold, make the change from the command
-line or by hand-editing the file on the machine that holds the store.
+conflict now ranks as `claude`, so it ties with other `claude` claims and is
+decided by the date tie-break, or is deferred as before.
+
+**A stored value is not protected by how it was written.** A page records only
+the source of a stored value, not who wrote it, so the label's authorship is
+not available when a later correction is compared against it. On a
+multi-principal install every stored `user` or `witnessed` page value is read as
+a legacy item and ranks as `claude`. That includes a value you wrote from the
+command line or by hand. A later remote correction therefore ties with it and
+can win on the date tie-break. Review such pages after a remote correction
+touches them.
 
 ## I want to upgrade to 0.35.0
 

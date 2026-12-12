@@ -93,20 +93,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - **BREAKING:** on an install with an `access:` block that has more than one
   principal, a claim of `user` or `witnessed` no longer ranks at precedence
-  tier 1 on its own word (athenaeum#3294). Field corrections and
-  supersession rank a claim by its effective token: an item whose label names
-  its asserter as `self` at authorship `declared`, a `user` or `witnessed`
-  item whose label carries authorship `declared` (a remote agent's claim),
-  and an unlabelled legacy item whose source is `user` or `witnessed`, rank
-  as `claude` (tier 6); a `user` or `witnessed` item at `local-account` (the
-  operator's own command line or local stdio call), and any third-party,
-  service or script token, are unchanged. The stored source is not
-  rewritten, so the declared claim stays in the record. A page's own
-  unlabelled `user:` value is a legacy item too, so on such an install a
-  remote correction no longer defers to it by rank. A single-user install
-  with no `access:` block ranks exactly as before. `athenaeum.access` gains
-  `effective_source_token` and `effective_source`; `athenaeum.precedence` is
-  unchanged.
+  tier 1 on its own word (athenaeum#3294). Field corrections and supersession
+  rank a claim by its effective token, and these rank as `claude` (tier 6): an
+  item whose label names its asserter as `self` at authorship `declared`
+  (whatever its token), a `user` or `witnessed` item whose label carries
+  authorship `declared` (a remote agent's claim), and an unlabelled legacy
+  item whose source is `user` or `witnessed`. A `user` or `witnessed` item at
+  authorship `local-account` (the command line, a hook, a hand edit or a
+  scheduled routine) and any other labelled token are unchanged. The stored
+  source is not rewritten, so the declared claim stays in the record. A page
+  records only the source of a stored value, not who wrote it, so on such an
+  install every stored `user` or `witnessed` page value is read as a legacy
+  item and ranks as `claude`: a later remote correction ties with it and can
+  win on the date tie-break, including over a value the operator wrote from
+  the command line. A single-user install with no `access:` block ranks
+  exactly as before. `athenaeum.access` gains `effective_source_token` and
+  `effective_source`; `athenaeum.precedence` is unchanged.
 - Every raw `.md` and `.jsonl` item the engine writes or adopts now carries
   an engine-written `athenaeum_source` label (athenaeum#3293). It is added by
   the command line, the hooks and every MCP tool call, as the last

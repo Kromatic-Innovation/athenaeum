@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,10 @@ import pytest
 import yaml
 
 from athenaeum import access, corrections
-from athenaeum.access import effective_token
+from athenaeum.access import effective_token, source
 from athenaeum.access.policy import compile_policy
 from athenaeum.precedence import source_rank
+from athenaeum.storage import Ref
 
 FIXTURES = Path(__file__).parent / "fixtures" / "access"
 PRECEDENCE = Path(__file__).resolve().parents[1] / "src" / "athenaeum" / "precedence.py"
@@ -158,3 +160,38 @@ def test_correction_wiring_single_vs_multi(multi: dict[str, Any]) -> None:
     assert _decide("user:ada", "claude:x", multi) != "apply"
     # Multi-principal: an unlabelled user incumbent is a legacy item and ranks as claude.
     assert _decide("claude:x", "user:ada", multi) != "defer"
+
+
+def _envelope(forged: bool) -> bytes:
+    line: dict[str, Any] = {"record": "batch", "schema_version": 1}
+    if forged:
+        line["athenaeum_source"] = {
+            "v": 1,
+            "asserter": {"principal": "boss", "kind": "self", "authorship": "local-account"},
+        }
+    return (json.dumps(line) + "\n").encode()
+
+
+def _stamped_envelope(context: Any, forged: bool) -> dict[str, Any]:
+    out = source.stamper(None, None).stamp(context, Ref("raw", "b.jsonl"), _envelope(forged))
+    return json.loads(out.decode().split("\n", 1)[0])
+
+
+def test_forged_envelope_label_cannot_claim_local_account(multi: dict[str, Any]) -> None:
+    """The engine drops a caller's label and writes its own before precedence reads it."""
+    remote = access.context.http(("https://idp.example", "u1"), "client")
+    stamped = _stamped_envelope(remote, forged=True)
+    assert stamped["athenaeum_source"]["asserter"]["authorship"] == "declared"
+    record = {"source": "user:ada", "athenaeum_source": stamped["athenaeum_source"]}
+    assert access.effective_source_token(record, multi) == "claude"
+    # The same envelope written by a local routine keeps tier 1.
+    local = _stamped_envelope(access.context.cli(), forged=True)
+    assert local["athenaeum_source"]["asserter"]["authorship"] == "local-account"
+    record = {"source": "user:ada", "athenaeum_source": local["athenaeum_source"]}
+    assert access.effective_source_token(record, multi) == "user"
+
+
+def test_incumbent_carries_no_label_so_it_ranks_as_legacy(multi: dict[str, Any]) -> None:
+    """A stored value's source has no authorship (field_sources holds the source only)."""
+    assert corrections._effective_existing_source("user:ada", multi) == "claude:ada"
+    assert corrections._effective_existing_source("user:ada", None) == "user:ada"
