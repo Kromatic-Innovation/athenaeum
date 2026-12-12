@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.init import _INDEX_CONTENT, _SCHEMA_FILES, _SUBDIRS, init_knowledge_dir
+from tests.conftest import disable_git_background_work
 
 
 def test_fresh_init_creates_dirs(tmp_path: Path) -> None:
@@ -597,6 +598,7 @@ def test_copying_into_a_refused_destination_exits_cleanly_and_writes_nothing(
     from athenaeum.init import copy_example_rules, copy_templates
 
     root = init_knowledge_dir(tmp_path / "knowledge")
+    disable_git_background_work(root)  # the snapshot lists .git (athenaeum#3934)
     before = _snapshot(root)
     for copy, what in ((copy_templates, "templates"), (copy_example_rules, "rules")):
         with pytest.raises(SystemExit) as excinfo:

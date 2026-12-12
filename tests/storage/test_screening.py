@@ -23,6 +23,7 @@ from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import ANY, ConflictError, Key
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.screen import ScreeningError, Span
+from tests.conftest import disable_git_background_work
 from tests.storage.facade_support import (  # noqa: F401
     RecordingAuthorizer,
     _store_locations,
@@ -281,6 +282,7 @@ def git_store(tmp_path: Path, **kw: Any) -> tuple[StorageFacade, Path, Path]:
     root = tmp_path / "knowledge"
     root.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    disable_git_background_work(root)  # tree_bytes reads .git (athenaeum#3934)
     git(root, "remote", "add", "origin", str(remote))
     store = open_store(
         config(history="git"),
