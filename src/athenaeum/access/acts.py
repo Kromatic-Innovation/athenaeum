@@ -157,7 +157,7 @@ DECISION_TYPE_RIGHTS: Mapping[str, Right] = {"relevance-policy-edit": Right.MANA
 
 
 def required_right(name: str, decision_type: str | None = None) -> Right | None:
-    """The right the act *name* needs, for a queue item of *decision_type*; ``None`` if unregistered.
+    """The right the act *name* needs for an item of *decision_type*; ``None`` if unregistered.
 
     *decision_type* matters only for an act that answers queue items
     (``decisions answer``, ``ingest-answers``); it is ignored for every other act.
