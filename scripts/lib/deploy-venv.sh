@@ -17,6 +17,10 @@
 #     new venv is built at its final path, never renamed, because a venv's
 #     console-script shebangs and activate scripts embed the path it was
 #     built at.) An interrupted run is undone by athenaeum_venv_restore_parked.
+#   * A rebuild holds `.venv.lock` (a directory recording the holder's PID)
+#     for its whole run. Recovery never touches `.venv`/`.venv.old` while a
+#     live process holds that lock, so a deploy-sync run during a guard
+#     rebuild cannot mistake the half-built `.venv` for a dead run's leftovers.
 #   * Never run `-m venv` over an existing venv, with or without `--clear`: a
 #     venv is only ever created into a directory that does not exist yet.
 #   * Install through `<venv>/bin/python -m pip`, never `bin/pip`.
@@ -66,7 +70,8 @@ athenaeum_python_satisfies() {
 #   keep     the venv's own interpreter is fine: install into it, nothing else
 #   rebuild  the venv exists but its interpreter is unusable, no longer meets
 #            requires-python, or differs from the explicitly forced one
-#            ($2, optional absolute interpreter path): build beside and swap
+#            ($2, optional absolute interpreter path): park the old venv as
+#            .venv.old and build the new one in place (athenaeum_venv_rebuild)
 athenaeum_venv_plan() {
   local dir="${1:-.}" forced="${2:-}" floor vpy="$1/.venv/bin/python"
   if [ ! -e "$dir/.venv" ]; then
@@ -90,12 +95,83 @@ athenaeum_venv_plan() {
   printf 'keep'
 }
 
+# Exit status for "another live process holds the venv lock" (EX_TEMPFAIL).
+ATHENAEUM_VENV_BUSY=75
+
+# The venv lock: `<dir>/.venv.lock`, created with mkdir (atomic, and portable;
+# macOS ships no flock) and holding a `pid` file. It is held by the deploy
+# script's own process ($$, which a `( ... )` subshell keeps), for the whole of
+# a rebuild and of deploy-sync's restore+install. Returns:
+#   0   acquired now (the caller releases it)
+#   2   already held by this process (the caller must NOT release it)
+#   75  held by another live process: nothing was touched
+#   1   could not create it
+# A lock whose PID is dead is a crashed run's: it is removed and retaken. A lock
+# with no PID yet is treated as live (its holder may be between mkdir and the
+# pid write) unless it is over a minute old.
+athenaeum_venv_lock_acquire() {
+  local dir="${1:-.}" lock pid tries=0
+  lock="${1:-.}/.venv.lock"
+  while [ "$tries" -lt 2 ]; do
+    tries=$((tries + 1))
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n' "$$" >"$lock/pid"
+      return 0
+    fi
+    [ -d "$lock" ] || return 1
+    pid="$(head -1 "$lock/pid" 2>/dev/null)"
+    case "$pid" in
+      '' | *[!0-9]*)
+        if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+          echo "deploy-venv: removing ${lock} with no holder PID (left by a crashed run)" >&2
+          rm -rf "$lock"
+          continue
+        fi
+        echo "deploy-venv: ${lock} is being taken by another run; leaving ${dir}/.venv alone. If no deploy is running: rm -rf ${lock}" >&2
+        return "$ATHENAEUM_VENV_BUSY"
+        ;;
+    esac
+    [ "$pid" = "$$" ] && return 2
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "deploy-venv: a venv rebuild is in progress in ${dir} (pid ${pid}); leaving ${dir}/.venv alone. Re-run after it finishes." >&2
+      return "$ATHENAEUM_VENV_BUSY"
+    fi
+    echo "deploy-venv: removing stale ${lock} (pid ${pid} is not running)" >&2
+    rm -rf "$lock"
+  done
+  return 1
+}
+
+# Release the venv lock, but only if this process holds it.
+athenaeum_venv_lock_release() {
+  local lock="${1:-.}/.venv.lock"
+  [ "$(head -1 "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"
+  return 0
+}
+
 # Crash recovery for a rebuild that died while the old venv was parked as
-# `.venv.old`: put it back as `.venv`. With `.venv.old` present, whatever sits
-# at `.venv` is the partial build of the dead run (or nothing), so it is
-# removed first. $1 is the deploy checkout (default: cwd). Callers run this
-# before planning, so a half-finished rebuild never reads as "no venv yet".
+# `.venv.old`: put it back as `.venv`. Runs only under the venv lock, so it
+# never acts while a live rebuild owns `.venv`/`.venv.old`: then it touches
+# nothing and returns ATHENAEUM_VENV_BUSY (75). With the lock free or stale,
+# whatever sits at `.venv` beside a `.venv.old` is the partial build of the
+# dead run (or nothing), so it is removed first. $1 is the deploy checkout
+# (default: cwd). Callers run this before planning, so a half-finished rebuild
+# never reads as "no venv yet".
 athenaeum_venv_restore_parked() {
+  local dir="${1:-.}" rc out
+  athenaeum_venv_lock_acquire "$dir"
+  rc=$?
+  case "$rc" in
+    0 | 2) ;;
+    *) return "$rc" ;;
+  esac
+  _athenaeum_venv_restore_parked_locked "$dir"
+  out=$?
+  [ "$rc" = 0 ] && athenaeum_venv_lock_release "$dir"
+  return "$out"
+}
+
+_athenaeum_venv_restore_parked_locked() {
   local dir="${1:-.}"
   [ -d "$dir/.venv.old" ] || return 0
   echo "deploy-venv: restoring ${dir}/.venv.old left by an interrupted rebuild" >&2
@@ -109,16 +185,36 @@ athenaeum_venv_restore_parked() {
 # Park-then-build-in-place rebuild. Run from the deploy checkout (cwd = <dir>).
 #   $1    absolute path of the interpreter to build the new venv with
 #   $2..  the full `pip install` argument list (e.g. -q -e ".[mcp]" -c x.txt)
-# The old venv is parked as `.venv.old`, the new one is created directly as
-# `.venv` (a directory that does not exist, so `-m venv` never runs over an
-# existing venv) and installed through its own `python -m pip`, so every
-# shebang and activate script names `.venv` and nothing is rewritten later.
-# Success removes `.venv.old`; ANY failure removes the new `.venv`, puts the
-# old one back and returns non-zero with the reason on stderr.
-athenaeum_venv_rebuild() {
+# The whole rebuild holds the venv lock (see athenaeum_venv_lock_acquire), so a
+# concurrent restore never touches it; a live holder elsewhere makes it return
+# ATHENAEUM_VENV_BUSY without touching anything. The old venv is parked as
+# `.venv.old`, the new one is created directly as `.venv` (a directory that
+# does not exist, so `-m venv` never runs over an existing venv) and installed
+# through its own `python -m pip`, so every shebang and activate script names
+# `.venv` and nothing is rewritten later. Success removes `.venv.old`; ANY
+# failure removes the new `.venv`, puts the old one back and returns non-zero
+# with the reason on stderr. The body is a subshell so its EXIT/signal trap,
+# which releases the lock on every exit path, never replaces a caller's trap.
+athenaeum_venv_rebuild() (
+  py="$1"
+  shift
+  athenaeum_venv_lock_acquire .
+  rc=$?
+  case "$rc" in
+    0) trap 'athenaeum_venv_lock_release .' EXIT
+       trap 'exit 130' INT
+       trap 'exit 143' TERM
+       trap 'exit 129' HUP ;;
+    2) ;;
+    *) exit "$rc" ;;
+  esac
+  _athenaeum_venv_rebuild_locked "$py" "$@"
+)
+
+_athenaeum_venv_rebuild_locked() {
   local py="$1" venv=".venv" old=".venv.old"
   shift
-  athenaeum_venv_restore_parked . || return 1
+  _athenaeum_venv_restore_parked_locked . || return 1
   if [ -e "$venv" ]; then
     mv "$venv" "$old" || {
       echo "deploy-venv: cannot park ${venv} as ${old}; existing ${venv} left untouched" >&2

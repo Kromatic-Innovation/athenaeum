@@ -549,7 +549,8 @@ def test_deploy_sync_refuses_to_repoint_a_venv_below_requires_python(
 ) -> None:
     # athenaeum#3870: a venv whose own interpreter no longer meets
     # requires-python is never re-pointed in place by the sync; it names the
-    # guard's build-beside rebuild and exits non-zero without installing.
+    # guard's park-then-build-in-place rebuild and exits non-zero without
+    # installing.
     _require_bash()
     capture = tmp_path / "pip-argv.txt"
     _install_fake_pip(git_checkout, capture)

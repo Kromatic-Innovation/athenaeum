@@ -251,6 +251,16 @@ fi
 # at the last install. Skippable (ATHENAEUM_SYNC_REINSTALL=0) for callers that
 # just want the fetch+stamp (e.g. --check-adjacent tooling, tests).
 if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
+  # Hold the venv lock across the restore and the install, so neither acts on
+  # a .venv that a live guard rebuild is building right now.
+  lock_rc=0
+  athenaeum_venv_lock_acquire "$dir" || lock_rc=$?  # `||`: set -e must not exit here
+  if [ "$lock_rc" = "$ATHENAEUM_VENV_BUSY" ]; then
+    echo "deploy-sync: ${dir}/.venv is being rebuilt by another run; not reinstalling. Re-run after it finishes." >&2
+    exit 1
+  fi
+  [ "$lock_rc" = 0 ] || { echo "deploy-sync: cannot take ${dir}/.venv.lock" >&2; exit 1; }
+  trap 'athenaeum_venv_lock_release "$dir"' EXIT  # released on every exit below
   # `.venv/bin/python -m pip`, never `.venv/bin/pip` (athenaeum#3870): a bin/pip
   # shebang can name a different interpreter than bin/python, and whatever it
   # names becomes the interpreter the deploy runs on.
@@ -270,6 +280,8 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
   else
     echo "deploy-sync: no venv python at $venv_py — skipping reinstall" >&2
   fi
+  athenaeum_venv_lock_release "$dir"
+  trap - EXIT
 fi
 
 # Stamp the deploy checkout ($dir) using the stamp script shipped alongside
