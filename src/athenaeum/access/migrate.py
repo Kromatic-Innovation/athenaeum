@@ -826,11 +826,11 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
         # Identity grants from the allow-list are read only, but a declared role can give
         # propose or compile, and the read-set check evaluates only the read right. So the
         # plan never says the cap is kept; it names who now holds a write right.
-        extra: dict[str, set[str]] = {}
+        write_rights: dict[str, set[str]] = {}
         for grant in grants[1:]:
             held_rights = {r for r in grant.get("rights", ()) if r != Right.READ.value}
             if held_rights:
-                extra.setdefault(str(grant["to"]), set()).update(held_rights)
+                write_rights.setdefault(str(grant["to"]), set()).update(held_rights)
         notes.append(
             "read-only clients (" + ", ".join(read_only_clients) + ") are registered as plain "
             "hosts; the read-only marker is not carried into the policy"
@@ -838,9 +838,11 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
                 ". WARNING: these principals hold a right other than read from a "
                 "_store/access.yaml declaration, which the read-only cap does not bound in "
                 "the new policy: "
-                + "; ".join(f"{who} ({', '.join(sorted(r))})" for who, r in sorted(extra.items()))
+                + "; ".join(
+                    f"{who} ({', '.join(sorted(r))})" for who, r in sorted(write_rights.items())
+                )
                 + ". Review these grants before applying"
-                if extra
+                if write_rights
                 else "; no declared grant holds a right other than read"
             )
         )
