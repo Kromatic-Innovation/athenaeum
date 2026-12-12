@@ -159,6 +159,9 @@ athenaeum_venv_lock_release() {
 # never reads as "no venv yet".
 athenaeum_venv_restore_parked() {
   local dir="${1:-.}" rc out
+  # Nothing parked and no lock: nothing to recover, and no lock is taken, so
+  # concurrent guard runs on a clean tree never contend for it.
+  [ -e "$dir/.venv.old" ] || [ -e "$dir/.venv.lock" ] || return 0
   athenaeum_venv_lock_acquire "$dir"
   rc=$?
   case "$rc" in
