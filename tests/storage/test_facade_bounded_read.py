@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 
+from athenaeum.storage import StorageFacade
 from tests.storage.facade_support import _store_locations, as_owner, facade  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("as_owner")
 
 
-def test_a_bounded_facade_read_returns_the_leading_bytes(tmp_path: Path) -> None:
-    store = facade(tmp_path)
+def test_a_bounded_facade_read_returns_the_leading_bytes(store: StorageFacade) -> None:
     store.pages.put("a.md", b"0123456789")
     ref = store.pages.ref("a.md")
     assert store.read(ref, max_bytes=4) == b"0123"

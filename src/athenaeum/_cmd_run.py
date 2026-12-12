@@ -248,10 +248,12 @@ def _record_intake_roots(knowledge_root: Path) -> None:
     are then not read until the operator lists them.
     """
     from athenaeum.config import StorageConfigError
-    from athenaeum.storage import record_intake_roots
+    from athenaeum.storage import AccessDenied, BackendKeyError, local, record_intake_roots
 
     try:
         record_intake_roots(knowledge_root)
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
     except (StorageConfigError, OSError) as exc:
         logging.getLogger(__name__).error(
             "linked intake folders were not recorded, and are not read: %s", exc

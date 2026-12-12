@@ -220,6 +220,8 @@ __all__ = [
     "append_file",
     "dir_view",
     "facade_for",
+    "as_store",
+    "as_ref",
     "IntakeRoot",
     "intake_root_containing",
     "intake_root_leads_to",
@@ -371,6 +373,8 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.undo", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
+    "as_store": ("athenaeum.storage.facade", "as_store"),
+    "as_ref": ("athenaeum.storage.facade", "as_ref"),
     "StoreLease": ("athenaeum.storage.filestore", "Lease"),
     "StoreLeaseHeldError": ("athenaeum.storage.filestore", "LeaseHeldError"),
 }
