@@ -7675,8 +7675,9 @@ def resolve_contact_details(config: dict[str, Any] | None) -> tuple[str, str | N
 
     Returns ``("protect", <location>)`` when the access block routes
     contact-class values to a vault location, ``("readable", None)`` when it
-    leaves them in place, and ``None`` when no choice is written (no
-    ``access:`` block, or one without the key). The full block is validated by
+    switches routing off for them (new values stay where they are written),
+    and ``None`` when no choice is written (no ``access:`` block, or one without
+    the key). The full block is validated by
     :func:`athenaeum.access.load_policy`; this resolver reads only the one key,
     so the storage seam can honour it without importing the access package.
 
@@ -7743,7 +7744,11 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
     ``access.contact_details: {protect: <location>}`` (athenaeum#3304) forces
     the contact class (:data:`CONTACT_DETAILS_CLASS`) to ``route``. With the
     switch otherwise off it sets ``enabled`` and switches every other defined
-    class ``off``, so only contact details are routed.
+    class ``off``, so only contact details are routed. ``access.contact_details:
+    readable`` sets the contact class to ``off``: its values are not routed, even
+    when ``sensitivity.routing.enabled`` is on and a ``storage.routes`` rule names
+    the class. Either choice overrides ``sensitivity.routing.classes.<contact
+    class>``.
 
     Raises :class:`SensitivityRoutingConfigError` on a malformed ``enabled``
     value (yaml value that isn't a bool, or an env value that isn't
@@ -7798,10 +7803,12 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
                 "expected 1/true/yes/on or 0/false/no/off."
             ) from exc
 
-    # athenaeum#3304: ``access.contact_details: {protect: <location>}`` routes the
-    # contact class whatever the global switch says. When the switch is off, it
-    # turns routing on for that class alone: every other defined class is
-    # switched off, so it is screened exactly as it was before.
+    # athenaeum#3304: ``access.contact_details`` is the operator's explicit choice for the
+    # contact class and is authoritative over ``sensitivity.routing.classes.pii`` either way.
+    # ``protect`` routes the class whatever the global switch says; when the switch is off it
+    # turns routing on for that class alone (every other defined class is switched off, so it is
+    # screened exactly as it was before). ``readable`` switches the class ``off``, so no value of
+    # it is routed, whatever a ``storage.routes`` rule for it says.
     choice = resolve_contact_details(config)
     if choice is not None and choice[0] == "protect":
         if not enabled:
@@ -7810,6 +7817,8 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
             for name in others - {CONTACT_DETAILS_CLASS}:
                 classes[name] = {"action": "off"}
         classes[CONTACT_DETAILS_CLASS] = {"action": "route"}
+    elif choice is not None:
+        classes[CONTACT_DETAILS_CLASS] = {"action": "off"}
 
     return {"enabled": enabled, "classes": classes}
 

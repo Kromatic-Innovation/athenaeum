@@ -19,9 +19,12 @@ A shared deployment refuses to start without an ``access:`` policy, and without
 an explicit ``access.contact_details`` choice. The built-in contact-details
 read policy (``{access: personal}`` on the ``pii`` class) is gone, so nothing
 else decides who reads contact details: ``{protect: <location>}`` routes the
-class to that vault location, whose grants then decide; ``readable`` leaves the
-values where they are. Both refusals name ``athenaeum access migrate`` and the
-locations that hold contact-class values today.
+class to that vault location, whose grants then decide; ``readable`` switches
+routing off for the class, so new values stay where they are written, whatever
+``sensitivity.routing`` or a ``storage.routes`` rule says. Both refusals name
+``athenaeum access migrate`` and where the configuration sends contact-class
+values (:func:`contact_span_holders`); that is configuration, not stored data,
+so pages written under an earlier configuration may still hold values.
 
 A single-user install is not refused. It shows a one-time notice that the
 built-in policy was removed; nothing it reads changes, because the owner
@@ -61,6 +64,9 @@ __all__ = [
     "startup_refusal",
 ]
 
+#: The keys of the pre-policy ``access:`` block, which carries no ``version``.
+_LEGACY_KEYS = frozenset({"principals"})
+
 #: The key the one-time notice is recorded under in the ``access_notices`` state.
 _NOTICE_KEY = "contact-details-read-policy-removed"
 
@@ -71,8 +77,8 @@ CONTACT_NOTICE = (
     "Nothing changes for this install: it has one owner, who already reads "
     "everything. A deployment that can admit more than one principal must now "
     "choose with access.contact_details: `{protect: <location>}` routes contact "
-    "details to that vault location, `readable` leaves them in place. This notice "
-    "is shown once."
+    "details to that vault location, `readable` stops routing them, so new "
+    "values stay where they are written. This notice is shown once."
 )
 
 
@@ -108,13 +114,18 @@ def contact_details_choice(config: Mapping[str, Any] | None) -> ContactDetails:
 def _policy(config: Mapping[str, Any] | None) -> Policy | None:
     """The compiled ``access:`` policy, or ``None`` when there is none.
 
-    A block without ``version`` is not a policy: it is the principals-only block
-    that predates the policy schema (``access.principals``), which ``athenaeum
-    access migrate`` carries over. Raises :class:`PolicyError` for an invalid
-    versioned block.
+    Only the principals-only block that predates the policy schema (a mapping
+    whose keys are all ``principals``, or an empty one), which ``athenaeum
+    access migrate`` carries over, is "no policy". Every other block goes to
+    :func:`compile_policy`, exactly as :func:`athenaeum.access.load_policy`
+    treats it, so a block with ``grants`` but no ``version`` raises
+    :class:`PolicyError` (``access.version`` is required) rather than passing as
+    "no policy". Raises :class:`PolicyError` for an invalid block.
     """
     block = config.get("access") if isinstance(config, Mapping) else None
-    if not isinstance(block, Mapping) or "version" not in block:
+    if not isinstance(block, Mapping):
+        return None
+    if "version" not in block and set(block) <= _LEGACY_KEYS:
         return None
     return compile_policy(block)
 
@@ -134,6 +145,10 @@ def shared_reasons(
     policy, or ``None`` when there is none.
     """
     reasons: list[str] = []
+    # An HTTP server with no auth issuer is not counted, even with ``--audience
+    # owner``: ``serve`` refuses any non-loopback bind while no issuer is
+    # configured (``_non_loopback_bind_refusal``), so no remote caller can reach
+    # it, and a loopback server serves only the local owner.
     if transport == "http" and authenticated:
         reasons.append("it serves HTTP with an auth issuer configured")
     if audience_kind == "roles":
@@ -144,10 +159,12 @@ def shared_reasons(
 
 
 def contact_span_holders(config: Mapping[str, Any] | None) -> tuple[str, ...]:
-    """Where contact-class values are held under *config*, as short phrases.
+    """Where *config* sends contact-class values, as short phrases.
 
-    The locations value routing writes them to when it routes the contact
-    class, or the pages themselves when it does not. Never raises: a
+    Computed from configuration alone, never from stored data: the locations
+    value routing writes new values to when it routes the contact class, or the
+    pages themselves when it does not. Pages written under an earlier
+    configuration may still contain values this does not name. Never raises: a
     configuration that cannot be read is named as such.
     """
     cfg = dict(config) if isinstance(config, Mapping) else None
@@ -174,9 +191,11 @@ def contact_span_holders(config: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 def _holders_text(config: Mapping[str, Any] | None) -> str:
     return (
-        f"Contact-class values (sensitivity class {CONTACT_DETAILS_CLASS!r}) are held in: "
+        f"Under this configuration contact-class values (sensitivity class "
+        f"{CONTACT_DETAILS_CLASS!r}) are written to: "
         + "; ".join(contact_span_holders(config))
-        + "."
+        + ". This reads the configuration, not stored data: pages written earlier "
+        "may still contain contact values."
     )
 
 
@@ -216,8 +235,8 @@ def startup_refusal(
     value; a ``protect`` location that is unknown or inside the corpus; a
     shared deployment (:func:`shared_reasons`) with no ``access:`` policy; and
     a shared deployment whose policy makes no ``contact_details`` choice. The
-    last two messages name ``athenaeum access migrate`` and the locations that
-    hold contact-class values (:func:`contact_span_holders`).
+    last two messages name ``athenaeum access migrate`` and where the
+    configuration sends contact-class values (:func:`contact_span_holders`).
     """
     try:
         policy = _policy(config)

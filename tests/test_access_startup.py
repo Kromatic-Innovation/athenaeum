@@ -88,6 +88,17 @@ def created(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
+def _routing_on(choice: Any, pii_rule: bool) -> dict[str, Any]:
+    """Routing enabled, optionally with a ``storage.routes`` rule for the contact class."""
+    config: dict[str, Any] = {
+        "access": {"version": 2, "contact_details": choice},
+        "sensitivity": {"routing": {"enabled": True}},
+    }
+    if pii_rule:
+        config["storage"] = {"routes": [{"sensitivity_class": "pii", "to": ["excluded"]}]}
+    return config
+
+
 def _write(root: Path, text: str) -> None:
     (root / "athenaeum.yaml").write_text("search_backend: keyword\n" + text, encoding="utf-8")
 
@@ -112,6 +123,7 @@ class TestNoPolicyRefusal:
         assert f"athenaeum access migrate --path {knowledge}" in err
         assert "it serves HTTP with an auth issuer configured" in err
         assert "the pages that mention them (contact details are not routed)" in err
+        assert "reads the configuration, not stored data" in err
         assert created == []
 
     def test_a_role_audience_without_a_policy_is_refused(
@@ -133,7 +145,7 @@ class TestNoPolicyRefusal:
             + "storage:\n  routes:\n    - sensitivity_class: pii\n      to: [excluded]\n",
         )
         assert _serve(knowledge, *AUTH_ARGS) == 1
-        assert "held in: location 'excluded'" in capsys.readouterr().err
+        assert "written to: location 'excluded'" in capsys.readouterr().err
         assert created == []
 
     def test_a_principals_only_block_is_not_a_policy(
@@ -145,6 +157,46 @@ class TestNoPolicyRefusal:
         _write(knowledge, AUTH_YAML + "access:\n  principals: principals.yaml\n")
         assert _serve(knowledge, *AUTH_ARGS) == 1
         assert "has no access: policy" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            "access:\n  grants: []\n",
+            "access:\n  principals: principals.yaml\n  grants: []\n",
+        ],
+    )
+    def test_a_versionless_block_with_policy_keys_is_invalid_not_absent(
+        self, knowledge: Path, created: list[dict[str, Any]], capsys: pytest.CaptureFixture[str],
+        block: str,
+    ) -> None:
+        # Every other reader (``load_policy``) rejects a block with no ``version``;
+        # only the principals-only block predates the schema. Even a stdio install
+        # is told, rather than passing as "no policy".
+        _write(knowledge, block)
+        assert _serve(knowledge) == 1
+        err = capsys.readouterr().err
+        assert "the access: policy is invalid" in err
+        assert "access.version" in err
+        assert created == []
+
+    def test_owner_audience_over_http_without_an_issuer_cannot_reach_remote_callers(
+        self, knowledge: Path, created: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Why ``--audience owner`` with no issuer is not "shared": serve refuses a
+        # non-loopback bind while no issuer is configured, so only the local owner
+        # can connect.
+        assert (
+            _serve(knowledge, "--transport", "http", "--host", "0.0.0.0", "--audience", "owner")
+            == 1
+        )
+        assert "refusing to bind" in capsys.readouterr().err
+        assert created == []
+        assert (
+            access.shared_reasons(
+                None, transport="http", authenticated=False, audience_kind="owner"
+            )
+            == ()
+        )
 
     def test_owner_audience_and_plain_stdio_are_not_shared(self) -> None:
         for kind in ("unset", "owner"):
@@ -170,7 +222,7 @@ class TestNoContactDetailsRefusal:
         assert "contact_details: {protect: <location>}" in err
         assert "contact_details: readable" in err
         assert "athenaeum access migrate" in err
-        assert "held in:" in err
+        assert "are written to:" in err
         assert created == []
 
     def test_a_grant_beyond_the_owner_makes_a_stdio_install_shared(
@@ -287,6 +339,47 @@ class TestProtectRoutesContactDetails:
         config = {"access": {"version": 2, "contact_details": "readable"}}
         assert resolve_sensitivity_routing(config)["enabled"] is False
         assert route_for_sensitivity_class(CONTACT_DETAILS_CLASS, config) is None
+
+    @pytest.mark.parametrize("rule", [False, True], ids=["no-rule", "pii-rule"])
+    def test_readable_overrides_routing_enabled(self, tmp_path: Path, rule: bool) -> None:
+        config = _routing_on("readable", rule)
+        routing = resolve_sensitivity_routing(config)
+        assert routing["enabled"] is True
+        assert routing["classes"][CONTACT_DETAILS_CLASS] == {"action": "off"}
+        text = route_sensitive_values(
+            raw_ref="raw/note.md",
+            text=CONTACT_TEXT,
+            frontmatter=None,
+            config=config,
+            knowledge_root=tmp_path,
+        )
+        assert text == CONTACT_TEXT
+        assert not (tmp_path / "sensitivity").exists()
+        assert access.contact_span_holders(config) == (
+            "the pages that mention them (contact details are not routed)",
+        )
+
+    @pytest.mark.parametrize("rule", [False, True], ids=["no-rule", "pii-rule"])
+    def test_protect_overrides_routing_enabled(self, tmp_path: Path, rule: bool) -> None:
+        config = _routing_on({"protect": "excluded"}, rule)
+        assert resolve_sensitivity_routing(config)["classes"][CONTACT_DETAILS_CLASS] == {
+            "action": "route"
+        }
+        text = route_sensitive_values(
+            raw_ref="raw/note.md",
+            text=CONTACT_TEXT,
+            frontmatter=None,
+            config=config,
+            knowledge_root=tmp_path,
+        )
+        assert "dana@example.test" not in text
+        assert access.contact_span_holders(config) == ("location 'excluded'",)
+
+    def test_readable_wins_over_an_explicit_route_action(self) -> None:
+        config = _routing_on("readable", False)
+        config["sensitivity"]["routing"]["classes"] = {CONTACT_DETAILS_CLASS: {"action": "route"}}
+        routing = resolve_sensitivity_routing(config)
+        assert routing["classes"][CONTACT_DETAILS_CLASS] == {"action": "off"}
 
     def test_contact_spans_land_in_the_vault(self, tmp_path: Path) -> None:
         config = _protect()

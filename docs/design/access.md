@@ -495,10 +495,15 @@ place.
 admit more than one principal when it serves HTTP with an auth issuer (a
 single-user install included), when it pins an audience other than `owner`, or
 when its `access:` policy grants a right beyond the owner. Both refusals name
-`athenaeum access migrate` and the locations that hold contact-class values. A
-`protect` location must be a known location outside the corpus, and it routes
-the class whether or not `sensitivity.routing.enabled` is on (the other classes
-keep that switch). A single-user install is not refused: it shows a one-time
+`athenaeum access migrate` and the locations the configuration sends
+contact-class values to (read from configuration, not stored data: pages written
+earlier may still hold values). A `protect` location must be a known location
+outside the corpus, and it routes the class whether or not
+`sensitivity.routing.enabled` is on (the other classes keep that switch);
+`readable` switches routing off for the class. Either choice overrides
+`sensitivity.routing.classes.pii` and any `storage.routes` rule for it. An
+HTTP server with no auth issuer is not counted: `serve` refuses a non-loopback
+bind without one, so only the local owner can reach it. A single-user install is not refused: it shows a one-time
 notice that the built-in policy was removed, and `athenaeum status` shows the
 choice.
 

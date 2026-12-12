@@ -558,7 +558,8 @@ storage:
 classes keep their recognisers and routes but have no read policy
 (`SensitivityClass.read_policy` is `None`). Where contact details live is the
 access policy's `contact_details` choice instead: `{protect: <location>}`
-routes the `pii` class to that vault location, `readable` leaves it in place
+routes the `pii` class to that vault location, `readable` switches routing off
+for the class (new values stay where they are written)
 ([access.md](access.md) §11). A deployment that redefines `pii` in
 `sensitivity.classes` still sets its own read policy, as before.
 

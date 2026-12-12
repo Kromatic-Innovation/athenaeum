@@ -97,15 +97,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   deployment as shared when it serves HTTP with an auth issuer (a single-user
   install included), when it pins an audience other than `owner`, or when its
   `access:` policy grants a right beyond the owner. Both refusals name
-  `athenaeum access migrate` and the locations that hold contact details
-  today. The built-in `pii` class no longer carries a read policy (it was
+  `athenaeum access migrate` and the locations the configuration sends
+  contact details to (read from configuration, not stored data: pages written
+  earlier may still hold values). The built-in `pii` class no longer carries a read policy (it was
   `{access: personal}`); it keeps its recognisers and routes.
   `contact_details: {protect: <location>}` routes the class to that vault
   location, whose grants then decide who reads it, whether or not
   `sensitivity.routing.enabled` is on (other classes keep that switch);
-  `contact_details: readable` leaves the values in place. A `protect` location
-  must be a known storage location outside the corpus, and it takes
-  precedence over a `storage.routes` rule for `pii`. A single-user install is
+  `contact_details: readable` switches routing off for the class, so new values
+  stay where they are written. Either choice overrides
+  `sensitivity.routing.classes.pii` and any `storage.routes` rule for `pii`. A
+  `protect` location must be a known storage location outside the corpus. An
+  `access:` block with no `version` is a policy error unless it is the older
+  principals-only block, which counts as no policy. A single-user install is
   not refused and reads nothing differently: `serve` shows a one-time notice
   that the built-in policy was removed, and `athenaeum status` shows the
   choice on a `Contact details:` line. **Upgrading:** a shared deployment runs
