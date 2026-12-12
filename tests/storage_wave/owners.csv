@@ -136,7 +136,7 @@ wb24-metrics,tests/test_2421_provider_env_leak.py
 wb26-ops-health,tests/test_2762_key_mode_login.py
 wb25-ops-host,tests/test_2763_claude_cli_failure_reporting.py
 wx-shared,tests/test_2765_doctor_stock_install.py
-wb25-ops-host,tests/test_2766_init_disclosure_magnitude.py
+wa1-config,tests/test_2766_init_disclosure_magnitude.py
 wb05-mcp-memory,tests/test_2779_remote_remember_audience.py
 wb05-mcp-memory,tests/test_2781_remember_reply_path.py
 wa1-config,tests/test_3042_remember_recall_uncompiled.py

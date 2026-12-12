@@ -142,7 +142,6 @@ from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
 from athenaeum.config import (
-    DEFAULT_LIBRARIAN_MAX_API_CALLS,
     DEFAULT_LIBRARIAN_MAX_FILES,
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
@@ -530,8 +529,9 @@ DEFAULT_WIKI_ROOT = DEFAULT_KNOWLEDGE_ROOT / "wiki"
 # counts against the cap. The entity-tier loop is the enforcement point —
 # it is the last phase, so it defers remaining intake when the budget is
 # spent. The merge-phase resolver additionally has its own per-run cap
-# (`contradiction.resolve_max_per_run`).
-DEFAULT_MAX_API_CALLS = DEFAULT_LIBRARIAN_MAX_API_CALLS
+# (`contradiction.resolve_max_per_run`). The default is
+# `athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`, read through
+# `athenaeum.config.resolve_max_api_calls`.
 
 # Per-run intake batch size (issue athenaeum#232). Precedence: `--max-files` (CLI
 # flag, wins) > `ATHENAEUM_MAX_FILES` (env) > `librarian.max_files` (yaml)
@@ -636,7 +636,7 @@ DEFAULT_SESSION_END_RUNTIME_MARGIN = 120
 
 # Per-run caps ``cmd_session_end`` passes explicitly (issue athenaeum#896) instead of
 # falling through to the nightly-run defaults (``DEFAULT_MAX_FILES`` = 50,
-# ``DEFAULT_MAX_API_CALLS`` = 800). SessionEnd is INCREMENTAL and
+# ``DEFAULT_LIBRARIAN_MAX_API_CALLS`` = 800). SessionEnd is INCREMENTAL and
 # SESSION-scoped (``session=`` narrows ``ingest``'s new/changed detection to
 # one ``originSessionId``) — a single session's raw intake is a handful of
 # files, not a whole night's backlog, so the nightly-sized windows are far
@@ -4611,7 +4611,7 @@ def librarian_max_api_calls(config: dict[str, object] | None = None) -> int:
     Issue athenaeum#220. Environment override wins over the YAML setting so an
     operator can bump the cap on a single run without editing config.
     Negative or non-numeric values fall back to
-    :data:`DEFAULT_MAX_API_CALLS`. Mirrors
+    :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. Mirrors
     :func:`athenaeum.resolutions.resolve_max_per_run`.
     """
     return resolve_max_api_calls(config)
@@ -13573,7 +13573,7 @@ def run(
 
     ``max_api_calls`` is the run-level API call budget (issue athenaeum#220). When
     ``None`` (the default) it resolves via env ``ATHENAEUM_MAX_API_CALLS`` >
-    yaml ``librarian.max_api_calls`` > :data:`DEFAULT_MAX_API_CALLS`. An
+    yaml ``librarian.max_api_calls`` > :data:`~athenaeum.config.DEFAULT_LIBRARIAN_MAX_API_CALLS`. An
     explicit value (e.g. from the CLI flag) wins over all three.
 
     ``max_runtime`` is the run-level wall-clock deadline in seconds (issue
