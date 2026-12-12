@@ -1,5 +1,7 @@
 # Provider / Model / Batch Routing — One Page Per Function
 
+**Status:** IMPLEMENTED. Describes shipped resolvers and the read-only `athenaeum explain-routing` preview (`src/athenaeum/_cmd_explain_routing.py`, athenaeum#1176).
+
 Athenaeum routes every LLM-serving call through three independently
 configurable axes: **provider** (`llm.providers.<knob>` / [LLM provider
 selection](../reference/environment.md#the-common-knobs)), **model**

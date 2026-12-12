@@ -1,5 +1,7 @@
 # Conflict Resolution — Audit and Lock (issue athenaeum#91)
 
+**Status:** LOCK, implemented. An audit of existing behaviour pinned as of merge SHA `b0ee25c`; `tests/test_conflict_resolution.py` asserts each rule. Permalinks and line numbers below are anchored on that SHA and may have drifted from `develop`.
+
 This document is the LOCK for athenaeum's conflict-resolution behavior as of
 merge SHA `b0ee25c` on `develop` (post-Lane-E). It catalogs every code path
 that resolves disagreements between two pieces of data — between raw intake

@@ -260,9 +260,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   now says to write `Kromatic-Innovation/athenaeum#NNN` after a closing
   keyword, because GitHub does not close an issue on `athenaeum#NNN`
   (athenaeum#3876).
+- Docs: documents no longer tell the reader to run a command that is not there
+  or call a shipped feature unbuilt (athenaeum#3392). `docs/modules/intake.md`
+  no longer names an `athenaeum remember` command (`remember` is an MCP tool);
+  the two-path invariant page names `athenaeum entity` and `athenaeum enumerate`
+  in place of the removed `query` group; `docs/design/field-corrections.md` says
+  the feature is implemented. Every page directly under `docs/design/` now has a
+  `Status:` line in its first ten lines, and tests assert that and that no
+  hand-written Markdown file names `athenaeum query` or `athenaeum remember` as
+  a command.
 
 ### Added
 
+- `python -m athenaeum` now works, and runs the same entry point as the
+  `athenaeum` console script; the adapter contract and the example adapter
+  already told users to run it (athenaeum#3392).
 - Break-glass: `athenaeum access break-glass grant|list|revoke` (`athenaeum.access.admin`,
   athenaeum#3298). A holder of `break-glass`, on a local channel, gives one principal a
   read-only grant on one store that expires (`--expires 4h`; at most 30 days). The grant records the
