@@ -238,7 +238,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - Break-glass: `athenaeum access break-glass grant|list|revoke` (`athenaeum.access.admin`,
   athenaeum#3298). A holder of `break-glass`, on a local channel, gives one principal a
-  read-only grant on one store that expires (`--expires 4h`). The grant records the
+  read-only grant on one store that expires (`--expires 4h`; at most 30 days). The grant records the
   requester and the approver at `declared`; the reason text (`--reason-file`) is kept in
   the cache directory outside every store, and the decision log carries only its
   `reason_ref`. A read it permits logs `granted-break-glass` and is always written; it

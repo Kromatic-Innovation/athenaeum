@@ -402,7 +402,9 @@ athenaeum access break-glass revoke <grant id>
 ```
 
 A grant lets one principal read one store until it expires, and nothing else:
-it never permits `propose`, `write`, `compile` or an act. Expiry is judged when
+it never permits `propose`, `write`, `compile` or an act. A grant lasts at most
+30 days, and a request with a bad principal, duration or reason is rejected
+before the act is decided, so it logs nothing as granted. Expiry is judged when
 a read is decided, so an expired or revoked grant permits nothing. The reason
 text is kept in the cache directory, outside every store; the grant and every
 decision-log row carry only its reference. A read the grant permits is logged as

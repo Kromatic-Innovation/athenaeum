@@ -498,3 +498,98 @@ def test_the_cli_refuses_a_bad_request(
         _cli([*base, "--store", "team", "--reason-file", str(reason)], monkeypatch, tmp_path) == 1
     )
     assert "not-permitted" in capsys.readouterr().err
+
+
+# -- review fixes ---------------------------------------------------------------------
+
+
+def test_the_cli_revoke_honours_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(_config()))
+    reason = tmp_path / "reason.txt"
+    reason.write_text(SECRET)
+    common = ["--path", str(root)]
+    argv = ["access", "break-glass", "grant", "--to", "service:bot", "--store", "team"]
+    argv += ["--expires", "1h", "--approver", "person:cleo", "--reason-file", str(reason)]
+    assert _cli([*argv, "--json", *common], monkeypatch, tmp_path) == 0
+    created = json.loads(capsys.readouterr().out)
+    assert created["to"] == "service:bot"  # service:<id> is accepted, as the help says
+    revoke = ["access", "break-glass", "revoke", created["id"], "--json", *common]
+    assert _cli(revoke, monkeypatch, tmp_path) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == created["id"] and out["revoked_at"]
+
+
+def test_a_grant_lasts_at_most_thirty_days(tmp_path: Path, clock: Clock) -> None:
+    authz = _authz(tmp_path, clock)
+    longest = _grant(authz, tmp_path, clock, expires=f"{admin.MAX_GRANT_SECONDS}")
+    assert longest.expires_at == "2027-02-04T09:00:00Z"
+    for bad in ("31d", "721h", "9" * 400 + "d", "1e999", "0", "-5", "0s", 10**30):
+        with pytest.raises(admin.AdminRefused):
+            _grant(authz, tmp_path, clock, expires=bad)
+    assert len(admin.active_grants(cache_dir=tmp_path / "cache", now=clock.now)) == 1
+
+
+def test_a_rejected_request_logs_no_granted_row(tmp_path: Path, clock: Clock) -> None:
+    authz = _authz(tmp_path, clock)
+    bad_requests = (
+        {"to": "bob"},
+        {"approver": "nobody"},
+        {"expires": "31d"},
+        {"expires": "soon"},
+        {"reason": " "},
+    )
+    for over in bad_requests:
+        with pytest.raises(admin.AdminRefused):
+            _grant(authz, tmp_path, clock, **over)
+    # an unknown store is denied (an unknown store and a non-holder read the same)
+    with pytest.raises(admin.AdminRefused) as unknown:
+        _grant(authz, tmp_path, clock, store="no-such-store")
+    assert unknown.value.message == "not-permitted"
+    rows = [r for r in _rows(tmp_path) if r["right"] == "break-glass"]
+    assert [r["outcome"] for r in rows] == ["denied"]
+    # a single-user install has no store: refused before any act row is written
+    single = authorization.AccessAuthorizer(
+        {"storage": {"history": "none"}},
+        tmp_path / "k2",
+        cache_dir=tmp_path / "cache2",
+        clock=clock,
+    )
+    with pytest.raises(admin.AdminRefused):
+        admin.grant(
+            single,
+            access.context.cli(),
+            to="person:bob",
+            store="team",
+            expires="1h",
+            approver="person:cleo",
+            reason="x",
+            cache_dir=tmp_path / "cache2",
+            clock=clock,
+        )
+    assert not (tmp_path / "cache2" / "access-decisions").exists()
+
+
+def test_the_break_glass_status_field_is_local_only() -> None:
+    """Only the local ``athenaeum status`` command reaches :func:`athenaeum.status.status`."""
+    import re
+
+    src = Path(access.__file__).resolve().parent.parent
+    importers: set[str] = set()
+    carriers: set[str] = set()
+    for path in src.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        rel = str(path.relative_to(src))
+        if re.search(
+            r"from athenaeum\.status import[^\n]*\bstatus\b"
+            r"|import athenaeum\.status|from athenaeum import status",
+            text,
+        ):
+            importers.add(rel)
+        if "break_glass_grants" in text:
+            carriers.add(rel)
+    assert importers == {"_cmd_lifecycle.py"}
+    assert carriers == {"status.py"}

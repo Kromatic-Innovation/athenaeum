@@ -9,9 +9,11 @@ when the actor holds the right and the channel is local** (``cli``, ``stdio``,
 under any profile or audience.
 
 The registry (:data:`ACTS`) names each act this install has, the right it needs and
-the surface it arrives by. A surface that has no act today (erase, identities) has no
-entry; the rights exist in the vocabulary and no surface yet carries them. Break-glass
-is the one administration act with a surface, ``athenaeum access break-glass``.
+the surface it arrives by. A surface that has no act today (``erase``,
+``manage-identities``) has no entry; the rights exist in the vocabulary and no surface
+yet carries them. ``manage-policy`` has ``set_capture_rule`` (and answering a
+``relevance-policy-edit`` item), ``break-glass`` has ``athenaeum access break-glass``,
+and ``approve`` has the queue answers.
 
 Attribution
 -----------

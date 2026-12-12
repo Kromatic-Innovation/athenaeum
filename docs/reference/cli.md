@@ -219,14 +219,14 @@ Let a principal read one store until the grant expires.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--approver` | — | — | Who approved it, person:<id>. |
+| `--approver` | — | — | Who approved it, person:<id> or service:<id>. |
 | `--cache-dir` | — | — | Cache directory the grants are kept under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
-| `--expires` | — | — | How long the grant lasts: seconds or text like '4h'. |
+| `--expires` | — | — | How long the grant lasts: seconds or text like '4h'; at most 30 days. |
 | `--json` | off (flag absent) | — | Print the result as JSON. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
 | `--reason-file` | — | — | A file holding the reason for the grant. |
 | `--store` | — | — | The policy store the grant covers. |
-| `--to` | — | — | The principal to grant read access, person:<id>. |
+| `--to` | — | — | The principal to grant read access, person:<id> or service:<id>. |
 
 ## `athenaeum access break-glass list`
 

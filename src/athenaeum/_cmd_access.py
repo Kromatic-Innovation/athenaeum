@@ -282,6 +282,9 @@ def cmd_access_break_glass_revoke(args: argparse.Namespace) -> int:
     except access.admin.AdminRefused as exc:
         print(f"refused: {exc.message}", file=sys.stderr)
         return 1
+    if args.json:
+        sys.stdout.write(json.dumps(record.to_dict(), indent=2, sort_keys=True) + "\n")
+        return 0
     print(f"revoked {record.id} at {record.revoked_at}.")
     return 0
 
@@ -322,13 +325,19 @@ def _add_break_glass_parsers(targets: argparse._SubParsersAction) -> None:
         ),
     )
     grant.add_argument(
-        "--to", required=True, help="The principal to grant read access, person:<id>."
+        "--to",
+        required=True,
+        help="The principal to grant read access, person:<id> or service:<id>.",
     )
     grant.add_argument("--store", required=True, help="The policy store the grant covers.")
     grant.add_argument(
-        "--expires", required=True, help="How long the grant lasts: seconds or text like '4h'."
+        "--expires",
+        required=True,
+        help="How long the grant lasts: seconds or text like '4h'; at most 30 days.",
     )
-    grant.add_argument("--approver", required=True, help="Who approved it, person:<id>.")
+    grant.add_argument(
+        "--approver", required=True, help="Who approved it, person:<id> or service:<id>."
+    )
     grant.add_argument(
         "--reason-file", required=True, type=Path, help="A file holding the reason for the grant."
     )

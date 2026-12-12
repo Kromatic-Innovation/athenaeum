@@ -1013,8 +1013,11 @@ def status(knowledge_root: Path) -> StatusInfo:
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: storage-route summary skipped (%s): %s", type(exc).__name__, exc)
 
-    # Issue athenaeum#3298: emergency read grants in force, shown to the owner. Best-effort,
-    # same discipline as every other advisory read above.
+    # Issue athenaeum#3298: emergency read grants in force, shown to the owner. Only the
+    # ``athenaeum status`` command calls :func:`status` (``_cmd_lifecycle.cmd_status``), a
+    # local command on the machine that holds the store; no MCP or HTTP surface returns
+    # it, which ``tests/test_access_break_glass.py`` pins. Best-effort, same discipline as
+    # every other advisory read above.
     break_glass_grants: list[dict[str, Any]] = []
     try:
         from datetime import UTC

@@ -71,6 +71,7 @@ class Authorizer(Protocol):
 
 __all__ = [
     "ADMIN_RIGHTS",
+    "MAX_GRANT_SECONDS",
     "AdminRefused",
     "Authorizer",
     "BreakGlassGrant",
@@ -96,6 +97,8 @@ _REASON_KIND = "access_break_glass_reason"
 _DOC_VERSION = 1
 #: Longest reason text kept (bytes).
 MAX_REASON_BYTES = 16_384
+#: The longest a break-glass grant may last: 30 days.
+MAX_GRANT_SECONDS = 30 * 86_400
 _PRINCIPAL = re.compile(r"(person|service):[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
 
 
@@ -259,6 +262,23 @@ def _probe_store(authorizer: Authorizer) -> str:
     return names[0] if names else "break-glass"
 
 
+def _duration_seconds(value: object) -> float:
+    """*value* as seconds, longer than zero and at most :data:`MAX_GRANT_SECONDS`."""
+    try:
+        seconds = parse_duration(value)
+    except (ValueError, OverflowError):
+        raise AdminRefused(
+            f"--expires {value!r} is not a duration (seconds or text like '4h')"
+        ) from None
+    if not seconds > 0:
+        raise AdminRefused("--expires must be longer than zero")
+    if not seconds <= MAX_GRANT_SECONDS:
+        raise AdminRefused(
+            f"--expires {value!r} is longer than the limit of {MAX_GRANT_SECONDS // 86_400} days"
+        )
+    return seconds
+
+
 def _refuse_act(verdict: Any) -> AdminRefused:
     return AdminRefused(verdict.message or "not-permitted", verdict.reason)
 
@@ -296,32 +316,37 @@ def grant(
     """Create a read-only grant for *to* on *store* that lapses after *expires*.
 
     *caller* must hold ``break-glass`` and arrive by a local channel; the decision is
-    logged, with the new grant's ``reason_ref``, before anything is written. A caller
-    that does not hold the right is refused before *store* is looked at, so the
-    refusal does not say whether the store exists. The *reason* text goes to the admin
-    value, never to the log.
+    logged, with the new grant's ``reason_ref``, before anything is written. The request's
+    own arguments (principal formats, *expires* up to :data:`MAX_GRANT_SECONDS`, a
+    non-empty *reason*) are validated before the act is decided, so a rejected request
+    logs no ``granted`` row. A caller that does not hold the right, or names a store
+    the policy lacks, is refused with ``not-permitted`` before *store* is looked at;
+    the one exception is an install with no ``access:`` block, which declares no store.
+    The *reason* text goes to the admin value, never to the log.
     """
-    grant_id = "bg-" + secrets.token_hex(8)
-    reason_ref = f"{grant_id}-reason"
-    # The act is decided and logged first, so a refused caller learns nothing about
-    # which stores or principals exist.
-    verdict = _decide_act(authorizer, caller, store, reason_ref)
-    policy = authorizer.policy
-    if not isinstance(policy, Policy) or store not in policy.stores:
-        raise AdminRefused(f"unknown store {store!r}")
+    # Everything about the request itself is checked first, so a rejected request never
+    # leaves a ``granted`` row for a grant that was not made. None of these checks says
+    # anything about stores or permissions.
     holder = _principal(to, "--to")
     approved_by = _principal(approver, "--approver")
-    try:
-        seconds = parse_duration(expires)
-    except ValueError as exc:
-        raise AdminRefused(str(exc)) from None
-    if seconds <= 0:
-        raise AdminRefused("--expires must be longer than zero")
+    seconds = _duration_seconds(expires)
     text = reason.strip() if isinstance(reason, str) else ""
     if not text:
         raise AdminRefused("a reason is required (--reason-file is empty)")
     if len(text.encode("utf-8")) > MAX_REASON_BYTES:
         raise AdminRefused(f"the reason is longer than {MAX_REASON_BYTES} bytes")
+    policy = authorizer.policy
+    if isinstance(policy, Policy) and policy.is_single_owner:
+        # No store is declared, so there is none to hint at: refuse before logging an act
+        # for a grant that cannot be made.
+        raise AdminRefused(f"unknown store {store!r}")
+    grant_id = "bg-" + secrets.token_hex(8)
+    reason_ref = f"{grant_id}-reason"
+    # Then the holder check, before the store is looked at: a caller without the right,
+    # or naming a store the policy does not have, is told only ``not-permitted``.
+    verdict = _decide_act(authorizer, caller, store, reason_ref)
+    if not isinstance(policy, Policy) or store not in policy.stores:
+        raise AdminRefused(f"unknown store {store!r}")
     now = _aware(clock()) if clock is not None else _utc_now()
     record = BreakGlassGrant(
         id=grant_id,
