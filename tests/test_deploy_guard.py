@@ -92,6 +92,10 @@ def _run(args: list[str], env_extra: dict[str, str]) -> subprocess.CompletedProc
     # here so each test's own env_extra is the only source (athenaeum#2256).
     env.pop("ATHENAEUM_GUARD_PYTHON", None)
     env["ATHENAEUM_GUARD_FETCH"] = "0"  # never hit the network
+    # The fixtures' fake venvs have no real console scripts; the install check
+    # (athenaeum#3871) has its own tests, so default it off here. A test that
+    # wants the real check sets ATHENAEUM_GUARD_VERIFY_CMD="" (empty = default).
+    env["ATHENAEUM_GUARD_VERIFY_CMD"] = "true"
     env.update(env_extra)
     return subprocess.run(
         ["bash", str(GUARD), *args], capture_output=True, text=True, env=env
@@ -955,7 +959,8 @@ def test_stale_venv_below_the_floor_is_rebuilt_not_re_pointed_in_place(tmp_path:
     _fake_venv_python(tree, "3.11")
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert out.startswith(f'athenaeum_venv_rebuild "{shims}/python3" -q -e ')
+    expected = f'athenaeum_venv_rebuild "{shims}/python3" "mcp,vector,witness" -q -e '
+    assert out.startswith(expected)
     assert "-m venv" not in out
 
 
@@ -1034,18 +1039,16 @@ if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
   fi
   here="$(cd "$(dirname "$0")/.." && pwd)"
   printf '#!%s/bin/python\n' "$here" > "$here/bin/chroma"
+  printf '#!%s/bin/python\n' "$here" > "$here/bin/athenaeum"
+  chmod +x "$here/bin/athenaeum"
   exit 0
 fi
-iso=0
-[ "$1" = "-I" ] && { iso=1; shift; }
+[ "$1" = "-I" ] && shift
 case "$2" in
   *sys.version_info*) echo "$VERSION" ;;
   *sys.version.split*) echo "$VERSION.0" ;;
-  # FAKE_IMPORT_ISOLATED_FAILS=1: `import athenaeum` works only WITHOUT -I
-  # (a broken install masked by the checkout's own source tree).
-  *"import athenaeum"*)
-    [ "${FAKE_IMPORT_ISOLATED_FAILS:-0}" = "1" ] && [ "$iso" = 1 ] && exit 1
-    exit 0 ;;
+  *_base_executable*) echo "${FAKE_BASE:-}" ;;
+  "import ${FAKE_IMPORT_FAILS:-}") [ -n "${FAKE_IMPORT_FAILS:-}" ] && exit 1 ;;
   *) exit 0 ;;
 esac
 """
@@ -1062,12 +1065,13 @@ def _rebuild(
     tree: Path, py: Path, env_extra: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
+    env["ATHENAEUM_VERIFY_FN"] = "true"  # the install check has its own tests
     env.update(env_extra)
     return subprocess.run(
         [
             _BASH,
             "-c",
-            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{py}" -q -e ".[mcp]"',
+            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{py}" mcp -q -e ".[mcp]"',
         ],
         capture_output=True,
         text=True,
@@ -1398,6 +1402,9 @@ def _plain_sync_env(repo: Path, **extra: str) -> dict[str, str]:
             "ATHENAEUM_DEPLOY_DIR": str(repo),
             "ATHENAEUM_SYNC_FETCH": "0",
             "ATHENAEUM_PYTHON": sys.executable,
+            # the fake venvs here have no console scripts; the install check
+            # has its own tests (athenaeum#3871)
+            "ATHENAEUM_SYNC_VERIFY_CMD": "true",
             **extra,
         }
     )
@@ -1466,20 +1473,10 @@ def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> 
     assert not (repo / ".venv.old").exists()
 
 
-def test_rebuild_rolls_back_when_the_isolated_import_check_fails(tmp_path: Path) -> None:
-    # The post-install `import athenaeum` check runs with -I: an install whose
-    # import only works from the checkout's source tree (not isolated) is
-    # rolled back. Pins both the check and its -I.
-    tree = _tree_with_floor(tmp_path, ">=3.13")
-    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
-    before = old.read_text()
-    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
-    r = _rebuild(tree, new_py, {"FAKE_IMPORT_ISOLATED_FAILS": "1"})
-    assert r.returncode != 0
-    assert "cannot import athenaeum" in r.stderr
-    assert old.read_text() == before
-    assert not (tree / ".venv.old").exists()
-    assert not (tree / ".venv.lock").exists()
+# (athenaeum#3870's isolated `import athenaeum` check is replaced on this branch by the
+# shared install check, ATHENAEUM_VERIFY_FN: its rollback is pinned by
+# test_rebuild_runs_the_shared_check_and_keeps_the_old_venv, and the check's
+# own -I by test_verify_imports_are_isolated_from_the_cwd.)
 
 
 def test_sync_releases_the_lock_when_pip_fails(tmp_path: Path) -> None:
@@ -1815,6 +1812,489 @@ def test_default_config_check_reads_live_config_with_incoming_code(
         assert r.returncode == 0, r.stderr
         assert _head(repo) == c2
         assert "ABORT" not in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# Post-refresh install check (athenaeum#3871) -- scripts/lib/deploy-verify.sh,
+# shared by deploy-guard.sh and deploy-sync.sh. Hermetic: fake venvs built
+# under tmp_path from shell shims, nothing installed.
+# ---------------------------------------------------------------------------
+
+_FAKE_VENV_PY = """#!/bin/sh
+# Fake venv interpreter: `import <mod>` fails for each module in MISSING_MODULES.
+[ "$1" = "-I" ] && shift
+if [ "$1" = "-c" ]; then
+  for m in $MISSING_MODULES; do
+    [ "$2" = "import $m" ] && { echo "ModuleNotFoundError: $m" >&2; exit 1; }
+  done
+  exit 0
+fi
+exit 0
+"""
+
+
+def _fake_install(tmp_path: Path, scripts: dict[str, str | None]) -> Path:
+    """A `.venv` whose `bin/` holds a fake interpreter plus console scripts.
+
+    `scripts` maps script name -> interpreter path for its shebang (None = the
+    venv's own python).
+    """
+    venv = tmp_path / "vdeploy" / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    other = tmp_path / "other-python"
+    other.write_text(_FAKE_VENV_PY)
+    other.chmod(0o755)
+    for name, interp in scripts.items():
+        sc = venv / "bin" / name
+        sc.write_text(f"#!{interp or py}\n# console script\n")
+        sc.chmod(0o755)
+    return venv
+
+
+_ALL_SCRIPTS: dict[str, str | None] = {
+    "athenaeum": None,
+    "athenaeum-claude-hook": None,
+    "athenaeum-witness": None,
+}
+
+
+def _verify(
+    venv: Path,
+    extras: str,
+    env_extra: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    bash: str | None = None,
+) -> tuple[int, str]:
+    env = dict(os.environ)
+    env.update(env_extra or {})
+    r = subprocess.run(
+        [bash or _BASH, "-c", f'. "{GUARD}"; athenaeum_verify_venv "{venv}" "{extras}"'],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=cwd,
+    )
+    return r.returncode, r.stderr
+
+
+def test_verify_passes_on_a_healthy_install(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc == 0, err
+
+
+def test_verify_fails_on_mixed_shebangs_naming_the_script(tmp_path: Path) -> None:
+    # athenaeum#3871 AC1/AC3: a refresh that rewrote only some scripts onto a
+    # different interpreter (the 3.15 incident).
+    venv = _fake_install(
+        tmp_path, {**_ALL_SCRIPTS, "athenaeum-witness": str(tmp_path / "other-python")}
+    )
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc != 0
+    assert "mixed interpreters" in err
+    assert "athenaeum-witness" in err
+
+
+def test_verify_fails_on_a_stale_dependency_shebang_naming_the_script(tmp_path: Path) -> None:
+    # A dependency's entry point (not an athenaeum script) still names an
+    # interpreter that is not the venv's -- what a rename-based rebuild leaves.
+    venv = _fake_install(tmp_path, {**_ALL_SCRIPTS, "chroma": str(tmp_path / "other-python")})
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc != 0
+    assert "mixed interpreters" in err
+    assert "chroma" in err
+
+
+def test_verify_accepts_dependency_scripts_on_the_same_interpreter(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, {**_ALL_SCRIPTS, "chroma": None, "pip": None})
+    rc, err = _verify(venv, "mcp,vector,witness")
+    assert rc == 0, err
+
+
+def test_verify_fails_on_a_missing_extra_naming_the_module(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    rc, err = _verify(venv, "mcp,vector,witness", {"MISSING_MODULES": "chromadb"})
+    assert rc != 0
+    assert "module 'chromadb' (extra 'vector')" in err
+
+
+@pytest.mark.parametrize(
+    ("extra", "module"),
+    [("mcp", "mcp"), ("vector", "chromadb"), ("witness", "athenaeum_witness")],
+)
+def test_verify_derives_modules_from_the_configured_extras(
+    tmp_path: Path, extra: str, module: str
+) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    env = {"MISSING_MODULES": module}
+    rc, err = _verify(venv, extra, env)
+    assert rc != 0 and f"module '{module}'" in err
+    # ...and an extra that is NOT configured is not checked.
+    rc, err = _verify(venv, "dev", env)
+    assert rc == 0, err
+
+
+def test_verify_fails_when_no_console_script_is_installed(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, {})
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0 and "no athenaeum console script" in err
+
+
+def test_verify_fails_when_the_shebang_interpreter_is_gone(tmp_path: Path) -> None:
+    venv = _fake_install(
+        tmp_path, {name: str(tmp_path / "gone" / "python") for name in _ALL_SCRIPTS}
+    )
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0 and "not executable" in err
+
+
+def test_verify_reads_through_a_sh_exec_trampoline(tmp_path: Path) -> None:
+    # pip writes `#!/bin/sh` + an `'''exec' "<python>" "$0" "$@"` line when
+    # the venv path is long or has spaces. The check must use that python,
+    # never run `/bin/sh -I -c "import mcp"`.
+    venv = tmp_path / ("with space " + "x" * 120) / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    for name in (*_ALL_SCRIPTS, "pip"):
+        sc = venv / "bin" / name
+        sc.write_text(f"#!/bin/sh\n'''exec' \"{py}\" \"$0\" \"$@\"\n' '''\nimport sys\n")
+        sc.chmod(0o755)
+    rc, err = _verify(venv, "mcp", {"MISSING_MODULES": "chromadb"})
+    assert rc == 0, err
+    rc, err = _verify(venv, "mcp", {"MISSING_MODULES": "mcp"})
+    assert rc != 0 and f"does not import under {py}" in err
+
+
+# --- the check against a REAL venv (athenaeum#3871 quine review) -------------
+# `python3.X -m venv` bootstraps pip through bin/python3.X, so pip/pip3/pip3.X
+# get `#!.../bin/python3.X` while everything installed later through
+# `.venv/bin/python -m pip` gets `#!.../bin/python`. Same interpreter, different
+# strings: an exact string compare reported "mixed interpreters" for every
+# healthy venv. These build a real venv and install a tiny local wheel (no
+# network) that ships an `athenaeum` console script and an `mcp` module.
+
+
+def _probe_wheel(dest: Path) -> Path:
+    import base64
+    import hashlib
+    import zipfile
+
+    name, ver = "athenaeum_probe", "0.1"
+    di = f"{name}-{ver}.dist-info"
+    files = {
+        f"{name}/__init__.py": "def main():\n    print('probe 0.1')\n",
+        "mcp/__init__.py": "",
+        f"{di}/METADATA": f"Metadata-Version: 2.1\nName: athenaeum-probe\nVersion: {ver}\n",
+        f"{di}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+        f"{di}/entry_points.txt": (
+            "[console_scripts]\nathenaeum = athenaeum_probe:main\n"
+            "athenaeum-claude-hook = athenaeum_probe:main\n"
+        ),
+    }
+    record = []
+    for path, text in files.items():
+        digest = hashlib.sha256(text.encode()).digest()
+        b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        record.append(f"{path},sha256={b64},{len(text.encode())}")
+    files[f"{di}/RECORD"] = "\n".join([*record, f"{di}/RECORD,,"]) + "\n"
+    dest.mkdir(parents=True, exist_ok=True)
+    wheel = dest / f"{name}-{ver}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        for path, text in files.items():
+            z.writestr(path, text)
+    return wheel
+
+
+def _real_venv(tmp_path: Path, where: Path) -> Path:
+    import importlib.util
+
+    if importlib.util.find_spec("venv") is None or importlib.util.find_spec("ensurepip") is None:
+        pytest.skip("this Python has no venv/ensurepip, so no real venv with pip can be built")
+    venv = where / ".venv"
+    made = subprocess.run(
+        [sys.executable, "-m", "venv", str(venv)], capture_output=True, text=True
+    )
+    if made.returncode != 0 or not (venv / "bin" / "pip").exists():
+        pytest.skip(f"`python -m venv` with pip is unavailable here: {made.stderr.strip()}")
+    wheels = _probe_wheel(tmp_path / "wheels")
+    subprocess.run(
+        [
+            str(venv / "bin" / "python"),
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "--no-index",
+            "--find-links",
+            str(wheels.parent),
+            "athenaeum-probe",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return venv
+
+
+def test_verify_passes_on_a_real_venv_with_pip(tmp_path: Path) -> None:
+    venv = _real_venv(tmp_path, tmp_path / "real")
+    pip_line = (venv / "bin" / "pip").read_text().splitlines()[0]
+    cli_line = (venv / "bin" / "athenaeum").read_text().splitlines()[0]
+    # The layout the quine review predicted (pip via bin/python3.X, the rest
+    # via bin/python) -- the check must accept it either way.
+    assert pip_line.startswith(f"#!{venv}/bin/python"), pip_line
+    assert cli_line == f"#!{venv}/bin/python", cli_line
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+
+
+def test_verify_still_rejects_the_base_interpreter_on_a_real_venv(tmp_path: Path) -> None:
+    # Resolving symlinks must not make a script on the BASE python (which
+    # lacks this venv's site-packages) count as the venv's interpreter.
+    venv = _real_venv(tmp_path, tmp_path / "real")
+    base = (venv / "bin" / "python").resolve()
+    pip = venv / "bin" / "pip"
+    pip.write_text(f"#!{base}\n" + "\n".join(pip.read_text().splitlines()[1:]) + "\n")
+    rc, err = _verify(venv, "mcp")
+    assert rc != 0
+    assert "mixed interpreters" in err and "pip names" in err
+
+
+def test_verify_passes_on_a_real_venv_with_sh_trampolines(tmp_path: Path) -> None:
+    venv = _real_venv(tmp_path, tmp_path / ("with space " + "x" * 120))
+    assert (venv / "bin" / "athenaeum").read_text().startswith("#!/bin/sh\n")
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+
+
+def test_guard_aborts_on_a_failed_install_check(tmp_path: Path) -> None:
+    # End-to-end on the drift path: the refresh "succeeds" (the install cmd
+    # is a no-op) but the venv is left with mixed shebangs -> the guard exits
+    # non-zero, names the script, and never stamps.
+    repo = _make_repo(tmp_path)
+    head = _head(repo)
+    py = repo / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(_FAKE_VENV_PY)
+    py.chmod(0o755)
+    for name, interp in (("athenaeum", py), ("athenaeum-witness", tmp_path / "elsewhere")):
+        sc = repo / ".venv" / "bin" / name
+        sc.write_text(f"#!{interp}\n")
+        sc.chmod(0o755)
+    r = _run(
+        [],
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_GUARD_REF_SHA": head,
+            "ATHENAEUM_GUARD_INSTALL_CMD": "true",
+            "ATHENAEUM_GUARD_VERIFY_CMD": "",  # empty = the real default check
+            "ATHENAEUM_GUARD_STAMP_CMD": "true",
+            "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        },
+    )
+    assert r.returncode != 0
+    assert "athenaeum-witness" in r.stderr
+    assert "install check failed" in r.stderr
+    assert not (repo / "dist" / ".build-sha").exists()
+
+
+def test_rebuild_runs_the_shared_check_and_keeps_the_old_venv(tmp_path: Path) -> None:
+    # The rebuild path runs the SAME check before discarding the old venv: a new venv
+    # that installed "fine" but cannot import an extra's module is not swapped in.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    before = old.read_text()
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _rebuild(
+        tree, new_py, {"ATHENAEUM_VERIFY_FN": "athenaeum_verify_venv", "FAKE_IMPORT_FAILS": "mcp"}
+    )
+    assert r.returncode != 0
+    assert "deploy-verify: FAIL" in r.stderr
+    assert "failed the install check" in r.stderr
+    assert old.read_text() == before
+    assert not (tree / ".venv.old").exists()  # rolled back, not left parked
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_both_scripts_use_the_one_shared_check() -> None:
+    sync = (GUARD.parent / "deploy-sync.sh").read_text()
+    guard = GUARD.read_text()
+    for text in (sync, guard):
+        assert "lib/deploy-verify.sh" in text
+        assert "athenaeum_verify_venv" in text
+    for name in ("deploy-sync.sh", "deploy-guard.sh"):
+        assert "athenaeum_extra_module" not in (GUARD.parent / name).read_text()
+
+
+# --- athenaeum#3883 quine review 6309246263 -------------------------------------------
+
+
+def _long_nospace_dir(base: Path) -> Path:
+    """A directory whose venv python path is past pip's shebang limit (512 on
+    darwin, 127 elsewhere) with no space, so pip writes the UNQUOTED
+    `'\'\'\'exec' /path/python` trampoline. Nested so no component exceeds 255."""
+    limit = 512 if sys.platform == "darwin" else 127
+    d = base
+    while len(str(d / ".venv" / "bin" / "python3.99")) <= limit + 16:
+        d = d / ("z" * 200)
+    return d
+
+
+def test_verify_passes_on_a_real_venv_at_a_long_path_without_spaces(tmp_path: Path) -> None:
+    venv = _real_venv(tmp_path, _long_nospace_dir(tmp_path / "long"))
+    line2 = (venv / "bin" / "athenaeum").read_text().splitlines()[1]
+    assert line2.startswith(f"'''exec' {venv}/bin/python "), line2  # unquoted form
+    pip2 = (venv / "bin" / "pip").read_text().splitlines()[1]
+    assert pip2.startswith(f"'''exec' {venv}/bin/python"), pip2  # a dependency script too
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+    rc, err = _verify(venv, "mcp", bash="/bin/bash")
+    assert rc == 0, err
+
+
+def _trampoline(path: Path, line2: str) -> None:
+    path.write_text(f"#!/bin/sh\n{line2}\n' '''\nimport sys\n")
+    path.chmod(0o755)
+
+
+def test_verify_reads_the_unquoted_trampoline_and_rejects_a_stale_one(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, {})
+    py = venv / "bin" / "python"
+    for name in (*_ALL_SCRIPTS, "pip"):
+        _trampoline(venv / "bin" / name, f"'''exec' {py} \"$0\" \"$@\"")
+    rc, err = _verify(venv, "mcp")
+    assert rc == 0, err
+    # a dependency trampoline on another interpreter is caught, not skipped
+    _trampoline(venv / "bin" / "chroma", f"'''exec' {tmp_path / 'other-python'} \"$0\" \"$@\"")
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "mixed interpreters" in err and "chroma" in err
+
+
+def test_verify_fails_loudly_on_an_unreadable_trampoline(tmp_path: Path) -> None:
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    _trampoline(venv / "bin" / "athenaeum", "'''exec' \"unterminated")
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "cannot read the python interpreter" in err
+
+
+def test_verify_rejects_a_same_directory_python_that_is_a_different_interpreter(
+    tmp_path: Path,
+) -> None:
+    # The athenaeum#3870 in-place re-point leftover: bin/python3.12 in the venv, but a
+    # different real interpreter (different file, different bytes) than
+    # bin/python. Same directory is not enough.
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    real_other = tmp_path / "base312" / "python3.12"
+    real_other.parent.mkdir()
+    real_other.write_text(_FAKE_VENV_PY + "# 3.12\n")
+    real_other.chmod(0o755)
+    (venv / "bin" / "python3.12").symlink_to(real_other)
+    stale = venv / "bin" / "pip"
+    stale.write_text(f"#!{venv}/bin/python3.12\n")
+    stale.chmod(0o755)
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "mixed interpreters" in err and "pip" in err
+
+
+def test_verify_requires_the_interpreter_to_be_the_venvs_own(tmp_path: Path) -> None:
+    # Every script agrees, on a python OUTSIDE the venv: still a failure, even
+    # with no mapped extras to import-check.
+    outside = str(tmp_path / "other-python")
+    venv = _fake_install(tmp_path, {name: outside for name in _ALL_SCRIPTS})
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "not in" in err
+
+
+def test_verify_imports_are_isolated_from_the_cwd(tmp_path: Path) -> None:
+    # Pins -I: a `chromadb.py` in the cwd must not satisfy the import check
+    # for a venv that does not have chromadb installed.
+    venv = _real_venv(tmp_path, tmp_path / "real")
+    cwd = tmp_path / "checkout"
+    cwd.mkdir()
+    (cwd / "chromadb.py").write_text("")
+    rc, err = _verify(venv, "vector", cwd=cwd)
+    assert rc != 0 and "module 'chromadb'" in err
+
+
+def _mixed_keep_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """A deploy checkout whose venv keeps its interpreter (plan keep) but whose
+    pip names another python: the live-deploy shape (athenaeum#3883 review)."""
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    base = _fake_interpreter(tmp_path / "base313" / "python3.13", "3.13")
+    venv = repo / ".venv"
+    cli = venv / "bin" / "athenaeum"
+    cli.write_text(f"#!{venv}/bin/python\n")
+    cli.chmod(0o755)
+    pip = venv / "bin" / "pip"
+    pip.write_text(f"#!{tmp_path}/elsewhere/python3.15\n")
+    pip.chmod(0o755)
+    return repo, base
+
+
+def test_guard_escalates_a_failed_check_on_keep_to_one_rebuild(tmp_path: Path) -> None:
+    repo, base = _mixed_keep_repo(tmp_path)
+    env = {**_guard_env(repo, base), "ATHENAEUM_GUARD_VERIFY_CMD": "", "FAKE_BASE": str(base)}
+    del env["ATHENAEUM_GUARD_PYTHON"]  # plan keep: the venv's own interpreter
+    del env["ATHENAEUM_VERIFY_FN"]  # the rebuild runs the real check too
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "mixed interpreters" in r.stderr  # the first check failed
+    assert f"rebuilding {repo}/.venv once on {base}" in r.stderr
+    assert "install check passes" in r.stderr
+    venv = repo / ".venv"
+    assert not (venv / "marker").exists()  # a new venv
+    assert (venv / "bin" / "pip").read_text().startswith(f"#!{venv}/bin/python")
+    assert not (repo / ".venv.old").exists() and not (repo / ".venv.lock").exists()
+    assert "re-run the guard" not in r.stderr
+
+
+def test_guard_escalation_that_fails_restores_and_names_a_runnable_recovery(
+    tmp_path: Path,
+) -> None:
+    repo, base = _mixed_keep_repo(tmp_path)
+    env = {**_guard_env(repo, base), "ATHENAEUM_GUARD_VERIFY_CMD": "", "FAKE_BASE": str(base)}
+    del env["ATHENAEUM_GUARD_PYTHON"]
+    env["ATHENAEUM_VERIFY_FN"] = "false"  # the rebuild's own check fails
+    r = _run([], env)
+    assert r.returncode != 0
+    assert "failed too; the previous .venv was put back" in r.stderr
+    assert "mv .venv .venv.bak" in r.stderr and "-m venv .venv" in r.stderr
+    assert "re-run the guard" not in r.stderr
+    assert "athenaeum_venv_rebuild" not in r.stderr.split("Recovery:")[-1]
+    assert (repo / ".venv" / "marker").read_text() == "old\n"  # original back
+
+
+def test_sync_escalates_a_failed_check_to_one_rebuild(tmp_path: Path) -> None:
+    repo, base = _mixed_keep_repo(tmp_path)
+    env = _plain_sync_env(repo, FAKE_BASE=str(base))
+    del env["ATHENAEUM_SYNC_VERIFY_CMD"]  # the real check
+    sync = _run_sync(env)
+    assert sync.returncode == 0, sync.stderr
+    assert "mixed interpreters" in sync.stderr
+    assert f"rebuilding {repo}/.venv once on {base}" in sync.stderr
+    venv = repo / ".venv"
+    assert (venv / "bin" / "pip").read_text().startswith(f"#!{venv}/bin/python")
+    assert not (repo / ".venv.lock").exists()
+
+
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="no /bin/bash on this host")
+def test_verify_suite_shapes_under_bin_bash(tmp_path: Path) -> None:
+    # Production launchd runs /bin/bash (3.2 on macOS): the check's parsing must
+    # hold there, not only under whatever bash is first on PATH.
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    assert _verify(venv, "mcp", bash="/bin/bash")[0] == 0
+    _trampoline(venv / "bin" / "athenaeum", f"'''exec' {venv}/bin/python \"$0\" \"$@\"")
+    assert _verify(venv, "mcp", bash="/bin/bash")[0] == 0
+    (venv / "bin" / "chroma").write_text(f"#!{tmp_path}/other-python\n")
+    rc, err = _verify(venv, "dev", bash="/bin/bash")
+    assert rc != 0 and "chroma" in err
 
 
 # --- athenaeum#3880 quine review 6309626798 -------------------------------------------

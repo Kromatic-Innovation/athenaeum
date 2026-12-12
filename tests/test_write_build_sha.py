@@ -235,6 +235,9 @@ def _sync_env(checkout: Path) -> dict[str, str]:
     return {
         "ATHENAEUM_DEPLOY_DIR": str(checkout),
         "ATHENAEUM_SYNC_FETCH": "0",  # offline: stamp the checkout as-is
+        # Fake venvs have no real console scripts; the install check
+        # (athenaeum#3871) has its own test below. Empty would mean "default".
+        "ATHENAEUM_SYNC_VERIFY_CMD": "true",
         "ATHENAEUM_PYTHON": sys.executable,
         "PATH": _path(),
     }
@@ -567,3 +570,19 @@ def test_deploy_sync_refuses_to_repoint_a_venv_below_requires_python(
     assert "requires-python >=3.14" in proc.stderr
     assert "deploy-guard.sh" in proc.stderr
     assert not capture.exists()
+
+
+def test_deploy_sync_fails_when_the_install_check_fails(
+    git_checkout: Path, tmp_path: Path
+) -> None:
+    # athenaeum#3871: the sync runs the shared check after its reinstall; a
+    # venv with no console scripts exits non-zero and names the problem.
+    _require_bash()
+    _install_fake_pip(git_checkout, tmp_path / "pip-argv.txt")
+    env = _sync_env(git_checkout)
+    env["ATHENAEUM_SYNC_VERIFY_CMD"] = ""  # empty = the real default check
+    proc = subprocess.run(["bash", str(DEPLOY_SYNC)], env=env, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "deploy-verify: FAIL" in proc.stderr
+    assert "install check failed" in proc.stderr
+    assert not (git_checkout / "dist" / ".build-sha").exists()

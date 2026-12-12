@@ -106,6 +106,20 @@
 #                             requires-python, and a chosen interpreter that
 #                             does not satisfy it aborts loudly rather than
 #                             silently falling back.
+#   ATHENAEUM_GUARD_VERIFY_CMD  post-refresh install check (athenaeum#3871),
+#                             run after the venv refresh and before the stamp
+#                             (default: athenaeum_verify_venv from
+#                             lib/deploy-verify.sh -- one interpreter across
+#                             the console scripts, each extra's module
+#                             imports, `athenaeum --version` runs). A failure
+#                             aborts loudly, naming the script or module.
+#   ATHENAEUM_VERIFY_FN       the check the park-then-build-in-place REBUILD
+#                             runs on the new .venv before discarding
+#                             .venv.old (lib/deploy-venv.sh; default:
+#                             athenaeum_verify_venv). A shell FUNCTION name
+#                             called as `<fn> <venv> <extras>`, not a command
+#                             string; ATHENAEUM_GUARD_VERIFY_CMD does not
+#                             reach the rebuild path.
 #   ATHENAEUM_GUARD_STAMP_CMD    stamp command run after a successful refresh
 #                             (default: python3 <scriptdir>/write_build_sha.py against <dir>)
 #   ATHENAEUM_GUARD_VERSION_CHECK_CMD  metadata-drift check run against the deploy
@@ -151,6 +165,8 @@ set -u
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/local-deploys.sh"
 # shellcheck source=lib/deploy-extras.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-extras.sh"
+# shellcheck source=lib/deploy-verify.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-verify.sh"
 # shellcheck source=lib/deploy-venv.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-venv.sh"
 
@@ -323,11 +339,25 @@ EOF
 # .venv keeps its own interpreter and is reused as always,
 # so the common path costs nothing extra. Non-zero when no interpreter
 # satisfies the constraint; the caller aborts loudly.
+# The venv plan for <dir> (keep / fresh / rebuild; see athenaeum_venv_plan).
+_dg_plan() {
+  athenaeum_venv_plan "$1" "${ATHENAEUM_GUARD_PYTHON:+$(command -v "$ATHENAEUM_GUARD_PYTHON" 2>/dev/null || printf '%s' "$ATHENAEUM_GUARD_PYTHON")}"
+}
+
+# The `pip install` arguments of a deploy venv install.
+_dg_pipargs() {
+  printf '%s' "-q -e \".[$(_dg_extras)]\"$(_dg_constraints_flag "$1")"
+}
+
+# The park-then-build-in-place rebuild command (lib/deploy-venv.sh) onto $2.
+_dg_rebuild_cmd() {
+  printf 'athenaeum_venv_rebuild "%s" "%s" %s' "$2" "$(_dg_extras)" "$(_dg_pipargs "$1")"
+}
+
 _dg_default_install_cmd() {
-  local dir="${1:-.}" py plan constraints pipargs
-  constraints="$(_dg_constraints_flag "$dir")"
-  plan="$(athenaeum_venv_plan "$dir" "${ATHENAEUM_GUARD_PYTHON:+$(command -v "$ATHENAEUM_GUARD_PYTHON" 2>/dev/null || printf '%s' "$ATHENAEUM_GUARD_PYTHON")}")"
-  pipargs="-q -e \".[$(_dg_extras)]\"${constraints}"
+  local dir="${1:-.}" py plan pipargs
+  plan="$(_dg_plan "$dir")"
+  pipargs="$(_dg_pipargs "$dir")"
   case "$plan" in
     keep)
       # The venv's own interpreter stays (athenaeum#3870): a newer Python on
@@ -345,7 +375,7 @@ _dg_default_install_cmd() {
       # install, check; the old venv comes back on any failure
       # (lib/deploy-venv.sh).
       py="$(_dg_resolve_python "$dir")" || return 1
-      printf 'athenaeum_venv_rebuild "%s" %s' "$py" "$pipargs"
+      _dg_rebuild_cmd "$dir" "$py"
       ;;
   esac
 }
@@ -674,7 +704,7 @@ _dg_sync() {
 # The drift path of _dg_sync, run under the venv lock.
 _dg_sync_apply() {
   local dir="$1" ref="$2" refsha="$3" head_before="$4" marker="$5"
-  local reconcile install stamp head_after floor install_rc
+  local reconcile install stamp head_after floor install_rc plan="" rpy
 
   # Drift. If HEAD is not at the ref -- in EITHER direction, including a REWIND
   # to an ancestor that --ff-only would treat as a successful no-op -- reconcile
@@ -710,6 +740,7 @@ _dg_sync_apply() {
   # after the checkout has already been reconciled.
   install="${ATHENAEUM_GUARD_INSTALL_CMD:-}"
   if [ -z "$install" ]; then
+    plan="$(_dg_plan "$dir")"
     if ! install="$(_dg_default_install_cmd "$dir")"; then
       floor="$(_dg_requires_python "$dir")" || floor=""
       if [ -n "$floor" ]; then
@@ -727,6 +758,47 @@ _dg_sync_apply() {
   if [ "$install_rc" != 0 ]; then
     _dg_alert "venv refresh failed after reconcile to origin/${ref} (exit ${install_rc}; the reason is on stderr above; an interpreter-change rebuild has already put the previous .venv back). Recovery: $(_dg_manual_venv_hint "$dir")"
     return 1
+  fi
+
+  # Prove the refresh left a working install (athenaeum#3871): one interpreter
+  # across the console scripts, every extra's module importable, the CLI runs.
+  verify="${ATHENAEUM_GUARD_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"$(_dg_extras)\"}"
+  if ! ( cd "$dir" && eval "$verify" ); then
+    # An in-place `pip install -e` (keep) never rewrites pip's own shebang or
+    # those of dependencies it does not reinstall, so re-running it cannot
+    # clear a mixed-interpreter venv. Escalate ONCE to the locked
+    # park-then-build-in-place rebuild, on the interpreter the venv already
+    # uses (keep) or the one just chosen (fresh); it runs the same check and
+    # puts the old venv back if that fails.
+    case "$plan" in
+      keep | fresh)
+        if [ "$plan" = keep ]; then
+          rpy="$(athenaeum_venv_base_python "$dir")" || rpy=""
+        else
+          rpy="$(_dg_resolve_python "$dir")" || rpy=""
+        fi
+        if [ -z "$rpy" ]; then
+          _dg_alert "install check failed after the venv refresh in ${dir} (see the deploy-verify lines above), and the guard cannot tell which Python ${dir}/.venv was built from, so it did not rebuild it. Recovery: $(_dg_manual_venv_hint "$dir")"
+          return 1
+        fi
+        echo "deploy-guard: install check failed after the ${plan} refresh; rebuilding ${dir}/.venv once on ${rpy} (the old .venv is parked and comes back if the rebuild fails its check)" >&2
+        install_rc=0
+        athenaeum_venv_eval_registered "$dir" "$(_dg_rebuild_cmd "$dir" "$rpy")" || install_rc=$?
+        if [ "$install_rc" != 0 ]; then
+          _dg_alert "install check failed after the venv refresh in ${dir}, and the one rebuild the guard tries (on ${rpy}) failed too; the previous .venv was put back (the reason is on stderr above). Recovery: $(_dg_manual_venv_hint "$dir")"
+          return 1
+        fi
+        if ! ( cd "$dir" && eval "$verify" ); then
+          _dg_alert "the rebuilt ${dir}/.venv (on ${rpy}) passed the rebuild's own check but fails the guard's install check (see the deploy-verify lines above). Recovery: $(_dg_manual_venv_hint "$dir")"
+          return 1
+        fi
+        echo "deploy-guard: rebuilt ${dir}/.venv on ${rpy}; install check passes" >&2
+        ;;
+      *)
+        _dg_alert "install check failed after the venv refresh in ${dir} (see the deploy-verify lines above for the script or module). Recovery: $(_dg_manual_venv_hint "$dir")"
+        return 1
+        ;;
+    esac
   fi
 
   stamp="${ATHENAEUM_GUARD_STAMP_CMD:-$(_dg_default_stamp_cmd "$dir")}"

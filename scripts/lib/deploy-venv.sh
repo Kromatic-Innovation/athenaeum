@@ -2,8 +2,8 @@
 # deploy-venv.sh -- shared deploy-venv interpreter policy and rebuild
 # (athenaeum#3870).
 #
-# Sourced by scripts/deploy-guard.sh and scripts/deploy-sync.sh so the two
-# cannot drift apart. The policy, in one place:
+# Sourced by scripts/deploy-guard.sh and scripts/deploy-sync.sh (after
+# lib/deploy-verify.sh) so the two cannot drift apart. The policy, in one place:
 #
 #   * KEEP the interpreter the venv was built with. A newer Python appearing
 #     on PATH is not a reason to switch (a venv re-pointed in place at a
@@ -389,7 +389,11 @@ _athenaeum_venv_restore_parked_locked() {
 
 # Park-then-build-in-place rebuild. Run from the deploy checkout (cwd = <dir>).
 #   $1    absolute path of the interpreter to build the new venv with
-#   $2..  the full `pip install` argument list (e.g. -q -e ".[mcp]" -c x.txt)
+#   $2    the comma-separated extras (for the shared install check)
+#   $3..  the full `pip install` argument list (e.g. -q -e ".[mcp]" -c x.txt)
+# The install check is lib/deploy-verify.sh's athenaeum_verify_venv, run on the
+# new `.venv` before the old one is discarded; a test may point
+# ATHENAEUM_VERIFY_FN at another function taking the same (venv, extras).
 # The whole rebuild holds the venv lock (see athenaeum_venv_lock_acquire), so a
 # concurrent restore never touches it; a live holder elsewhere makes it return
 # ATHENAEUM_VENV_BUSY without touching anything. The old venv is parked as
@@ -405,7 +409,8 @@ _athenaeum_venv_restore_parked_locked() {
 # running step explicitly before it exits.
 athenaeum_venv_rebuild() (
   py="$1"
-  shift
+  extras="$2"
+  shift 2
   athenaeum_venv_lock_acquire .
   rc=$?
   case "$rc" in
@@ -417,7 +422,7 @@ athenaeum_venv_rebuild() (
   trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 130' INT
   trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 143' TERM
   trap '[ -n "$_AV_STEP" ] && kill "$_AV_STEP" 2>/dev/null; exit 129' HUP
-  _athenaeum_venv_rebuild_locked "$py" "$@"
+  _athenaeum_venv_rebuild_locked "$py" "$extras" "$@"
 )
 
 # One rebuild step as a registered worker, in the background so the rebuild
@@ -429,8 +434,9 @@ _athenaeum_venv_step() {
 }
 
 _athenaeum_venv_rebuild_locked() {
-  local py="$1" venv=".venv" old=".venv.old"
-  shift
+  local py="$1" extras="$2" venv=".venv" old=".venv.old"
+  local verify="${ATHENAEUM_VERIFY_FN:-athenaeum_verify_venv}"
+  shift 2
   _athenaeum_venv_restore_parked_locked . || return 1
   if [ -e "$venv" ]; then
     mv "$venv" "$old" || {
@@ -447,14 +453,31 @@ _athenaeum_venv_rebuild_locked() {
     athenaeum_venv_rollback "extras install failed under $("$venv/bin/python" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null || echo "${py}")"
     return 1
   fi
-  # -I: isolated mode, so the import cannot be satisfied from the checkout's
-  # source tree (cwd) when the installed package is broken.
-  if ! "$venv/bin/python" -I -c 'import athenaeum' >/dev/null 2>&1; then
-    athenaeum_venv_rollback "the new ${venv} cannot import athenaeum after install"
+  if ! "$verify" "$venv" "$extras"; then
+    athenaeum_venv_rollback "the new ${venv} failed the install check"
     return 1
   fi
   rm -rf "$old"
   return 0
+}
+
+# The Python <dir>/.venv was built from, to rebuild it on the SAME interpreter
+# when its install check fails (athenaeum#3871): the venv python's own
+# sys._base_executable, else its symlink target (_athenaeum_resolve_path, from
+# lib/deploy-verify.sh, which both deploy scripts source first). Non-zero with
+# nothing echoed when that is unknown or lies inside the venv itself, which a
+# park-then-build could not use.
+athenaeum_venv_base_python() {
+  local dir="${1:-.}" vpy base vdir bdir
+  vpy="$dir/.venv/bin/python"
+  [ -x "$vpy" ] || return 1
+  base="$("$vpy" -I -c 'import sys; print(getattr(sys, "_base_executable", "") or "")' 2>/dev/null | head -1)"
+  [ -n "$base" ] && [ -x "$base" ] || base="$(_athenaeum_resolve_path "$vpy")"
+  [ -x "$base" ] || return 1
+  vdir="$(cd -P "$dir/.venv" 2>/dev/null && pwd -P)" || return 1
+  bdir="$(cd -P "${base%/*}" 2>/dev/null && pwd -P)" || return 1
+  case "$bdir/" in "$vdir"/*) return 1 ;; esac
+  printf '%s' "$base"
 }
 
 # Discard the failed new `.venv` and put the parked one back (cwd = <dir>).
