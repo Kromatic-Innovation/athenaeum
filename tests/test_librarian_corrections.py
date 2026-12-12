@@ -1222,3 +1222,103 @@ class TestAllowlistRejectionRedaction:
         withheld = [w for record in ledger_records for w in record.get("withheld", [])]
         assert withheld == [{"ref": 0, "stored": "nowhere"}]
         assert "value withheld; not recorded: no vault is configured" in handoff_text
+
+
+class TestFreshBatchesAreNotStarvedByParkedRetries:
+    """athenaeum#3897: a parked retry that spends the phase's runtime share must
+    not make every fresh batch carry over, run after run."""
+
+    _CONFIG = {
+        "librarian": {
+            "corrections": {
+                "fields": {"backlinks": {"shape": "list", "writers": ["graph-writer"]}},
+                "runtime_share": 0.0001,  # 0.36 s of a 3600 s run
+            }
+        }
+    }
+
+    @staticmethod
+    def _record(value: str, target: dict | None = None) -> dict:
+        return {
+            "record": "correction",
+            "target": target or {"uid": "person-a"},
+            "op": "add",
+            "field": "backlinks",
+            "value": value,
+            "source": "script:graph-writer",
+            "observed_at": "2026-12-01T03:00:00Z",
+        }
+
+    def _write_batch(self, tmp_path: Path, stamp: str, *records: dict) -> None:
+        raw = tmp_path / "raw" / "graph-writer"
+        raw.mkdir(parents=True, exist_ok=True)
+        batch_id = f"{stamp}-1a2b3c4d"
+        (raw / f"{batch_id}.jsonl").write_text(
+            _batch(*records, batch_id=batch_id, created_at="2026-12-01T03:00:00Z")
+        )
+
+    def test_new_batch_after_an_applied_one_is_applied_despite_a_slow_parked_retry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import time
+
+        import athenaeum.corrections as corrections_mod
+
+        _write_page(tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        # Earlier applied batch, plus one record that parks (no page owns the handle).
+        self._write_batch(
+            tmp_path,
+            "20261201T030000Z",
+            self._record("c1"),
+            self._record("c0", {"type": "person", "handle": {"email": "nobody@example.org"}}),
+        )
+        _git_init(tmp_path)
+        first = _make_ctx(tmp_path, self._CONFIG)
+        _run_correction_phase(first)
+        assert first.corrections_summary["dispositions"].get("applied") == 1
+        assert (tmp_path / "wiki" / "_corrections_parked.json").exists()
+
+        # A parked retry re-resolves against the whole corpus: model it as slower
+        # than the phase's whole runtime share.
+        real = corrections_mod.process_correction_record
+
+        def _slow_retry(*args, **kwargs):
+            time.sleep(0.6)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(corrections_mod, "process_correction_record", _slow_retry)
+
+        self._write_batch(tmp_path, "20261203T030000Z", self._record("c2"))
+        second = _make_ctx(tmp_path, self._CONFIG)
+        second.run_deadline = time.monotonic() + 3600
+        _run_correction_phase(second)
+
+        summary = second.corrections_summary
+        assert summary["batches_processed"] == 1, summary
+        assert summary["batches_carried_over"] == 0, summary
+        assert summary["dispositions"].get("applied") == 1, summary
+        page_text = (tmp_path / "wiki" / "p.md").read_text()
+        assert "c2" in page_text
+
+    def test_carried_over_backlog_drains_one_run_at_a_time_without_a_manual_step(
+        self, tmp_path: Path
+    ) -> None:
+        _write_page(tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        for day in ("02", "03", "04"):
+            self._write_batch(tmp_path, f"202612{day}T030000Z", self._record(f"v{day}"))
+        _git_init(tmp_path)
+        config = {
+            "librarian": {
+                "corrections": {
+                    "fields": {"backlinks": {"shape": "list", "writers": ["graph-writer"]}},
+                    "max_records_per_run": 1,
+                }
+            }
+        }
+        carried = []
+        for _ in range(3):
+            ctx = _make_ctx(tmp_path, config)
+            _run_correction_phase(ctx)
+            carried.append(ctx.corrections_summary["batches_carried_over"])
+        assert carried == [2, 1, 0]
+        assert not list((tmp_path / "raw").rglob("*.jsonl"))

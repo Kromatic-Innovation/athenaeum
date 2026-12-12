@@ -921,7 +921,8 @@ immediately. Instead:
    the contacts surface — no `uid`, no page path — crosses into this file (§12a's
    trust boundary: the store lives beside raw intake, under the same trust boundary
    as the batch that produced it).
-2. On every subsequent run, BEFORE any fresh batch is processed, every parked record
+2. On every subsequent run, AFTER the fresh batches (issue athenaeum#3897: a slow retry
+   must not spend the phase's runtime share ahead of them), every parked record
    is re-resolved through the ordinary tier-0 applier — the identical code path a
    fresh batch takes, not a bespoke "apply from the store" shortcut. Three outcomes:
    - **Resolves.** The correction applies (or no-ops, or routes elsewhere) with its

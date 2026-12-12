@@ -3629,8 +3629,9 @@ def retry_parked_corrections(
     max_records_per_run: int,
     applied_so_far: int,
     deadline_check: Callable[[], bool] | None = None,
+    only_ids: set[str] | None = None,
 ) -> tuple[dict[str, int], int]:
-    """§8.2: re-resolve every parked record BEFORE this run's ordinary batch
+    """§8.2: re-resolve every parked record AFTER this run's ordinary batch
     loop. Returns ``(disposition_counts, newly_applied)`` for the caller to
     fold into its own run summary / ``max_records_per_run`` accounting.
 
@@ -3675,6 +3676,8 @@ def retry_parked_corrections(
     attempts_after: dict[str, int] = {}
     applied_delta = 0
     for correction_id, row in list(store.items()):
+        if only_ids is not None and correction_id not in only_ids:
+            continue
         if deadline_check is not None and deadline_check():
             break
         if applied_so_far + applied_delta >= max_records_per_run:
@@ -4499,31 +4502,11 @@ def run_correction_phase(
     dry_run_pages: DryRunPageOverlay = {}
     applied_this_run = 0
 
-    # athenaeum#1988 §8.2: re-resolve every parked record BEFORE this run's
-    # ordinary batch loop, same ordering rationale as the phase itself
-    # running before the entity tiers (§10.1) -- a cheap retry must never
-    # be starved by, or starve, fresh batch processing.
     retry_days = resolve_corrections_retry_days(config)
     today = now if now is not None else date.today()
-    if not dry_run:
-        retry_counts, retry_applied = retry_parked_corrections(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
-            index=index,
-            config=config,
-            registry_entities=registry_entities,
-            dry_run_pages=dry_run_pages,
-            escalate_one=escalate_one,
-            retry_days=retry_days,
-            today=today,
-            max_records_per_run=max_records_per_run,
-            applied_so_far=applied_this_run,
-            deadline_check=deadline_check,
-        )
-        applied_this_run += retry_applied
-        for k, v in retry_counts.items():
-            summary["dispositions"][k] = summary["dispositions"].get(k, 0) + v
+    # Rows parked BEFORE this run: the retry below runs after the batch loop, and a
+    # record this run's batches just parked has not waited a pass to be retried.
+    parked_before_run = set(load_parked_corrections(wiki_root)) if not dry_run else set()
 
     for path, source, envelope in find_correction_batches(raw_root):
         if deadline_check is not None and deadline_check():
@@ -4637,5 +4620,33 @@ def run_correction_phase(
             _retire_batch(knowledge_root, path, config=config, cache_dir=cache_dir)
         else:
             summary["batches_carried_over"] += 1
+
+    # athenaeum#1988 §8.2: re-resolve every parked record AFTER this run's
+    # fresh batches (athenaeum#3897). A parked retry can cost O(corpus) per
+    # record (an email-handle re-resolve scans every contact record), and the
+    # phase's runtime share is spent at batch boundaries: run first, a few
+    # slow retries used the whole share on every run and every fresh batch was
+    # carried over. A parked row is not lost by waiting a pass -- its
+    # `retry_days` expiry is age-based, not attempt-based.
+    if not dry_run:
+        retry_counts, retry_applied = retry_parked_corrections(
+            raw_root=raw_root,
+            wiki_root=wiki_root,
+            knowledge_root=knowledge_root,
+            index=index,
+            config=config,
+            registry_entities=registry_entities,
+            dry_run_pages=dry_run_pages,
+            escalate_one=escalate_one,
+            retry_days=retry_days,
+            today=today,
+            max_records_per_run=max_records_per_run,
+            applied_so_far=applied_this_run,
+            deadline_check=deadline_check,
+            only_ids=parked_before_run,
+        )
+        applied_this_run += retry_applied
+        for k, v in retry_counts.items():
+            summary["dispositions"][k] = summary["dispositions"].get(k, 0) + v
 
     return summary

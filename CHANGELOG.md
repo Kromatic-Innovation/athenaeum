@@ -537,6 +537,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The corrections stage now retries parked records after this run's fresh batches instead of before them. A parked email-handle retry scans the whole corpus, and run first it could use the stage's entire runtime share (`librarian.corrections.runtime_share`) on every run, so every new allowlisted batch was carried over and none applied. Batches already carried over need no manual step: they are picked up in order on the next runs, within `max_records_per_run` (athenaeum#3897).
 - The MCP `remember` tool no longer masks a failing value-routing import with
   `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`
   sat inside the `try` whose handler named it. It now runs first, and a failure
