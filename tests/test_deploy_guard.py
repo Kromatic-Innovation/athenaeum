@@ -1250,6 +1250,33 @@ def test_restore_parked_is_a_no_op_while_a_live_holder_has_the_lock(
     assert (tree / ".venv.lock" / "pid").read_text() == f"{holder.pid}\n"
 
 
+def test_restore_parked_takes_no_lock_on_a_clean_tree(tmp_path: Path) -> None:
+    # Every guard run calls restore_parked, in-sync path included. With nothing
+    # parked it must not even try the lock, or two guards starting together
+    # would abort each other with "being rebuilt" when nothing is.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    (tree / ".venv" / "bin").mkdir(parents=True)
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    marker = tmp_path / "lock-attempted"
+    mkdir_shim = shims / "mkdir"
+    mkdir_shim.write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *.venv.lock) : > "{marker}"; exit 1 ;; esac\n'
+        'exec /bin/mkdir "$@"\n'
+    )
+    mkdir_shim.chmod(0o755)
+    r = subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()
+    assert not (tree / ".venv.lock").exists()
+
+
 def test_restore_parked_treats_a_dead_pid_lock_as_stale(tmp_path: Path) -> None:
     tree = _mid_rebuild_tree(tmp_path)
     (tree / ".venv.lock").mkdir()
