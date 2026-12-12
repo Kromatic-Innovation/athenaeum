@@ -120,9 +120,9 @@ _FALLBACK_HOMEPAGE = "https://github.com/Kromatic-Innovation/athenaeum"
 
 def _project_url(label: str) -> str | None:
     """The ``[project.urls]`` entry *label* from the installed metadata."""
-    try:
-        from importlib.metadata import PackageNotFoundError, metadata
+    from importlib.metadata import PackageNotFoundError, metadata
 
+    try:
         entries = metadata("athenaeum").get_all("Project-URL") or []
     except (PackageNotFoundError, OSError):
         return None
