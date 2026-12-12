@@ -390,6 +390,33 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   (athenaeum#3360), with an index page saying the documents predate the
   current design and are not maintained. One research note is omitted.
 
+### Fixed
+
+- The deploy venv refresh no longer switches a working deploy to a newer Python
+  that cannot install the extras (athenaeum#3870). `scripts/deploy-guard.sh`
+  and `scripts/deploy-sync.sh` keep the interpreter the venv was built with
+  unless it no longer satisfies `requires-python`. A change parks the old venv
+  as `.venv.old`, builds the new one at `.venv`, installs the extras and
+  checks it; on any failure the old venv is put back and the script exits
+  non-zero with the reason, and a `.venv.old` left by an interrupted rebuild is
+  restored on the next run. Every step that changes the deploy venv (the
+  guard's reconcile, install, check, stamp and metadata refresh; the rebuild;
+  deploy-sync's restore and reinstall) runs under a `.venv.lock` directory
+  that records each process doing the work (the script, the rebuild and every
+  pip it starts) with its start time. While any of them is alive, another run
+  leaves `.venv` and `.venv.old` alone and exits non-zero naming the holder
+  PID and the manual remedy (`rm -rf <deploy>/.venv.lock`), so killing only
+  the top-level script never lets a later run undo a rebuild still in flight.
+  A lock whose recorded processes are all gone (or whose PIDs were reused) is
+  cleared as stale; start times are compared as `ps` prints them under
+  `LC_ALL=C TZ=UTC`, so runs under different locales or time zones agree. One
+  narrow race is accepted: two runs judging the same stale lock at the same
+  instant can let the later one rename away a lock the earlier one just took. During a rebuild `.venv` is the half-built tree, so hooks
+  and lazy imports that run in that window can fail. `.venv.old/` and
+  `.venv.lock` are git-ignored. Both install through `.venv/bin/python -m pip`,
+  and no path runs `-m venv` over an existing venv. The shared logic lives in
+  `scripts/lib/deploy-venv.sh`.
+
 ## [0.35.0] - 2026-12-10
 
 **Summary.** 0.35.0 has one theme: decisions reach you in the session.

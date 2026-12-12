@@ -271,16 +271,21 @@ def test_deploy_sync_stamps_checkout(git_checkout: Path) -> None:
 
 
 def _install_fake_pip(checkout: Path, capture_file: Path) -> None:
-    """A fake `.venv/bin/pip` that records its argv instead of installing
-    anything, so the reinstall step's exact command line can be asserted on
-    without a real venv or network access."""
-    pip_bin = checkout / ".venv" / "bin" / "pip"
-    pip_bin.parent.mkdir(parents=True, exist_ok=True)
-    pip_bin.write_text(
+    """A fake `.venv/bin/python` that records the argv after `-m pip` instead
+    of installing anything, so the reinstall step's exact command line can be
+    asserted on without a real venv or network access. The sync installs via
+    `python -m pip`, never `bin/pip` (athenaeum#3870). Asked for its version
+    (`-c ...`) it reports 3.13."""
+    py_bin = checkout / ".venv" / "bin" / "python"
+    py_bin.parent.mkdir(parents=True, exist_ok=True)
+    py_bin.write_text(
         "#!/usr/bin/env bash\n"
+        'if [ "$1" = "-c" ]; then echo 3.13; exit 0; fi\n'
+        '[ "$1" = "-m" ] && [ "$2" = "pip" ] || exit 99\n'
+        "shift 2\n"
         f'printf \'%s\\n\' "$@" > "{capture_file}"\n'
     )
-    pip_bin.chmod(0o755)
+    py_bin.chmod(0o755)
 
 
 def test_deploy_sync_reinstall_adds_constraints_flag_when_lock_present(
@@ -537,3 +542,28 @@ def _path() -> str:
     import os
 
     return os.environ.get("PATH", "/usr/bin:/bin")
+
+
+def test_deploy_sync_refuses_to_repoint_a_venv_below_requires_python(
+    git_checkout: Path, tmp_path: Path
+) -> None:
+    # athenaeum#3870: a venv whose own interpreter no longer meets
+    # requires-python is never re-pointed in place by the sync; it names the
+    # guard's park-then-build-in-place rebuild and exits non-zero without
+    # installing.
+    _require_bash()
+    capture = tmp_path / "pip-argv.txt"
+    _install_fake_pip(git_checkout, capture)
+    (git_checkout / "pyproject.toml").write_text(
+        '[project]\nname = "athenaeum"\nrequires-python = ">=3.14"\n'
+    )
+    proc = subprocess.run(
+        ["bash", str(DEPLOY_SYNC)],
+        env=_sync_env(git_checkout),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "requires-python >=3.14" in proc.stderr
+    assert "deploy-guard.sh" in proc.stderr
+    assert not capture.exists()

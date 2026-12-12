@@ -10,6 +10,9 @@ build/
 
 # Virtual environments
 .venv/
+# deploy venv rebuild: the parked old venv and the venv lock (athenaeum#3870)
+.venv.old/
+.venv.lock*
 venv/
 env/
 

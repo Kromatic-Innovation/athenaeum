@@ -78,21 +78,30 @@
 #                             ATHENAEUM_GUARD_FF_CMD is accepted as a DEPRECATED
 #                             alias for back-compat with older callers/tests.
 #   ATHENAEUM_GUARD_INSTALL_CMD  venv-refresh command run on drift
-#                             (default: <py> -m venv .venv && .venv/bin/python
-#                              -m pip install -q -e ".[<extras>]"<constraints>,
-#                              where <py> is an interpreter that actually
-#                              satisfies the deploy tree's requires-python —
-#                              see _dg_resolve_python; routed through the
-#                              venv's own python rather than bare
-#                              .venv/bin/pip for the same single-interpreter
-#                              reason as ATHENAEUM_GUARD_METADATA_REFRESH_CMD,
+#                             (default, athenaeum#3870: an existing venv keeps
+#                              its OWN interpreter -- `.venv/bin/python -m pip
+#                              install -q -e ".[<extras>]"<constraints>` --
+#                              whatever newer Python is first on PATH. A venv
+#                              whose interpreter no longer satisfies the deploy
+#                              tree's requires-python is rebuilt: the old venv
+#                              is parked as `.venv.old`, the new one built at
+#                              `.venv` and checked; a failed build puts the
+#                              old venv back and aborts. A `.venv.old` left by
+#                              an interrupted rebuild is restored first.
+#                              No venv yet: `<py> -m venv .venv` first, where
+#                              <py> satisfies requires-python -- see
+#                              _dg_resolve_python. Installs go through the
+#                              venv's own python, never bare .venv/bin/pip,
 #                              athenaeum#894. <constraints> is
 #                              " -c requirements-ci.txt" when that file
 #                              exists in the deploy tree (dependency parity
 #                              with CI, athenaeum#1960) and empty otherwise;
 #                              an explicit ATHENAEUM_GUARD_INSTALL_CMD
 #                              overrides this default wholesale, unchanged.)
-#   ATHENAEUM_GUARD_PYTHON    force the venv-build interpreter (issue athenaeum#832).
+#   ATHENAEUM_GUARD_PYTHON    force the venv-build interpreter (issue athenaeum#832);
+#                             on an existing venv built with a different
+#                             Python this is an explicit request to switch
+#                             (park-then-build-in-place).
 #                             Skips probing; still VERIFIED against
 #                             requires-python, and a chosen interpreter that
 #                             does not satisfy it aborts loudly rather than
@@ -142,6 +151,8 @@ set -u
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/local-deploys.sh"
 # shellcheck source=lib/deploy-extras.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-extras.sh"
+# shellcheck source=lib/deploy-venv.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/deploy-venv.sh"
 
 _dg_script_dir() { ( cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd ); }
 
@@ -220,41 +231,15 @@ _dg_worktree_clean() { [ -z "$(git -C "$1" status --porcelain 2>/dev/null)" ]; }
 # Echoes "MAJ.MIN"; non-zero when there is no readable/parseable constraint (in
 # which case the caller keeps the historical bare-`python3` behavior — a tree
 # that declares no floor has none to enforce).
-_dg_requires_python() {
-  local pyproject="$1/pyproject.toml" spec floor
-  [ -f "$pyproject" ] || return 1
-  # The raw requires-python value, e.g. ">=3.13" or ">=3.13,<4.0".
-  spec="$(sed -n 's/^[[:space:]]*requires-python[[:space:]]*=[[:space:]]*["'"'"']\([^"'"'"']*\)["'"'"'].*/\1/p' \
-    "$pyproject" | head -1)"
-  [ -n "$spec" ] || return 1
-  # The `>=` clause, normalized to MAJ.MIN (a bare `>=3` floor means 3.0).
-  floor="$(printf '%s' "$spec" | tr ',' '\n' \
-    | sed -n 's/^[[:space:]]*>=[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1.\2/p' | head -1)"
-  if [ -z "$floor" ]; then
-    floor="$(printf '%s' "$spec" | tr ',' '\n' \
-      | sed -n 's/^[[:space:]]*>=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1.0/p' | head -1)"
-  fi
-  [ -n "$floor" ] || return 1
-  printf '%s' "$floor"
-}
+_dg_requires_python() { athenaeum_requires_python_floor "$@"; }
 
 # A candidate interpreter's own MAJ.MIN, asked of the interpreter itself rather
 # than inferred from its name — a `python3.13` on $PATH may be a shim for
 # anything, which is the whole failure mode this guards against.
-_dg_python_version() {
-  "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null
-}
+_dg_python_version() { athenaeum_python_version "$@"; }
 
 # True when interpreter $1 is at or above the MAJ.MIN floor $2.
-_dg_python_satisfies() {
-  local got rmaj rmin gmaj gmin
-  got="$(_dg_python_version "$1")" || return 1
-  case "$got" in [0-9]*.[0-9]*) ;; *) return 1 ;; esac
-  rmaj="${2%%.*}"; rmin="${2#*.}"
-  gmaj="${got%%.*}"; gmin="${got#*.}"
-  [ "$gmaj" -gt "$rmaj" ] && return 0
-  [ "$gmaj" -eq "$rmaj" ] && [ "$gmin" -ge "$rmin" ]
-}
+_dg_python_satisfies() { athenaeum_python_satisfies "$@"; }
 
 # Interpreters to probe, in preference order: bare `python3` first (so a healthy
 # machine keeps today's exact behavior and cost), then explicitly-versioned
@@ -333,26 +318,36 @@ EOF
 # Two differences from the pre-athenaeum#832 command: the interpreter is a
 # RESOLVED absolute path known to satisfy requires-python (never bare `python3`),
 # and an EXISTING .venv built by an interpreter that no longer satisfies the
-# constraint is rebuilt with `--clear` — otherwise `venv` reuses the stale
-# tree and pip fails exactly as before. A satisfying .venv is reused as always,
+# constraint is rebuilt by park-then-build-in-place (athenaeum_venv_rebuild,
+# athenaeum#3870), never by `-m venv` over the existing tree. A satisfying
+# .venv keeps its own interpreter and is reused as always,
 # so the common path costs nothing extra. Non-zero when no interpreter
 # satisfies the constraint; the caller aborts loudly.
 _dg_default_install_cmd() {
-  local dir="${1:-.}" py floor clear="" constraints
-  py="$(_dg_resolve_python "$dir")" || return 1
-  floor="$(_dg_requires_python "$dir")" || floor=""
-  if [ -n "$floor" ] && [ -x "$dir/.venv/bin/python" ] \
-    && ! _dg_python_satisfies "$dir/.venv/bin/python" "$floor"; then
-    clear=" --clear"
-  fi
+  local dir="${1:-.}" py plan constraints pipargs
   constraints="$(_dg_constraints_flag "$dir")"
-  # `.venv/bin/python -m pip`, never bare `.venv/bin/pip` (issue athenaeum#894
-  # AC2b): a freshly built venv's own pip normally matches its own python, but
-  # routing through the interpreter here closes the same class of split this
-  # guard's OTHER pip invocation (_dg_default_metadata_refresh_cmd) had to
-  # close, so no path is left able to reintroduce it.
-  printf '"%s" -m venv%s .venv && .venv/bin/python -m pip install -q -e ".[%s]"%s' \
-    "$py" "$clear" "$(_dg_extras)" "$constraints"
+  plan="$(athenaeum_venv_plan "$dir" "${ATHENAEUM_GUARD_PYTHON:+$(command -v "$ATHENAEUM_GUARD_PYTHON" 2>/dev/null || printf '%s' "$ATHENAEUM_GUARD_PYTHON")}")"
+  pipargs="-q -e \".[$(_dg_extras)]\"${constraints}"
+  case "$plan" in
+    keep)
+      # The venv's own interpreter stays (athenaeum#3870): a newer Python on
+      # PATH is not a reason to switch, and nothing runs `-m venv` over it.
+      printf '.venv/bin/python -m pip install %s' "$pipargs"
+      ;;
+    fresh)
+      py="$(_dg_resolve_python "$dir")" || return 1
+      # `.venv/bin/python -m pip`, never bare `.venv/bin/pip` (issue
+      # athenaeum#894 AC2b): see _dg_default_metadata_refresh_cmd.
+      printf '"%s" -m venv .venv && .venv/bin/python -m pip install %s' "$py" "$pipargs"
+      ;;
+    *)
+      # Interpreter change: park the old venv, build the new one in place,
+      # install, check; the old venv comes back on any failure
+      # (lib/deploy-venv.sh).
+      py="$(_dg_resolve_python "$dir")" || return 1
+      printf 'athenaeum_venv_rebuild "%s" %s' "$py" "$pipargs"
+      ;;
+  esac
 }
 
 # The default drift reconcile: hard-reset the deploy checkout to origin/<ref>.
@@ -467,7 +462,15 @@ _dg_reconcile_metadata() {
   fi
   echo "deploy-guard: metadata drift (installed != pyproject) — refreshing editable install metadata in ${dir}" >&2
   refresh="${ATHENAEUM_GUARD_METADATA_REFRESH_CMD:-$(_dg_default_metadata_refresh_cmd "$dir")}"
-  if ! ( cd "$dir" && eval "$refresh" ) >/dev/null 2>&1; then
+  # A pip path too: under the venv lock (a no-op re-entry on the drift path,
+  # which already holds it), as a registered worker.
+  rc=0
+  athenaeum_venv_with_lock "$dir" athenaeum_venv_eval_registered "$dir" "$refresh" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = "$ATHENAEUM_VENV_BUSY" ]; then
+    _dg_alert "$(_dg_busy_text "$dir")"
+    return 1
+  fi
+  if [ "$rc" != 0 ]; then
     _dg_alert "metadata refresh failed in ${dir} (cmd: ${refresh}). Recovery: refresh by hand (cd ${dir} && ${refresh}) and re-run the version check ((cd ${dir} && ${check})) to confirm it reports in-sync."
     return 1
   fi
@@ -575,15 +578,46 @@ _dg_check() {
   return 10
 }
 
+# Alert text for a venv lock held by another live run.
+_dg_busy_text() {
+  printf '%s' "${1}/.venv is locked by another deploy run (its PID is on stderr above; a venv rebuild or reinstall is running). Nothing was changed. Retry after it finishes. If no deploy is running: rm -rf ${1}/.venv.lock"
+}
+
+# Recovery an operator can run from their own shell when the venv refresh or
+# its check fails: build a new venv by hand, keeping the old one aside until
+# the new one works. Never names a shell function of this script.
+_dg_manual_venv_hint() {
+  local dir="$1" floor c=""
+  floor="$(_dg_requires_python "$dir" 2>/dev/null)" || floor=""
+  [ -f "$dir/requirements-ci.txt" ] && c=" -c requirements-ci.txt"
+  printf '%s' "read the reason above, then rebuild by hand on a Python${floor:+ >=${floor}} that can install the extras: cd ${dir} && mv .venv .venv.bak && /path/to/python3.X -m venv .venv && .venv/bin/python -m pip install -e \".[$(_dg_extras)]\"${c} && .venv/bin/athenaeum --version && rm -rf .venv.bak (on failure: rm -rf .venv && mv .venv.bak .venv)."
+}
+
 # Default mode: perform the sync. Returns 0 (proceed) or 1 (abort loud).
 _dg_sync() {
-  local dir ref refsha head_before marker reconcile install stamp head_after floor
+  local dir ref refsha head_before marker reconcile install stamp head_after floor restore_rc
   dir="$(_dg_deploy_dir)"
   ref="$(_dg_ref)"
 
   if ! _dg_is_checkout "$dir"; then
     echo "deploy-guard: pre-activation -- ${dir} absent; nothing to guard yet" >&2
     return 0
+  fi
+
+  # A rebuild that died while the old venv was parked as .venv.old left an
+  # untracked directory behind (and possibly no .venv): undo it first, so the
+  # dirty-tree refusal below and the venv plan both see the real state.
+  restore_rc=0
+  athenaeum_venv_restore_parked "$dir" || restore_rc=$?
+  if [ "$restore_rc" = "$ATHENAEUM_VENV_BUSY" ]; then
+    # Another run holds the venv lock right now (the stderr line above names
+    # its PID): leave .venv alone and abort this run before touching anything.
+    _dg_alert "$(_dg_busy_text "$dir")"
+    return 1
+  fi
+  if [ "$restore_rc" != 0 ]; then
+    _dg_alert "could not restore ${dir}/.venv.old left by an interrupted venv rebuild. Recovery: mv ${dir}/.venv.old ${dir}/.venv (after removing any partial ${dir}/.venv) and re-run."
+    return 1
   fi
 
   # A main-pinned deploy worktree must never be hand-edited. Refuse to dispatch
@@ -619,6 +653,28 @@ _dg_sync() {
   # would make a stage refuse. Aborts loudly (nothing mutated yet); a check
   # that cannot run only warns.
   _dg_config_check "$dir" "$refsha" || return 1
+
+  # Every step from here on changes the checkout or the venv. Hold the venv
+  # lock (lib/deploy-venv.sh) across all of them -- reconcile, install, check,
+  # stamp, metadata -- so a busy lock aborts BEFORE any git change and no other
+  # run's recovery or pip touches the venv meanwhile.
+  local apply_rc=0
+  athenaeum_venv_with_lock "$dir" _dg_sync_apply "$dir" "$ref" "$refsha" "$head_before" "$marker" \
+    || apply_rc=$?
+  case "$apply_rc" in
+    0) return 0 ;;
+    "$ATHENAEUM_VENV_BUSY")
+      _dg_alert "$(_dg_busy_text "$dir")"
+      return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# The drift path of _dg_sync, run under the venv lock.
+_dg_sync_apply() {
+  local dir="$1" ref="$2" refsha="$3" head_before="$4" marker="$5"
+  local reconcile install stamp head_after floor install_rc
 
   # Drift. If HEAD is not at the ref -- in EITHER direction, including a REWIND
   # to an ancestor that --ff-only would treat as a successful no-op -- reconcile
@@ -664,8 +720,12 @@ _dg_sync() {
       return 1
     fi
   fi
-  if ! ( cd "$dir" && eval "$install" ); then
-    _dg_alert "venv refresh failed after reconcile to origin/${ref} (cmd: ${install}). Recovery: rebuild the venv by hand (cd ${dir} && ${install}) and confirm the deploy extras resolve."
+  # Run as a registered worker of the lock: if this guard process alone is
+  # killed, the install it started still holds the lock until it ends.
+  install_rc=0
+  athenaeum_venv_eval_registered "$dir" "$install" || install_rc=$?
+  if [ "$install_rc" != 0 ]; then
+    _dg_alert "venv refresh failed after reconcile to origin/${ref} (exit ${install_rc}; the reason is on stderr above; an interpreter-change rebuild has already put the previous .venv back). Recovery: $(_dg_manual_venv_hint "$dir")"
     return 1
   fi
 

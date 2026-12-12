@@ -108,6 +108,9 @@ _ds_script_dir() { ( cd "$(dirname "${BASH_SOURCE[0]}")" && pwd ); }
 # The default ATHENAEUM_DEPLOY_EXTRAS, shared with deploy-guard.sh (athenaeum#3748).
 # shellcheck source=lib/deploy-extras.sh
 . "$(_ds_script_dir)/lib/deploy-extras.sh"
+# The venv interpreter policy, shared with deploy-guard.sh (athenaeum#3870).
+# shellcheck source=lib/deploy-venv.sh
+. "$(_ds_script_dir)/lib/deploy-venv.sh"
 _ds_dir() {
   if [ -n "${ATHENAEUM_DEPLOY_DIR:-}" ]; then
     printf '%s' "$ATHENAEUM_DEPLOY_DIR"
@@ -248,16 +251,43 @@ fi
 # at the last install. Skippable (ATHENAEUM_SYNC_REINSTALL=0) for callers that
 # just want the fetch+stamp (e.g. --check-adjacent tooling, tests).
 if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
-  venv_pip="$dir/.venv/bin/pip"
-  if [ -x "$venv_pip" ]; then
+  # Hold the venv lock across the restore and the install, so neither acts on
+  # a .venv that a live guard rebuild is building right now.
+  lock_rc=0
+  athenaeum_venv_lock_acquire "$dir" || lock_rc=$?  # `||`: set -e must not exit here
+  if [ "$lock_rc" = "$ATHENAEUM_VENV_BUSY" ]; then
+    echo "deploy-sync: ${dir}/.venv is locked by another deploy run (PID above); not reinstalling. Retry after it finishes. If no deploy is running: rm -rf ${dir}/.venv.lock" >&2
+    exit 1
+  fi
+  case "$lock_rc" in
+    0 | 2 | 3) ;;
+    *) echo "deploy-sync: cannot take ${dir}/.venv.lock" >&2; exit 1 ;;
+  esac
+  # Drops only this process's record, on every exit below (idempotent).
+  trap 'athenaeum_venv_lock_release "$dir"' EXIT
+  # `.venv/bin/python -m pip`, never `.venv/bin/pip` (athenaeum#3870): a bin/pip
+  # shebang can name a different interpreter than bin/python, and whatever it
+  # names becomes the interpreter the deploy runs on.
+  athenaeum_venv_restore_parked "$dir" || exit 1  # an interrupted guard rebuild
+  venv_py="$dir/.venv/bin/python"
+  if [ -x "$venv_py" ]; then
+    floor="$(athenaeum_requires_python_floor "$dir")" || floor=""
+    if [ -n "$floor" ] && ! athenaeum_python_satisfies "$venv_py" "$floor"; then
+      echo "deploy-sync: ${venv_py} no longer satisfies requires-python >=${floor}; refusing to re-point the venv in place. Recovery: run scripts/deploy-guard.sh, which parks the old venv as .venv.old, builds the new one at .venv and puts the old one back if the extras install or the check fails." >&2
+      exit 1
+    fi
     extras="${ATHENAEUM_DEPLOY_EXTRAS:-$(athenaeum_default_deploy_extras)}"
     constraints="$(_ds_constraints_flag "$dir")"
     # shellcheck disable=SC2086 # intentional: $constraints is either empty
     # or "-c requirements-ci.txt" and must split into two argv words.
-    ( cd "$dir" && "$venv_pip" install -q -e ".[${extras}]" $constraints )
+    # As a registered worker of the lock: if this script alone is killed, the
+    # pip it started still holds the lock until it ends.
+    ( cd "$dir" && athenaeum_venv_run_registered "$dir" "$venv_py" -m pip install -q -e ".[${extras}]" $constraints )
   else
-    echo "deploy-sync: no venv pip at $venv_pip — skipping reinstall" >&2
+    echo "deploy-sync: no venv python at $venv_py — skipping reinstall" >&2
   fi
+  athenaeum_venv_lock_release "$dir"
+  trap - EXIT
 fi
 
 # Stamp the deploy checkout ($dir) using the stamp script shipped alongside

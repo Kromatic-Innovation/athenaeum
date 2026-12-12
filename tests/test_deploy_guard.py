@@ -939,30 +939,666 @@ def test_guard_python_override_that_does_not_satisfy_is_refused(tmp_path: Path) 
     assert out == ""
 
 
-def test_stale_venv_below_the_floor_is_rebuilt_with_clear(tmp_path: Path) -> None:
-    # `venv` reuses an existing tree, so a .venv built by 3.11 would keep failing
-    # even with the right interpreter — the exact state the operator had to fix by
-    # hand. A mismatched .venv is rebuilt with --clear.
-    tree = _tree_with_floor(tmp_path, ">=3.13")
-    (tree / ".venv" / "bin").mkdir(parents=True)
-    stale = tree / ".venv" / "bin" / "python"
-    stale.write_text("#!/bin/sh\necho 3.11\n")
-    stale.chmod(0o755)
-    shims = _shim_dir(tmp_path, {"python3": "3.13"})
-    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert " -m venv --clear .venv" in out
+def _fake_venv_python(tree: Path, version: str) -> Path:
+    py = tree / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text(f"#!/bin/sh\necho {version}\n")
+    py.chmod(0o755)
+    return py
 
 
-def test_satisfying_venv_is_reused_without_clear(tmp_path: Path) -> None:
+def test_stale_venv_below_the_floor_is_rebuilt_not_re_pointed_in_place(tmp_path: Path) -> None:
+    # athenaeum#3870: a .venv built by 3.11 can no longer install the package,
+    # but it is never re-pointed in place (no `-m venv` over it, with or
+    # without --clear): the interpreter change parks the old venv and builds a new one.
     tree = _tree_with_floor(tmp_path, ">=3.13")
-    (tree / ".venv" / "bin").mkdir(parents=True)
-    ok = tree / ".venv" / "bin" / "python"
-    ok.write_text("#!/bin/sh\necho 3.13\n")
-    ok.chmod(0o755)
+    _fake_venv_python(tree, "3.11")
     shims = _shim_dir(tmp_path, {"python3": "3.13"})
     out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
-    assert "--clear" not in out
-    assert " -m venv .venv" in out
+    assert out.startswith(f'athenaeum_venv_rebuild "{shims}/python3" -q -e ')
+    assert "-m venv" not in out
+
+
+def test_satisfying_venv_keeps_its_interpreter_and_is_never_re_venved(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3": "3.13"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out == '.venv/bin/python -m pip install -q -e ".[mcp,vector,witness]"'
+
+
+def test_newer_python_first_on_path_does_not_switch_a_313_venv(tmp_path: Path) -> None:
+    # athenaeum#3870 AC1: a venv built on 3.13, with a NEWER satisfying Python
+    # first on PATH (the 3.15 incident), keeps 3.13: the refresh installs
+    # through the venv's own python and never names the 3.15 interpreter.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3": "3.15", "python3.13": "3.13", "python3.15": "3.15"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out.startswith(".venv/bin/python -m pip install")
+    assert str(shims) not in out
+    assert "-m venv" not in out
+
+
+def test_guard_python_override_to_a_different_minor_is_an_explicit_switch(
+    tmp_path: Path,
+) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_venv_python(tree, "3.13")
+    shims = _shim_dir(tmp_path, {"python3.14": "3.14"})
+    out = _source_and_eval(
+        f"_dg_default_install_cmd {tree}",
+        {"PATH": _shimmed_path(shims), "ATHENAEUM_GUARD_PYTHON": "python3.14"},
+    )
+    assert out.startswith(f'athenaeum_venv_rebuild "{shims}/python3.14"')
+
+
+def test_venv_without_a_usable_python_is_rebuilt(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    (tree / ".venv" / "bin").mkdir(parents=True)  # a venv dir with no bin/python
+    shims = _shim_dir(tmp_path, {"python3": "3.13"})
+    out = _source_and_eval(f"_dg_default_install_cmd {tree}", {"PATH": _shimmed_path(shims)})
+    assert out.startswith("athenaeum_venv_rebuild ")
+
+
+# A fake interpreter for the rebuild tests: `-m venv DIR` makes DIR/bin/python
+# a copy of itself, `-m pip install` fails when FAKE_PIP_FAIL=1 (and, with
+# FAKE_PIP_HOLD=<file>, first blocks until that file exists), `-c` answers the
+# version probe or (for `import athenaeum`) succeeds.
+_FAKE_PY = """#!/bin/sh
+VERSION=__VERSION__
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  mkdir -p "$3/bin" && cp "$0" "$3/bin/python" && chmod +x "$3/bin/python"
+  # like a real venv: a script (and activate) embedding the venv's own path
+  here="$(cd "$3" && pwd)"
+  printf '#!%s/bin/python\n' "$here" > "$3/bin/pip"
+  printf 'VIRTUAL_ENV=%s\n' "$here" > "$3/bin/activate"
+  exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
+  if [ -n "${FAKE_PIP_HOLD:-}" ]; then
+    # Block mid-install until the test creates $FAKE_PIP_HOLD (60s cap).
+    : > "$FAKE_PIP_HOLD.started"
+    n=0
+    while [ ! -e "$FAKE_PIP_HOLD" ] && [ "$n" -lt 1200 ]; do
+      sleep 0.05; n=$((n + 1))
+    done
+  fi
+  if [ "${FAKE_PIP_FAIL:-0}" = "1" ]; then
+    echo "ERROR: no onnxruntime wheel for $VERSION" >&2
+    exit 1
+  fi
+  if [ -n "${FAKE_PIP_LOCK_LOG:-}" ]; then
+    # what the lock holds while this pip runs, and this pip's own PID
+    { ls "$(dirname "$0")/../../.venv.lock"; echo "self=$$"; } > "$FAKE_PIP_LOCK_LOG" 2>&1
+  fi
+  here="$(cd "$(dirname "$0")/.." && pwd)"
+  printf '#!%s/bin/python\n' "$here" > "$here/bin/chroma"
+  exit 0
+fi
+iso=0
+[ "$1" = "-I" ] && { iso=1; shift; }
+case "$2" in
+  *sys.version_info*) echo "$VERSION" ;;
+  *sys.version.split*) echo "$VERSION.0" ;;
+  # FAKE_IMPORT_ISOLATED_FAILS=1: `import athenaeum` works only WITHOUT -I
+  # (a broken install masked by the checkout's own source tree).
+  *"import athenaeum"*)
+    [ "${FAKE_IMPORT_ISOLATED_FAILS:-0}" = "1" ] && [ "$iso" = 1 ] && exit 1
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+"""
+
+
+def _fake_interpreter(path: Path, version: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_FAKE_PY.replace("__VERSION__", version))
+    path.chmod(0o755)
+    return path
+
+
+def _rebuild(
+    tree: Path, py: Path, env_extra: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.update(env_extra)
+    return subprocess.run(
+        [
+            _BASH,
+            "-c",
+            f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{py}" -q -e ".[mcp]"',
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def test_failed_extras_install_leaves_the_old_venv_untouched(tmp_path: Path) -> None:
+    # athenaeum#3870 AC2: the new interpreter cannot install the extras ->
+    # non-zero, the reason on stderr, the old venv byte-for-byte as it was.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.13")
+    before = old.read_text()
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py315" / "python3", "3.15")
+    r = _rebuild(tree, new_py, {"FAKE_PIP_FAIL": "1"})
+    assert r.returncode != 0
+    assert "extras install failed" in r.stderr and "previous .venv restored" in r.stderr
+    assert "no onnxruntime wheel" in r.stderr
+    assert old.read_text() == before
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+    assert not (tree / ".venv.lock").exists()  # released on the failure path
+    assert not (tree / ".venv.old").exists()
+
+
+def test_successful_rebuild_swaps_and_removes_the_old_venv(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _rebuild(tree, new_py, {})
+    assert r.returncode == 0, r.stderr
+    assert "3.13" in (tree / ".venv" / "bin" / "python").read_text()
+    assert not (tree / ".venv" / "marker").exists()
+    assert not (tree / ".venv.lock").exists()  # released on the success path
+    assert not (tree / ".venv.old").exists()
+    _assert_no_stale_venv_paths(tree)
+
+
+def _assert_no_stale_venv_paths(tree: Path) -> None:
+    """Every script a rebuilt venv holds names `.venv`: no `.venv.old` path
+    survives in bin/ (shebangs of the project's AND its dependencies' entry
+    points, and the activate script)."""
+    venv = tree / ".venv"
+    scripts = [f for f in (venv / "bin").iterdir() if f.name != "python" and f.is_file()]
+    assert {f.name for f in scripts} >= {"pip", "activate", "chroma"}
+    for f in scripts:
+        text = f.read_text()
+        assert ".venv.old" not in text, f
+        assert f"{venv}" in text, f
+
+
+def _guard_rebuild_repo(tmp_path: Path, old_version: str) -> tuple[Path, Path]:
+    """A deploy checkout declaring requires-python >=3.13 with a fake old venv."""
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "athenaeum"\nrequires-python = ">=3.13"\n'
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "declare requires-python")
+    old = _fake_interpreter(repo / ".venv" / "bin" / "python", old_version)
+    (repo / ".venv" / "marker").write_text("old\n")
+    return repo, old
+
+
+def _guard_env(repo: Path, new_py: Path) -> dict[str, str]:
+    return {
+        "ATHENAEUM_DEPLOY_DIR": str(repo),
+        "ATHENAEUM_GUARD_REF_SHA": _head(repo),
+        "ATHENAEUM_GUARD_PYTHON": str(new_py),
+        "ATHENAEUM_GUARD_STAMP_CMD": "true",
+        "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        "ATHENAEUM_VERIFY_FN": "true",  # the install check has its own tests
+    }
+
+
+def test_guard_end_to_end_rebuilds_below_the_floor(tmp_path: Path) -> None:
+    # athenaeum#3870: run the real guard as a subprocess (the default install
+    # command is a shell FUNCTION call, so this proves the guard's
+    # `eval` runs it in the shell that sourced lib/deploy-venv.sh). A venv
+    # below the floor is parked and a fresh one built at .venv.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.11")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _run([], _guard_env(repo, new_py))
+    assert r.returncode == 0, r.stderr
+    assert "command not found" not in r.stderr
+    assert "VERSION=3.13" in (repo / ".venv" / "bin" / "python").read_text()
+    assert not (repo / ".venv" / "marker").exists()
+    assert not (repo / ".venv.lock").exists()
+    assert not (repo / ".venv.old").exists()
+    assert "refreshed .venv" in r.stderr
+    _assert_no_stale_venv_paths(repo)
+
+
+def test_guard_end_to_end_forced_switch_rebuilds(tmp_path: Path) -> None:
+    # A venv that still satisfies the floor but differs from an explicitly
+    # forced interpreter is switched through the same rebuild.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    r = _run([], _guard_env(repo, new_py))
+    assert r.returncode == 0, r.stderr
+    assert "VERSION=3.14" in (repo / ".venv" / "bin" / "python").read_text()
+    assert not (repo / ".venv.old").exists()
+    _assert_no_stale_venv_paths(repo)
+
+
+@pytest.mark.parametrize("partial_venv", [False, True])
+def test_guard_end_to_end_restores_a_venv_parked_by_a_crashed_rebuild(
+    tmp_path: Path, partial_venv: bool
+) -> None:
+    # A rebuild that died after parking the old venv leaves `.venv.old` (and
+    # maybe a partial `.venv`). The guard itself must put the old venv back
+    # before planning -- not see "no .venv" and build a fresh one.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    (repo / ".venv").rename(repo / ".venv.old")
+    if partial_venv:
+        (repo / ".venv" / "bin").mkdir(parents=True)
+        (repo / ".venv" / "partial").write_text("x\n")
+    env = _guard_env(repo, Path("x"))
+    del env["ATHENAEUM_GUARD_PYTHON"]  # keep the venv's own interpreter
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "restoring" in r.stderr
+    assert (repo / ".venv" / "marker").read_text() == "old\n"  # the ORIGINAL venv
+    assert not (repo / ".venv" / "partial").exists()
+    assert not (repo / ".venv.old").exists()
+
+
+def test_guard_end_to_end_failed_extras_install_keeps_old_venv(tmp_path: Path) -> None:
+    repo, old = _guard_rebuild_repo(tmp_path, "3.11")
+    before = old.read_text()
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _run([], {**_guard_env(repo, new_py), "FAKE_PIP_FAIL": "1"})
+    assert r.returncode != 0
+    assert "extras install failed" in r.stderr
+    assert "venv refresh failed" in r.stderr
+    assert old.read_text() == before
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert not (repo / ".venv.lock").exists()
+    assert not (repo / ".venv.old").exists()
+
+
+# --- the venv lock (athenaeum#3870 quine review) ------------------------------
+# deploy-guard.sh and deploy-sync.sh share no other lock, so recovery of a
+# parked `.venv.old` must not run while a live rebuild owns `.venv`.
+
+
+def _restore_parked(tree: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _mid_rebuild_tree(tmp_path: Path) -> Path:
+    """A tree as a rebuild leaves it mid-run: the original parked as
+    `.venv.old`, a half-built `.venv`."""
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    (tree / ".venv.old" / "bin").mkdir(parents=True)
+    (tree / ".venv.old" / "marker").write_text("old\n")
+    (tree / ".venv" / "bin").mkdir(parents=True)
+    (tree / ".venv" / "partial").write_text("x\n")
+    return tree
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_restore_parked_is_a_no_op_while_a_live_holder_has_the_lock(
+    tmp_path: Path,
+) -> None:
+    tree = _mid_rebuild_tree(tmp_path)
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        (tree / ".venv.lock").mkdir()
+        (tree / ".venv.lock" / "pid").write_text(f"{holder.pid}\n")
+        r = _restore_parked(tree)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode == 75, r.stderr  # ATHENAEUM_VENV_BUSY
+    assert f"held by live pid {holder.pid}" in r.stderr
+    assert "rm -rf" in r.stderr  # the manual remedy rides on every busy message
+    # Nothing touched: the live run's half-built .venv and its parked original.
+    assert (tree / ".venv" / "partial").read_text() == "x\n"
+    assert (tree / ".venv.old" / "marker").read_text() == "old\n"
+    assert (tree / ".venv.lock" / "pid").read_text() == f"{holder.pid}\n"
+
+
+def test_restore_parked_takes_no_lock_on_a_clean_tree(tmp_path: Path) -> None:
+    # Every guard run calls restore_parked, in-sync path included. With nothing
+    # parked it must not even try the lock, or two guards starting together
+    # would abort each other with "being rebuilt" when nothing is.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    (tree / ".venv" / "bin").mkdir(parents=True)
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    marker = tmp_path / "lock-attempted"
+    mkdir_shim = shims / "mkdir"
+    mkdir_shim.write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *.venv.lock) : > "{marker}"; exit 1 ;; esac\n'
+        'exec /bin/mkdir "$@"\n'
+    )
+    mkdir_shim.chmod(0o755)
+    r = subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_restore_parked_treats_a_dead_pid_lock_as_stale(tmp_path: Path) -> None:
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()
+    (tree / ".venv.lock" / "pid").write_text(f"{_dead_pid()}\n")
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert "stale" in r.stderr and "restoring" in r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+    assert not (tree / ".venv" / "partial").exists()
+    assert not (tree / ".venv.old").exists()
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_rebuild_refuses_while_another_live_rebuild_holds_the_lock(
+    tmp_path: Path,
+) -> None:
+    tree = _mid_rebuild_tree(tmp_path)
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        (tree / ".venv.lock").mkdir()
+        (tree / ".venv.lock" / "pid").write_text(f"{holder.pid}\n")
+        new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+        r = _rebuild(tree, new_py, {})
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode == 75, r.stderr
+    assert (tree / ".venv" / "partial").exists()
+    assert (tree / ".venv.old" / "marker").read_text() == "old\n"
+
+
+def _wait_for(path: Path, proc: subprocess.Popen[str], timeout: float = 30.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if proc.poll() is not None:
+            out, err = proc.communicate()
+            pytest.fail(f"guard exited early ({proc.returncode}): {err}")
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out waiting for {path}")
+        time.sleep(0.05)
+
+
+def test_sync_during_a_guard_rebuild_never_leaves_no_venv(tmp_path: Path) -> None:
+    # The quine-review sequence: a guard rebuild parks the original as
+    # .venv.old and is mid-install into the new .venv when deploy-sync.sh runs.
+    # Without the lock, the sync's recovery deleted the half-built .venv and
+    # moved the original back; the rebuild then failed and its rollback deleted
+    # that restored original -- leaving no venv at all.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    hold = tmp_path / "release-pip"
+    env = dict(os.environ)
+    for k in ("ATHENAEUM_DEPLOY_DIR", "LOCAL_DEPLOYS_DIR", "ATHENAEUM_GUARD_PYTHON"):
+        env.pop(k, None)
+    env.update(
+        {
+            "ATHENAEUM_GUARD_FETCH": "0",
+            **_guard_env(repo, new_py),
+            "FAKE_PIP_HOLD": str(hold),
+            "FAKE_PIP_FAIL": "1",
+        }
+    )
+    guard = subprocess.Popen(
+        ["bash", str(GUARD)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        _wait_for(Path(f"{hold}.started"), guard)
+        assert (repo / ".venv.old" / "marker").exists()  # mid-rebuild
+        sync_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("ATHENAEUM_", "FAKE_PIP_"))
+        }
+        sync_env.update(
+            {
+                "ATHENAEUM_DEPLOY_DIR": str(repo),
+                "ATHENAEUM_SYNC_FETCH": "0",
+                "ATHENAEUM_PYTHON": sys.executable,
+            }
+        )
+        sync = subprocess.run(
+            ["bash", str(GUARD.parent / "deploy-sync.sh")],
+            env=sync_env,
+            capture_output=True,
+            text=True,
+        )
+        # The sync left the live rebuild's directories alone.
+        assert sync.returncode != 0
+        assert "locked by another deploy run" in sync.stderr, sync.stderr
+        assert (repo / ".venv.old" / "marker").exists()
+    finally:
+        hold.touch()
+        _out, err = guard.communicate(timeout=60)
+    assert guard.returncode != 0
+    assert "extras install failed" in err
+    # The rebuild's rollback put the ORIGINAL venv back: a venv exists.
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert not (repo / ".venv.old").exists()
+    assert not (repo / ".venv.lock").exists()
+
+
+def _plain_sync_env(repo: Path, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ATHENAEUM_", "FAKE_"))}
+    env.update(
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_SYNC_FETCH": "0",
+            "ATHENAEUM_PYTHON": sys.executable,
+            **extra,
+        }
+    )
+    return env
+
+
+def _run_sync(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(GUARD.parent / "deploy-sync.sh")], env=env, capture_output=True, text=True
+    )
+
+
+def _live_records(lock: Path) -> list[Path]:
+    return [p for p in lock.glob("w.*")] if lock.exists() else []
+
+
+def _poll(cond, timeout: float = 30.0) -> bool:  # type: ignore[no-untyped-def]
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> None:
+    # Quine's orphan sequence (athenaeum#3880 review 6309263438): only the guard's own
+    # PID gets SIGTERM mid-rebuild; the rebuild and its pip run on as orphans.
+    # The lock must still read as live (they are recorded in it), so a sync run
+    # now leaves .venv/.venv.old alone, and the orphan's rollback restores the
+    # ORIGINAL venv instead of deleting the one a sync had put back.
+    import signal
+
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    hold = tmp_path / "release-pip"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ATHENAEUM_")}
+    env.update(
+        {
+            "ATHENAEUM_GUARD_FETCH": "0",
+            **_guard_env(repo, new_py),
+            "FAKE_PIP_HOLD": str(hold),
+            "FAKE_PIP_FAIL": "1",
+        }
+    )
+    guard = subprocess.Popen(
+        ["bash", str(GUARD)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    lock = repo / ".venv.lock"
+    try:
+        _wait_for(Path(f"{hold}.started"), guard)  # type: ignore[arg-type]
+        os.kill(guard.pid, signal.SIGTERM)
+        guard.wait(timeout=30)
+        assert _live_records(lock), "the orphaned rebuild must still be recorded"
+        sync = _run_sync(_plain_sync_env(repo))
+        assert sync.returncode != 0
+        assert "locked by another deploy run" in sync.stderr, sync.stderr
+        assert (repo / ".venv.old" / "marker").exists()  # untouched
+    finally:
+        hold.touch()
+        assert _poll(lambda: not _live_records(lock)), "orphans did not finish"
+    # The orphan's rollback restored the original: a venv exists.
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert not (repo / ".venv.old").exists()
+
+
+def test_rebuild_rolls_back_when_the_isolated_import_check_fails(tmp_path: Path) -> None:
+    # The post-install `import athenaeum` check runs with -I: an install whose
+    # import only works from the checkout's source tree (not isolated) is
+    # rolled back. Pins both the check and its -I.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    old = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    before = old.read_text()
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    r = _rebuild(tree, new_py, {"FAKE_IMPORT_ISOLATED_FAILS": "1"})
+    assert r.returncode != 0
+    assert "cannot import athenaeum" in r.stderr
+    assert old.read_text() == before
+    assert not (tree / ".venv.old").exists()
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_sync_releases_the_lock_when_pip_fails(tmp_path: Path) -> None:
+    # deploy-sync runs under `set -e`: a failing pip exits the script, and the
+    # EXIT trap must still drop the lock.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    sync = _run_sync(_plain_sync_env(repo, FAKE_PIP_FAIL="1"))
+    assert sync.returncode != 0
+    assert "no onnxruntime wheel" in sync.stderr
+    assert not (repo / ".venv.lock").exists()
+
+
+def test_sync_releases_the_lock_before_stamping(tmp_path: Path) -> None:
+    # The lock covers the restore and the reinstall only; the stamp runs after
+    # the explicit release (not just at exit).
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    seen = tmp_path / "lock-during-stamp"
+    wrapper = tmp_path / "stamp-python"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'if [ -e "{repo}/.venv.lock" ]; then echo held; else echo free; fi > "{seen}"\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    sync = _run_sync(_plain_sync_env(repo, ATHENAEUM_PYTHON=str(wrapper)))
+    assert sync.returncode == 0, sync.stderr
+    assert seen.read_text() == "free\n"
+
+
+def test_sync_restores_a_venv_parked_by_a_crashed_rebuild(tmp_path: Path) -> None:
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    (repo / ".venv").rename(repo / ".venv.old")
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "partial").write_text("x\n")
+    sync = _run_sync(_plain_sync_env(repo))
+    assert sync.returncode == 0, sync.stderr
+    assert "restoring" in sync.stderr
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+    assert (repo / ".venv" / "bin" / "chroma").exists()  # reinstalled into it
+    assert not (repo / ".venv" / "partial").exists()
+    assert not (repo / ".venv.old").exists()
+    assert not (repo / ".venv.lock").exists()
+
+
+def test_a_lock_with_no_record_is_busy_for_a_minute_then_stale(tmp_path: Path) -> None:
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()  # its owner may be between mkdir and write
+    r = _restore_parked(tree)
+    assert r.returncode == 75, r.stderr
+    assert (tree / ".venv" / "partial").exists()
+    aged = (tree / ".venv.lock").stat().st_mtime - 120
+    os.utime(tree / ".venv.lock", (aged, aged))
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+    assert not (tree / ".venv.lock").exists()
+
+
+def test_a_reused_pid_does_not_hold_the_lock(tmp_path: Path) -> None:
+    # The record carries the holder's start time: a live process with the
+    # recorded PID but a different start time is not the holder.
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()
+    (tree / ".venv.lock" / "pid").write_text(f"{os.getpid()}\nMon Jan  1 00:00:00 2001\ntok\n")
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_signalled_rebuild_stops_pip_and_releases_the_lock(
+    tmp_path: Path, signame: str
+) -> None:
+    import signal
+
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    (tree / ".venv" / "marker").write_text("old\n")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    hold = tmp_path / "release-pip"
+    env = dict(os.environ)
+    env["FAKE_PIP_HOLD"] = str(hold)
+    proc = subprocess.Popen(
+        [_BASH, "-c", f'. "{GUARD}"; cd "{tree}" && athenaeum_venv_rebuild "{new_py}" -q -e .'],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    lock = tree / ".venv.lock"
+    try:
+        _wait_for(Path(f"{hold}.started"), proc)  # type: ignore[arg-type]
+        assert _poll(lambda: bool(_live_records(lock)))
+        worker = int((lock / "pid").read_text().split()[0])  # the rebuild subshell
+        pip_pid = int(_live_records(lock)[0].name.split(".", 1)[1])
+        os.kill(worker, getattr(signal, signame))
+        assert _poll(lambda: not lock.exists()), "lock not released"
+        assert _poll(lambda: subprocess.run(["kill", "-0", str(pip_pid)]).returncode != 0), (
+            "pip child survived"
+        )
+    finally:
+        hold.touch()
+        proc.wait(timeout=30)
+    r = _restore_parked(tree)
+    assert r.returncode == 0, r.stderr
+    assert (tree / ".venv" / "marker").read_text() == "old\n"
+
+
+def test_no_default_path_runs_venv_over_an_existing_venv() -> None:
+    # athenaeum#3870 AC3: `-m venv` appears only (a) for a venv that does not
+    # exist yet (`.venv` when absent, or `.venv` just after the old one was parked).
+    lines = [
+        ln.strip()
+        for f in ("deploy-guard.sh", "deploy-sync.sh", "lib/deploy-venv.sh")
+        for ln in (GUARD.parent / f).read_text().splitlines()
+        if "-m venv" in ln and not ln.strip().startswith("#")
+    ]
+    for ln in lines:
+        assert '-m venv .venv &&' in ln or '-m venv "$venv"' in ln, ln
+        assert "--clear" not in ln
 
 
 def test_sync_aborts_loud_when_no_interpreter_satisfies(tmp_path: Path) -> None:
@@ -1179,3 +1815,212 @@ def test_default_config_check_reads_live_config_with_incoming_code(
         assert r.returncode == 0, r.stderr
         assert _head(repo) == c2
         assert "ABORT" not in r.stderr
+
+
+# --- athenaeum#3880 quine review 6309626798 -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sync_locale",
+    [
+        {"LC_ALL": "en_GB.UTF-8"},
+        {"TZ": "UTC"},
+        {"LC_ALL": "fr_FR.UTF-8", "TZ": "Asia/Tokyo"},
+    ],
+    ids=["en_GB", "TZ-UTC", "fr_FR-Tokyo"],
+)
+def test_a_live_holder_stays_live_under_another_locale_or_time_zone(
+    tmp_path: Path, sync_locale: dict[str, str]
+) -> None:
+    # The lock records each holder's `ps` start time. A sync run under a
+    # different LC_ALL/TZ than the rebuild that recorded it must still read the
+    # live rebuild as live, not as a reused PID: no stale clear, no restore.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    new_py = _fake_interpreter(tmp_path / "py314" / "python3", "3.14")
+    hold = tmp_path / "release-pip"
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("ATHENAEUM_") and k not in ("LC_ALL", "LANG", "TZ")
+    }
+    env.update(
+        {
+            "ATHENAEUM_GUARD_FETCH": "0",
+            **_guard_env(repo, new_py),
+            "FAKE_PIP_HOLD": str(hold),
+            "FAKE_PIP_FAIL": "1",
+        }
+    )
+    guard = subprocess.Popen(
+        ["bash", str(GUARD)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        _wait_for(Path(f"{hold}.started"), guard)  # type: ignore[arg-type]
+        sync = _run_sync(_plain_sync_env(repo, **sync_locale))
+        assert sync.returncode != 0
+        assert "locked by another deploy run" in sync.stderr, sync.stderr
+        assert "removing stale" not in sync.stderr
+        assert (repo / ".venv.old" / "marker").exists()
+    finally:
+        hold.touch()
+        guard.wait(timeout=60)
+    assert (repo / ".venv" / "marker").read_text() == "old\n"
+
+
+def _record_lock_cmd(rec: Path) -> str:
+    return f'if [ -f .venv.lock/pid ]; then echo held; else echo free; fi > "{rec}"'
+
+
+def test_guard_drift_path_runs_under_the_lock(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    rec = tmp_path / "lock-during-install"
+    r = _run(
+        [],
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_GUARD_REF_SHA": _head(repo),  # HEAD at ref, unstamped: drift
+            "ATHENAEUM_GUARD_INSTALL_CMD": _record_lock_cmd(rec),
+            "ATHENAEUM_GUARD_STAMP_CMD": "true",
+            "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        },
+    )
+    assert r.returncode == 0, r.stderr
+    assert rec.read_text() == "held\n"
+    assert not (repo / ".venv.lock").exists()  # released afterwards
+
+
+def test_guard_in_sync_metadata_refresh_runs_under_the_lock(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    head = _head(repo)
+    (repo / "dist").mkdir()
+    (repo / "dist" / ".build-sha").write_text(head + "\n")  # in sync
+    seen = tmp_path / "version-checked"
+    rec = tmp_path / "lock-during-refresh"
+    r = _run(
+        [],
+        {
+            "ATHENAEUM_DEPLOY_DIR": str(repo),
+            "ATHENAEUM_GUARD_REF_SHA": head,
+            # drifted metadata on the first check (rc 10), fixed afterwards
+            "ATHENAEUM_GUARD_VERSION_CHECK_CMD": (
+                f'if [ -e "{seen}" ]; then exit 0; fi; : > "{seen}"; exit 10'
+            ),
+            "ATHENAEUM_GUARD_METADATA_REFRESH_CMD": _record_lock_cmd(rec),
+        },
+    )
+    assert r.returncode == 0, r.stderr
+    assert "in-sync" in r.stderr
+    assert rec.read_text() == "held\n"
+    assert not (repo / ".venv.lock").exists()
+
+
+def test_sync_pip_is_a_recorded_worker_of_the_lock(tmp_path: Path) -> None:
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    log = tmp_path / "lock-during-pip"
+    sync = _run_sync(_plain_sync_env(repo, FAKE_PIP_LOCK_LOG=str(log)))
+    assert sync.returncode == 0, sync.stderr
+    lines = log.read_text().split()
+    self_pid = next(x for x in lines if x.startswith("self=")).split("=", 1)[1]
+    assert "pid" in lines  # the sync script's own record
+    assert f"w.{self_pid}" in lines  # the pip process itself
+
+
+def _shim(dir_: Path, name: str, body: str) -> None:
+    dir_.mkdir(exist_ok=True)
+    f = dir_ / name
+    f.write_text("#!/bin/sh\n" + body)
+    f.chmod(0o755)
+
+
+def _restore_parked_with_path(tree: Path, shims: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_restore_parked "{tree}"'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+
+
+def test_eperm_from_kill_counts_as_alive(tmp_path: Path) -> None:
+    # Without a usable `ps`, liveness falls back to kill -0; a live process of
+    # another user (pid 1) answers EPERM and must read as alive.
+    if os.geteuid() == 0:
+        pytest.skip("root can signal pid 1, so kill -0 never answers EPERM")
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()
+    (tree / ".venv.lock" / "pid").write_text("1\n\ntok\n")
+    shims = tmp_path / "shims"
+    _shim(shims, "ps", "exit 1\n")
+    r = _restore_parked_with_path(tree, shims)
+    assert r.returncode == 75, r.stderr
+    assert (tree / ".venv" / "partial").exists()
+
+
+def test_stale_clear_is_a_rename_and_losing_it_reads_busy(tmp_path: Path) -> None:
+    # A stale lock is renamed away (atomic: one contender wins), never rm'd in
+    # place. When the rename loses (another run moved it first), this run must
+    # read busy and touch nothing.
+    tree = _mid_rebuild_tree(tmp_path)
+    (tree / ".venv.lock").mkdir()
+    (tree / ".venv.lock" / "pid").write_text(f"{_dead_pid()}\n\ntok\n")
+    shims = tmp_path / "shims"
+    _shim(
+        shims,
+        "mv",
+        'case "$1" in *.venv.lock) exit 1 ;; esac\nexec /bin/mv "$@"\n',
+    )
+    r = _restore_parked_with_path(tree, shims)
+    assert r.returncode == 75, r.stderr
+    assert (tree / ".venv" / "partial").exists()
+    assert (tree / ".venv.old" / "marker").exists()
+
+
+def test_guard_busy_abort_is_an_escalated_alert(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / ".venv.old").mkdir()
+    holder = subprocess.Popen(["sleep", "60"])
+    logdir = tmp_path / "log"
+    try:
+        (repo / ".venv.lock").mkdir()
+        (repo / ".venv.lock" / "pid").write_text(f"{holder.pid}\n")
+        r = _run(
+            [],
+            {
+                "ATHENAEUM_DEPLOY_DIR": str(repo),
+                "ATHENAEUM_GUARD_REF_SHA": _head(repo),
+                "ATHENAEUM_GUARD_LOG_DIR": str(logdir),
+            },
+        )
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode != 0
+    assert "deploy-guard: ABORT" in r.stderr
+    entries = "".join(p.read_text() for p in logdir.glob("*.jsonl"))
+    assert '"escalation":true' in entries and "locked by another deploy run" in entries
+
+
+def test_runner_survives_set_e_when_ps_cannot_see_the_child(tmp_path: Path) -> None:
+    # deploy-sync runs under `set -euo pipefail`. On Linux a short pip can exit
+    # (and be reaped) before its start time is read, so `ps -p` fails; that
+    # must not abort the runner before it waits and drops the child's record.
+    # A failing `ps` shim makes the race deterministic on any platform.
+    tree = tmp_path / "tree"
+    (tree / ".venv.lock").mkdir(parents=True)
+    (tree / ".venv.lock" / "pid").write_text("1\n\ntok\n")
+    shims = tmp_path / "shims"
+    _shim(shims, "ps", "exit 1\n")
+    r = subprocess.run(
+        [
+            _BASH,
+            "-c",
+            # top level, not under `||`, so errexit is live inside the runner
+            f'. "{GUARD}"; set -euo pipefail; '
+            f'athenaeum_venv_run_registered "{tree}" sh -c "exit 3"',
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+    assert r.returncode == 3, r.stderr  # the command's status, from wait
+    assert not list((tree / ".venv.lock").glob("w.*"))  # the record was dropped
