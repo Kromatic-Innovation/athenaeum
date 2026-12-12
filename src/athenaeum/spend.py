@@ -122,6 +122,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -137,6 +138,7 @@ from athenaeum.config import (
     SpendLimit,
     resolve_cache_dir,
 )
+from athenaeum.request_context import current_caller
 from athenaeum.storage import BackendError, dir_view, local
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
@@ -400,6 +402,30 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
     if not _has_migrated_content(legacy_path):
         return
     claim_path = legacy_path.with_name(legacy_path.name + ".migrating")
+    # athenaeum#3865: the steps below run under the open store of the knowledge
+    # root (the wiki root's parent), so they are gated and screened. Only reached
+    # when a populated legacy file exists; the common no-op path above never opens
+    # a store. Behaviour is unchanged, so no store is opened where opening one
+    # would make this migration fail where it used to succeed: with no ambient
+    # caller the store refuses every call, and a cache dir inside the knowledge
+    # root cannot share it with an open store (a machine-local ledger may not
+    # live inside a store location). There the steps run as they always did.
+    knowledge_root = os.path.abspath(legacy_path.parent.parent)
+    if current_caller() is not None and not os.path.abspath(new_path).startswith(
+        knowledge_root + os.sep
+    ):
+        try:
+            from athenaeum.storage import facade_for
+
+            facade_for(knowledge_root)
+        except (OSError, BackendError, local.LocalRefusal, ValueError) as exc:
+            log.warning(
+                "could not open the store for the legacy ledger %s (%s: %s) — "
+                "migrating without one",
+                legacy_path,
+                type(exc).__name__,
+                exc,
+            )
     files = dir_view(legacy_path.parent).files
     try:
         files.move(legacy_path.name, claim_path.name, overwrite=True)
