@@ -757,7 +757,9 @@ def add_measure_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         required=True,
         metavar="PATH",
-        help="Recall-metrics gold-set YAML (docs/design/recall-metrics.md); "
+        help="Recall-metrics gold-set YAML (format: "
+        "https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/recall-metrics.md"
+        "); "
         "tasks are joined to ledger rows by session_id.",
     )
     sweep_p.add_argument(

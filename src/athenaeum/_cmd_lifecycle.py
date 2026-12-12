@@ -79,7 +79,7 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Also copy bundled EXAMPLE shape rules into <path>/rules/. Every example ships 'mode: "
         "observe' -- installing them changes nothing until you review "
         "wiki/_shape_rule_dispositions.jsonl and edit a copy to 'mode: live'. See "
-        "docs/design/shape-rules.md.",
+        "https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/shape-rules.md.",
     )
     init_parser.add_argument(
         "--rules-dest",

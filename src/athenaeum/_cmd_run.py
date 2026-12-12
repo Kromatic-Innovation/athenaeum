@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import (
+    DOCS_URL,
     _acquire_or_exit,
     _add_lock_args,
     _positive_int,
@@ -93,7 +94,7 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
             "check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file "
             "loop. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
             "then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full "
-            "exit-code contract: docs/reference/exit-codes.md."
+            f"exit-code contract: {DOCS_URL}reference/exit-codes.md."
         ),
     )
     run_parser.add_argument(
@@ -116,7 +117,8 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         "reason=... files=0 ...' marker line is still logged at ERROR either way -- this flag "
         "controls only the exit code, not the log line. Opt-in escape hatch for a deliberate "
         "deterministic-phases-only / budget-starved run. --strict-budget takes precedence if "
-        "both are set (see its help). Full exit-code contract: docs/reference/exit-codes.md.",
+        "both are set (see its help). Full exit-code contract: "
+        f"{DOCS_URL}reference/exit-codes.md.",
     )
     run_parser.add_argument(
         "--batch-mode",
@@ -135,7 +137,7 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Skip the move-then-retire pass: raw auto-memory is neither moved into the wiki nor "
         "deleted from git. Overrides the athenaeum.yaml librarian.retire toggle (default on). "
-        "See the README 'Data lifecycle & upgrade impact' section.",
+        f"See {DOCS_URL}guides/upgrading.md.",
     )
     run_parser.add_argument(
         "--no-live-session-guard",

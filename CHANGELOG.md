@@ -91,6 +91,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- CLI help text, MCP tool and parameter descriptions and the MCP server instructions no longer cite tracker issues or describe former command names and removed spellings, and no longer point at documents by a repository-relative path; a help string that names a document not shipped in the package gives its URL (athenaeum#3393). A new test fails on any tracker reference or the words "former" or "removed" in what the CLI or either MCP profile serves.
+- `athenaeum doctor` and `athenaeum init` fix hints no longer print repository paths a package user does not have (athenaeum#3393). A shipped example is named at its installed location (`<site-packages>/athenaeum/examples/claude-code/...`, or a source checkout's `examples/` for an editable install), and a document not in the wheel by its URL, built from a new `Documentation` entry in the package metadata. The API-key hint now names the "Supplying an API key" section of the installed example README instead of a `README.md#supplying-an-api-key` fragment.
+- `examples/claude-code/settings-snippet.json` now wires only the packaged console scripts (`athenaeum-claude-lifecycle index-check`, `sidecar`, `precompact`, `session-end`, and `athenaeum-claude-hook` with and without `--session-start`), so there are no scripts to copy and no `/path/to/` to edit (athenaeum#3393). On a first session with no index, `index-check` starts a background rebuild instead of building the FTS5 index in the foreground as `session-start-recall.sh` did. The shell scripts still ship as a kit. Docs: the example README and the sidecar guide describe this one wiring.
 - **BREAKING:** a deployment that can admit more than one principal refuses
   to start without an `access:` policy, and without an explicit
   `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a

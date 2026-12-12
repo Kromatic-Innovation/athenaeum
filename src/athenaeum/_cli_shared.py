@@ -31,6 +31,10 @@ from typing import TYPE_CHECKING, Any
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import local
 
+#: Where a help string points a reader for a document that is not in the
+#: wheel (athenaeum#3393): the docs tree on the released branch.
+DOCS_URL = "https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/"
+
 if TYPE_CHECKING:
     from athenaeum.storage import RunLock
 

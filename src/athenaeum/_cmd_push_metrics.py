@@ -116,7 +116,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
@@ -886,7 +886,8 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         "tail",
         help="Stream NDJSON — one object per push record and per reference-determination record, "
         "newest-last. Read-only; never mutates the ledgers. See "
-        "docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') "
+        "'push-metrics tail — the public NDJSON contract' in "
+        f"{DOCS_URL}reference/configuration.md "
         "for the documented --json record shape, schema version, and compatibility note.",
     )
     _add_common(tail_p)

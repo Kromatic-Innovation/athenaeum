@@ -54,6 +54,7 @@ from typing import Any
 
 from athenaeum import pii_attribution
 from athenaeum._cli_shared import (
+    DOCS_URL,
     EXIT_PII_FOUND,
     _acquire_or_exit,
     _add_lock_args,
@@ -304,7 +305,7 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
             "more private page (lower visibility rank); --apply refuses while "
             "any remains. Page uids and file bytes are unchanged. After a "
             "successful move, add the storage.mapping entry for the type (see "
-            "docs/reference/configuration.md) so new pages of the type are "
+            f"{DOCS_URL}reference/configuration.md) so new pages of the type are "
             "written to the store. UNDO: --apply prints a record id and the "
             "exact undo command; --undo resets the wiki repository and the "
             "target repository to the commits taken before the move (including "
@@ -716,7 +717,7 @@ def _print_move_plan(plan: "Any") -> None:
         print(
             f"note: storage.mapping does not route {plan.entity_type!r} to "
             f"{plan.target_name!r}; add `{plan.entity_type}: {plan.target_name}` so new "
-            "pages follow (docs/reference/configuration.md)."
+            f"pages follow ({DOCS_URL}reference/configuration.md)."
         )
     if plan.can_apply:
         print("ready: re-run with --apply to move.")
