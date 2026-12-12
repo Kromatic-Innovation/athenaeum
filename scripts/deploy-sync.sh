@@ -292,8 +292,28 @@ if [ "${ATHENAEUM_SYNC_REINSTALL:-1}" != "0" ]; then
     # deploy-guard.sh in lib/deploy-verify.sh.
     verify="${ATHENAEUM_SYNC_VERIFY_CMD:-athenaeum_verify_venv \"${dir}/.venv\" \"${extras}\"}"
     if ! ( cd "$dir" && eval "$verify" ); then
-      echo "deploy-sync: install check failed after the venv reinstall in ${dir} (see the deploy-verify lines above for the script or module)." >&2
-      exit 1
+      # Same policy as deploy-guard.sh: an in-place reinstall cannot rewrite
+      # pip's own shebang or those of dependencies it skips, so escalate ONCE
+      # to the park-then-build-in-place rebuild on the venv's own interpreter
+      # (under the lock this script holds); it puts the old venv back if its
+      # check fails.
+      base="$(athenaeum_venv_base_python "$dir")" || base=""
+      recovery="rebuild by hand on a Python that can install the extras: cd ${dir} && mv .venv .venv.bak && /path/to/python3.X -m venv .venv && .venv/bin/python -m pip install -e \".[${extras}]\"${constraints:+ ${constraints}} && .venv/bin/athenaeum --version && rm -rf .venv.bak (on failure: rm -rf .venv && mv .venv.bak .venv)"
+      if [ -z "$base" ]; then
+        echo "deploy-sync: install check failed after the venv reinstall in ${dir} (see the deploy-verify lines above), and the Python ${dir}/.venv was built from is unknown, so it was not rebuilt. Recovery: ${recovery}" >&2
+        exit 1
+      fi
+      echo "deploy-sync: install check failed after the reinstall; rebuilding ${dir}/.venv once on ${base} (the old .venv comes back if the rebuild fails its check)" >&2
+      # shellcheck disable=SC2086 # $constraints splits into two argv words
+      if ! ( cd "$dir" && athenaeum_venv_rebuild "$base" "$extras" -q -e ".[${extras}]" $constraints ); then
+        echo "deploy-sync: the rebuild on ${base} failed too; the previous .venv was put back (reason above). Recovery: ${recovery}" >&2
+        exit 1
+      fi
+      if ! ( cd "$dir" && eval "$verify" ); then
+        echo "deploy-sync: the rebuilt ${dir}/.venv still fails the install check (see above). Recovery: ${recovery}" >&2
+        exit 1
+      fi
+      echo "deploy-sync: rebuilt ${dir}/.venv on ${base}; install check passes" >&2
     fi
   else
     echo "deploy-sync: no venv python at $venv_py — skipping reinstall" >&2

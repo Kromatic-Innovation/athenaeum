@@ -334,7 +334,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   the configured extras provide (`mcp`, `chromadb`, `athenaeum_witness`)
   imports under it, and `athenaeum --version` runs. A failure exits non-zero
   naming the script or module. The check is shared in
-  `scripts/lib/deploy-verify.sh` and also gates the interpreter-change rebuild.
+  `scripts/lib/deploy-verify.sh` and also gates the interpreter-change rebuild. When the check fails after an in-place
+  refresh (a kept or a fresh venv), the guard and `deploy-sync.sh` rebuild the
+  venv once on the interpreter it was built from, because an in-place
+  `pip install -e` never rewrites pip's own shebang or those of dependencies
+  it skips; only if that rebuild fails too do they stop, with the previous
+  venv put back and manual rebuild commands in the message. The check also
+  requires the interpreter to be the venv's own and reads pip's unquoted
+  exec trampoline (long paths without spaces).
 
 ### Fixed
 

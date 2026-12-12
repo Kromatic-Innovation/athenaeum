@@ -16,9 +16,11 @@
 #      sit in the same directory and resolve to the same file (or to
 #      byte-identical copies, for a `--copies` venv). A python in another
 #      directory (the base install, another venv) never agrees: it lacks this
-#      venv's site-packages. pip's `#!/bin/sh` exec trampoline (written when
-#      the venv path is long or contains spaces) is read through to the
-#      interpreter on its exec line;
+#      venv's site-packages, and the interpreter itself must sit in
+#      <venv>/bin. pip's `#!/bin/sh` exec trampoline (written when the venv
+#      path is long or contains spaces; quoted only in the second case) is
+#      read through to the interpreter on its exec line, and one that cannot
+#      be read fails loudly rather than reading as /bin/sh;
 #   2. under that interpreter, every module the configured extras provide
 #      imports;
 #   3. `athenaeum --version` runs.

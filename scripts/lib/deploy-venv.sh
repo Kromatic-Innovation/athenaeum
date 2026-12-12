@@ -446,6 +446,25 @@ _athenaeum_venv_rebuild_locked() {
   return 0
 }
 
+# The Python <dir>/.venv was built from, to rebuild it on the SAME interpreter
+# when its install check fails (athenaeum#3871): the venv python's own
+# sys._base_executable, else its symlink target (_athenaeum_resolve_path, from
+# lib/deploy-verify.sh, which both deploy scripts source first). Non-zero with
+# nothing echoed when that is unknown or lies inside the venv itself, which a
+# park-then-build could not use.
+athenaeum_venv_base_python() {
+  local dir="${1:-.}" vpy base vdir bdir
+  vpy="$dir/.venv/bin/python"
+  [ -x "$vpy" ] || return 1
+  base="$("$vpy" -I -c 'import sys; print(getattr(sys, "_base_executable", "") or "")' 2>/dev/null | head -1)"
+  [ -n "$base" ] && [ -x "$base" ] || base="$(_athenaeum_resolve_path "$vpy")"
+  [ -x "$base" ] || return 1
+  vdir="$(cd -P "$dir/.venv" 2>/dev/null && pwd -P)" || return 1
+  bdir="$(cd -P "${base%/*}" 2>/dev/null && pwd -P)" || return 1
+  case "$bdir/" in "$vdir"/*) return 1 ;; esac
+  printf '%s' "$base"
+}
+
 # Discard the failed new `.venv` and put the parked one back (cwd = <dir>).
 athenaeum_venv_rollback() {
   rm -rf .venv
