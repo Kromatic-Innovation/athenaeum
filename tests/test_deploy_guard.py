@@ -1426,7 +1426,7 @@ def _poll(cond, timeout: float = 30.0) -> bool:  # type: ignore[no-untyped-def]
 
 
 def test_guard_killed_alone_mid_rebuild_never_leaves_no_venv(tmp_path: Path) -> None:
-    # Quine's orphan sequence (#3880 review 6309263438): only the guard's own
+    # Quine's orphan sequence (athenaeum#3880 review 6309263438): only the guard's own
     # PID gets SIGTERM mid-rebuild; the rebuild and its pip run on as orphans.
     # The lock must still read as live (they are recorded in it), so a sync run
     # now leaves .venv/.venv.old alone, and the orphan's rollback restores the
@@ -1817,7 +1817,7 @@ def test_default_config_check_reads_live_config_with_incoming_code(
         assert "ABORT" not in r.stderr
 
 
-# --- #3880 quine review 6309626798 -------------------------------------------
+# --- athenaeum#3880 quine review 6309626798 -------------------------------------------
 
 
 @pytest.mark.parametrize(
