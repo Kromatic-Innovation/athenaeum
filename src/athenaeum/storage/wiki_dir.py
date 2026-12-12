@@ -469,11 +469,13 @@ def _view_write(
     )
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
-    mark_raw: tuple[str, str | None] | None = None
+    mark_raw: tuple[str, str | None, bytes] | None = None
     if op != "move" and not erasure and access.facade is not None and access.rel is not None:
         # athenaeum#3293: a raw item a view writes carries the source label: a new item is
         # stamped, a rewrite keeps the core the store already holds, and an append to an
-        # existing item adds a chunk, which is not stamped.
+        # existing item adds a chunk, which is not stamped. Each is then recorded in the
+        # adoption ledger with the bytes it leaves stored, except an append to a file the
+        # store has not adopted: recording that would vouch for a drop's own label.
         namespace, inner = _privacy_object(access.rel, access.layout, _intake_of(access))
         if namespace == "raw":
             existing = access.engine.read(name, None)
@@ -481,7 +483,9 @@ def _view_write(
                 stored = access.facade._stamp_view_raw(
                     inner, access.location, stored, access.caller, existing
                 )
-                mark_raw = (inner, access.location)
+                mark_raw = (inner, access.location, b"")  # an append here creates the item
+            elif not access.facade._raw_unadopted(inner, access.location, existing):
+                mark_raw = (inner, access.location, existing)
     if op == "put":
         if not erasure:
             _view_undo(view, access, name)
@@ -491,6 +495,10 @@ def _view_write(
         return version
     if op == "append":
         engine.append(name, stored, 0o644 if mode is None else mode)
+        if mark_raw is not None:
+            # The bytes the append leaves: a concurrent write makes them differ from the
+            # file, which is then read as unadopted, never as the store's own.
+            access.facade._mark_view_raw(mark_raw[0], mark_raw[1], mark_raw[2] + stored)
         return None
     assert src is not None
     if overwrite:

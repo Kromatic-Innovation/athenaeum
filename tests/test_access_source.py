@@ -746,6 +746,65 @@ def test_an_adopted_item_keeps_its_core_over_repeated_rewrites_when_screening_is
     assert store.raw.unadopted() == []
 
 
+@pytest.mark.parametrize("install", ["single", "multi"])
+@pytest.mark.parametrize("rewrite", ["facade", "view"])
+@pytest.mark.parametrize("case", ["append-creates", "append-to-existing"])
+def test_a_view_append_is_recorded_so_a_later_rewrite_keeps_the_engine_core(
+    tmp_path: Path, install: str, rewrite: str, case: str
+) -> None:
+    """A raw item a view appends to is the store's own, as one it puts is.
+
+    A view append that creates an item stamps it, and one that extends an item the store
+    already holds adds a chunk; either way the ledger records the bytes now stored, so a
+    later rewrite with screening on carries the engine core instead of re-stamping the
+    item as a drop, and a multi-principal install does not hold it in quarantine.
+    """
+    from athenaeum.storage import dir_view
+
+    config = {**screening_config(), **(MULTI if install == "multi" else {})}
+    with acting_as(access.context.stdio("Client")):
+        store = open_stamped(tmp_path, config, classifier=SentinelClassifier())
+        raw = dir_view(tmp_path / "knowledge" / "raw")
+        if case == "append-creates":
+            raw.files.append("s/a.md", b"---\ntitle: T\n---\nfirst\n")
+        else:
+            store.raw.put("s/a.md", b"---\ntitle: T\n---\nfirst\n")
+            raw.files.append("s/a.md", b"- appended\n")
+        before = store.raw.read("s/a.md")
+        assert store.raw.unadopted() == []
+    with acting_as(access.context.scheduled()):
+        text = b"---\ntitle: T2\n---\nrewritten\n"
+        if rewrite == "facade":
+            store.raw.put("s/a.md", text)
+        else:
+            dir_view(tmp_path / "knowledge" / "raw").files.put("s/a.md", text)
+    after = store.raw.read("s/a.md")
+    label = label_of(after)
+    assert core_of(after) == core_of(before)
+    assert label["transport"] != "file-drop"
+    assert label["asserter"]["authorship"] == "declared"
+    assert store.raw.unadopted() == []
+
+
+def test_a_view_append_to_an_unadopted_drop_does_not_adopt_its_forged_core(
+    tmp_path: Path,
+) -> None:
+    """Recording a view append never vouches for a dropped file nothing has adopted."""
+    from athenaeum.storage import dir_view
+
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        path = _drop(tmp_path, "dropped/x.md")
+        path.write_text(forged_core_text())
+        dir_view(tmp_path / "knowledge" / "raw").files.append("dropped/x.md", b"- more\n")
+        assert store.raw.unadopted() == ["dropped/x.md"]
+        store.raw.put("dropped/x.md", forged_core_text().encode())
+    label = label_of(path.read_bytes())
+    assert "req_forged" not in path.read_text()
+    assert label["transport"] == "file-drop"
+    assert label["asserter"]["authorship"] == "unknown"
+
+
 def test_a_write_to_several_locations_stamps_a_new_item_once_and_carries_each_core(
     tmp_path: Path,
 ) -> None:

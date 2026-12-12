@@ -1886,9 +1886,8 @@ class StorageFacade:
                 for location, key in targets
             }
         if ref.namespace == "raw" and op == "put":
-            self._mark_adopted(
-                ref, [loc for loc, _ in targets], stamped.get(targets[0][0], data)
-            )
+            for location, _ in targets:  # each location is recorded with its own bytes
+                self._mark_adopted(ref, [location], stamped.get(location, data))
         return written
 
     def _undo_copy(self, location: str, key: Key) -> str | None:
