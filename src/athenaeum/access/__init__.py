@@ -93,7 +93,6 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
     from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
-    from athenaeum.access.effective_token import effective_source, effective_source_token
     from athenaeum.access.deployment import (
         CONTACT_NOTICE,
         ContactDetails,
@@ -103,6 +102,7 @@ if TYPE_CHECKING:
         shared_reasons,
         startup_refusal,
     )
+    from athenaeum.access.effective_token import effective_source, effective_source_token
     from athenaeum.access.exposure import (
         listing_rights,
         obtainable_rights,

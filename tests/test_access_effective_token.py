@@ -256,18 +256,16 @@ def test_remote_user_claim_ranks_as_claude_end_to_end(tmp_path, content_reader, 
     args = {"stored_source": "linkedin:x", "incoming_source": "user:ada"}
     disp, text = _run(tmp_path / "s", content_reader, config=None, label=None, **args)
     assert disp == "applied" and "role: new" in text  # single-principal: unchanged
-    disp, text = _run(
-        tmp_path / "m", content_reader, config=multi, label=REMOTE_DECLARED, **args
-    )
+    disp, text = _run(tmp_path / "m", content_reader, config=multi, label=REMOTE_DECLARED, **args)
     assert disp != "applied" and "role: old" in text
     # A local-account label keeps tier 1.
-    disp, text = _run(
-        tmp_path / "l", content_reader, config=multi, label=LOCAL_ACCOUNT, **args
-    )
+    disp, text = _run(tmp_path / "l", content_reader, config=multi, label=LOCAL_ACCOUNT, **args)
     assert disp == "applied" and "role: new" in text
 
 
-@pytest.mark.parametrize("incoming", ["claude:x", "api:crm", "script:job", "linkedin:x", "user:ada"])
+@pytest.mark.parametrize(
+    "incoming", ["claude:x", "api:crm", "script:job", "linkedin:x", "user:ada"]
+)
 def test_stored_operator_user_value_is_not_overwritten_by_remote(
     tmp_path, content_reader, multi, incoming
 ) -> None:
