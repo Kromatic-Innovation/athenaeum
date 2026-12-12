@@ -101,10 +101,27 @@ _SANCTIONED_EDITS_3393 = (
 )
 
 
+#: athenaeum#3795: the sensitive-fields sentence names all four tools that take
+#: ``include_sensitive`` instead of calling two of them the only path. Applied
+#: after the athenaeum#3393 edits, byte-exact, so any other drift still fails.
+_SANCTIONED_EDITS_3795 = (
+    (
+        "are read through ONE path: `recall` with `include_sensitive=True` when "
+        "you are searching, or `read_entity` (same flag) when you already have a "
+        "uid. Never open",
+        "are read through ONE flag, `include_sensitive=True`, which four tools "
+        "take: `recall` resolves each hit's sensitive record while you are "
+        "searching; `read_entity` resolves one entity's when you already have its "
+        "uid; `enumerate_entities` needs it to filter on or return the "
+        "google_contact_* fields; `list_pending_decisions` needs it to show a "
+        "sensitive proposed value in a field-correction question. Never open",
+    ),
+)
+
 def _sanctioned(text: str) -> str:
     """*text* (a golden field) with every sanctioned scrub edit applied."""
     text = text.replace(_SANCTIONED_DELETION_2438, "")
-    for old, new in _SANCTIONED_EDITS_3393:
+    for old, new in _SANCTIONED_EDITS_3393 + _SANCTIONED_EDITS_3795:
         text = text.replace(old, new)
     return text
 
