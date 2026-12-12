@@ -127,3 +127,13 @@ def test_quarantine_release_bound(tmp_path: Path) -> None:
         assert main(argv) == 0
     assert (tmp_path / "raw" / "retros" / _NAME).is_file()
     _assert_bound(writes)
+
+
+def test_index_registry_out_of_root_uses_export(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    (root / "wiki").mkdir(parents=True)
+    out = tmp_path / "elsewhere" / "registry.json"
+    with record_unbound_writes() as writes:
+        assert main(["registry", "--path", str(root), "--out", str(out)]) == 0
+    assert out.is_file()
+    assert not [w for w in writes.from_modules("_cmd_index.py") if w.op == "put"], writes.describe()
