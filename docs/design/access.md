@@ -271,14 +271,20 @@ the submitter's grants again at filing time and is capped at `write` and
 test scans the source for this). A submitter with no grants files nothing and
 the note is not classified.
 
-The classifier is offered only the providers every store the submitter can
-write or propose to allows; when none is left, classification uses rules only.
+The classifier is offered only the providers that every store the submitter can
+see allows: every store they can write to, propose to or read, because any of
+those can come back as a filing or a suggestion. When none is left,
+classification uses rules only. A store the submitter cannot see is never a
+candidate and does not narrow the list; a candidate whose `llm` list excludes an
+offered provider is dropped.
 Automatic filing needs `auto_file_for` to name the submitter, `write`, and a
-store that is not a publishing store (`publishing` set). Other readable
-candidates become private suggestions; a publishing store is confirmed only
-through a local channel. Holding only `propose` files a proposal, unless the
-store sets `propose: false`. A candidate the submitter can neither write to,
-propose to nor read is dropped silently.
+store that is not a publishing store (`publishing` is `true` or any non-empty
+text other than `false`, `no`, `none` or `off`). Other candidates the submitter
+can see become private suggestions. A publishing store is confirmed only by the
+submitter or the operator through the CLI, stdio or a hand edit; a scheduled run
+counts only when it replays a recorded hand-edit confirmation. Holding only
+`propose` files a proposal, unless the store sets `propose: false`. A candidate
+the submitter cannot see is dropped silently.
 
 ## 6. The source label: an immutable core plus a receiver envelope
 

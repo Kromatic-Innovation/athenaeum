@@ -10,18 +10,23 @@ may do:
    holds nothing (a leaver, an unknown or inactive principal) files nothing,
    and the note is not even classified.
 2. **Provider.** The classifier is handed only the model providers that every
-   store the submitter can write or propose to allows
-   (:func:`athenaeum.access.allowed_providers`). When that leaves none, the
-   classifier gets an empty tuple and uses rules only. A candidate store's
-   ``llm`` list is therefore never exceeded.
+   store the submitter can see allows (:func:`athenaeum.access.allowed_providers`):
+   every store they can write to, propose to or read, because any of those can
+   come back as a filing or a suggestion. When that leaves none, the classifier
+   gets an empty tuple and uses rules only. A store the submitter cannot see at
+   all is never a candidate and is left out. As defence in depth, a candidate
+   whose ``llm`` list excludes any offered provider is dropped, not filed and
+   not suggested.
 3. **Automatic filing** happens only into a store whose ``auto_file_for`` names
    the submitter and where the submitter holds ``write``, and never into a
    publishing store: widening readership needs a confirmation.
 4. **Suggestions.** Any other candidate the submitter may write to becomes a
-   private suggestion, shown to the submitter alone. A suggestion for a
-   publishing store is confirmed only through a local channel
-   (``confirmed={store: channel}``); a confirmation that arrived over HTTP
-   leaves it a suggestion.
+   private suggestion, shown to the submitter alone. A suggestion is confirmed
+   with ``confirmed={store: Confirmation(...)}``, whose actor must be the
+   submitter or the operator. A publishing store needs the confirmation to
+   arrive through ``cli``, ``stdio`` or ``hand-edit``; a ``scheduled`` run
+   counts only when it replays a recorded hand-edit confirmation that carries
+   that actor, and a confirmation over HTTP leaves it a suggestion.
 5. **Propose only.** A submitter who holds only ``propose`` on a candidate has a
    proposal filed; a proposal is never accepted content.
 
@@ -45,6 +50,7 @@ from athenaeum.access import Channel, FilingContext, FilingRecord, Policy, Polic
 
 __all__ = [
     "Classifier",
+    "Confirmation",
     "FilingResult",
     "FilingSink",
     "Suggestion",
@@ -64,6 +70,36 @@ class FilingSink(Protocol):
     def propose(self, store: str, note: str, ctx: FilingContext) -> None: ...
 
     def suggest(self, submitter: str | None, suggestion: Suggestion) -> None: ...
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """A recorded confirmation to file a suggested note: who gave it and how it arrived.
+
+    ``replays_hand_edit`` is true for a ``scheduled`` run that replays a
+    confirmation an actor recorded by hand edit.
+    """
+
+    channel: Channel
+    actor: str | None
+    replays_hand_edit: bool = False
+
+
+_CONFIRMING_CHANNELS = frozenset({Channel.CLI, Channel.STDIO, Channel.HAND_EDIT})
+
+
+def _confirms(
+    conf: Confirmation | None, record: FilingRecord, policy: Policy, *, publishing: bool
+) -> bool:
+    if conf is None or conf.actor is None:
+        return False
+    if conf.actor != record.submitter and conf.actor != policy.operator:
+        return False
+    if not publishing:
+        return True
+    if conf.channel in _CONFIRMING_CHANNELS:
+        return True
+    return conf.channel is Channel.SCHEDULED and conf.replays_hand_edit
 
 
 @dataclass(frozen=True)
@@ -109,12 +145,12 @@ def file_note(
     universe: Sequence[str],
     classify: Classifier,
     sink: FilingSink | None = None,
-    confirmed: Mapping[str, Channel] | None = None,
+    confirmed: Mapping[str, Confirmation] | None = None,
 ) -> FilingResult:
     """Classify and file *note* with *record*'s submitter's rights. See the module docstring.
 
     *universe* lists the model providers the caller can use. *confirmed* maps a
-    store name to the channel the submitter's confirmation arrived through.
+    store name to the recorded :class:`Confirmation`.
     """
     if policy is None:
         try:
@@ -124,10 +160,10 @@ def file_note(
     intake = record.intake
     stores = _store_names(policy)
 
-    held: dict[str, FilingContext] = {}
+    held: dict[str, FilingContext] = {}  # every store the submitter can see
     for name in stores:
         ctx = access.filing_context(record, name, policy=policy)
-        if ctx.rights:
+        if ctx.rights or ctx.can_read:
             held[name] = ctx
 
     live = isinstance(policy, Policy) and bool(record.submitter) and record.known and record.active
@@ -146,22 +182,27 @@ def file_note(
     suggestions: list[Suggestion] = []
     confirmations = confirmed or {}
     for name in candidates:
-        if name not in stores:
-            continue
-        ctx = held.get(name) or access.filing_context(record, name, policy=policy)
+        if name not in held:
+            continue  # unknown, or a store the submitter cannot see: never a candidate
+        if (
+            providers
+            and access.allowed_providers(name, universe=providers, policy=policy) != providers
+        ):
+            continue  # its llm list excludes a provider the note was offered to
+        ctx = held[name]
         if ctx.can_write:
-            channel = confirmations.get(name)
-            local_ok = channel is not None and (
-                not ctx.publishing or access.is_local_channel(channel)
-            )
-            if (ctx.auto_file and not ctx.publishing) or local_ok:
+            conf = confirmations.get(name)
+            assert isinstance(policy, Policy)
+            if (ctx.auto_file and not ctx.publishing) or _confirms(
+                conf, record, policy, publishing=ctx.publishing
+            ):
                 accepted.append(name)
                 if sink is not None:
                     sink.accept(name, note, ctx)
                 continue
             reason = (
-                "confirmation did not arrive through a local channel"
-                if channel is not None
+                "confirmation not accepted (actor or channel)"
+                if conf is not None
                 else "not an automatic filing for this submitter"
                 if not ctx.auto_file
                 else "a publishing store needs a confirmation"

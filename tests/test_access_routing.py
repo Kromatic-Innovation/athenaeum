@@ -13,7 +13,7 @@ import pytest
 import athenaeum.access as access
 from athenaeum.access import Channel, FilingRecord, Right, compile_policy
 from athenaeum.access.vocab import Reason
-from athenaeum.routing import FilingResult, Suggestion, file_note
+from athenaeum.routing import Confirmation, FilingResult, Suggestion, file_note
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 UNIVERSE = ("api", "claude-cli", "local")
@@ -58,6 +58,8 @@ def _policy() -> Any:
                 {"to": "group:marketing", "rights": ["propose"], "on": ["ideas"]},
                 {"to": "group:hr", "role": "editor", "on": ["hr"]},
                 {"to": "person:pat", "role": "contributor", "on": ["hr"]},
+                {"to": "person:rae", "role": "reader", "on": ["hr"]},
+                {"to": "person:rae", "role": "editor", "on": ["marketing"]},
             ],
         }
     )
@@ -194,7 +196,8 @@ def test_every_offered_provider_is_in_every_writable_stores_list() -> None:
         if not classifier.calls:
             continue
         for store, block in policy.stores.items():
-            if access.filing_context(record, store, policy=policy).rights and "llm" in block:
+            ctx = access.filing_context(record, store, policy=policy)
+            if (ctx.rights or ctx.can_read) and "llm" in block:
                 assert set(classifier.calls[0]) <= set(block["llm"]), (groups, store)
 
 
@@ -256,13 +259,69 @@ def test_a_publishing_store_is_never_filed_automatically() -> None:
 def test_a_publishing_store_is_confirmed_only_through_a_local_channel(
     channel: Channel, accepted: bool
 ) -> None:
-    result, _ = _file(_Classifier("site"), confirmed={"site": channel})
+    result, _ = _file(_Classifier("site"), confirmed={"site": Confirmation(channel, "person:mia")})
     assert (result.accepted == ("site",)) is accepted
     assert (result.suggestions == ()) is accepted
 
 
+def test_a_scheduled_run_cannot_confirm_a_publishing_store_on_its_own() -> None:
+    for conf in (
+        Confirmation(Channel.SCHEDULED, None),
+        Confirmation(Channel.SCHEDULED, "person:mia"),
+        Confirmation(Channel.SCHEDULED, None, replays_hand_edit=True),
+    ):
+        result, _ = _file(_Classifier("site"), confirmed={"site": conf})
+        assert result.accepted == (), conf
+
+
+def test_a_scheduled_replay_of_a_recorded_hand_edit_confirmation_counts() -> None:
+    conf = Confirmation(Channel.SCHEDULED, "person:mia", replays_hand_edit=True)
+    result, _ = _file(_Classifier("site"), confirmed={"site": conf})
+    assert result.accepted == ("site",)
+
+
+def test_the_confirming_actor_must_be_the_submitter_or_the_operator() -> None:
+    for actor, ok in (("person:mia", True), ("person:ada", True), ("person:eve", False)):
+        conf = Confirmation(Channel.CLI, actor)
+        result, _ = _file(_Classifier("site"), confirmed={"site": conf})
+        assert (result.accepted == ("site",)) is ok, actor
+
+
+def test_a_store_the_submitter_can_only_read_limits_the_providers_offered() -> None:
+    # rae reads hr (llm: local) and writes marketing (llm: api, claude-cli): no common provider
+    classifier = _Classifier("marketing", "hr")
+    rae = _record("person:rae", groups=())
+    result, _ = _file(classifier, rae)
+    assert classifier.calls == [()]
+    assert result.rules_only and result.accepted == ()  # not in auto_file_for
+    assert {s.store for s in result.suggestions} == {"marketing", "hr"}
+
+
+def test_a_candidate_whose_list_excludes_an_offered_provider_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import athenaeum.routing as routing
+
+    real = routing.access.allowed_providers
+    calls: list[tuple[str, ...]] = []
+
+    def lax(*stores: str, **kw: Any) -> tuple[str, ...]:
+        calls.append(stores)
+        # the first (intersection) call wrongly lets every provider through
+        return tuple(kw["universe"]) if len(calls) == 1 else real(*stores, **kw)
+
+    monkeypatch.setattr(routing.access, "allowed_providers", lax)
+    rae = _record("person:rae", groups=())
+    result, sink = _file(_Classifier("hr"), rae)
+    assert result.providers == UNIVERSE
+    assert not (result.accepted or result.proposed or result.suggestions)
+    assert not (sink.accepted or sink.proposed or sink.suggested)
+
+
 def test_confirmation_never_gives_a_right_the_submitter_lacks() -> None:
-    result, _ = _file(_Classifier("wiki"), confirmed={"wiki": Channel.CLI})
+    result, _ = _file(
+        _Classifier("wiki"), confirmed={"wiki": Confirmation(Channel.CLI, "person:mia")}
+    )
     assert result.accepted == () and result.proposed == ("wiki",)
 
 
