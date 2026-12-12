@@ -793,11 +793,16 @@ if cfg_path and os.path.isfile(cfg_path):
     legacy_load_config = getattr(mod, 'load_config', None)
     resolve_recall_cap_ceiling = mod.resolve_recall_cap_ceiling
     resolve_search_backend = mod.resolve_search_backend
+    resolve_auto_recall = mod.resolve_auto_recall
 else:
     import athenaeum.config as _acfg
     parse_config = getattr(_acfg, 'parse_config', None)
     legacy_load_config = getattr(_acfg, 'load_config', None)
-    from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
+    from athenaeum.config import (
+        resolve_auto_recall,
+        resolve_recall_cap_ceiling,
+        resolve_search_backend,
+    )
 # athenaeum#3233: the file read moved out of config.py into athenaeum.storage,
 # which this fast path deliberately does not import; read the yaml here and hand
 # the text to the pure parse_config.
@@ -820,7 +825,7 @@ _root = sys.argv[1] if len(sys.argv) > 1 else ''
 cfg = load_config(Path(_root) if _root else None)
 env_path = sys.argv[2]
 with open(env_path, 'w') as f:
-    f.write(f'AUTO_RECALL={str(cfg.get(\"auto_recall\", True)).lower()}\n')
+    f.write(f'AUTO_RECALL={str(resolve_auto_recall(cfg)).lower()}\n')
     # Issue athenaeum#2458: resolved through athenaeum.config.resolve_search_backend
     # -- the ONE resolution rule every recall surface shares -- rather than a
     # second inline read with its own copy of the default backend name. This

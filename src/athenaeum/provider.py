@@ -114,6 +114,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from athenaeum import run_overrides
 from athenaeum._retry import TransientAPIError, TransientError
 from athenaeum.cli_tool_bridge import ToolBridgeHost
+from athenaeum.config import resolve_llm_provider
 from athenaeum.killswitch import Aspect, require_enabled
 from athenaeum.models import adaptive_thinking_supported
 from athenaeum.outbound_pii import redact_outbound_text
@@ -241,25 +242,21 @@ def _resolve_global_provider(config: dict[str, Any] | None) -> str:
     EXACTLY this logic rather than a second, potentially-drifting copy of it.
     """
     held = run_overrides.active()
-    if held is not None and held.provider is not None:
+    if held is not None and held.provider is not None and held.provider.strip():
         # Issue athenaeum#3379: the run's caller (the drain) named the provider
         # explicitly; that beats the environment and yaml.
-        raw: str | None = held.provider
+        raw = held.provider
         source = "run override"
     else:
-        raw = os.environ.get("ATHENAEUM_LLM_PROVIDER")
-        source = "env ATHENAEUM_LLM_PROVIDER"
-    if raw is None or not raw.strip():
-        raw = None
-        if isinstance(config, dict):
-            llm_cfg = config.get("llm")
-            if isinstance(llm_cfg, dict):
-                candidate = llm_cfg.get("provider")
-                if isinstance(candidate, str) and candidate.strip():
-                    raw = candidate
-                    source = "yaml llm.provider"
-    if raw is None or not raw.strip():
-        return "api"
+        # env > yaml > "api" is the resolver's rule; only the label of where a
+        # bad value came from is worked out here.
+        raw = resolve_llm_provider(config)
+        env_raw = os.environ.get("ATHENAEUM_LLM_PROVIDER")
+        source = (
+            "env ATHENAEUM_LLM_PROVIDER"
+            if env_raw is not None and env_raw.strip()
+            else "yaml llm.provider"
+        )
     value = raw.strip().lower()
     if value not in VALID_PROVIDERS:
         raise ProviderConfigError(

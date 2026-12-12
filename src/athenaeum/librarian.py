@@ -142,15 +142,17 @@ from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
 from athenaeum.config import (
+    DEFAULT_LIBRARIAN_MAX_API_CALLS,
+    DEFAULT_LIBRARIAN_MAX_FILES,
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
-    env_bool,
     preflight_model_rates,
     resolve_attribution_escalate,
     resolve_attribution_max_escalations_per_run,
     resolve_audit_on_touch_freshness_hours,
     resolve_authority_manifest_path,
     resolve_auto_apply_proposals_enabled,
+    resolve_batch_mode,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
     resolve_delta_max_affected_clusters,
@@ -164,6 +166,8 @@ from athenaeum.config import (
     resolve_heartbeat_interval,
     resolve_hold_unscreened_raw,
     resolve_intake_runtime_floor,
+    resolve_max_api_calls,
+    resolve_max_files,
     resolve_model_rates,
     resolve_owner_bridge_memory_types,
     resolve_page_recompile_mode,
@@ -527,12 +531,12 @@ DEFAULT_WIKI_ROOT = DEFAULT_KNOWLEDGE_ROOT / "wiki"
 # it is the last phase, so it defers remaining intake when the budget is
 # spent. The merge-phase resolver additionally has its own per-run cap
 # (`contradiction.resolve_max_per_run`).
-DEFAULT_MAX_API_CALLS = 800
+DEFAULT_MAX_API_CALLS = DEFAULT_LIBRARIAN_MAX_API_CALLS
 
 # Per-run intake batch size (issue athenaeum#232). Precedence: `--max-files` (CLI
 # flag, wins) > `ATHENAEUM_MAX_FILES` (env) > `librarian.max_files` (yaml)
 # > this default. Resolved by `librarian_max_files()` below.
-DEFAULT_MAX_FILES = 50
+DEFAULT_MAX_FILES = DEFAULT_LIBRARIAN_MAX_FILES
 
 # Run-level wall-clock deadline in seconds (issue athenaeum#396). Budget caps
 # (`--max-files` / `--max-api-calls`) bound how MUCH a run does, but nothing
@@ -4610,23 +4614,7 @@ def librarian_max_api_calls(config: dict[str, object] | None = None) -> int:
     :data:`DEFAULT_MAX_API_CALLS`. Mirrors
     :func:`athenaeum.resolutions.resolve_max_per_run`.
     """
-    env = os.environ.get("ATHENAEUM_MAX_API_CALLS")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("max_api_calls")
-            # bool is an int subclass — `max_api_calls: yes` in yaml must
-            # not silently become a cap of 1.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-                return raw
-    return DEFAULT_MAX_API_CALLS
+    return resolve_max_api_calls(config)
 
 
 def librarian_max_files(config: dict[str, object] | None = None) -> int:
@@ -4638,23 +4626,7 @@ def librarian_max_files(config: dict[str, object] | None = None) -> int:
     crontab command line. Negative or non-numeric values fall back to
     :data:`DEFAULT_MAX_FILES`.
     """
-    env = os.environ.get("ATHENAEUM_MAX_FILES")
-    if env is not None:
-        try:
-            value = int(env)
-            if value >= 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("max_files")
-            # bool is an int subclass — `max_files: yes` in yaml must
-            # not silently become a window of 1.
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-                return raw
-    return DEFAULT_MAX_FILES
+    return resolve_max_files(config)
 
 
 def librarian_max_runtime(config: dict[str, object] | None = None) -> int:
@@ -4833,16 +4805,7 @@ def librarian_batch_mode(config: dict[str, object] | None = None) -> bool:
     wins over both. Unrecognized env values log a warning and fall through to the yaml key;
     non-bool yaml values fall through to the default (off).
     """
-    env_value = env_bool("ATHENAEUM_BATCH_MODE", None)
-    if env_value is not None:
-        return env_value
-    if config is not None:
-        cfg = config.get("librarian") if isinstance(config, dict) else None
-        if isinstance(cfg, dict):
-            raw = cfg.get("batch_mode")
-            if isinstance(raw, bool):
-                return raw
-    return False
+    return resolve_batch_mode(config)
 
 
 #: The knobs the Batch API transport actually batches (issue athenaeum#1175).

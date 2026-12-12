@@ -632,6 +632,7 @@ _YAML_PATH_DECLARED: dict[str, str | None] = {
     "resolve_reasoning_tier_any_screen_enabled": None,  # env-only
     "resolve_hook_budget_seconds": None,  # env-only (issue athenaeum#2204)
     "resolve_search_backend": "search_backend",
+    "resolve_auto_recall": "auto_recall",
     "resolve_model_rates": "pricing",
     "resolve_dimensions": "dimensions",
     "resolve_embedding_model": "vector.embedding_model",

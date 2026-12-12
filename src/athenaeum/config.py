@@ -11767,3 +11767,240 @@ def parse_config_env(text: str) -> dict[str, str]:
         if key:
             out[key] = value.strip()
     return out
+
+
+# ---------------------------------------------------------------------------
+# Resolvers for keys that used to be read outside this module. Each keeps the
+# default and the behaviour of the read it replaces; the reading module calls
+# the resolver (or re-exports the constant) instead of walking the mapping.
+# ---------------------------------------------------------------------------
+
+#: Run-level API call cap (``librarian.max_api_calls``).
+DEFAULT_LIBRARIAN_MAX_API_CALLS = 800
+#: Per-run intake batch size (``librarian.max_files``).
+DEFAULT_LIBRARIAN_MAX_FILES = 50
+#: Auto-memory clustering cosine cutoff (``librarian.cluster_threshold``).
+DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD = 0.55
+#: Longest all-lowercase single token a create escalates instead of minting.
+#: Inclusive of 7 so ``develop``, the longest named example, escalates.
+DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS = 7
+
+
+def resolve_auto_recall(config: dict[str, Any] | None) -> bool:
+    """Resolve the top-level ``auto_recall`` switch -- per-turn recall on or off.
+
+    The session-start hook caches this value as
+    ``AUTO_RECALL`` in its cached settings file, which the per-turn hook reads (the hook-shell
+    ``AUTO_RECALL`` variable overrides it for one session; see the environment
+    reference). Accepts a yaml boolean or any of the on/off spellings
+    (``1``/``true``/``yes``/``on``, ``0``/``false``/``no``/``off``, any case);
+    an unset or unrecognised value reads as on.
+
+    Precedence: yaml ``auto_recall`` > code default (on).
+    """
+    raw = config.get("auto_recall", True) if isinstance(config, dict) else True
+    text = str(raw).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return True
+
+
+def resolve_llm_provider(config: dict[str, Any] | None) -> str:
+    """Resolve ``llm.provider`` -- which backend serves the LLM calls.
+
+    Returns the configured name as written (surrounding whitespace removed),
+    ``"api"`` when it is unset or blank. The caller lower-cases it and checks it
+    against the set of known providers, so an unknown name is refused there
+    rather than silently replaced. A per-knob choice made under the ``providers`` mapping
+    is a separate setting and is resolved by the provider layer.
+
+    Precedence: environment variable ``ATHENAEUM_LLM_PROVIDER`` > yaml
+    ``llm.provider`` > code default (``"api"``).
+    """
+    raw = os.environ.get("ATHENAEUM_LLM_PROVIDER")
+    if raw is None or not raw.strip():
+        raw = None
+        llm_cfg = config.get("llm") if isinstance(config, dict) else None
+        if isinstance(llm_cfg, dict):
+            candidate = llm_cfg.get("provider")
+            if isinstance(candidate, str) and candidate.strip():
+                raw = candidate
+    if raw is None or not raw.strip():
+        return "api"
+    return raw.strip()
+
+
+def _resolve_librarian_budget(
+    config: dict[str, object] | None, key: str, env_name: str, default: int
+) -> int:
+    env = os.environ.get(env_name)
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get(key)
+            # bool is an int subclass: ``yes`` in yaml must not become a cap of 1.
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                return raw
+    return default
+
+
+def resolve_max_api_calls(config: dict[str, object] | None = None) -> int:
+    """Resolve ``librarian.max_api_calls`` -- the run-level API call cap.
+
+    A run stops starting new work once it has made this many API calls, and the
+    rest of the intake waits for the next run. The ``--max-api-calls`` flag, where
+    a command offers it, wins over this setting. Negative, non-numeric and boolean
+    values fall back to the default.
+
+    Precedence: environment variable ``ATHENAEUM_MAX_API_CALLS`` > yaml
+    ``librarian.max_api_calls`` > code default (``800``).
+    """
+    return _resolve_librarian_budget(
+        config, "max_api_calls", "ATHENAEUM_MAX_API_CALLS", DEFAULT_LIBRARIAN_MAX_API_CALLS
+    )
+
+
+def resolve_max_files(config: dict[str, object] | None = None) -> int:
+    """Resolve ``librarian.max_files`` -- the per-run intake batch size.
+
+    A run stops after processing this many files; the rest wait for the next
+    run. The ``--max-files`` flag, where a command offers it, wins over this
+    setting. Negative, non-numeric and boolean values fall back to the default.
+
+    Precedence: environment variable ``ATHENAEUM_MAX_FILES`` > yaml
+    ``librarian.max_files`` > code default (``50``).
+    """
+    return _resolve_librarian_budget(
+        config, "max_files", "ATHENAEUM_MAX_FILES", DEFAULT_LIBRARIAN_MAX_FILES
+    )
+
+
+def resolve_batch_mode(config: dict[str, object] | None = None) -> bool:
+    """Resolve ``librarian.batch_mode`` -- submit LLM calls through the Batch API.
+
+    Off by default. The ``--batch-mode`` flag, where a command offers it, wins
+    over this setting. An unrecognised environment value is logged and ignored,
+    and a non-boolean yaml value reads as off.
+
+    Precedence: environment variable ``ATHENAEUM_BATCH_MODE`` > yaml
+    ``librarian.batch_mode`` > code default (off).
+    """
+    env_value = env_bool("ATHENAEUM_BATCH_MODE", None)
+    if env_value is not None:
+        return env_value
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict):
+            raw = cfg.get("batch_mode")
+            if isinstance(raw, bool):
+                return raw
+    return False
+
+
+def resolve_cluster_threshold(config: dict[str, Any] | None = None) -> float:
+    """Resolve ``librarian.cluster_threshold`` -- the auto-memory clustering cutoff.
+
+    Two auto-memory files whose embeddings have at least this cosine similarity
+    can land in the same cluster. A value that is not a number falls back to the
+    default.
+
+    Precedence: yaml ``librarian.cluster_threshold`` > code default (``0.55``).
+    """
+    librarian_cfg = config.get("librarian") if isinstance(config, dict) else None
+    if not isinstance(librarian_cfg, dict):
+        librarian_cfg = {}
+    value = librarian_cfg.get("cluster_threshold")
+    try:
+        if value is None:
+            return DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD
+        return float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD
+
+
+def resolve_type_gate_allowed_types(config: dict[str, Any] | None = None) -> set[str] | None:
+    """Resolve ``librarian.type_gate_allowed_types`` -- page types the exact-match tier may match.
+
+    Unset, malformed or an empty list means no type gate: the exact-match tier
+    matches every type. No allow-list ships by default, because the types a
+    narrowing would keep or drop are only worth choosing after measuring a
+    corpus. A non-empty list narrows matching to those types, plus every
+    untyped key.
+
+    Precedence: yaml ``librarian.type_gate_allowed_types`` > code default (no gate).
+    """
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("type_gate_allowed_types")
+            if isinstance(raw, list):
+                allowed = {v.strip() for v in raw if isinstance(v, str) and v.strip()}
+                if allowed:
+                    return allowed
+    return None
+
+
+def resolve_type_gate_excluded_keys(config: dict[str, Any] | None = None) -> set[str] | None:
+    """Resolve ``librarian.type_gate_excluded_keys`` -- index keys the exact-match tier never uses.
+
+    An explicit set of index keys, matched case-insensitively, always dropped
+    from exact matching whatever their page type. Unset or empty means no key is
+    excluded.
+
+    Precedence: yaml ``librarian.type_gate_excluded_keys`` > code default (none excluded).
+    """
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("type_gate_excluded_keys")
+            if isinstance(raw, list):
+                excluded = {v.strip().lower() for v in raw if isinstance(v, str) and v.strip()}
+                if excluded:
+                    return excluded
+    return None
+
+
+def resolve_create_name_escalate_max_chars(config: dict[str, Any] | None = None) -> int:
+    """Resolve ``librarian.create_name_escalate_max_chars`` -- the short-name escalation length.
+
+    A create whose name is one all-lowercase token of at most this many
+    characters is escalated for review instead of minted as a new page. Must be
+    at least 1; non-numeric, non-positive, missing and boolean values fall back
+    to the default.
+
+    Precedence: yaml ``librarian.create_name_escalate_max_chars`` > code default (``7``).
+    """
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("create_name_escalate_max_chars")
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+                return raw
+    return DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS
+
+
+def resolve_decisions_notify(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Resolve ``decisions.notify`` -- the decision-queue push notifier block.
+
+    Read from the per-user ``notify.yaml`` in the user's config directory, never
+    from the corpus ``athenaeum.yaml``: a command named in a shared corpus would
+    run on every clone, so a ``decisions.notify`` block found in the corpus
+    config is refused with a warning. The block holds ``trigger``, ``payload``,
+    ``daily_at``, ``quiet_hours``, ``min_interval_minutes`` and ``channels``;
+    pass the loaded ``notify.yaml`` mapping. Returns the block, or an empty
+    mapping when it is absent or not a mapping (push stays off).
+
+    Precedence: per-user ``notify.yaml`` ``decisions.notify`` > code default (empty).
+    """
+    section = config.get("decisions") if isinstance(config, dict) else None
+    block = section.get("notify") if isinstance(section, dict) else None
+    return block if isinstance(block, dict) else {}
