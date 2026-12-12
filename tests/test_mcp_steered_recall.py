@@ -118,6 +118,7 @@ _SANCTIONED_EDITS_3795 = (
     ),
 )
 
+
 def _sanctioned(text: str) -> str:
     """*text* (a golden field) with every sanctioned scrub edit applied."""
     text = text.replace(_SANCTIONED_DELETION_2438, "")
