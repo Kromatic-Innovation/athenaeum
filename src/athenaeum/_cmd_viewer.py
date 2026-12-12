@@ -1249,9 +1249,8 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
     viewer_p = subparsers.add_parser(
         "viewer",
         help=(
-            "Serve a localhost-only, read-only page showing pushed-unbidden "
-            "vs. pulled-deliberately vs. overlap recall for one session "
-            "(issue athenaeum#1480)."
+            "Serve a localhost-only, read-only page showing pushed-unbidden vs. "
+            "pulled-deliberately vs. overlap recall for one session."
         ),
     )
     viewer_p.add_argument(
@@ -1297,7 +1296,7 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
         f"so a live session updates without a manual reload (default: "
         f"{DEFAULT_POLL_INTERVAL}s). Each poll is a full ledger drain, so "
         "lower this with care. Pass 0 to disable polling (manual reload "
-        "only, the pre-athenaeum#1539 behaviour); an operator can also "
+        "only); an operator can also "
         "pause/resume live updates from the page itself.",
     )
     viewer_p.add_argument(

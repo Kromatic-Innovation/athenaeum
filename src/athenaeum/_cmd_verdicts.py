@@ -114,9 +114,9 @@ def add_verdicts_subparser(subparsers: argparse._SubParsersAction) -> None:
     v_parser = subparsers.add_parser(
         "verdicts",
         help=(
-            "Inspect the verdict ledger (`wiki/_verdicts/`, issue athenaeum#712) — "
-            "pairwise comparison verdicts with their justification basis. "
-            "Four modes: count, list-by-verdict, show-one-pair, show-stale."
+            "Inspect the verdict ledger (`wiki/_verdicts/`) — pairwise comparison verdicts with "
+            "their justification basis. Four modes: count, list-by-verdict, show-one-pair, "
+            "show-stale."
         ),
     )
     v_parser.set_defaults(func=cmd_verdicts)

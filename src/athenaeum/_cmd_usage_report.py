@@ -78,9 +78,8 @@ def add_usage_report_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum usage-report`` on ``subparsers``."""
     p = subparsers.add_parser(
         "usage-report",
-        help="Per-claim usage report (pushed / referenced / last-referenced) "
-        "computed from the push-metrics ledgers — ids-only, no content "
-        "(issue athenaeum#968).",
+        help="Per-claim usage report (pushed / referenced / last-referenced) computed from the "
+        "push-metrics ledgers — ids-only, no content.",
     )
     p.set_defaults(func=cmd_usage_report)
     p.add_argument(
@@ -88,8 +87,8 @@ def add_usage_report_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--knowledge-root",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge directory whose wiki/ AC4-relocated push-records "
-        "ledger this report reads (default: ~/knowledge). Issue athenaeum#980.",
+        help="Knowledge directory whose wiki/ AC4-relocated push-records ledger this report reads "
+        "(default: ~/knowledge).",
     )
     p.add_argument(
         "--cache-dir",

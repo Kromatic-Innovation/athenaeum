@@ -66,26 +66,22 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``enumerate``."""
     parser = subparsers.add_parser(
         "enumerate",
-        help="Enumerate every entity of a declared type matching field "
-        "predicates — no query text (issue athenaeum#965). The generalized "
-        "form of the former `athenaeum people` (removed, athenaeum#1079) — "
-        "see docs/design/recall-architecture.md's capability-parity table.",
-        description="Enumerate every entity of a declared type matching field "
-        "predicates, with no query text. Pages with a past `valid_until` are "
-        "listed: on an entity page that date usually records when a "
-        "relationship ended (a former client, a past employer), so an "
-        "ended-relationship page is still an entity and appears in the "
-        "default output, unlike in `recall`. To list only current "
-        "relationships, filter on a field with --where. Deprecated pages, "
-        "`pii: true` pages and pages excluded from the index stay out.",
+        help="Enumerate every entity of a declared type matching field predicates — no query text.",
+        description="Enumerate every entity of a declared type matching field predicates, with no "
+        "query text. Pages with a past `valid_until` are listed: on an entity page "
+        "that date usually records when a relationship ended (a past client, a past "
+        "employer), so an ended-relationship page is still an entity and appears in "
+        "the default output, unlike in `recall`. To list only current relationships, "
+        "filter on a field with --where. Deprecated pages, `pii: true` pages and pages "
+        "excluded from the index stay out.",
     )
     parser.add_argument(
         "--type",
         dest="entity_type",
         required=True,
-        help="Declared entity type (a page's `type:`). Call `athenaeum query "
-        "entity-schema`-equivalent (the MCP `entity_schema` tool) to discover "
-        "this deployment's classes. An unrecognized value does not error — "
+        help="Declared entity type (a page's `type:`). Use the MCP "
+        "`entity_schema` tool to discover this deployment's classes. An "
+        "unrecognized value does not error — "
         "the response's `known_classes` names what this deployment DOES have.",
     )
     parser.add_argument(
@@ -136,25 +132,22 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--include-sensitive",
         dest="include_sensitive",
         action="store_true",
-        help="Required to predicate or select `google_contact_*` fields "
-        "(issue athenaeum#965 AC amendment 1). The same flag, under the same "
-        "name, as `recall --include-sensitive`. NOT required for "
-        "`do_not_email` (ungated by athenaeum#1122).",
+        help="Required to predicate or select `google_contact_*` fields. The same flag, under the "
+        "same name, as `recall --include-sensitive`. NOT required for `do_not_email`.",
     )
     parser.add_argument(
         "--include-split",
         dest="include_split",
         action="store_true",
-        help="Include split-created sub-pages (`via: split`) — excluded by "
-        "default (issue athenaeum#2538) since they inherit their parent's "
-        "type. Pages attached via attach/fold/manual are always listed.",
+        help="Include split-created sub-pages (`via: split`) — excluded by default since they "
+        "inherit their parent's type. Pages attached via attach/fold/manual are always listed.",
     )
     parser.add_argument(
         "--audience",
         type=str,
         default=None,
-        help="Run under a restricted read scope (issue athenaeum#538), "
-        "matching `recall --audience`. Unset = owner = full access.",
+        help="Run under a restricted read scope, matching `recall --audience`. Unset = owner = "
+        "full access.",
     )
     parser.add_argument(
         "--path",

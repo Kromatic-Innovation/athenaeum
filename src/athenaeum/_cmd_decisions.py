@@ -1241,8 +1241,7 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 "--with-proposal",
                 action="store_true",
                 help=(
-                    "Include the (optional) `**Proposed resolution**` block "
-                    "on question items (athenaeum#126)."
+                    "Include the (optional) `**Proposed resolution**` block on question items."
                 ),
             )
             parser.add_argument(
@@ -1279,8 +1278,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     scan_p = d_sub.add_parser(
         "scan-retractions",
         help=(
-            "Flag any completed merge that relied on a now-retracted source "
-            "for human review (issue athenaeum#435). Idempotent; never unmerges."
+            "Flag any completed merge that relied on a now-retracted source for human review. "
+            "Idempotent; never unmerges."
         ),
     )
     _add_common(scan_p, with_proposal=False)
@@ -1288,9 +1287,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     answer_p = d_sub.add_parser(
         "answer",
         help=(
-            "Answer one queue item with a JSON object, validated against "
-            "that item's published response_schema (issue athenaeum#717). "
-            "Refuses a schema-invalid answer without writing anything."
+            "Answer one queue item with a JSON object, validated against that item's published "
+            "response_schema. Refuses a schema-invalid answer without writing anything."
         ),
     )
     answer_p.add_argument(
@@ -1327,11 +1325,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         choices=("immediate", "deferred"),
         default="immediate",
         help=(
-            "immediate (default): after writing the answer record, apply "
-            "ONLY that one answer file now and report the outcome "
-            "(applied / refused with an error code / held). deferred: only "
-            "write the record; the next `athenaeum ingest-answers` tick "
-            "applies it (issue athenaeum#2531)."
+            "immediate (default): after writing the answer record, apply ONLY that one answer file "
+            "now and report the outcome (applied / refused with an error code / held). deferred: "
+            "only write the record; the next `athenaeum ingest-answers` tick applies it."
         ),
     )
     answer_p.add_argument(
@@ -1351,11 +1347,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--refuse-on-pending-conflict",
         action="store_true",
         help=(
-            "By default, an unapplied answer file already on disk for this "
-            "id (or, for a merge, for another proposal whose sources "
-            "overlap) is reported as a warning and the new answer is still "
-            "written (issue athenaeum#2544). Pass this to refuse instead — "
-            "nothing is written."
+            "By default, an unapplied answer file already on disk for this id (or, for a merge, "
+            "for another proposal whose sources overlap) is reported as a warning and the new "
+            "answer is still written. Pass this to refuse instead — nothing is written."
         ),
     )
 
@@ -1414,9 +1408,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     pending_answers_p = d_sub.add_parser(
         "pending-answers",
         help=(
-            "Read-only: list unapplied answer files already on disk for a "
-            "decision id or a page, with timestamp and verdict (issue "
-            "athenaeum#2544). Never mutates."
+            "Read-only: list unapplied answer files already on disk for a decision id or a page, "
+            "with timestamp and verdict. Never mutates."
         ),
     )
     pending_answers_p.add_argument(
@@ -1445,10 +1438,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     budget_p = d_sub.add_parser(
         "budget",
         help=(
-            "Report the five athenaeum#717 effort-budget figures (items/day, "
-            "per-item context size distribution, decision time p50/p95, "
-            "p95 item age, queue depth trend) and flag a sustained breach "
-            "prominently (issue athenaeum#1990)."
+            "Report the five effort-budget figures (items/day, per-item context size distribution, "
+            "decision time p50/p95, p95 item age, queue depth trend) and flag a sustained breach "
+            "prominently."
         ),
     )
     _add_common(budget_p, with_proposal=False)
@@ -1456,9 +1448,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     digest_p = d_sub.add_parser(
         "digest",
         help=(
-            "One-screen poll surface: pending/held counts, per-type surfacing "
-            "caps and the few decisions worth answering now. Makes no model "
-            "call (issue athenaeum#2529)."
+            "One-screen poll surface: pending/held counts, per-type surfacing caps and the few "
+            "decisions worth answering now. Makes no model call."
         ),
     )
     _add_common(digest_p, with_proposal=False)
@@ -1466,10 +1457,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     review_p = d_sub.add_parser(
         "review",
         help=(
-            "Interactive terminal loop over the digest's actionable decisions: "
-            "numbered options, recommended first, skip/quit; answers are "
-            "recorded with channel cli/tty and the shown fingerprint "
-            "(issue athenaeum#2532). Needs a TTY on stdin (exit 2 otherwise)."
+            "Interactive terminal loop over the digest's actionable decisions: numbered options, "
+            "recommended first, skip/quit; answers are recorded with channel cli/tty and the shown "
+            "fingerprint. Needs a TTY on stdin (exit 2 otherwise)."
         ),
     )
     review_p.add_argument(
@@ -1482,9 +1472,8 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     challenge_p = d_sub.add_parser(
         "challenge-coordinate",
         help=(
-            "Challenge/revoke a previously answered coordinate decision: "
-            "stale-marks every verdict whose basis names the given answer "
-            "id, so it is re-compared next time (issue athenaeum#1994)."
+            "Challenge/revoke a previously answered coordinate decision: stale-marks every verdict "
+            "whose basis names the given answer id, so it is re-compared next time."
         ),
     )
     challenge_p.add_argument(
@@ -1510,10 +1499,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     raise_p = d_sub.add_parser(
         "raise-confirmation",
         help=(
-            "File a NEW agent-raised 'implemented X without Y, confirm?' "
-            "item into the pending-decisions queue (issue athenaeum#1290) — "
-            "the CLI counterpart of the MCP raise_decision tool's "
-            "kind=\"confirmation\" path."
+            "File a NEW agent-raised 'implemented X without Y, confirm?' item into the "
+            "pending-decisions queue — the CLI counterpart of the MCP raise_decision tool's "
+            'kind="confirmation" path.'
         ),
     )
     raise_p.add_argument(
@@ -1579,11 +1567,9 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     migrate_p = d_sub.add_parser(
         "migrate",
         help=(
-            "Materialize every pending-merge and pending-question record "
-            "(resolved and unresolved alike) into the unified-schema "
-            "mirror, id and disposition unchanged (issue athenaeum#1992). "
-            "Idempotent; never touches the legacy files or approves/"
-            "rejects/answers anything."
+            "Materialize every pending-merge and pending-question record (resolved and unresolved "
+            "alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; "
+            "never touches the legacy files or approves/rejects/answers anything."
         ),
     )
     _add_common(migrate_p, with_proposal=False)

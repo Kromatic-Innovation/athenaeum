@@ -174,9 +174,8 @@ def add_authority_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum authority`` and its two modes on ``subparsers``."""
     a_parser = subparsers.add_parser(
         "authority",
-        help="Authority manifest: detect + convert memories that duplicate a "
-        "live source (skill file, code path, config) into pointer stubs "
-        "(issue athenaeum#426).",
+        help="Authority manifest: detect + convert memories that duplicate a live source (skill "
+        "file, code path, config) into pointer stubs.",
     )
     a_parser.set_defaults(func=cmd_authority)
     a_sub = a_parser.add_subparsers(dest="authority_target")
@@ -200,9 +199,9 @@ def add_authority_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     convert_p = a_sub.add_parser(
         "convert",
-        help="Convert ONE page into a one-line pointer stub for a given "
-        "manifest source. Default is dry-run; --apply writes the file. "
-        "Scoped to a single --page; never walks the corpus (see athenaeum#437).",
+        help="Convert ONE page into a one-line pointer stub for a given manifest source. Default "
+        "is dry-run; --apply writes the file. Scoped to a single --page; never walks the "
+        "corpus.",
     )
     convert_p.add_argument(
         "--path",

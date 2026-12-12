@@ -38,9 +38,9 @@ def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum drops`` and its ``list``/``restore`` modes."""
     parser = subparsers.add_parser(
         "drops",
-        help="Inspect and recover from the drop ledger (issue athenaeum#2609) -- "
-        "raw files the last run consumed without creating or updating anything. "
-        "'list' shows recent drops; 'restore <ref>' re-queues one as raw intake.",
+        help="Inspect and recover from the drop ledger -- raw files the last run consumed without "
+        "creating or updating anything. 'list' shows recent drops; 'restore <ref>' re-queues "
+        "one as raw intake.",
     )
     parser.set_defaults(func=cmd_drops)
     sub = parser.add_subparsers(dest="drops_target")

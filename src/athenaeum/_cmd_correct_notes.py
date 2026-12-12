@@ -42,14 +42,12 @@ def add_correct_notes_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     parser = subparsers.add_parser(
         "correct-notes",
-        help="Move or drop individual Notes lines on a person/company page "
-        "(issue athenaeum#1976), e.g. lines misfiled onto a first-name "
-        "match-magnet page, or drop a whole ## section by its section_id "
-        "(issue athenaeum#2236). Default is APPLY: every bullet/section id "
-        "and move target in --batch is resolved against one snapshot of the "
-        "page, and the whole batch is written only when every record "
-        "resolves. --dry-run reports counts only and changes nothing. Makes "
-        "no LLM call.",
+        help="Move or drop individual Notes lines on a person/company page, e.g. lines misfiled "
+        "onto a first-name match-magnet page, or drop a whole ## section by its section_id. "
+        "Default is APPLY: every bullet/section id and move target in --batch is resolved "
+        "against one snapshot of the page, and the whole batch is written only when every "
+        "record resolves. --dry-run reports counts only and changes nothing. Makes no LLM "
+        "call.",
     )
     parser.add_argument(
         "uid",
@@ -61,15 +59,12 @@ def add_correct_notes_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         required=True,
         metavar="PATH",
-        help="Host-path JSON batch file: {source_uid, batch_id, created_at, "
-        "records: [{bullet_id, action: 'move'|'drop', target_uid?, note?} "
-        "| {section_id, action: 'drop', note?}]}. A record carries exactly "
-        "one of bullet_id (move/drop a Notes line) or section_id (drop a "
-        "whole ## heading's span, issue athenaeum#2236 -- action must be "
-        "'drop', there is no section move). Never read from raw/ -- see "
-        "the module docstring for why that boundary matters here. A "
-        "batch_id already present in the ledger makes the whole batch a "
-        "no-op.",
+        help="Host-path JSON batch file: {source_uid, batch_id, created_at, records: [{bullet_id, "
+        "action: 'move'|'drop', target_uid?, note?} | {section_id, action: 'drop', note?}]}. "
+        "A record carries exactly one of bullet_id (move/drop a Notes line) or section_id "
+        "(drop a whole ## heading's span; action must be 'drop', there is no section move). "
+        "Never read from raw/ -- see the module docstring for why that boundary matters here. "
+        "A batch_id already present in the ledger makes the whole batch a no-op.",
     )
     parser.add_argument(
         "--dry-run",

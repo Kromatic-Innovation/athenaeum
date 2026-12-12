@@ -58,10 +58,9 @@ def add_convergence_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "convergence",
         help=(
-            "Quarterly self-tuning-loop convergence report: supply (dimension-"
-            "proposal approvals) vs. demand (unregistered-dimension signal), "
-            "labelled convergence/abandonment/cyc_failure_mode/insufficient_data "
-            "(issue athenaeum#2020)."
+            "Quarterly self-tuning-loop convergence report: supply (dimension-proposal approvals) "
+            "vs. demand (unregistered-dimension signal), labelled "
+            "convergence/abandonment/cyc_failure_mode/insufficient_data."
         ),
     )
     parser.set_defaults(func=cmd_convergence)

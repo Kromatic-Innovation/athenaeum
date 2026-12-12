@@ -168,9 +168,9 @@ def add_import_memory_subparser(subparsers: "argparse._SubParsersAction") -> Non
     """Register ``athenaeum import-memory`` and its flags on *subparsers*."""
     parser = subparsers.add_parser(
         "import-memory",
-        help="Opt-in: discover existing Claude Code memory across projects and "
-        "offer to compile it (issue athenaeum#2316). Off by default — nothing is "
-        "read without an explicit yes, and only the projects you select.",
+        help="Opt-in: discover existing Claude Code memory across projects and offer to compile "
+        "it. Off by default — nothing is read without an explicit yes, and only the projects "
+        "you select.",
     )
     parser.add_argument(
         "--path",
@@ -186,11 +186,10 @@ def add_import_memory_subparser(subparsers: "argparse._SubParsersAction") -> Non
         action="append",
         default=None,
         metavar="SCOPE",
-        help="Select a discovered project by its scope name (the directory "
-        "name under the Claude Code projects root). Repeatable. Given at "
-        "least once, this bypasses the interactive picker entirely — the "
-        "scripts/tests path (issue athenaeum#2316 ruling 4). Omitted: an "
-        "interactive picker runs, with nothing selected by default.",
+        help="Select a discovered project by its scope name (the directory name under the Claude "
+        "Code projects root). Repeatable. Given at least once, this bypasses the interactive "
+        "picker entirely — the scripts/tests path. Omitted: an interactive picker runs, with "
+        "nothing selected by default.",
     )
     parser.add_argument(
         "--yes",
@@ -205,9 +204,8 @@ def add_import_memory_subparser(subparsers: "argparse._SubParsersAction") -> Non
         type=_positive_int,
         default=DEFAULT_MAX_FILES,
         metavar="N",
-        help=f"Cap files compiled this run (default {DEFAULT_MAX_FILES}, issue "
-        "athenaeum#2316 ruling 3 — same cap as athenaeum#2307). Raise it for a "
-        "larger batch; re-running with no flag change resumes where the cap "
+        help=f"Cap files compiled this run (default {DEFAULT_MAX_FILES}). "
+        "Raise it for a larger batch; re-running with no flag change resumes where the cap "
         "stopped.",
     )
     parser.add_argument(

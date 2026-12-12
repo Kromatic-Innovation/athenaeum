@@ -98,8 +98,8 @@ def add_dimensions_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "dimensions",
         help=(
-            "Dimension registry: show a claim's coordinates or compare two "
-            "claims' coordinates axis-by-axis (issue athenaeum#714)."
+            "Dimension registry: show a claim's coordinates or compare two claims' coordinates "
+            "axis-by-axis."
         ),
     )
     parser.set_defaults(func=cmd_dimensions)

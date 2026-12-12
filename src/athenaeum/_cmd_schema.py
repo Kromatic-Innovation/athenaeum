@@ -91,8 +91,8 @@ def add_schema_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "schema",
         help=(
-            "Page schema-version maintenance: apply pending EAGER "
-            "rule-based kernel migrations corpus-wide (issue athenaeum#1628)."
+            "Page schema-version maintenance: apply pending EAGER rule-based kernel migrations "
+            "corpus-wide."
         ),
     )
     parser.set_defaults(func=cmd_schema)

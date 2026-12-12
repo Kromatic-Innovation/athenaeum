@@ -53,8 +53,8 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``retire``."""
     help_text = (
         "Retire information by uid, in whichever store holds it: a wiki "
-        "page, a contact record or an off-corpus record (issues athenaeum#1625, "
-        "athenaeum#3151). Only what the caller can access is retired: a uid on "
+        "page, a contact record or an off-corpus record. Only what the caller "
+        "can access is retired: a uid on "
         "a store the caller cannot read reads as unknown, and one on a store "
         "the caller cannot write is refused by name. Default is dry-run; "
         "--apply takes a provenance snapshot commit, removes, reindexes and "
@@ -113,14 +113,12 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--mode",
         choices=["archive", "tombstone"],
         default="archive",
-        help="archive (default): git rm, recovery is git-only. tombstone "
-        "(athenaeum#3560): reversible retirement of wiki pages, for a page "
-        "family that is out of scope. Keeps each file (`status: retired`, "
-        "`retired_reason`, `retired_at`, and the prior status/embedded lines "
-        "for an exact restore), carries every page folded into a named page, "
-        "drops them from recall and from the comparator, and withdraws "
-        "pending merges and coordinate/question items that name them. "
-        "Each --uids entry may be a uid or a filename stem (`my-page` or "
+        help="archive (default): git rm, recovery is git-only. tombstone: reversible retirement of "
+        "wiki pages, for a page family that is out of scope. Keeps each file (`status: "
+        "retired`, `retired_reason`, `retired_at`, and the prior status/embedded lines for an "
+        "exact restore), carries every page folded into a named page, drops them from recall "
+        "and from the comparator, and withdraws pending merges and coordinate/question items "
+        "that name them. Each --uids entry may be a uid or a filename stem (`my-page` or "
         "`my-page.md`). Undo with --restore.",
     )
     parser.add_argument(
@@ -135,11 +133,10 @@ def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--force-retire",
         action="store_true",
-        help="Override a retirement guard: retire pages a relevance-policy "
-        "`always` rule protects (athenaeum#3152), or the contact records of a "
-        "uid whose page is live (they would otherwise be its only contact "
-        "records). The override is recorded in the archive commit message, "
-        "and a policy override also in wiki/_relevance_policy_audit.jsonl.",
+        help="Override a retirement guard: retire pages a relevance-policy `always` rule protects, "
+        "or the contact records of a uid whose page is live (they would otherwise be its only "
+        "contact records). The override is recorded in the archive commit message, and a "
+        "policy override also in wiki/_relevance_policy_audit.jsonl.",
     )
     parser.add_argument(
         "--path",

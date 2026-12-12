@@ -68,9 +68,8 @@ def add_fold_lint_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "fold-lint",
         help=(
-            "Read-only check of the two fold-graph invariants (issue athenaeum#716): "
-            "the folded_into graph is acyclic, and every fold set has exactly one "
-            "live canonical page."
+            "Read-only check of the two fold-graph invariants: the folded_into graph is acyclic, "
+            "and every fold set has exactly one live canonical page."
         ),
     )
     parser.set_defaults(func=cmd_fold_lint)

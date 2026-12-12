@@ -58,11 +58,10 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
     """Register ``recovery-yield``."""
     parser = subparsers.add_parser(
         "recovery-yield",
-        help="Read-only readout of the auto-memory origin-recovery yield "
-        "signal (issue athenaeum#1453): recovered/uncited counters, basis "
-        "split, resolved threshold, and (AC4) the corpus share of "
-        "type:auto-memory pages with sources:[]. One JSON object on "
-        "stdout, exit 0 always, no side effects.",
+        help="Read-only readout of the auto-memory origin-recovery yield signal: recovered/uncited "
+        "counters, basis split, resolved threshold, and (AC4) the corpus share of "
+        "type:auto-memory pages with sources:[]. One JSON object on stdout, exit 0 always, no "
+        "side effects.",
     )
     parser.add_argument(
         "--path",

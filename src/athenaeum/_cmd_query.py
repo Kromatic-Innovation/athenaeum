@@ -81,30 +81,26 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="One-call read of a SINGLE entity's page by uid, for any entity "
         "class, with an explicit --include-sensitive flag (default off). The "
         "generic form of `person`; prints the same JSON object shape.",
-        description="One-call read of a SINGLE entity's page by uid, for any "
-        "entity class, with an explicit --include-sensitive flag (default "
-        "off). The generic form of `person`; prints the same JSON object "
-        "shape.\n\n"
-        "Exit codes (issue athenaeum#1270): 0 on success. 1 (EXIT_NOT_FOUND) "
-        "when uid does not resolve to any page. 70 (EXIT_INTERNAL_ERROR) when "
-        "uid DOES resolve but the read or JSON serialization fails (e.g. an "
-        "unserializable frontmatter value) — distinct from 1 so a caller "
-        "cannot mistake 'this entity exists but the read broke' for 'this "
-        "entity does not exist'.",
+        description="One-call read of a SINGLE entity's page by uid, for any entity class, with an "
+        "explicit --include-sensitive flag (default off). The generic form of "
+        "`person`; prints the same JSON object shape.\n\nExit codes: 0 on success. 1 "
+        "(EXIT_NOT_FOUND) when uid does not resolve to any page. 70 "
+        "(EXIT_INTERNAL_ERROR) when uid DOES resolve but the read or JSON "
+        "serialization fails (e.g. an unserializable frontmatter value) — distinct "
+        "from 1 so a caller cannot mistake 'this entity exists but the read broke' for "
+        "'this entity does not exist'.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     entity_parser.add_argument(
         "--uid",
         required=False,
         default=None,
-        help="The entity's durable uid. Required for the default read mode "
-        "(enforced in cmd_entity, not by argparse — issue athenaeum#2488: a "
-        "nested `rename` sub-action below needs its OWN, independently "
-        "required `--uid`, and argparse's PARSER-nargs subparsers action "
-        "swallows every token after the sub-action name, including any "
-        "`--uid` meant for THIS parser — so this one can no longer be "
-        "`required=True` at the argparse level without breaking `entity "
-        "rename --uid ...`).",
+        help="The entity's durable uid. Required for the default read mode (enforced in "
+        "cmd_entity, not by argparse: a nested `rename` sub-action below needs its OWN, "
+        "independently required `--uid`, and argparse's PARSER-nargs subparsers action "
+        "swallows every token after the sub-action name, including any `--uid` meant for THIS "
+        "parser — so this one can no longer be `required=True` at the argparse level without "
+        "breaking `entity rename --uid ...`).",
     )
     entity_parser.add_argument(
         "--class",
@@ -151,27 +147,23 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Rename a wiki page by uid: sets name:, records the previous "
         "name in aliases: (deduplicated), refreshes the recall index, and "
         "writes a provenance record. Dry-run by default; --apply writes.",
-        description="Rename a wiki page by uid (issue athenaeum#2488). Default is "
-        "dry-run: prints the planned old-name -> new-name change (and, with "
-        "--reslug, the file/slug move and inbound-wikilink rewrite count) "
-        "without writing anything. --apply sets name:, appends the previous "
-        "name to aliases: (deduplicated), rebuilds the recall index, and "
+        description="Rename a wiki page by uid. Default is dry-run: prints the planned old-name -> "
+        "new-name change (and, with --reslug, the file/slug move and inbound-wikilink "
+        "rewrite count) without writing anything. --apply sets name:, appends the "
+        "previous name to aliases: (deduplicated), rebuilds the recall index, and "
         "appends a provenance record (who/when/reason/old->new) to "
-        "wiki/_rename_provenance.jsonl. The uid and file slug are left "
-        "unchanged unless --reslug is given, in which case the file is "
-        "renamed to the new slug and every inbound [[old-slug]] wikilink is "
-        "rewritten to the new slug (the same rewrite the fold-into-existing "
-        "merge write path uses). Idempotent: renaming to the CURRENT name is "
-        "always a clean no-op (exit 0), whether or not the page was already "
-        "renamed by an earlier call. Takes the run lock (issue athenaeum#309) "
-        "on --apply only.\n\n"
-        "Exit codes (mirroring athenaeum repair/decay-sweep/retire): 0 - "
-        "clean (uid unknown is NOT this — see below; a no-op rename, or "
-        "--apply succeeded with no errors). 1 - error (unknown uid, empty "
-        "--name, unparseable page, a --reslug target colliding with a "
-        "different existing page). 2 - dry-run found a change that WOULD be "
-        "applied (CI / sign-off signal). 75 (EXIT_LOCK_HELD) - --apply could "
-        "not acquire the run lock.",
+        "wiki/_rename_provenance.jsonl. The uid and file slug are left unchanged "
+        "unless --reslug is given, in which case the file is renamed to the new slug "
+        "and every inbound [[old-slug]] wikilink is rewritten to the new slug (the "
+        "same rewrite the fold-into-existing merge write path uses). Idempotent: "
+        "renaming to the CURRENT name is always a clean no-op (exit 0), whether or not "
+        "the page was already renamed by an earlier call. Takes the run lock on "
+        "--apply only.\n\nExit codes (mirroring athenaeum repair/decay-sweep/retire): "
+        "0 - clean (uid unknown is NOT this — see below; a no-op rename, or --apply "
+        "succeeded with no errors). 1 - error (unknown uid, empty --name, unparseable "
+        "page, a --reslug target colliding with a different existing page). 2 - "
+        "dry-run found a change that WOULD be applied (CI / sign-off signal). 75 "
+        "(EXIT_LOCK_HELD) - --apply could not acquire the run lock.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     rename_parser.add_argument(
@@ -315,23 +307,20 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--audience",
         type=str,
         default=None,
-        help="Issue athenaeum#312: run recall under a restricted read scope. "
-        "Comma-separated role/group ids; only pages tagged for one of these "
-        "roles (or 'access: open') are returned. Unset = owner = full access. "
-        "Exercises the identical filter path as `serve --audience`.",
+        help="Run recall under a restricted read scope. Comma-separated role/group ids; only pages "
+        "tagged for one of these roles (or 'access: open') are returned. Unset = owner = full "
+        "access. Exercises the identical filter path as `serve --audience`.",
     )
     recall_parser.add_argument(
         "--include-sensitive",
         dest="include_sensitive",
         action="store_true",
-        help="Issue athenaeum#885/#886: also resolve each matching entity's SENSITIVE "
-        "fields — contact data for a person, and whatever else the operator "
-        "routes off-corpus for any other class. Appended to each hit line as "
-        "tab-separated `field=value` pairs; a withheld field appears as "
-        "`field=[redacted:N]` so withheld never looks like absent. Default off, "
-        "and free when off: no excluded surface is scanned at all. The join "
-        "runs strictly AFTER the audience and recallable filters, so it can "
-        "never widen what this command returns.",
+        help="Also resolve each matching entity's SENSITIVE fields — contact data for a person, "
+        "and whatever else the operator routes off-corpus for any other class. Appended to "
+        "each hit line as tab-separated `field=value` pairs; a withheld field appears as "
+        "`field=[redacted:N]` so withheld never looks like absent. Default off, and free when "
+        "off: no excluded surface is scanned at all. The join runs strictly AFTER the "
+        "audience and recallable filters, so it can never widen what this command returns.",
     )
     recall_parser.add_argument(
         "--usage-class",
@@ -349,12 +338,11 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         type=_iso_date,
         default=None,
         metavar="YYYY-MM-DD",
-        help="Issue athenaeum#308: temporal 'as-of' view. Return the wiki as it stood on "
-        "this date — pages outside their [valid_from, valid_until] window then "
-        "are excluded; a fact valid then but expired now is included. Builds a "
-        "throwaway as-of index in a scratch cache dir (indexed backends) or "
-        "filters at query time (keyword); the live index is untouched. Unset = "
-        "today.",
+        help="Temporal 'as-of' view. Return the wiki as it stood on this date — pages outside "
+        "their [valid_from, valid_until] window then are excluded; a fact valid then but "
+        "expired now is included. Builds a throwaway as-of index in a scratch cache dir "
+        "(indexed backends) or filters at query time (keyword); the live index is untouched. "
+        "Unset = today.",
     )
     recall_parser.add_argument(
         "--type",
@@ -362,22 +350,20 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         action="append",
         default=[],
         metavar="CLASS",
-        help="Issue athenaeum#964: narrow to one or more entity classes (a page's "
-        "`type:`), repeatable (OR semantics). Opaque, NOT validated against "
-        "wiki/_schema/types.md — see the MCP `entity_schema` tool for the "
-        "declared/observed registry. Unset = every class (default, unchanged "
-        "behavior). An unrecognized value prints the deployment's known "
-        "classes instead of a bare 'no results'.",
+        help="Narrow to one or more entity classes (a page's `type:`), repeatable (OR semantics). "
+        "Opaque, NOT validated against wiki/_schema/types.md — see the MCP `entity_schema` "
+        "tool for the declared/observed registry. Unset = every class (default, unchanged "
+        "behavior). An unrecognized value prints the deployment's known classes instead of a "
+        "bare 'no results'.",
     )
     recall_parser.add_argument(
         "--json",
         dest="json",
         action="store_true",
-        help="Issue athenaeum#3317: print a free-text query's hits as one JSON array "
-        "(one object per hit: score, filename, preview, uid, type, uncompiled) "
-        "instead of tab-separated lines. A handle-shaped query already prints "
-        "JSON and is unchanged. Sensitive fields (--include-sensitive) are not "
-        "joined into the array.",
+        help="Print a free-text query's hits as one JSON array (one object per hit: score, "
+        "filename, preview, uid, type, uncompiled) instead of tab-separated lines. A "
+        "handle-shaped query already prints JSON and is unchanged. Sensitive fields "
+        "(--include-sensitive) are not joined into the array.",
     )
     recall_parser.set_defaults(func=cmd_recall)
 

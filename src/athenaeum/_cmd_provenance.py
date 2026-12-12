@@ -87,9 +87,8 @@ def add_provenance_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "provenance",
         help=(
-            "Read-only provenance-ledger lookups. `adapter --uid <uid>` "
-            "prints which adapter/source produced a compiled page, from the "
-            "adapter-provenance ledger (issue athenaeum#2468)."
+            "Read-only provenance-ledger lookups. `adapter --uid <uid>` prints which "
+            "adapter/source produced a compiled page, from the adapter-provenance ledger."
         ),
     )
     parser.set_defaults(func=cmd_provenance)

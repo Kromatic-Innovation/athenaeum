@@ -116,8 +116,8 @@ def add_memory_class_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "memory-class",
         help=(
-            "Memory-taxonomy class maintenance: backfill the memory_class: "
-            "frontmatter axis across the wiki (issue athenaeum#996)."
+            "Memory-taxonomy class maintenance: backfill the memory_class: frontmatter axis across "
+            "the wiki."
         ),
     )
     parser.set_defaults(func=cmd_memory_class)

@@ -84,10 +84,9 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # side effect is an idempotent proposal append, never a direct merge.
     dedupe_wiki_pages = dedupe_sub.add_parser(
         "wiki-pages",
-        help="Cluster concept/reference/principle wiki pages and propose "
-        "merges for near-duplicate topics (issue athenaeum#290). Writes idempotent "
-        "proposals to wiki/_pending_merges.md; --dry-run previews without "
-        "writing.",
+        help="Cluster concept/reference/principle wiki pages and propose merges for near-duplicate "
+        "topics. Writes idempotent proposals to wiki/_pending_merges.md; --dry-run previews "
+        "without writing.",
     )
     dedupe_wiki_pages.add_argument(
         "--path",

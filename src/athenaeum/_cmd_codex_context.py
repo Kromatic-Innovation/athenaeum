@@ -32,8 +32,8 @@ def cmd_codex_context(args: argparse.Namespace) -> int:
 def add_codex_context_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "codex-context",
-        help="Write a periodic Athenaeum knowledge snapshot for OpenAI Codex "
-        "(Tier-2 static context file, issue athenaeum#1364)",
+        help="Write a periodic Athenaeum knowledge snapshot for OpenAI Codex (Tier-2 static "
+        "context file)",
     )
     parser.add_argument(
         "--seed", required=True, help="Static topic string the snapshot is built for"

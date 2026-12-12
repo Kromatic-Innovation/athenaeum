@@ -48,11 +48,10 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     init_parser.add_argument(
         "--no-history",
         action="store_true",
-        help="Keep plain files: write `storage.history: none` into the new "
-        "athenaeum.yaml and create no git repository (no git command runs). "
-        "Without a repository there are no history-based commands; removed content "
-        "is recoverable from the undo area within librarian.undo_window_days, then "
-        "through your storage medium.",
+        help="Keep plain files: write `storage.history: none` into the new athenaeum.yaml and "
+        "create no git repository (no git command runs). Without a repository there are no "
+        "history-based commands; deleted content is recoverable from the undo area within "
+        "librarian.undo_window_days, then through your storage medium.",
     )
     init_parser.add_argument(
         "--with-templates",
@@ -77,10 +76,10 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     init_parser.add_argument(
         "--with-rules",
         action="store_true",
-        help="Also copy bundled EXAMPLE shape rules (issue athenaeum#901) into "
-        "<path>/rules/. Every example ships 'mode: observe' -- installing "
-        "them changes nothing until you review wiki/_shape_rule_dispositions.jsonl "
-        "and edit a copy to 'mode: live'. See docs/design/shape-rules.md.",
+        help="Also copy bundled EXAMPLE shape rules into <path>/rules/. Every example ships 'mode: "
+        "observe' -- installing them changes nothing until you review "
+        "wiki/_shape_rule_dispositions.jsonl and edit a copy to 'mode: live'. See "
+        "docs/design/shape-rules.md.",
     )
     init_parser.add_argument(
         "--rules-dest",
@@ -92,9 +91,9 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     init_parser.add_argument(
         "--owner-name",
         default=None,
-        help="Also record the owner (issue athenaeum#2652): create the owner's "
-        "person page and write owner.uid into athenaeum.yaml -- the same code "
-        "path as 'athenaeum owner set --name'. Omit to configure no owner.",
+        help="Also record the owner: create the owner's person page and write owner.uid into "
+        "athenaeum.yaml -- the same code path as 'athenaeum owner set --name'. Omit to "
+        "configure no owner.",
     )
     init_parser.set_defaults(func=cmd_init)
 
@@ -218,12 +217,11 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     spend_parser.add_argument(
         "--ceiling-backtest",
         action="store_true",
-        help="Replay candidate spend ceilings (--candidate-* below) against the "
-        "ledger in the --since window and report per-run/per-day trip rates, "
-        "using the SAME ceiling_tripped() predicate a live run is gated on. "
-        "Does not choose or arm any ceiling — that is an operator decision "
-        "(athenaeum#1153) — this only reports what a candidate value would have "
-        "done. READ-ONLY — the ledger file is never modified.",
+        help="Replay candidate spend ceilings (--candidate-* below) against the ledger in the "
+        "--since window and report per-run/per-day trip rates, using the SAME "
+        "ceiling_tripped() predicate a live run is gated on. Does not choose or arm any "
+        "ceiling — that is an operator decision — this only reports what a candidate value "
+        "would have done. READ-ONLY — the ledger file is never modified."
     )
     spend_parser.add_argument(
         "--candidate-max-tokens-per-run",

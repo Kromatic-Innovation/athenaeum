@@ -27,12 +27,10 @@ def add_recover_parked_subparser(subparsers: argparse._SubParsersAction) -> None
     """Register ``recover-parked``."""
     parser = subparsers.add_parser(
         "recover-parked",
-        help="One-shot recovery of observations parked by refused oversize "
-        "merges (issue athenaeum#2078): 'restore' writes the raw files listed "
-        "in a manifest back from git history so the next librarian run "
-        "ingests them; 'resolve' then archives the matching pending "
-        "questions once their files have been consumed. Dry-run unless "
-        "--apply. Counts only on stdout.",
+        help="One-shot recovery of observations parked by refused oversize merges: 'restore' "
+        "writes the raw files listed in a manifest back from git history so the next "
+        "librarian run ingests them; 'resolve' then archives the matching pending questions "
+        "once their files have been consumed. Dry-run unless --apply. Counts only on stdout.",
     )
     parser.add_argument("phase", choices=["restore", "resolve"])
     parser.add_argument(

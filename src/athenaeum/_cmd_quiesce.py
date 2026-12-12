@@ -321,9 +321,8 @@ def add_quiesce_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum quiesce`` on ``subparsers`` (issue athenaeum#1898)."""
     parser = subparsers.add_parser(
         "quiesce",
-        help="Pause `ingest --if-triggered` without touching the run lock "
-        "(issue athenaeum#1898): --for/--reason sets a sentinel, --release "
-        "clears it, --status reads it. A cooperative alternative to "
+        help="Pause `ingest --if-triggered` without touching the run lock: --for/--reason sets a "
+        "sentinel, --release clears it, --status reads it. A cooperative alternative to "
         "`launchctl bootout` for corpus write lanes.",
     )
     parser.add_argument(

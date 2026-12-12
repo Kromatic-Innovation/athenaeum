@@ -59,10 +59,8 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum recompile`` and its ``candidates`` subcommand."""
     parser = subparsers.add_parser(
         "recompile",
-        help="Page-recompile maintenance pass (issues athenaeum#2534, "
-        "athenaeum#2537, athenaeum#2540, athenaeum#2541, athenaeum#2549): a "
-        "read-only candidate scan, a shadow-only planner, a plan viewer, an "
-        "applied-plan lister, and the applier and its undo, which DO write "
+        help="Page-recompile maintenance pass: a read-only candidate scan, a shadow-only planner, "
+        "a plan viewer, an applied-plan lister, and the applier and its undo, which DO write "
         "pages.",
     )
     parser.set_defaults(func=_cmd_recompile_dispatch)
@@ -124,13 +122,11 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     apply_p = sub.add_parser(
         "apply",
-        help="Apply ONE structure-only recompile plan (issue athenaeum#2540): "
-        "writes the recompiled parent and its new sub-pages atomically, "
-        "checks that no content or citation was lost, and records the "
-        "undo-relevant ledger fields. Refuses a stale plan (the page "
-        "changed since it was made) and any plan that is not "
-        "structure-only. Runs under the run lock; exits 75 while another "
-        "process holds it.",
+        help="Apply ONE structure-only recompile plan: writes the recompiled parent and its new "
+        "sub-pages atomically, checks that no content or citation was lost, and records the "
+        "undo-relevant ledger fields. Refuses a stale plan (the page changed since it was "
+        "made) and any plan that is not structure-only. Runs under the run lock; exits 75 "
+        "while another process holds it.",
     )
     apply_p.add_argument(
         "--path",
@@ -147,14 +143,12 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     undo_p = sub.add_parser(
         "undo",
-        help="Undo an applied recompile plan (issue athenaeum#2541): "
-        "restores every page the apply touched from its recorded pre-image "
-        "and deletes the sub-pages it created. If any touched page changed "
-        "since the apply, it writes nothing and raises a decision item "
-        "carrying a diff per changed page; if another page already links to "
-        "a created sub-page, it refuses and reports how many such links "
-        "there are. Runs under the run lock; exits 75 while another process "
-        "holds it.",
+        help="Undo an applied recompile plan: restores every page the apply touched from its "
+        "recorded pre-image and deletes the sub-pages it created. If any touched page changed "
+        "since the apply, it writes nothing and raises a decision item carrying a diff per "
+        "changed page; if another page already links to a created sub-page, it refuses and "
+        "reports how many such links there are. Runs under the run lock; exits 75 while "
+        "another process holds it.",
     )
     undo_p.add_argument(
         "--path",
@@ -200,9 +194,8 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     list_p = sub.add_parser(
         "list",
-        help="List recompile plans (issue athenaeum#2549 AC6). --applied lists "
-        "every applied plan -- manual or unattended alike -- with its plan "
-        "id, uid, timestamp, and the counts of sub-pages created and "
+        help="List recompile plans. --applied lists every applied plan -- manual or unattended "
+        "alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and "
         "sections merged. Read-only: no run lock, no writes, no LLM call.",
     )
     list_p.add_argument(

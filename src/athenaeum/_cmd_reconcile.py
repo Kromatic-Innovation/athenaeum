@@ -23,9 +23,8 @@ def add_reconcile_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum reconcile`` and its flags on *subparsers*."""
     parser = subparsers.add_parser(
         "reconcile",
-        help="Retire pending raw-intake files whose content is already "
-        "materialized in the wiki (dual-write cleanup, athenaeum#1143). "
-        "Default is dry-run; pass --apply to remove.",
+        help="Retire pending raw-intake files whose content is already materialized in the wiki "
+        "(dual-write cleanup). Default is dry-run; pass --apply to remove.",
     )
     parser.add_argument(
         "--source",
