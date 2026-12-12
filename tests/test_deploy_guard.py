@@ -1998,3 +1998,29 @@ def test_guard_busy_abort_is_an_escalated_alert(tmp_path: Path) -> None:
     assert "deploy-guard: ABORT" in r.stderr
     entries = "".join(p.read_text() for p in logdir.glob("*.jsonl"))
     assert '"escalation":true' in entries and "locked by another deploy run" in entries
+
+
+def test_runner_survives_set_e_when_ps_cannot_see_the_child(tmp_path: Path) -> None:
+    # deploy-sync runs under `set -euo pipefail`. On Linux a short pip can exit
+    # (and be reaped) before its start time is read, so `ps -p` fails; that
+    # must not abort the runner before it waits and drops the child's record.
+    # A failing `ps` shim makes the race deterministic on any platform.
+    tree = tmp_path / "tree"
+    (tree / ".venv.lock").mkdir(parents=True)
+    (tree / ".venv.lock" / "pid").write_text("1\n\ntok\n")
+    shims = tmp_path / "shims"
+    _shim(shims, "ps", "exit 1\n")
+    r = subprocess.run(
+        [
+            _BASH,
+            "-c",
+            # top level, not under `||`, so errexit is live inside the runner
+            f'. "{GUARD}"; set -euo pipefail; '
+            f'athenaeum_venv_run_registered "{tree}" sh -c "exit 3"',
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+    assert r.returncode == 3, r.stderr  # the command's status, from wait
+    assert not list((tree / ".venv.lock").glob("w.*"))  # the record was dropped

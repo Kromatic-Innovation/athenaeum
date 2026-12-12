@@ -140,9 +140,13 @@ _athenaeum_self_pid() {
 # under LC_ALL=C TZ=UTC here: the run that records a start time and a later
 # run that compares it (under any LANG/LC_ALL/TZ, or after the machine's time
 # zone changed) see the same text for the same process.
+# Always exits 0 (empty output for an unknown or already-exited PID): the
+# deploy scripts run under `set -euo pipefail`, where a failing `ps` inside a
+# record write would otherwise abort the caller mid-install.
 _athenaeum_proc_start() {
-  LC_ALL=C LANG=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | head -1 \
-    | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  local out
+  out="$(LC_ALL=C LANG=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null)" || out=""
+  printf '%s\n' "$out" | head -1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
 # True when PID $1 is alive and (when $2 is non-empty) still the process that
@@ -242,7 +246,8 @@ _athenaeum_lock_write_owner() {
 # Record PID $2 as a worker of the run holding <dir>'s lock (no-op without one).
 _athenaeum_lock_add_worker() {
   [ -d "$1/.venv.lock" ] || return 0
-  _athenaeum_proc_start "$2" >"$1/.venv.lock/w.$2"
+  _athenaeum_proc_start "$2" >"$1/.venv.lock/w.$2" || :
+  return 0
 }
 
 # Drop record file $2 of lock dir $1; remove the lock once no record is left.
