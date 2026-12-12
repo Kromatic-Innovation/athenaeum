@@ -81,14 +81,18 @@ if TYPE_CHECKING:
     from athenaeum.pii import ExcludedRecordIndex
 
 from athenaeum._retry import with_retry
-from athenaeum.config import (
-    get_classify_model as _get_classify_model,
-)
-from athenaeum.config import (
+from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
+    DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
+    resolve_create_name_escalate_max_chars,
     resolve_heartbeat_interval,
     resolve_model,
     resolve_page_size_threshold_chars,
     resolve_preserved_log_dir,
+    resolve_type_gate_allowed_types,
+    resolve_type_gate_excluded_keys,
+)
+from athenaeum.config import (
+    get_classify_model as _get_classify_model,
 )
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
@@ -598,58 +602,6 @@ def _passes_mention_density_gate(
     if is_multi_token or len(name_key) >= specificity_chars:
         return True
     return False
-
-
-def resolve_type_gate_allowed_types(config: dict[str, Any] | None = None) -> set[str] | None:
-    """Resolve ``librarian.type_gate_allowed_types`` (issue athenaeum#1169).
-
-    ``None`` (unset/malformed config, or an empty list) means "no type gate
-    configured" -- :func:`tier1_programmatic_match` matches every type
-    exactly as it always has. This is the DEFAULT for every existing caller,
-    and is deliberate: the issue's binding CORRECTION found the originally
-    proposed default gate (allow ``person``/``company``/``project``/``tool``)
-    backwards -- it would have killed matching for the highest-recall page
-    types (``concept``/``principle``) while keeping the mostly-inert
-    ``person`` bulk. So no default allow-list ships here; a real policy is
-    something an operator configures only after measuring it, via this knob.
-
-    A non-empty configured list narrows matching to those types, PLUS every
-    untyped key -- see :func:`_passes_type_gate` for why untyped keys are
-    always kept regardless of this set.
-    """
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("type_gate_allowed_types")
-            if isinstance(raw, list):
-                allowed = {v.strip() for v in raw if isinstance(v, str) and v.strip()}
-                if allowed:
-                    return allowed
-    return None
-
-
-def resolve_type_gate_excluded_keys(config: dict[str, Any] | None = None) -> set[str] | None:
-    """Resolve ``librarian.type_gate_excluded_keys`` (issue athenaeum#1169).
-
-    An explicit set of index keys (matched case-insensitively, same
-    lower-casing :class:`athenaeum.models.EntityIndex` indexes by) to always
-    drop from Tier-1 matching, independent of type. This is how the issue's
-    corrected policy -- exclude specific INERT (never-touched) keys, e.g.
-    the ~17.5k mostly-dead ``person`` keys the original type-only gate would
-    have kept -- gets expressed: "never-touched" is a commit-history
-    property this module has no access to, so it is never computed here;
-    the caller (a host-side sweep over corpus history) supplies the list.
-    ``None``/unset/empty means no keys are excluded -- the default, a no-op.
-    """
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("type_gate_excluded_keys")
-            if isinstance(raw, list):
-                excluded = {v.strip().lower() for v in raw if isinstance(v, str) and v.strip()}
-                if excluded:
-                    return excluded
-    return None
 
 
 def _passes_type_gate(
@@ -1262,34 +1214,6 @@ else. Anchored both ends so a name that merely CONTAINS an issue ref (e.g.
 citation is unambiguous junk."""
 
 
-DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS = 7
-"""AC2: a single, all-lowercase, whitespace-free token at or under this many
-characters escalates instead of minting. The issue's own boundary ("under
-~7 chars") is approximate; the concrete value is picked directly against its
-five named examples — ``develop`` (7), ``ready`` (5), ``claim`` (5), ``cwc``
-(3), ``yml`` (3). ``develop`` is the longest at exactly 7 characters, so the
-boundary must be INCLUSIVE of 7 (a strict "< 7" would let the issue's own
-headline example, "develop", straight through) — picked 7, not 6, for that
-reason."""
-
-
-def resolve_create_name_escalate_max_chars(config: dict[str, Any] | None = None) -> int:
-    """Resolve ``librarian.create_name_escalate_max_chars`` (issue athenaeum#1173).
-
-    Same validation contract as :func:`resolve_mention_density_min_occurrences`
-    (the ``librarian.*`` config idiom this mirrors, issue athenaeum#1168): must
-    be ``>= 1`` (``bool`` rejected explicitly — an ``int`` subclass in Python,
-    so ``create_name_escalate_max_chars: yes`` in yaml cannot silently become
-    a threshold of 1); non-numeric, non-positive, missing, or bool values
-    fall back to :data:`DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS`.
-    """
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("create_name_escalate_max_chars")
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-                return raw
-    return DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS
 
 
 def _is_short_lowercase_token(name: str, config: dict[str, Any] | None) -> bool:

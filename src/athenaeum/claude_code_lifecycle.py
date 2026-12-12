@@ -439,10 +439,11 @@ def _config_lines(knowledge_root: Path) -> list[str]:
     """
     auto_recall, backend, provider = "true", "fts5", "chromadb"
     try:
+        from athenaeum.config import resolve_auto_recall
         from athenaeum.storage import load_config
 
         cfg = load_config(knowledge_root)
-        auto_recall = str(cfg.get("auto_recall", True)).lower()
+        auto_recall = str(resolve_auto_recall(cfg)).lower()
         backend = str(cfg.get("search_backend", "fts5"))
         vector = cfg.get("vector")
         if isinstance(vector, dict):

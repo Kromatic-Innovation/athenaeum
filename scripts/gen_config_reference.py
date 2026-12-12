@@ -632,11 +632,22 @@ _YAML_PATH_DECLARED: dict[str, str | None] = {
     "resolve_reasoning_tier_any_screen_enabled": None,  # env-only
     "resolve_hook_budget_seconds": None,  # env-only (issue athenaeum#2204)
     "resolve_search_backend": "search_backend",
+    "resolve_auto_recall": "auto_recall",
     "resolve_model_rates": "pricing",
     "resolve_dimensions": "dimensions",
     "resolve_embedding_model": "vector.embedding_model",
     "resolve_retention_pack_overrides": "erasure.retention_packs",
     "resolve_authority_grant_implications": "librarian.authority_grant_implications",
+}
+
+
+#: Resolvers whose key is read from a file other than ``athenaeum.yaml``. The
+#: generic precedence text would name ``athenaeum.yaml``, which for these keys
+#: is the place the value is refused, so the text is stated here instead.
+_PRECEDENCE_OVERRIDES: dict[str, str] = {
+    "resolve_decisions_notify": (
+        "per-user `notify.yaml` > code default (never read from `athenaeum.yaml`)"
+    ),
 }
 
 
@@ -842,6 +853,7 @@ def generate() -> str:
                 precedence = "environment variable > code default"
             else:
                 precedence = "code default only (no yaml key or env var of its own)"
+            precedence = _PRECEDENCE_OVERRIDES.get(r.name, precedence)
 
             rows.append(
                 {

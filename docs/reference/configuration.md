@@ -182,6 +182,28 @@ alongside it per this issue's own plan. A non-positive, non-numeric, or
 ``bool`` override (env or yaml) falls back to the default rather than
 producing a zero-or-negative (or immediately-expired) window.
 
+## `auto_recall`
+
+### `resolve_auto_recall`
+
+- **YAML path:** `auto_recall`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `True`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve the top-level ``auto_recall`` switch -- per-turn recall on or off.
+
+The session-start hook caches this value as
+``AUTO_RECALL`` in its cached settings file, which the per-turn hook reads (the hook-shell
+``AUTO_RECALL`` variable overrides it for one session; see the environment
+reference). Accepts a yaml boolean or any of the on/off spellings
+(``1``/``true``/``yes``/``on``, ``0``/``false``/``no``/``off``, any case).
+An empty value reads as off and an unset or unrecognised one as on, which is
+how the per-turn hook reads the cached value.
+
+Precedence: yaml ``auto_recall`` > code default (on).
+
 ## `decay`
 
 ### `resolve_decay_horizon_days`
@@ -235,6 +257,26 @@ Resolve how many items the digest's ``actionable_now`` offers at once.
 Read from ``decisions.digest_batch_size``. The default of ``4`` matches
 the most options a single host question prompt can carry. Boolean,
 non-integer and ``<= 0`` values fall through to the default.
+
+### `resolve_decisions_notify`
+
+- **YAML path:** `decisions.notify`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `{}`
+- **Precedence:** per-user `notify.yaml` > code default (never read from `athenaeum.yaml`)
+
+Resolve ``decisions.notify`` -- the decision-queue push notifier block.
+
+Read from the per-user ``notify.yaml`` in the user's config directory, never
+from the corpus ``athenaeum.yaml``: a command named in a shared corpus would
+run on every clone, so a ``decisions.notify`` block found in the corpus
+config is refused with a warning. The block holds ``trigger``, ``payload``,
+``daily_at``, ``quiet_hours``, ``min_interval_minutes`` and ``channels``;
+pass the loaded ``notify.yaml`` mapping. Returns the block, or an empty
+mapping when it is absent or not a mapping (push stays off).
+
+Precedence: per-user ``notify.yaml`` ``decisions.notify`` > code default (empty).
 
 ### `resolve_decisions_surface_caps`
 
@@ -1060,6 +1102,39 @@ fall through to the default. A value ``<= 0`` disables leasing entirely
 ``max_runtime`` escape-hatch convention and mirroring
 `resolve_lock_break_stale_after`'s shape exactly.
 
+### `resolve_batch_mode`
+
+- **YAML path:** `librarian.batch_mode`
+- **Environment variable:** `ATHENAEUM_BATCH_MODE`
+- **CLI flag:** —
+- **Default:** `False`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``librarian.batch_mode`` -- submit LLM calls through the Batch API.
+
+Off by default. The ``--batch-mode`` flag, where a command offers it, wins
+over this setting. An unrecognised environment value is logged and ignored,
+and a non-boolean yaml value reads as off.
+
+Precedence: environment variable ``ATHENAEUM_BATCH_MODE`` > yaml
+``librarian.batch_mode`` > code default (off).
+
+### `resolve_cluster_threshold`
+
+- **YAML path:** `librarian.cluster_threshold`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `0.55`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.cluster_threshold`` -- the auto-memory clustering cutoff.
+
+Two auto-memory files whose embeddings have at least this cosine similarity
+can land in the same cluster. A value that is not a number falls back to the
+default.
+
+Precedence: yaml ``librarian.cluster_threshold`` > code default (``0.55``).
+
 ### `resolve_corrections_fields`
 
 - **YAML path:** `librarian.corrections.fields`
@@ -1199,6 +1274,23 @@ frontmatter (schemas.py's per-type models already tolerate unknown keys
 via ``extra="allow"``, the same mechanism source-handle keys use) — §7.2
 only fires when the deployment explicitly asks for non-default routing.
 Empty by default: a deployment opts in per attribute.
+
+### `resolve_create_name_escalate_max_chars`
+
+- **YAML path:** `librarian.create_name_escalate_max_chars`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `7`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.create_name_escalate_max_chars`` -- the short-name escalation length.
+
+A create whose name is one all-lowercase token of at most this many
+characters is escalated for review instead of minted as a new page. Must be
+at least 1; non-numeric, non-positive, missing and boolean values fall back
+to the default.
+
+Precedence: yaml ``librarian.create_name_escalate_max_chars`` > code default (``7``).
 
 ### `resolve_decisions_budget_decision_minutes_p50_max`
 
@@ -1958,6 +2050,41 @@ Precedence: ``ATHENAEUM_LOCK_WARN_STALE_AFTER`` env, then
 ``librarian.lock_warn_stale_after`` yaml, then ``7200.0`` (2h). ``bool``
 and non-numeric values fall through to the default. A value ``<= 0``
 disables the warning entirely (returns ``None``).
+
+### `resolve_max_api_calls`
+
+- **YAML path:** `librarian.max_api_calls`
+- **Environment variable:** `ATHENAEUM_MAX_API_CALLS`
+- **CLI flag:** —
+- **Default:** `800`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``librarian.max_api_calls`` -- the run-level API call cap.
+
+A run stops starting new work once it has made this many API calls, and the
+rest of the intake waits for the next run. The ``--max-api-calls`` flag, where
+a command offers it, wins over this setting. Negative, non-numeric and boolean
+values fall back to the default.
+
+Precedence: environment variable ``ATHENAEUM_MAX_API_CALLS`` > yaml
+``librarian.max_api_calls`` > code default (``800``).
+
+### `resolve_max_files`
+
+- **YAML path:** `librarian.max_files`
+- **Environment variable:** `ATHENAEUM_MAX_FILES`
+- **CLI flag:** —
+- **Default:** `50`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``librarian.max_files`` -- the per-run intake batch size.
+
+A run stops after processing this many files; the rest wait for the next
+run. The ``--max-files`` flag, where a command offers it, wins over this
+setting. Negative, non-numeric and boolean values fall back to the default.
+
+Precedence: environment variable ``ATHENAEUM_MAX_FILES`` > yaml
+``librarian.max_files`` > code default (``50``).
 
 ### `resolve_max_merge_sources`
 
@@ -3999,6 +4126,40 @@ default ``False``. No seed in ``_DEFAULTS``.
 Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
 source.
 
+### `resolve_type_gate_allowed_types`
+
+- **YAML path:** `librarian.type_gate_allowed_types`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.type_gate_allowed_types`` -- page types the exact-match tier may match.
+
+Unset, malformed or an empty list means no type gate: the exact-match tier
+matches every type. No allow-list ships by default, because the types a
+narrowing would keep or drop are only worth choosing after measuring a
+corpus. A non-empty list narrows matching to those types, plus every
+untyped key.
+
+Precedence: yaml ``librarian.type_gate_allowed_types`` > code default (no gate).
+
+### `resolve_type_gate_excluded_keys`
+
+- **YAML path:** `librarian.type_gate_excluded_keys`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.type_gate_excluded_keys`` -- index keys the exact-match tier never uses.
+
+An explicit set of index keys, matched case-insensitively, always dropped
+from exact matching whatever their page type. Unset or empty means no key is
+excluded.
+
+Precedence: yaml ``librarian.type_gate_excluded_keys`` > code default (none excluded).
+
 ### `resolve_undo_window_days`
 
 - **YAML path:** `librarian.undo_window_days`
@@ -4316,6 +4477,27 @@ writers; it does not verify them and never confers authority. Mirrors
 
 Does not check for existence: a missing file is an empty registry. No
 seed in ``_DEFAULTS``.
+
+## `llm`
+
+### `resolve_llm_provider`
+
+- **YAML path:** `llm.provider`
+- **Environment variable:** `ATHENAEUM_LLM_PROVIDER`
+- **CLI flag:** —
+- **Default:** `'api'`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``llm.provider`` -- which backend serves the LLM calls.
+
+Returns the configured name as written (surrounding whitespace removed),
+``"api"`` when it is unset or blank. The caller lower-cases it and checks it
+against the set of known providers, so an unknown name is refused there
+rather than silently replaced. A per-knob choice made under the ``providers`` mapping
+is a separate setting and is resolved by the provider layer.
+
+Precedence: environment variable ``ATHENAEUM_LLM_PROVIDER`` > yaml
+``llm.provider`` > code default (``"api"``).
 
 ## `models`
 
@@ -6456,7 +6638,6 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ATTRIBUTION_MAX_TOKENS` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_MODEL` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_THINKING` | `src/athenaeum/pii_attribution.py` |
-| `ATHENAEUM_BATCH_MODE` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/batch.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py` |
 | `ATHENAEUM_BIN` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |
@@ -6479,9 +6660,6 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_FREETEXT_EDIT_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_FREETEXT_EDIT_THINKING` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py`, `src/athenaeum/run_overrides.py` |
-| `ATHENAEUM_MAX_API_CALLS` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py` |
-| `ATHENAEUM_MAX_FILES` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MERGE_CREATE_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_CREATE_THINKING` | `src/athenaeum/tiers.py` |

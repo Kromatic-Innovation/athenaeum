@@ -49,7 +49,7 @@ from typing import Any
 import yaml
 
 from athenaeum.clock import parse_ts_utc as _parse_ts
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
 from athenaeum.decision_digest import queue_digest
 from athenaeum.storage import local
 
@@ -153,9 +153,7 @@ def load_settings(path: Path | None = None) -> NotifySettings:
     if not isinstance(section, dict):
         return settings
     settings.attention = _choice(section.get("attention"), ATTENTION_MODES, "poll", "attention")
-    notify = section.get("notify")
-    if not isinstance(notify, dict):
-        return settings
+    notify = resolve_decisions_notify(raw)
     settings.trigger = _choice(notify.get("trigger"), TRIGGERS, "digest_change", "trigger")
     settings.payload = _choice(notify.get("payload"), PAYLOADS, "full", "payload")
     if notify.get("daily_at") is not None:

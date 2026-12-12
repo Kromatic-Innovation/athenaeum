@@ -22,8 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from athenaeum.config import DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS
 from athenaeum.librarian import (
-    DEFAULT_MAX_API_CALLS,
     EXIT_LIBRARIAN_REFUSAL,
     librarian_max_api_calls,
     run,

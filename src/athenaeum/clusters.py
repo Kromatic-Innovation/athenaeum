@@ -57,7 +57,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config import DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD, resolve_cache_dir
+from athenaeum.config import resolve_cluster_threshold as _resolve_cluster_threshold_config
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage import dir_view, local, write_file
 from athenaeum.vecmath import cosine
@@ -81,7 +82,7 @@ DEFAULT_CACHE_DIR = resolve_cache_dir()
 # singletons alone. 0.6 was too tight (typo fell out); a drop to 0.55 is the
 # minimum that preserves the load-bearing property of the regression fixture.
 # Tunable via ``librarian.cluster_threshold``.
-DEFAULT_CLUSTER_THRESHOLD = 0.55
+DEFAULT_CLUSTER_THRESHOLD = DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD
 
 # Default output path, resolved relative to the knowledge root.
 DEFAULT_CLUSTER_OUTPUT = "raw/_librarian-clusters.jsonl"
@@ -977,16 +978,7 @@ def resolve_cluster_threshold(
         from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
-    librarian_cfg = config.get("librarian")
-    if not isinstance(librarian_cfg, dict):
-        librarian_cfg = {}
-    value = librarian_cfg.get("cluster_threshold")
-    try:
-        if value is None:
-            return DEFAULT_CLUSTER_THRESHOLD
-        return float(value)
-    except (TypeError, ValueError):
-        return DEFAULT_CLUSTER_THRESHOLD
+    return _resolve_cluster_threshold_config(config)
 
 
 def resolve_rotation_retention(
