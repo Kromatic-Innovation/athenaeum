@@ -112,6 +112,7 @@ access.providers.local 3 access
 access.providers.oidc 3 access
 access.source 3 access
 access.vocab 0 foundation
+access.xqueue 3 access
 adapter_provenance 4 records
 answers 4 records
 asserter_authority 2 policy

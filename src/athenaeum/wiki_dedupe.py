@@ -149,6 +149,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import access
 from athenaeum.authority import is_pointer_stub
 from athenaeum.auto_apply import enact_verdict_effect
 from athenaeum.cluster_comparator import (
@@ -206,7 +207,7 @@ from athenaeum.storage import (
     load_config,
     local,
 )
-from athenaeum.store_boundary import locator_for, same_surface
+from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME, queue_coordinate_batch
 
@@ -1088,6 +1089,46 @@ def _t1_target_name(page: Any, path: Path) -> str:
     return str(name).strip() if name else path.stem
 
 
+def _surface_ref(locator: Any, path: Path) -> tuple[str, str]:
+    """``(surface name, path relative to that surface's root)`` for a page."""
+    surface = surface_name_of(locator, path)
+    root = (
+        locator.wiki_root
+        if surface == locator.WIKI_SURFACE
+        else dict(locator.surfaces).get(surface)
+    )
+    try:
+        return surface, Path(path).relative_to(root).as_posix()  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return surface, Path(path).name
+
+
+def _queue_cross_store_question(
+    locator: Any,
+    config: dict[str, Any] | None,
+    cache_dir: Path | None,
+    path_a: Path,
+    path_b: Path,
+) -> None:
+    """Queue a cross-store pair as a question for readers of both stores (athenaeum#3302).
+
+    A no-op unless the deployment has an ``access:`` block naming both surfaces as
+    stores and allowing the detector to read them. The question carries the two page
+    references only; no value crosses the stores. Never raises: a failure to queue must
+    not stop the dedup pass, which skips the pair exactly as it always did.
+    """
+    if not config or not config.get("access"):
+        return
+    try:
+        surface_a, ref_a = _surface_ref(locator, path_a)
+        surface_b, ref_b = _surface_ref(locator, path_b)
+        access.xqueue.enqueue_for_surfaces(
+            config, surface_a, ref_a, surface_b, ref_b, cache_dir=cache_dir
+        )
+    except Exception as exc:  # noqa: BLE001 - queueing is best-effort; the skip stands
+        log.warning("wiki-page dedup: cross-store question not queued (%s)", type(exc).__name__)
+
+
 def propose_wiki_page_merges(
     knowledge_root: Path,
     *,
@@ -1511,6 +1552,13 @@ def propose_wiki_page_merges(
                 if surface_locator.surfaces and not same_surface(
                     surface_locator, path_a, path_b
                 ):
+                    # athenaeum#3302: with an access policy configured, the pair
+                    # becomes a question only readers of both stores can see
+                    # (references, never values). Everything else is skipped as before.
+                    if not dry_run:
+                        _queue_cross_store_question(
+                            surface_locator, config, cache_dir, path_a, path_b
+                        )
                     log.info(
                         "wiki-page dedup: cross-store pair skipped: %s / %s",
                         path_a,
