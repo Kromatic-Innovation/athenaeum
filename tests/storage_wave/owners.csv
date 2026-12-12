@@ -452,6 +452,7 @@ wx-shared,tests/test_json_utils.py
 wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
+wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py

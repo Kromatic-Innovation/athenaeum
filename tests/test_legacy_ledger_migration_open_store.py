@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The legacy ledger migration runs under an open store (athenaeum#3865).
+
+Drives ``spend.reservation_ledger_path`` and ``batch_state.reconcile_ledger_path``
+over a knowledge root holding a legacy-format ledger in its wiki directory, and
+asserts the move and delete in ``spend._migrate_legacy_ledger`` never take the
+unbound branch of ``DirView._access``, while the migration itself still happens.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from athenaeum import batch_state, spend, storage
+from tests.unbound_writes import record_unbound_writes
+
+RECORDS = (
+    '{"v":1,"state":"reserved","batch_id":"a"}\n'
+    '{"v":1,"state":"reserved","batch_id":"b"}\n'
+)
+
+CASES = [
+    pytest.param(
+        spend.reservation_ledger_path, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
+    ),
+    pytest.param(
+        batch_state.reconcile_ledger_path, batch_state.RECONCILE_LEDGER_FILENAME, id="reconcile"
+    ),
+]
+
+
+def _roots(tmp_path: Path) -> tuple[Path, Path]:
+    wiki_root = tmp_path / "kr" / "wiki"
+    wiki_root.mkdir(parents=True)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    return wiki_root, cache_dir
+
+
+@pytest.mark.parametrize(("resolve", "filename"), CASES)
+def test_legacy_migration_writes_are_bound_to_an_open_store(
+    tmp_path: Path, resolve: Callable[..., Path], filename: str
+) -> None:
+    wiki_root, cache_dir = _roots(tmp_path)
+    legacy = wiki_root / filename
+    legacy.write_text(RECORDS, encoding="utf-8")
+
+    with record_unbound_writes() as writes:
+        resolved = resolve(wiki_root, cache_dir=cache_dir)
+
+    # The migration really happened: content moved, legacy gone, no claim left.
+    assert resolved == cache_dir / filename
+    assert resolved.read_text(encoding="utf-8") == RECORDS
+    assert not legacy.exists()
+    assert not (wiki_root / (filename + ".migrating")).exists()
+    # ... and none of its move/delete went through an unbound view.
+    assert not writes.from_modules("spend.py"), writes.describe()
+
+
+@pytest.mark.parametrize(("resolve", "filename"), CASES)
+def test_negative_control_unbound_without_the_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    resolve: Callable[..., Path],
+    filename: str,
+) -> None:
+    """With the store open removed, the recorder does see spend.py's writes."""
+    monkeypatch.setattr(storage, "facade_for", lambda *_a, **_k: None)
+    wiki_root, cache_dir = _roots(tmp_path)
+    (wiki_root / filename).write_text(RECORDS, encoding="utf-8")
+
+    with record_unbound_writes() as writes:
+        resolve(wiki_root, cache_dir=cache_dir)
+
+    ops = {w.op for w in writes.from_modules("spend.py")}
+    assert {"put", "delete"} <= ops, writes.describe()

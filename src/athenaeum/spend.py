@@ -400,6 +400,22 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
     if not _has_migrated_content(legacy_path):
         return
     claim_path = legacy_path.with_name(legacy_path.name + ".migrating")
+    # athenaeum#3865: the move and delete below run under the open store of the
+    # knowledge root (the wiki root's parent), so they are gated and screened.
+    # Only reached when a populated legacy file exists; the common no-op path
+    # above never opens a store.
+    try:
+        from athenaeum.storage import facade_for
+
+        facade_for(legacy_path.parent.parent)
+    except (OSError, BackendError, local.LocalRefusal, ValueError) as exc:
+        log.warning(
+            "could not open the store for the legacy ledger %s (%s: %s) — "
+            "migrating without one",
+            legacy_path,
+            type(exc).__name__,
+            exc,
+        )
     files = dir_view(legacy_path.parent).files
     try:
         files.move(legacy_path.name, claim_path.name, overwrite=True)
