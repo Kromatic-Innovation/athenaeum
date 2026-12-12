@@ -619,7 +619,22 @@ def _staged_path(knowledge_root: Path, project: ProjectMemory, file: MemoryFile)
     return knowledge_root / "raw" / "auto-memory" / project.scope / file.path.name
 
 
-def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) -> Path:
+class _OutsideStore(Exception):
+    """A staged destination whose resolved target no store location owns."""
+
+    def __init__(self, scope: str, target: Path) -> None:
+        super().__init__(f"scope {scope!r} leads to {target}, outside the knowledge store")
+        self.scope = scope
+        self.target = target
+
+
+def _stage_file(
+    knowledge_root: Path,
+    project: ProjectMemory,
+    file: MemoryFile,
+    *,
+    store: Any | None = None,
+) -> Path:
     """Copy *file* into ``<knowledge_root>/raw/auto-memory/<scope>/<name>``.
 
     The SAME location an operator's manual symlink convention already uses
@@ -646,11 +661,23 @@ def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) 
     (which captured the pre-staging mtime) and re-stage forever.
     """
     dest = _staged_path(knowledge_root, project, file)
+    if store is not None:
+        # A symlinked scope is accepted only when its resolved target is inside the
+        # open store (a store location, or a folder declared under
+        # ``storage.intake_roots``); a target outside it is refused, never written
+        # (athenaeum#3848).
+        scope_target = local.probe(dest.parent).resolved
+        try:
+            store.ref_for_path(scope_target / dest.name)
+        except ValueError:
+            raise _OutsideStore(project.scope, scope_target) from None
     source = local.host_dir("claude_projects", root=file.path.parent).file(file.path.name)
     content = _decode_text(source.read())
     # The staged scope directory may be the symlink ``setup-symlinks.sh`` made to the
     # project's memory directory, which the view then writes through.
-    view = dir_view(knowledge_root / "raw", external_roots=[file.path.parent])
+    view = dir_view(
+        knowledge_root / "raw", external_roots=[local.probe(dest.parent).resolved]
+    )
     view.files.put(
         f"auto-memory/{project.scope}/{file.path.name}",
         content.encode("utf-8"),
@@ -788,6 +815,7 @@ def run_import(
     compile_fn: Callable[..., int] | None = None,
     provider_check: Callable[[str], str | None] | None = None,
     out: Any = sys.stdout,
+    store: Any | None = None,
 ) -> int:
     """Orchestrate selection, the cost/cap prompt, and a capped compile batch.
 
@@ -874,8 +902,27 @@ def run_import(
         batch = pending[:batch_size]
         left_after_cap = len(pending) - len(batch)
 
+        staged_batch: list[tuple[ProjectMemory, MemoryFile]] = []
+        refused_scopes: dict[str, Path] = {}
         for project, file in batch:
-            _stage_file(knowledge_root, project, file)
+            try:
+                _stage_file(knowledge_root, project, file, store=store)
+            except _OutsideStore as exc:
+                refused_scopes.setdefault(exc.scope, exc.target)
+                continue
+            staged_batch.append((project, file))
+        for scope, target in refused_scopes.items():
+            print(
+                f"import-memory: scope {scope!r} leads to {target}, which is outside the "
+                "knowledge store; its files were not staged and not marked imported. "
+                "Declare that folder under storage.intake_roots (a run of `athenaeum "
+                "run` records existing links) or point the scope inside the store.",
+                file=sys.stderr,
+            )
+        refused_files = len(batch) - len(staged_batch)
+        batch = staged_batch
+        if not batch:
+            return EXIT_INCOMPLETE
 
         compile = compile_fn or _default_compile_batch
         compile_started = time.time()
@@ -1018,7 +1065,7 @@ def run_import(
                 f"{remaining} file(s) left for the next run (cap reached).",
                 file=out,
             )
-        return 0
+        return EXIT_INCOMPLETE if refused_files else 0
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
@@ -1032,10 +1079,11 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
     local.ensure_cache_root(cache_dir)
     config = load_config(knowledge_root) if local.probe(knowledge_root).is_dir else None
     provider = resolve_provider(config)
+    store = None
     if local.probe(knowledge_root).is_dir:
         # Open the store before any staging write so it runs under the root's owner
         # and is gated and screened (athenaeum#3848); held for the whole command.
-        store = facade_for(knowledge_root, config)  # noqa: F841
+        store = facade_for(knowledge_root, config)
 
     discovered = discover_project_memories(args.projects_root)
 
@@ -1053,4 +1101,5 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
         max_calls=args.max_calls,
         acquire_lock=_do_acquire,
         provider_check=check_provider_usable,
+        store=store,
     )

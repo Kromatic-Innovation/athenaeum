@@ -74,13 +74,9 @@ def test_stage_runs_under_an_open_store(tmp_path: Path) -> None:
     assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
 
 
-def test_stage_through_a_symlinked_scope_resolves_outside_the_store(tmp_path: Path) -> None:
-    """The ``setup-symlinks.sh`` layout: the scope directory links to the project's
-    memory directory, which lies OUTSIDE every store location. Opening the store cannot
-    bind that write (no store owns its resolved target), so it is the one case that
-    stays on the unbound branch; the write still lands. The operator ruling on
-    athenaeum#3848 ("accept targets inside the store, refuse only targets outside it")
-    is left to the unbound-view refusal step of athenaeum#3646, not enforced here."""
+def _bridge(tmp_path: Path, link_to: Path | None = None) -> tuple[Path, Path, Path, Path]:
+    """A project note, a knowledge root, and the scope link; returns
+    ``(projects_root, note, knowledge_root, scope)``."""
     projects_root = tmp_path / "claude-projects"
     note = projects_root / "proj-a" / "memory" / "note.md"
     note.parent.mkdir(parents=True)
@@ -90,8 +86,11 @@ def test_stage_through_a_symlinked_scope_resolves_outside_the_store(tmp_path: Pa
     knowledge_root = tmp_path / "knowledge"
     scope = knowledge_root / "raw" / "auto-memory" / "proj-a"
     scope.parent.mkdir(parents=True)
-    scope.symlink_to(note.parent)
-    assert local.probe(scope).resolved == note.parent.resolve()
+    scope.symlink_to(link_to or note.parent)
+    return projects_root, note, knowledge_root, scope
+
+
+def _run(tmp_path: Path, knowledge_root: Path, projects_root: Path) -> tuple[int, list[Path]]:
     staged: list[Path] = []
     real = mod._stage_file
 
@@ -100,15 +99,66 @@ def test_stage_through_a_symlinked_scope_resolves_outside_the_store(tmp_path: Pa
         staged.append(out)
         return out
 
-    mod_stage = mod._stage_file
+    mod._stage_file = _spy  # type: ignore[assignment]
     try:
-        mod._stage_file = _spy  # type: ignore[assignment]
-        with record_unbound_writes() as writes:
-            mod._cmd_import_memory(_args(tmp_path, knowledge_root, projects_root))
+        rc = mod._cmd_import_memory(_args(tmp_path, knowledge_root, projects_root))
     finally:
-        mod._stage_file = mod_stage
-    assert staged, "the staging write was never reached"
-    assert note.read_text(encoding="utf-8") == "a fact\n"
+        mod._stage_file = real
+    return rc, staged
+
+
+def test_a_symlinked_scope_leading_outside_the_store_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ``setup-symlinks.sh`` layout without a declared intake root: the scope links
+    to the project's memory directory, outside every store location. Per the operator
+    ruling, nothing is written through it, the file is not marked imported, and the
+    operator is told why."""
+    projects_root, note, knowledge_root, scope = _bridge(tmp_path)
+    assert local.probe(scope).resolved == note.parent.resolve()
+    before = {p.name: p.read_bytes() for p in note.parent.iterdir()}
+    with record_unbound_writes() as writes:
+        rc, staged = _run(tmp_path, knowledge_root, projects_root)
+    assert staged == []
+    assert rc == mod.EXIT_INCOMPLETE
+    assert {p.name: p.read_bytes() for p in note.parent.iterdir()} == before
+    assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
+    err = capsys.readouterr().err
+    assert "proj-a" in err and "outside the knowledge store" in err
+    assert str(note.parent.resolve()) in err and "storage.intake_roots" in err
+    assert mod.load_state(tmp_path / "cache")["imported"] == {}
+
+
+def test_a_symlinked_scope_leading_inside_the_store_is_bound_and_written(
+    tmp_path: Path,
+) -> None:
+    knowledge_root = tmp_path / "knowledge"
+    inside = knowledge_root / "raw" / "elsewhere"
+    inside.mkdir(parents=True)
+    projects_root, _note, knowledge_root, scope = _bridge(tmp_path, link_to=inside)
+    with record_unbound_writes() as writes:
+        rc, staged = _run(tmp_path, knowledge_root, projects_root)
+    assert rc == 0
+    assert len(staged) == 1
+    assert (inside / "note.md").read_text(encoding="utf-8") == "a fact\n"
+    assert not writes.from_modules("_cmd_import_memory.py"), writes.describe()
+
+
+def test_a_declared_intake_root_scope_is_not_refused(tmp_path: Path) -> None:
+    """A scope link declared under ``storage.intake_roots`` is part of the store as
+    far as ownership goes (``ref_for_path`` maps it), so it is not refused and the
+    write lands. The store treats a declared folder as read-only, so no open store
+    can bind this write: it is still recorded on the unbound branch."""
+    projects_root, note, knowledge_root, scope = _bridge(tmp_path)
+    (knowledge_root / "athenaeum.yaml").write_text(
+        "storage:\n  intake_roots:\n"
+        f"    - link: raw/auto-memory/proj-a\n      target: {note.parent.resolve()}\n",
+        encoding="utf-8",
+    )
+    with record_unbound_writes() as writes:
+        rc, staged = _run(tmp_path, knowledge_root, projects_root)
+    assert rc == 0
+    assert len(staged) == 1
     assert [w.name for w in writes.from_modules("_cmd_import_memory.py")] == [
         "auto-memory/proj-a/note.md"
     ]
