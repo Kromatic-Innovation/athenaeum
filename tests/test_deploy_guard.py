@@ -2625,15 +2625,15 @@ def _under_set_e(body: str, shims: Path) -> subprocess.CompletedProcess[str]:
 
 
 def test_proc_start_exits_zero_when_ps_fails(tmp_path: Path) -> None:
-    # Fix 1 of the Linux race, alone: `_athenaeum_proc_start` itself never fails.
-    # Observed through the owner-record write, which has no `|| :` around it.
-    tree = tmp_path / "tree"
-    tree.mkdir()
+    # Fix 1 of the Linux race, alone: `_athenaeum_proc_start` itself exits 0
+    # when `ps` cannot see the process (its documented contract). Called bare,
+    # under errexit, so a nonzero status would abort the script. (Every
+    # existing call site wraps it in `$( )` or `||`, which swallow a failure, so
+    # only the bare call can tell the two apart.)
     shims = tmp_path / "shims"
     _shim(shims, "ps", "exit 1\n")
-    r = _under_set_e(f'athenaeum_venv_lock_acquire "{tree}"; echo acquired', shims)
-    assert r.returncode == 0 and "acquired" in r.stdout, r.stderr
-    assert (tree / ".venv.lock" / "pid").exists()
+    r = _under_set_e("_athenaeum_proc_start 1; echo survived", shims)
+    assert r.returncode == 0 and "survived" in r.stdout, r.stderr
 
 
 def test_lock_add_worker_returns_zero_when_the_record_cannot_be_written(tmp_path: Path) -> None:
