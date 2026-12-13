@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The transitional store-argument seam (athenaeum#3940, plan athenaeum#3275).
+
+While the store-reference rename converts the ``knowledge_root`` / ``wiki_root`` /
+``raw_root`` parameters of one family at a time, a converted function must keep
+accepting what its callers in unconverted families still pass. This module is the one
+place that does it, and the one place the later retirement issue deletes:
+
+* :data:`StoreArg` -- what a converted parameter is annotated with: a store or a path.
+* :func:`resolve_store_arg` -- a path (or store) and the *kind* of the old parameter to
+  ``(store, location)``. A directory is matched to a store by identity (device and
+  inode, any spelling of it), never by text prefix.
+* :data:`LegacyKnowledgeRoot`, :data:`LegacyWikiRoot`, :data:`LegacyRawRoot` and
+  :func:`merge_legacy` -- the old keyword kept as a keyword-only parameter, typed so
+  ``mypy`` accepts it and the parameter census can count it.
+* :func:`legacy_path` -- the one path escape, for a call into a family that has not
+  converted yet.
+
+A type checker sees ``athenaeum.storage.<name>`` as ``Any`` (the package resolves its
+names lazily, and a ``TYPE_CHECKING`` import of this module into it turns the whole
+package's names into unresolved placeholders), so a converted signature that wants the
+checked types imports them from here: ``from athenaeum.storage.transition import
+LegacyWikiRoot, StoreArg``.
+
+The detached store of rule 6 is a store over a directory that belongs to no store (a
+scratch directory, a test ``tmp_path``). It is never registered anywhere, so nothing
+that looks a store up by path can find it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+from pathlib import Path
+from typing import Annotated, Any, Literal, NamedTuple, TypeAlias
+
+import athenaeum.storage.paths as _paths
+from athenaeum.storage.backends.files import (
+    KNOWLEDGE_ROOT_LAYOUT,
+    NamespaceLayout,
+)
+from athenaeum.storage.facade import (
+    _OPEN_FACADES,
+    StorageFacade,
+    _detached_facade,
+    facade_for,
+)
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+
+__all__ = [
+    "LegacyKnowledgeRoot",
+    "LegacyRawRoot",
+    "LegacyWikiRoot",
+    "Resolved",
+    "StoreArg",
+    "as_store",
+    "legacy_path",
+    "merge_legacy",
+    "resolve_store_arg",
+]
+
+Kind: TypeAlias = Literal["knowledge_root", "wiki_root", "raw_root"]
+
+#: A store, or the path an unconverted caller still passes.
+StoreArg: TypeAlias = StorageFacade | str | os.PathLike[str]
+
+
+class _Marker:
+    """What a ``Legacy*Root`` alias is annotated with; the census looks for the alias name."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+
+    def __repr__(self) -> str:
+        return f"legacy {self.kind}"
+
+
+LegacyKnowledgeRoot: TypeAlias = Annotated[StoreArg | None, _Marker("knowledge_root")]
+LegacyWikiRoot: TypeAlias = Annotated[StoreArg | None, _Marker("wiki_root")]
+LegacyRawRoot: TypeAlias = Annotated[StoreArg | None, _Marker("raw_root")]
+
+_KINDS = ("knowledge_root", "wiki_root", "raw_root")
+_SUBDIR = {"wiki_root": "wiki", "raw_root": "raw"}
+
+
+class Resolved(NamedTuple):
+    """A store and the location of it that the old path parameter named.
+
+    ``location`` is ``None`` for a ``knowledge_root`` (the whole store), and the name
+    of the location (``DEFAULT_ADAPTER_NAME`` for the default wiki or raw directory) for
+    a ``wiki_root`` or ``raw_root``.
+    """
+
+    store: StorageFacade
+    location: str | None
+
+
+def _refusal(path: str, kind: str, detail: str) -> TypeError:
+    return TypeError(
+        f"{path!r} cannot stand for a {kind}: {detail}. The store-reference rename "
+        "accepts the directory of a store's wiki, raw or surface root, or a directory "
+        "no store owns (athenaeum#3940)"
+    )
+
+
+def _names(path: str, root: str) -> list[str] | None:
+    """The names from *root* down to *path* (``[]``: the same directory), by identity."""
+    try:
+        return _paths.names_within(path, [root])[0]
+    except (_paths.PathRefused, OSError):
+        return None
+
+
+def _rebased(prefix: str) -> dict[str, NamespaceLayout]:
+    """The knowledge-root layout with the directory *prefix* of it moved to ``""``.
+
+    Only what lives under *prefix* is kept: ``"wiki"`` leaves the ``pages``, ``queue``,
+    ``ledgers``, ``state``, ``config`` (its ``wiki/`` part) and ``quarantine`` names
+    at the root of the directory, ``"raw"`` leaves ``raw``.
+    """
+    out: dict[str, NamespaceLayout] = {}
+    for namespace, layout in KNOWLEDGE_ROOT_LAYOUT.items():
+        kept = []
+        for mount in layout.all_mounts:
+            if mount.directory == prefix:
+                kept.append(dataclasses.replace(mount, directory=""))
+            elif mount.directory.startswith(prefix + "/"):
+                kept.append(
+                    dataclasses.replace(mount, directory=mount.directory[len(prefix) + 1 :])
+                )
+        if not kept:
+            continue
+        first = kept[0]
+        if first.strip:
+            # A mount that strips a name prefix cannot be the primary one: the primary
+            # accepts nothing and the mount does the work.
+            out[namespace] = dataclasses.replace(
+                layout,
+                directory="",
+                accepts=lambda name: False,
+                descends=lambda directory: False,
+                mounts=tuple(kept),
+            )
+        else:
+            out[namespace] = dataclasses.replace(
+                layout,
+                directory=first.directory,
+                accepts=first.accepts,
+                descends=first.descends,
+                mounts=tuple(kept[1:]),
+            )
+    return out
+
+
+def _matches(path: str, subdir: str) -> tuple[list[tuple[StorageFacade, str]], bool]:
+    """The live ``(store, location)`` pairs whose root *path* is, and whether it is inside one."""
+    found: list[tuple[StorageFacade, str]] = []
+    inside = False
+    for facade in sorted(list(_OPEN_FACADES), key=lambda f: f._serial, reverse=True):
+        for name, loc in facade._locations.items():
+            root = loc.root if loc.root is not None else loc.token
+            if root is None:
+                continue
+            relative = _names(path, root)
+            if relative is None:
+                continue
+            inside = True
+            if name == DEFAULT_ADAPTER_NAME:
+                if relative == [subdir]:
+                    found.append((facade, name))
+            elif relative == []:
+                found.append((facade, name))
+    return found, inside
+
+
+def resolve_store_arg(
+    arg: StoreArg, kind: Kind, *, config: dict[str, Any] | None = None
+) -> Resolved:
+    """The store and location that the old *kind* parameter's value *arg* stood for.
+
+    The rules, in order (*arg*'s path is compared to a store's directories by
+    identity, so ``/var/x`` and ``/private/var/x`` are one directory):
+
+    1. A store is returned as it is.
+    2. A ``knowledge_root`` is :func:`~athenaeum.storage.facade.facade_for` of the path.
+    3. The ``wiki/`` (``raw/``) directory of a live store's default location, or of a
+       knowledge-root directory no store is open on, is that store's default location.
+    4. The root of a live store's other location (a surface) is that location.
+    5. Any other path inside a store's location raises :class:`TypeError`.
+    6. A directory no store owns gets a detached store: its one location is that
+       directory, with the names a ``wiki/`` (``raw/``) directory holds at its top. It
+       is registered nowhere and is never found by a path lookup.
+
+    *config* is only used by rule 2 (:func:`facade_for`'s own argument).
+    """
+    if kind not in _KINDS:
+        raise ValueError(f"kind must be one of {_KINDS}, not {kind!r}")
+    if isinstance(arg, StorageFacade):
+        return Resolved(arg, None if kind == "knowledge_root" else DEFAULT_ADAPTER_NAME)
+    if kind == "knowledge_root":
+        return Resolved(facade_for(arg, config), None)
+    path = os.path.abspath(os.fspath(arg))
+    subdir = _SUBDIR[kind]
+    found, inside = _matches(path, subdir)
+    if found:
+        return Resolved(*found[0])
+    if inside:
+        raise _refusal(
+            path, kind, f"it is inside a store location but is not its {subdir}/ or surface root"
+        )
+    parent = os.path.dirname(path)
+    if os.path.basename(path) == subdir and os.path.isdir(parent):
+        return Resolved(facade_for(parent), DEFAULT_ADAPTER_NAME)
+    return Resolved(_detached_facade(Path(path), _rebased(subdir)), DEFAULT_ADAPTER_NAME)
+
+
+def as_store(
+    store_or_root: StoreArg,
+    config: dict[str, Any] | None = None,
+) -> StorageFacade:
+    """A :class:`StorageFacade` unchanged, or :func:`facade_for` of a root path.
+
+    Transitional (athenaeum#3898, plan athenaeum#3275): a function being converted
+    from a ``knowledge_root`` parameter to a store keeps accepting either while its
+    callers move. The final child issue of the plan makes this refuse a path.
+    It is ``resolve_store_arg(arg, "knowledge_root").store`` (athenaeum#3940).
+    """
+    return resolve_store_arg(store_or_root, "knowledge_root", config=config).store
+
+
+def merge_legacy(
+    store: StoreArg | None,
+    *,
+    kind: Kind = "knowledge_root",
+    knowledge_root: StoreArg | None = None,
+    wiki_root: StoreArg | None = None,
+    raw_root: StoreArg | None = None,
+) -> Resolved:
+    """Resolve the one store a converted function was given, under any of its names.
+
+    *store* is the converted parameter (a path there stands for *kind*); the three
+    keywords are the old ones, passed on as the function received them. Raises
+    :class:`TypeError` when *store* and a legacy keyword are both given, when the
+    legacy keywords name different stores, and when none is given. A function whose
+    old parameter was optional tests for ``None`` before calling this.
+    """
+    legacy: list[tuple[Kind, StoreArg]] = []
+    if knowledge_root is not None:
+        legacy.append(("knowledge_root", knowledge_root))
+    if wiki_root is not None:
+        legacy.append(("wiki_root", wiki_root))
+    if raw_root is not None:
+        legacy.append(("raw_root", raw_root))
+    if store is not None and legacy:
+        raise TypeError(f"pass the store or {legacy[0][0]}=, not both (athenaeum#3940)")
+    if store is not None:
+        return resolve_store_arg(store, kind)
+    if not legacy:
+        raise TypeError("a store is required (athenaeum#3940)")
+    resolved = [(name, resolve_store_arg(value, name)) for name, value in legacy]
+    first = resolved[0][1]
+    for name, other in resolved[1:]:
+        if other.store is not first.store:
+            raise TypeError(f"{resolved[0][0]}= and {name}= name different stores (athenaeum#3940)")
+    return first
+
+
+def legacy_path(store_or_resolved: StorageFacade | Resolved, kind: Kind) -> Path:
+    """The directory a store stands for under the old *kind* name (transitional).
+
+    The only public path escape: it is for a call into a family that still takes a
+    path, and the legacy census counts each use. A ``knowledge_root`` is the store's
+    root; a ``wiki_root`` is ``<root>/wiki``, the surface root, or the detached
+    directory; a ``raw_root`` is ``<root>/raw`` likewise.
+    """
+    if kind not in _KINDS:
+        raise ValueError(f"kind must be one of {_KINDS}, not {kind!r}")
+    if isinstance(store_or_resolved, Resolved):
+        store, location = store_or_resolved
+    else:
+        store, location = store_or_resolved, None
+    root = store._knowledge_root
+    if kind == "knowledge_root" or store._detached is not None:
+        return Path(root)
+    if location is not None and location != DEFAULT_ADAPTER_NAME:
+        loc = store._locations[location]
+        return Path(loc.root if loc.root is not None else str(loc.token))
+    return Path(root) / _SUBDIR[kind]
