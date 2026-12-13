@@ -199,6 +199,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "quiesce": ("athenaeum._cmd_quiesce", "add_quiesce_subparser"),
     "owner": ("athenaeum._cmd_owner", "add_owner_subparser"),
     "keys": ("athenaeum._cmd_keys", "add_keys_subparser"),
+    "writers": ("athenaeum._cmd_writers", "add_writers_subparser"),
     "subject-population": (
         "athenaeum._cmd_subject_population",
         "add_subject_population_subparser",
@@ -253,7 +254,8 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Audit and verification",
         ("audit", "attribution", "provenance", "receipts", "contact-surface-lint", "intake",
-         "outbound-lint", "surface-divergence", "bounce-contract", "store", "access", "keys"),
+         "outbound-lint", "surface-divergence", "bounce-contract", "store", "access", "keys",
+         "writers"),
     ),
     (
         "Hook and integration helpers",
@@ -407,6 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     from athenaeum._cmd_usage_report import add_usage_report_subparser
     from athenaeum._cmd_verdicts import add_verdicts_subparser
     from athenaeum._cmd_viewer import add_viewer_subparser
+    from athenaeum._cmd_writers import add_writers_subparser
 
     parser = _new_top_parser()
     subparsers = parser.add_subparsers(
@@ -496,6 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_quiesce_subparser(subparsers)  # quiesce (issue athenaeum#1898)
     add_owner_subparser(subparsers)  # owner set (issue athenaeum#2652)
     add_keys_subparser(subparsers)  # keys show/rotate/revoke (issue athenaeum#3290)
+    add_writers_subparser(subparsers)  # writers list/accept/remove/link (issue athenaeum#3301)
     add_triage_subparser(subparsers)  # triage run|report (issue athenaeum#1995)
     # attribution show|place|ack-observe-report (issue athenaeum#2212)
     add_attribution_subparser(subparsers)

@@ -332,7 +332,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `agent-inference` at `declared`. The integrate, and the plain `git pull --ff-only` before a run, also
   stop treating a `_store/access.yaml` that arrived by sync as the store's declaration: it reads the version this install itself holds
   (the file as of its last local edit), so a pusher's edit grants nothing here. A store with no
-  `held: true` behaves as before. Holding such items out of compile is not part of this change.
+  `held: true` behaves as before. A signer is known when the principals registry lists it, when it
+  is this installation, or when a signed introduction in the store is honoured
+  (athenaeum#3301); a key flagged as in use in two places holds its items as `unrecognised`.
+  Holding such items out of compile is not part of this change.
+- First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is a derived view that is never read back. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter
   already told users to run it (athenaeum#3392).

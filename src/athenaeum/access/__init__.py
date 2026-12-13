@@ -58,6 +58,8 @@ Exported:
 * :mod:`athenaeum.access.xqueue`, the cross-store question queue, as
   ``athenaeum.access.xqueue``: a question about two stores that only readers of
   both may see (athenaeum#3302).
+* :mod:`athenaeum.access.writers`, first-seen writers, deliberate acceptance by signed
+  introduction, clone detection and links, as ``athenaeum.access.writers`` (athenaeum#3301).
 * :mod:`athenaeum.access.acts`, the registry of acts (approve, manage-policy) and
   the rule that an act is accepted only from a local channel, as
   ``athenaeum.access.acts`` (athenaeum#3295).
@@ -82,7 +84,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import acts, admin, arrival, context, install_key, source, xqueue
+    from athenaeum.access import (
+        acts,
+        admin,
+        arrival,
+        context,
+        install_key,
+        source,
+        writers,
+        xqueue,
+    )
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -207,6 +218,7 @@ __all__ = [
     "arrival",
     "install_key",
     "source",
+    "writers",
     "xqueue",
     "CONTACT_NOTICE",
     "ContactDetails",
@@ -335,6 +347,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.source")
+    if name == "writers":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.writers")
     if name == "xqueue":
         import importlib
 

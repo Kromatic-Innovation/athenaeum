@@ -318,6 +318,12 @@ class StatusInfo(TypedDict):
     # ``protect (routed to location '<name>')``, ``readable (left in place)``,
     # ``not chosen``, or ``invalid: <reason>``.
     contact_details: str
+    # Issue athenaeum#3301: writers seen in a shared store and not yet accepted (``store_id``,
+    # full ``fingerprint``, ``first_seen``, self-given and unverified ``label``,
+    # ``introducer``), and the keys flagged as in use in two places (``store_id``,
+    # ``fingerprint``, ``writer_seq``, ``at``). Both empty on an install that has seen none.
+    new_writers: list[dict[str, Any]]
+    writer_clone_flags: list[dict[str, Any]]
 
 
 #: Printed for a :data:`StatusInfo` ``page_recompile`` field whose producer
@@ -1035,6 +1041,18 @@ def status(knowledge_root: Path) -> StatusInfo:
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: break-glass grants skipped (%s): %s", type(exc).__name__, exc)
 
+    # Issue athenaeum#3301: new writers and clone flags. Best-effort, same discipline as above.
+    new_writers: list[dict[str, Any]] = []
+    writer_clone_flags: list[dict[str, Any]] = []
+    try:
+        from athenaeum import access
+
+        _writers = access.writers.notices(knowledge_root, config, cache_dir=resolve_cache_dir())
+        new_writers = _writers["new_writers"]
+        writer_clone_flags = _writers["clone_flags"]
+    except Exception as exc:  # noqa: BLE001 — must never break status
+        log.debug("status: writer notices skipped (%s): %s", type(exc).__name__, exc)
+
     return {
         "raw_pending": raw_pending,
         "entity_count": entity_count,
@@ -1067,6 +1085,8 @@ def status(knowledge_root: Path) -> StatusInfo:
         "record_sections": _record_section_names(),
         "break_glass_grants": break_glass_grants,
         "contact_details": _contact_details_line(config),
+        "new_writers": new_writers,
+        "writer_clone_flags": writer_clone_flags,
     }
 
 
@@ -1393,6 +1413,19 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
                 f"  {row['id']}: {row['to']} may read store {row['store']} until "
                 f"{row['expires_at']} (approved by {row['approver']}, reason {row['reason_ref']})"
             )
+    # Issue athenaeum#3301: a writer nobody has accepted, and a key seen in two places.
+    for row in info.get("new_writers") or []:
+        lines.append(
+            f"New writer in store {row['store_id']}: {row['fingerprint']} first seen "
+            f"{str(row['first_seen'])[:10]}, label {row['label'] or '-'} (unverified), "
+            f"introduced by {row['introducer'] or '-'}. Accept it with "
+            f"`athenaeum writers accept {row['fingerprint']} --as <person>`."
+        )
+    for row in info.get("writer_clone_flags") or []:
+        lines.append(
+            f"[warn] Key in use in two places: {row['fingerprint']} in store {row['store_id']} "
+            f"(different content under writer_seq {row['writer_seq']}); new items from it are held."
+        )
     # Issue athenaeum#3304. ``.get`` keeps an older status dict formatting cleanly.
     contact_details = info.get("contact_details")
     if contact_details:

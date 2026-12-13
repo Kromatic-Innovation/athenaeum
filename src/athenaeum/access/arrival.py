@@ -44,8 +44,14 @@ to the cited principal; otherwise the citation is downgraded to the page signer'
 :func:`trusted_declaration` keep a machine-local pin of ``_store/access.yaml``: the bytes
 this install itself holds, never a version that arrived by sync.
 
-Layering: L3 (access). Imports the access source label, the install key, the principals
-registry and policy, and :mod:`athenaeum.storage.local`.
+**Writers** (athenaeum#3301, :mod:`athenaeum.access.writers`). A validly signed item notes its
+writer's first sighting and its ``(writer_seq, content_digest)`` for clone detection; a key
+flagged as in use in two places makes the item ``unrecognised`` (``key-in-two-places``). The
+default resolver of :func:`arrival_checker` knows the principals registry's installations,
+this installation and the writers honoured through signed introductions in the store.
+
+Layering: L3 (access). Imports the access source label, the install key, the writers
+registry, the principals registry and policy, and :mod:`athenaeum.storage.local`.
 """
 
 from __future__ import annotations
@@ -62,7 +68,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from athenaeum.access import install_key
+from athenaeum.access import install_key, writers
 from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.source import read_label, verify_label
 from athenaeum.access.vocab import AsserterKind, Authorship
@@ -159,13 +165,17 @@ def canonical_core(core: Mapping[str, Any]) -> bytes:
 
 
 def next_writer_seq(store_id: str, *, cache_dir: Path | str | None = None) -> int:
-    """The counter value the next signature in *store_id* would carry (1 on the first).
+    """The ``writer_seq`` the next signature in *store_id* would carry (1 on the first).
 
-    Read only: :func:`sign_record` is what advances the counter.
+    Above the counter kept here and every number observed under this installation's key
+    in the store. Read only: :func:`sign_record` is what advances the counter.
     """
     fp = install_key.installation_id(cache_dir)[1]
     current = local.state(_SEQ_STATE, cache_dir=cache_dir).get()
-    return _seq_of(current.value if current is not None else None, fp, store_id) + 1
+    return writers.next_writer_seq(
+        [_seq_of(current.value if current is not None else None, fp, store_id)],
+        writers.observed_seqs(store_id, fp, cache_dir=cache_dir),
+    )
 
 
 def _seq_of(doc: Any, fingerprint: str, store_id: str) -> int:
@@ -198,7 +208,12 @@ def sign_record(
             state = local.state(_SEQ_STATE, cache_dir=cache_dir)
             current = state.get()
             doc = _as_doc(current.value if current is not None else None)
-            seq = _seq_of(doc, fp, store_id) + 1
+            # Above every number remembered here and every one observed under this key in the
+            # store, so a number is never reused (athenaeum#3301).
+            seq = writers.next_writer_seq(
+                [_seq_of(doc, fp, store_id)],
+                writers.observed_seqs(store_id, fp, cache_dir=cache_dir),
+            )
             core = {
                 "store_id": store_id,
                 "signed_at": label["signed_at"],
@@ -211,7 +226,14 @@ def sign_record(
             per_store = _as_doc(doc.get(fp))
             per_store[store_id] = seq
             state.put({**doc, fp: per_store}, expect=local.ANY)
-    except (install_key.InstallKeyError, OSError, ValueError, KeyError, local.LocalRefusal) as exc:
+    except (
+        install_key.InstallKeyError,
+        writers.WritersError,
+        OSError,
+        ValueError,
+        KeyError,
+        local.LocalRefusal,
+    ) as exc:
         _LOGGER.warning(
             "raw item for a held store is written unsigned (%s): receivers will quarantine it",
             type(exc).__name__,
@@ -374,7 +396,12 @@ def _check_locked(
             ):
                 verdict, reason = Verdict.REFUSED, "duplicate-request-id"
                 break
+    held_reason = None
     if verdict is Verdict.ACCEPTED:
+        held_reason = _note_writer(store_id, core, label, cache_dir)
+    if verdict is Verdict.ACCEPTED and held_reason is not None:
+        verdict, reason = Verdict.UNRECOGNISED, held_reason
+    elif verdict is Verdict.ACCEPTED:
         person = _resolve(known, core["fingerprint"])
         if person is None:
             verdict, reason = Verdict.UNRECOGNISED, "unknown-installation"
@@ -402,6 +429,40 @@ def _check_locked(
     if verdict is Verdict.ACCEPTED and retain_cores and isinstance(signed, Mapping):
         _retain(core, signed, cache_dir)
     return ArrivalResult(verdict, reason, person, envelope)
+
+
+def _note_writer(
+    store_id: str,
+    core: Mapping[str, Any],
+    label: Mapping[str, Any] | None,
+    cache_dir: Path | str | None,
+) -> str | None:
+    """Record the writer of a validly signed item; the reason to hold the item, or ``None``.
+
+    Notes the first sighting of the fingerprint (its own ``writer_label``, if the label
+    carries one, is kept as an unverified claim) and observes ``(writer_seq,
+    content_digest)`` for clone detection. A key flagged as in use in two places holds the
+    item (``key-in-two-places``); state that cannot be read holds it too.
+    """
+    own = label.get("writer_label") if label is not None else None
+    try:
+        writers.note_writer(
+            store_id,
+            core["fingerprint"],
+            label=own if isinstance(own, str) else None,
+            introducer=None,
+            cache_dir=cache_dir,
+        )
+        seen = writers.observe(
+            store_id,
+            core["fingerprint"],
+            core["writer_seq"],
+            core["content_digest"],
+            cache_dir=cache_dir,
+        )
+    except (writers.WritersError, OSError, ValueError, local.LocalRefusal):
+        return "writer-state-unreadable"
+    return "key-in-two-places" if seen.held else None
 
 
 def _resolve(known: Resolver | None, fingerprint: str) -> str | None:
@@ -593,7 +654,7 @@ def arrival_checker(
         isinstance(arrival_policy, Mapping)
         and arrival_policy.get("raw_retention") == RAW_RETENTION_KEEP
     )
-    resolver = _registry_resolver(config, registry_root)
+    registry = _registry_resolver(config, registry_root)
 
     def check(path: str, data: bytes, blob: str | None) -> tuple[str, str] | None:
         owner = [(rel, store) for rel, store in mapped if rel == "" or path.startswith(rel + "/")]
@@ -614,7 +675,7 @@ def arrival_checker(
             store_id=store,
             path=path,
             blob=blob,
-            known=resolver,
+            known=_store_resolver(config, registry_root, store, registry, cache_dir),
             cache_dir=cache_dir,
             retain_cores=retain,
         )
@@ -642,6 +703,41 @@ def _record_undecodable(
                 local.ledger(_LEDGER, cache_dir=cache_dir).append(envelope)
     except (ArrivalError, OSError, ValueError, local.LocalRefusal):
         _LOGGER.warning("arrival of %s not recorded", path)
+
+
+def _store_resolver(
+    config: Mapping[str, Any] | None,
+    registry_root: Path | str,
+    store_id: str,
+    registry: Resolver,
+    cache_dir: Path | str | None,
+) -> Resolver:
+    """*registry*, or else the writers this installation honours in *store_id*.
+
+    The honoured writers are those of the signed introductions in the store, under the
+    local ``access.arrival.acceptance`` rule, on top of the principals registry and this
+    installation itself (:func:`athenaeum.access.writers.accepted_writers`). Read on each
+    call, so an introduction already in the tree counts. Anything unreadable knows nobody.
+    """
+
+    def resolver(fingerprint: str) -> str | None:
+        person = registry(fingerprint)
+        if person is not None:
+            return person
+        try:
+            own = install_key.installation_id_if_present(cache_dir)
+            honoured = writers.accepted_writers(
+                writers.store_root_for(store_id, config, Path(registry_root)),
+                store_id=store_id,
+                own_fingerprint=own[1] if own is not None else None,
+                acceptance=writers.acceptance_from_config(config),
+                local_members=writers.registry_members(registry_root, config),
+            )
+        except (writers.WritersError, install_key.InstallKeyError, OSError, ValueError):
+            return None
+        return honoured.get(fingerprint)
+
+    return resolver
 
 
 def _registry_resolver(config: Mapping[str, Any] | None, registry_root: Path | str) -> Resolver:

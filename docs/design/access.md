@@ -438,8 +438,9 @@ signs a human's approval, which is out of scope.
 
 ## 9. Separately held stores: installation keys, arrival checks, first-seen writers
 
-*Partly shipped.* Signing and arrival checks shipped (athenaeum#3300); first-seen writers and
-clone detection are *planned* (athenaeum#3301).
+*Shipped* (athenaeum#3300 arrival, athenaeum#3301 writers). What is not built: holding
+`unrecognised`, `quarantined` and `refused` items out of compile, which the arrival ledger
+only makes available to ask.
 
 In this topology the place that holds a store enforces who may fetch and push.
 The engine adds what that place cannot: who authored each record.
@@ -499,6 +500,39 @@ honoured here".
 writer_seq)` flag "key in use in two places", and new items from that key are
 held. Out-of-order arrival, which folder sync produces routinely, is never
 flagged.
+
+**First-seen writers and clone detection, as built (athenaeum#3301).** The
+first-seen registry and the clone ledger are machine-local; neither is read as
+authority. `writers accept`, `remove` and `link` are `manage-identities` acts on
+a local channel, checked against the store's own location in the policy. An
+introduction is `{v, action, store_id, fingerprint, person, introducer, at}`
+signed by the introducing installation's key under its own domain prefix and
+kept as `_store/introductions/<id>.json`; the id is a hash of the signed
+payload, so a record renamed or edited is ignored. The honoured set starts from
+this installation and the installations its principals registry lists, and no
+introduction removes those. Under `any-member` an introduction counts when its
+signer is already in the set, repeated until the set stops changing, so the
+order of clocks does not matter; `at` only orders the introductions for one
+fingerprint (ties break on the id) and is never compared with the current time.
+A `remove` from a signer that counts clears the earlier introductions of that
+fingerprint. `_store/members.yaml` is rewritten from the honoured set for
+people to read. A held key stays held until its installation is replaced: no
+command clears a flag. A peer answer is applied only when the principals
+registry names the person behind the peer installation and the policy grants
+that person `approve` on the store. A link is two signatures over one
+statement; it ties installations to a person and accepts neither as a writer.
+
+**How arrival uses the writers registry, as built.** The default resolver of the
+arrival check knows an installation when the principals registry lists it, when it is
+this installation, or when a signed introduction in the store is honoured under the
+local `access.arrival.acceptance` rule; it reads the introductions in the tree when each
+item is checked, so on a merge it does not yet see introductions arriving in that same
+merge. Every validly signed item notes its writer's first sighting (a `writer_label` key
+in its label, if present, is kept as an unverified claim) and records its
+`(writer_seq, content_digest)`; a key already flagged, or flagged by that item, makes the
+item `unrecognised` with reason `key-in-two-places`, and unreadable writer state does the
+same with `writer-state-unreadable`. When this installation signs, `writer_seq` is above
+both its own counter and every number observed under its own key in that store.
 
 **What this does not protect against.** A copied key signs as its owner until
 the clone is noticed. An accepted member can write false statements under their

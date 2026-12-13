@@ -8,7 +8,9 @@ store is a local bare directory built by the two-clone harness. All people are i
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,7 +19,7 @@ import pytest
 import yaml
 
 from athenaeum import access, sync_integrate
-from athenaeum.access import arrival, install_key, source
+from athenaeum.access import arrival, install_key, source, writers
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import Ref
 from athenaeum.store_access import StoreDeclaration
@@ -766,3 +768,178 @@ def test_a_plain_pull_is_not_made_when_the_arrival_cannot_be_recorded(
     before = git(w.second.root, "rev-parse", "HEAD")
     assert librarian.git_pull(w.second.root, "origin", "main") is False
     assert git(w.second.root, "rev-parse", "HEAD") == before
+
+
+# -- athenaeum#3301: writers ------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def as_install(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> Iterator[str]:
+    """Run as another installation (its own cache dir, key and counter); yields its fingerprint."""
+    with monkeypatch.context() as m:
+        m.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
+        yield install_key.installation_id()[1]
+
+
+def _held_config(tmp_path: Path, members: dict[str, str]) -> dict[str, Any]:
+    """The receiver's config: a held store at a real directory, a registry of *members*."""
+    store = tmp_path / "shared-store"
+    store.mkdir(exist_ok=True)
+    lines = ["version: 2", "people:"]
+    lines += [f"  - id: {p}\n    label: {p}" for p in sorted(set(members.values()))]
+    lines.append("installations:" if members else "installations: []")
+    for fp, person in members.items():
+        lines.append(
+            f'  - fingerprint: "{fp}"\n    label: laptop\n    person: {person}\n'
+            f"    accepted_by: {person}\n    valid_from: 2026-01-01T00:00:00Z"
+        )
+    (tmp_path / "principals.yaml").write_text("\n".join(lines) + "\n")
+    return {
+        "access": {**POLICY["access"], "principals": str(tmp_path / "principals.yaml")},
+        "storage": {"adapters": {"raw": {"backing_store": "markdown", "surface_root": str(store)}}},
+    }
+
+
+def _checker(config: dict[str, Any], tmp_path: Path) -> arrival.ArrivalCheck:
+    found = arrival.arrival_checker(config, tmp_path, [("", "raw")])
+    assert found is not None
+    return found
+
+
+def test_the_default_resolver_honours_a_writer_introduced_by_a_registry_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with as_install(monkeypatch, tmp_path / "ada-cache") as ada:
+        pass
+    with as_install(monkeypatch, tmp_path / "carol-cache") as carol:
+        item = stamp(POLICY, request_id="req_carol")
+        other = stamp(POLICY, request_id="req_other", body="- other\n")
+    config = _held_config(tmp_path, {ada: "ada"})
+    check_item = _checker(config, tmp_path)
+    # nobody has introduced the writer: held as unrecognised
+    assert check_item("carol.md", item.encode(), None) == ("unrecognised", "unknown-installation")
+    # ada (in this install's registry) signs an introduction in the shared store
+    writers.accept(
+        carol,
+        "carol",
+        store_id=STORE,
+        store_root=tmp_path / "shared-store",
+        context=access.context.cli(),
+        config={},
+        cache_dir=tmp_path / "ada-cache",
+    )
+    assert check_item("other.md", other.encode(), None) is None
+    assert arrival.rows(STORE)[-1]["verdict"] == "accepted"
+
+
+def test_the_default_resolver_does_not_honour_introductions_under_self_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with as_install(monkeypatch, tmp_path / "ada-cache") as ada:
+        pass
+    with as_install(monkeypatch, tmp_path / "carol-cache") as carol:
+        item = stamp(POLICY)
+    config = _held_config(tmp_path, {ada: "ada"})
+    config["access"]["arrival"] = {"acceptance": "self-only"}
+    writers.accept(
+        carol,
+        "carol",
+        store_id=STORE,
+        store_root=tmp_path / "shared-store",
+        context=access.context.cli(),
+        config={},
+        cache_dir=tmp_path / "ada-cache",
+    )
+    assert _checker(config, tmp_path)("c.md", item.encode(), None) == (
+        "unrecognised",
+        "unknown-installation",
+    )
+
+
+def test_the_default_resolver_knows_the_principals_registry_installations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with as_install(monkeypatch, tmp_path / "ada-cache") as ada:
+        item = stamp(POLICY)
+    check_item = _checker(_held_config(tmp_path, {ada: "ada"}), tmp_path)
+    assert check_item("a.md", item.encode(), None) is None
+    assert arrival.rows(STORE)[0]["verdict"] == "accepted"
+
+
+def test_a_validly_signed_arrival_notes_the_writer_and_its_sequence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with as_install(monkeypatch, tmp_path / "ada-cache") as ada:
+        text = stamp(POLICY)
+    labelled = text.replace("\n  signed:", "\n  writer_label: Ada's laptop\n  signed:", 1)
+    assert check(labelled, known=lambda fp: None).verdict is arrival.Verdict.UNRECOGNISED
+    (seen,) = writers.sightings(STORE)
+    assert (seen.fingerprint, seen.label, seen.introducer) == (ada, "Ada's laptop", None)
+    assert writers.observed_seqs(STORE, ada) == [1]
+    # an invalid signature notes nobody
+    other = text.replace("sig: ", "sig: AAAA")
+    check(other, path="raw/x.md", known=lambda fp: None)
+    assert len(writers.sightings(STORE)) == 1
+
+
+def test_a_key_in_use_in_two_places_is_held_and_never_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    first = tmp_path / "ada-cache"
+    with as_install(monkeypatch, first) as ada:
+        pass
+    shutil.copytree(first, tmp_path / "ada-clone")  # the same key and counter, copied
+    with as_install(monkeypatch, first):
+        one = stamp(POLICY, body="- one\n", request_id="req_one")
+        later = stamp(POLICY, body="- later\n", request_id="req_later")
+    with as_install(monkeypatch, tmp_path / "ada-clone"):
+        clone = stamp(POLICY, body="- clone\n", request_id="req_clone")
+    know = {ada: "ada"}.get
+    assert check(one, path="raw/1.md", known=know).accepted
+    result = check(clone, path="raw/2.md", known=know)  # same (fingerprint, seq), new digest
+    assert (result.verdict, result.reason) == (arrival.Verdict.UNRECOGNISED, "key-in-two-places")
+    held = check(later, path="raw/3.md", known=know)  # a new item from the flagged key
+    assert (held.verdict, held.reason) == (arrival.Verdict.UNRECOGNISED, "key-in-two-places")
+    assert arrival.held(STORE, "raw/3.md") == ("unrecognised", "key-in-two-places")
+    assert writers.is_held(STORE, ada)
+
+
+def test_out_of_order_arrival_is_not_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with as_install(monkeypatch, tmp_path / "ada-cache") as ada:
+        items = [stamp(POLICY, body=f"- {i}\n", request_id=f"req_{i}") for i in range(3)]
+    for i in (2, 0, 1):
+        assert check(items[i], path=f"raw/{i}.md", known={ada: "ada"}.get).accepted
+    assert not writers.is_held(STORE, ada)
+
+
+def test_the_next_writer_seq_is_above_every_seq_observed_under_the_own_key() -> None:
+    own = me()
+    writers.observe(STORE, own, 7, "digest-seven")  # found in the store, not remembered here
+    assert arrival.next_writer_seq(STORE) == 8
+    assert signed_block(stamp())["core"]["writer_seq"] == 8
+    assert signed_block(stamp(request_id="req_next"))["core"]["writer_seq"] == 9
+
+
+def test_an_unreadable_clone_ledger_leaves_the_item_unsigned_and_warns(
+    cache: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "writers-clone-ledger.jsonl").write_text("garbage\n")
+    with caplog.at_level("WARNING"):
+        label = source.read_label(stamp())
+    assert label is not None and "signed" not in label
+    assert "written unsigned" in caplog.text
+
+
+def test_unreadable_writer_state_holds_an_arrival(cache: Path) -> None:
+    text = stamp()
+    (cache / "writers-clone-ledger.jsonl").write_text("garbage\n")
+    result = check(text)
+    assert (result.verdict, result.reason) == (
+        arrival.Verdict.UNRECOGNISED,
+        "writer-state-unreadable",
+    )
