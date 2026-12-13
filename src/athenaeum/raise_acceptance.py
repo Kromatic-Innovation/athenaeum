@@ -35,9 +35,8 @@ no code may rely on it winning or losing a conflict (§5.1).
 **Drops and holds (S7b, athenaeum#3002).** A later message for a ``raise_id``
 the ledger records as ``rejected``, whatever its ``seq`` or kind, is **dropped by
 rule**: recorded ``rejected`` with reason ``already_rejected`` and no decision
-raised, and its raw file is removed once the ledger gives every message in it
-its final disposition (:func:`consume_raw_file`, §6.2). A raise that is merely
-*held* is not rejected, so its later messages are processed. A ``raise_held``
+raised. A raise that is merely *held* is not rejected, so its later messages are
+processed. A ``raise_held``
 decision names the uid, the reason and the waiting message. Each message ends
 in exactly one recorded disposition.
 
@@ -68,7 +67,6 @@ from athenaeum.models import (
     parse_frontmatter,
 )
 from athenaeum.raise_acceptance_ledger import (
-    DISPOSITION_ACCEPTED,
     DISPOSITION_HELD,
     DISPOSITION_REJECTED,
     AcceptanceRow,
@@ -113,7 +111,6 @@ __all__ = [
     "Outcome",
     "RaiseAcceptRefused",
     "commit_line",
-    "consume_raw_file",
     "run_checks",
     "submit_raise",
 ]
@@ -355,7 +352,6 @@ def _file_held(
     asserter: Any,
     uid: str | None = None,
     location: str = "",
-    source: Path | str | None = None,
 ) -> dict:
     """File a ``raise_held`` decision: the reason, and (when the message parsed)
     the uid, the ids and the waiting message itself, so the decision can be
@@ -367,8 +363,6 @@ def _file_held(
         detail["location"] = location
         if uid is not None:
             detail["uid"] = uid
-        if source is not None:
-            detail["source"] = str(source)
     question = f"A raised message could not be applied by rule (reason: {reason})."
     if reason == "uid_taken" and uid is not None:
         question = (
@@ -411,7 +405,6 @@ def submit_raise(
     location: str,
     mounts: Any = None,
     asserter: Any = None,
-    source: Path | None = None,
 ) -> Outcome:
     """Run the rule checks on a waiting ``raise`` message and file the decision.
 
@@ -421,10 +414,7 @@ def submit_raise(
     decision. Nothing is written to the store's pages.
 
     A message (of any kind) for a ``raise_id`` that is already rejected is
-    dropped by rule: recorded, no decision (status ``dropped``). *source* is the
-    raw intake file holding the message; it is kept on the decision so a later
-    rejection can remove it (:func:`consume_raw_file`), and a dropped message's
-    file is removed when every message in it has its final disposition.
+    dropped by rule: recorded, no decision (status ``dropped``).
     """
     parsed = parse_message(record)
     if isinstance(parsed, Fallthrough) or (
@@ -457,8 +447,6 @@ def submit_raise(
             store, msg, target_store_id, location,
             disposition=DISPOSITION_REJECTED, reason="already_rejected",
         )
-        if source is not None:
-            consume_raw_file(source, store)
         return Outcome(DROPPED, "already_rejected", None, row, uid)
 
     declaration = load_store_declaration(target_root)
@@ -474,7 +462,7 @@ def submit_raise(
         )
         decision = _file_held(
             knowledge_root, target_store_id, reason=reason, msg=msg,
-            mounts=mounts, asserter=asserter, uid=uid, location=location, source=source,
+            mounts=mounts, asserter=asserter, uid=uid, location=location,
         )
         return Outcome(HELD, reason, decision, row, uid)
 
@@ -489,7 +477,6 @@ def submit_raise(
         detail={
             "message": _message_dict(msg),
             "location": location,
-            **({"source": str(source)} if source is not None else {}),
         },
     )
     row = _record(
@@ -501,39 +488,3 @@ def submit_raise(
 
 def _message_dict(msg: RaiseMessage) -> dict[str, Any]:
     return json.loads(render_message(msg))
-
-
-# -- raw intake ---------------------------------------------------------------
-
-
-def consume_raw_file(path: Path | str, store: Any) -> bool:
-    """Remove a raw intake file once every message in it has its final disposition.
-
-    A file is written once and never edited (§6.1), so a message cannot be taken
-    out of a file that carries others: the file goes when the ledger records
-    ``accepted`` or ``rejected`` for every message in it (§6.2). A line that is
-    not a parseable message with a final disposition keeps the file. Returns
-    whether the file was removed; never raises on a missing or unreadable file.
-    """
-    target = Path(path)
-    try:
-        lines = [ln for ln in _read_text(target).splitlines() if ln.strip()]
-    except (*_STORAGE_ERRORS, UnicodeDecodeError):
-        return False
-    if not lines:
-        return False
-    for line in lines:
-        try:
-            parsed = parse_message(json.loads(line))
-        except ValueError:
-            return False
-        if isinstance(parsed, Fallthrough):
-            return False
-        row = disposition_of(store, parsed.message_id)
-        if row is None or row.disposition not in (DISPOSITION_ACCEPTED, DISPOSITION_REJECTED):
-            return False
-    try:
-        storage.remove_file(target)
-    except _STORAGE_ERRORS:
-        return False
-    return True

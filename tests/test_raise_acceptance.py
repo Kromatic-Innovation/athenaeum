@@ -378,20 +378,11 @@ def test_has_link() -> None:
 
 # -- S7b: rejection and holds (athenaeum#3002) ---------------------------------
 
-from athenaeum.raise_acceptance import consume_raw_file  # noqa: E402
 from athenaeum.raise_acceptance_ledger import find_rejection, is_rejected  # noqa: E402
 from athenaeum.store_decisions import answers_for, resolve_decision  # noqa: E402
 
 RID2_MID = "rm_cccccccccccccccccccc"
 MID3 = "rm_dddddddddddddddddddd"
-
-
-def _write_raw(env: Env, name: str, *records: dict[str, Any]) -> Path:
-    raw = env.root.parent / "raw" / "raise"
-    raw.mkdir(parents=True, exist_ok=True)
-    path = raw / name
-    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
-    return path
 
 
 def _supersede(env: Env, mid: str, seq: int) -> dict[str, Any]:
@@ -410,18 +401,11 @@ def _supersede(env: Env, mid: str, seq: int) -> dict[str, Any]:
     )
 
 
-def _submit_src(env: Env, record: dict[str, Any], source: Path) -> ra.Outcome:
-    return submit_raise(
-        env.kr, record, target_store_id=TARGET, target_root=env.root,
-        store=env.store, location="install_raw", source=source,
-    )
-
-
 def _reject(env: Env, decision_id: str, reason: str = "declined") -> None:
     """Settle a waiting raise as rejected, the state the drop rule reads.
 
-    Records the ``rejected`` row for the waiting message, resolves its decision and
-    consumes its raw file: nothing in the package answers a decision this way.
+    Records the ``rejected`` row for the waiting message and resolves its decision:
+    nothing in the package answers a decision this way.
     """
     (rec,) = [r for r in load_queue(env.kr, TARGET) if r["id"] == decision_id]
     detail = rec["detail"]
@@ -433,32 +417,16 @@ def _reject(env: Env, decision_id: str, reason: str = "declined") -> None:
         location=detail["location"],
     )
     resolve_decision(env.kr, store_id=TARGET, decision_id=decision_id, disposition="rejected")
-    if detail.get("source"):
-        consume_raw_file(detail["source"], env.store)
 
 
-def test_s7b_ac1_a_settled_message_is_removed_from_raw_intake(env: Env) -> None:
-    rec = env.msg()
-    src = _write_raw(env, "1.jsonl", rec)
-    out = _submit_src(env, rec, src)
-    assert src.exists()
+def test_s7b_ac1_a_rejected_message_is_recorded_with_its_reason(env: Env) -> None:
+    out = env.submit(env.msg())
     _reject(env, out.decision["id"], "store_refuses")  # type: ignore[index]
     row = find_rejection(env.store, RID)
     assert row is not None and row.reason == "store_refuses" and row.message_id == MID
     assert is_rejected(env.store, RID)
-    assert not src.exists()
     assert load_queue(env.kr, TARGET)[0]["disposition"] == "rejected"
     assert not list(env.root.glob(f"{derived_uid(TARGET, RID)}*.md"))
-
-
-def test_s7b_ac1_a_file_with_an_unsettled_message_stays(env: Env) -> None:
-    a = env.msg()
-    b = env.msg(message_id=MID3, raise_id="rs_eeeeeeeeeeeeeeeeeeee")
-    src = _write_raw(env, "2.jsonl", a, b)
-    out = _submit_src(env, a, src)
-    _reject(env, out.decision["id"])  # type: ignore[index]
-    assert src.exists()  # the second message has no final disposition yet
-    assert consume_raw_file(src, env.store) is False
 
 
 def test_s7b_ac2_later_message_for_a_rejected_raise_is_dropped_and_recorded(env: Env) -> None:
@@ -466,13 +434,11 @@ def test_s7b_ac2_later_message_for_a_rejected_raise_is_dropped_and_recorded(env:
     _reject(env, out.decision["id"])  # type: ignore[index]
     before = len(load_queue(env.kr, TARGET))
     later = _supersede(env, RID2_MID, 2)
-    src = _write_raw(env, "3.jsonl", later)
-    dropped = _submit_src(env, later, src)
+    dropped = env.submit(later)
     assert (dropped.status, dropped.reason) == ("dropped", "already_rejected")
     assert len(load_queue(env.kr, TARGET)) == before  # no decision raised
     row = disposition_of(env.store, RID2_MID)
     assert row is not None and row.disposition == "rejected" and row.reason == "already_rejected"
-    assert not src.exists()
 
 
 def test_s7b_ac2_any_kind_is_dropped(env: Env) -> None:
