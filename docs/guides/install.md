@@ -223,7 +223,7 @@ claude mcp add --scope user athenaeum -- athenaeum serve --path ~/knowledge
 ```
 
 That gives an agent `remember`/`recall` and the decision-queue tools. For a
-fully per-turn recall experience (no explicit tool calls needed on every
+fully automatic experience with per-turn recall (no explicit tool calls needed on every
 turn), see [Per-turn recall via hooks](sidecar.md); for bridging Claude
 Code's own auto-memory files into Athenaeum's intake, see
 [Claude Code auto-memory integration](claude-code.md).

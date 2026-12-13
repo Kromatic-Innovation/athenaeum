@@ -36,7 +36,7 @@ It works and is supported (see the [published measurement](../measurements/recal
 
 Any client that can launch a local process over stdio can run `athenaeum serve`.
 The model gets every MCP tool (`remember`, `recall`, the decision-queue tools), but
-it calls them only when it decides to — there is no per-turn per-turn recall outside
+it calls them only when it decides to — there is no per-turn recall outside
 Claude Code. **Cursor has its own guide** — see [Cursor](cursor.md) for setup, the
 Claude Code hook passthrough, and what it does not do. Further Cursor work is
 tracked in the
@@ -109,7 +109,7 @@ Two things set Grok Build apart from a generic stdio client:
   that applies to any MCP client talking to a different model provider.
 
 Grok Build gets every MCP tool by **explicit tool call only** — there is no
-per-turn per-turn recall on Grok Build, the same limitation other local (stdio)
+per-turn recall on Grok Build, the same limitation other local (stdio)
 clients have above. For the fuller host analysis (including why no Grok surface
 gets Tier-1 per-turn recall), see the
 [Grok host design note](https://github.com/Kromatic-Innovation/athenaeum/pull/2369)

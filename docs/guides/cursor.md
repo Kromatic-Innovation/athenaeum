@@ -61,7 +61,7 @@ tool call**: Cursor decides when to call a tool, the same as any other local
 (stdio) MCP client (see [Other clients and platforms](clients.md)). See
 [the MCP surface](../modules/mcp.md) for the full tool list.
 
-**Per-turn per-turn recall is not available on Cursor as documented.** Claude
+**Per-turn recall is not available on Cursor as documented.** Claude
 Code's passive, every-turn context injection (see [Per-turn recall via
 hooks](sidecar.md)) is implemented as a Claude Code `UserPromptSubmit` hook;
 Cursor has no equivalent per-turn injection point of its own, and the hook

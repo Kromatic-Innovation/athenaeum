@@ -2,7 +2,7 @@
 
 # Per-turn recall via hooks
 
-For a fully passive experience where Claude per-turn recalls relevant context
+For a fully passive experience where Claude recalls relevant context
 on every prompt and saves observations without explicit commands, wire
 Claude Code hooks around the commands this repo ships. Athenaeum does not
 install a hook for you — it ships the `athenaeum session-end` command and
