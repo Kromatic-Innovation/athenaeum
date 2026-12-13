@@ -101,7 +101,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         dry_run_report,
         load_batch,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -162,6 +162,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     refused = refuse_if_undeclared(cfg, knowledge_root)
     if refused is not None:
         return refused
+    facade_for(knowledge_root, cfg)  # the page and ledger writes run under an open store
     lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock

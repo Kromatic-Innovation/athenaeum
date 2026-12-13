@@ -58,7 +58,7 @@ def cmd_relate(args: argparse.Namespace) -> int:
     lock is held.
     """
     from athenaeum.page_relations import RelationError, remove_relation, set_relation
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -71,6 +71,7 @@ def cmd_relate(args: argparse.Namespace) -> int:
         return acquired
     lock = acquired
     try:
+        facade_for(knowledge_root)  # the page writes run under an open store
         if args.detach:
             remove_relation(wiki_root, child_uid=args.child)
             print(f"detached {args.child}")

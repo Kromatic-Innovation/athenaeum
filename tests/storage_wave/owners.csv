@@ -737,6 +737,7 @@ wb24-metrics,tests/test_signal_mining.py
 wb24-metrics,tests/test_signal_mining_phase.py
 wb03-pii-attribution,tests/test_single_detector.py
 wx-shared,tests/test_skill_packaging.py
+wb27-cli-ledgers,tests/test_small_cli_writers_open_store.py
 wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py
 wb23-spend-batch,tests/test_spend_account.py

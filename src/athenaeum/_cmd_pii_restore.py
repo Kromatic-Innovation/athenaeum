@@ -105,7 +105,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         build_restore_plan,
         render_report,
     )
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     if _no_history_declared(knowledge_root, "pii-restore"):
@@ -153,6 +153,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         return lock
     try:
         try:
+            facade_for(knowledge_root, config)  # the page rewrites run under an open store
             result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
         except PiiRestoreSafetyError as exc:
             print(f"error: {exc}", file=sys.stderr)

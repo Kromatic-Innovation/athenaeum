@@ -38,6 +38,7 @@ import sys
 
 from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 from athenaeum.axiom_governance import list_axiom_audit, record_demotion, record_promotion
+from athenaeum.storage import facade_for
 
 
 def _format_audit_entry(entry: dict) -> str:
@@ -60,6 +61,10 @@ def cmd_axiom(args: argparse.Namespace) -> int:
         return 2
 
     wiki_root = _resolve_wiki_root(args)
+
+    if sub in ("promote", "demote"):
+        # Open the store of the knowledge root so the ledger append is gated by it.
+        facade_for(wiki_root.parent)
 
     if sub == "promote":
         record = record_promotion(
