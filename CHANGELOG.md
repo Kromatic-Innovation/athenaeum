@@ -305,6 +305,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `Status:` line in its first ten lines, and tests assert that and that no
   hand-written Markdown file names `athenaeum query` or `athenaeum remember` as
   a command.
+- Docs: `docs/design/access.md` now states how a directory view's append to a
+  raw file the store has not adopted differs from the facade's `raw.append`:
+  the view appends the chunk and adopts, stamps and refuses nothing (a held
+  multi-principal drop is not refused, and stays unadopted), where the facade
+  adopts the drop or refuses a held one. It also states that two concurrent view
+  appends to one item can leave it reading as unadopted until the next
+  adoption (athenaeum#3885).
 
 ### Added
 
@@ -537,7 +544,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   naming the script or module. The check is shared in
   `scripts/lib/deploy-verify.sh` and also gates the interpreter-change rebuild. When the check fails after an in-place
   refresh (a kept or a fresh venv), the guard and `deploy-sync.sh` rebuild the
-  venv once on the interpreter it was built from, because an in-place
+  venv once on the interpreter its `bin/python` runs on (the `sys._base_executable`
+  that interpreter reports, else the target of the `bin/python` symlink; this
+  can differ from the Python `pyvenv.cfg` names), because an in-place
   `pip install -e` never rewrites pip's own shebang or those of dependencies
   it skips; only if that rebuild fails too do they stop, with the previous
   venv put back and manual rebuild commands in the message. The check also
