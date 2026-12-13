@@ -889,7 +889,12 @@ def rebuild_index(wiki_root: Path) -> None:
             lines.append(f"- {label}[{name}]({filename})")
         lines.append("")
 
-    _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent):
+        _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
     log.info(
         "Rebuilt _index.md with %d entities", sum(len(v) for v in by_type.values())
     )
@@ -4571,16 +4576,20 @@ def _run_retire(
     there via config (default on).
     """
     from athenaeum.retire import run_retire_pass
+    from athenaeum.store_decisions import open_store_scope
 
     try:
-        return run_retire_pass(
-            merged_entries,
-            knowledge_root,
-            config=config,
-            dry_run=dry_run,
-            projects_root=projects_root,
-            live_session_guard=live_session_guard,
-        )
+        # The pass's deletes, index sweep and page writes are gated by the open store
+        # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
+        with open_store_scope(knowledge_root, config):
+            return run_retire_pass(
+                merged_entries,
+                knowledge_root,
+                config=config,
+                dry_run=dry_run,
+                projects_root=projects_root,
+                live_session_guard=live_session_guard,
+            )
     except Exception:
         log.exception(
             "retire pass failed; leaving raw intake in place (nothing retired)"
@@ -5164,7 +5173,12 @@ def _write_stuck_ledger(wiki_root: Path, ledger: dict[str, dict[str, Any]]) -> N
 
     Issue athenaeum#1597: delegates to
     :func:`athenaeum.stuck_ledger.write_stuck_ledger`."""
-    stuck_ledger_mod.write_stuck_ledger(wiki_root, ledger)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent):
+        stuck_ledger_mod.write_stuck_ledger(wiki_root, ledger)
 
 
 def _load_never_ingest_holdouts(wiki_root: Path) -> dict[str, dict[str, Any]]:
@@ -5179,7 +5193,12 @@ def _write_never_ingest_holdouts(wiki_root: Path, ledger: dict[str, dict[str, An
     """Persist the never-ingest window-holdout ledger (athenaeum#2363), or remove when empty.
 
     Delegates to :func:`athenaeum.stuck_ledger.write_never_ingest_holdouts`."""
-    stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, ledger)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent):
+        stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, ledger)
 
 
 def _record_stuck_failure(
@@ -5366,12 +5385,17 @@ def _write_quarantine_candidates(
     manifests under wiki_root so it rides the run's git snapshot. An empty
     ledger removes the file so a recovered corpus leaves no stale record."""
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not ledger:
-        if _path_exists(path):
-            _remove_path(path)
-        return
-    payload = {"updated": now_iso(), "files": ledger}
-    _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent):
+        if not ledger:
+            if _path_exists(path):
+                _remove_path(path)
+            return
+        payload = {"updated": now_iso(), "files": ledger}
+        _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _record_bound_violation(
@@ -5971,7 +5995,12 @@ def _write_deferred_manifest(
             *[f"- {ref}" for ref in failed_refs],
             "",
         ]
-    _write_text(path, "\n".join(lines))
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent):
+        _write_text(path, "\n".join(lines))
     return path
 
 
@@ -8480,15 +8509,18 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
     _start = time.monotonic()
     try:
         from athenaeum.audit_queue import run_nightly_drain
+        from athenaeum.store_decisions import open_store_scope
 
-        summary = run_nightly_drain(
-            ctx.wiki_root,
-            client=ctx.classify_client,
-            model=ctx.knob_models.get("classify", ""),
-            config=ctx.config,
-            now=ctx.now,
-            run_usage=ctx.usage,
-        )
+        # The re-audit write-back is gated by the open store (athenaeum#3859).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            summary = run_nightly_drain(
+                ctx.wiki_root,
+                client=ctx.classify_client,
+                model=ctx.knob_models.get("classify", ""),
+                config=ctx.config,
+                now=ctx.now,
+                run_usage=ctx.usage,
+            )
     except Exception:
         log.exception("audit nightly-drain phase failed; continuing run")
         ctx.run_profile.append(
@@ -13379,11 +13411,16 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if not ctx.dry_run and ctx.lock is not None:
         try:
             from athenaeum.config import resolve_verdict_ledger_enabled
+            from athenaeum.store_decisions import open_store_scope
             from athenaeum.verdicts import ensure_ledger_initialized, note_run_night
 
             if resolve_verdict_ledger_enabled(ctx.config):
-                ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
-                _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
+                # The ledger directory and epoch registry writes are gated by the open
+                # store (athenaeum#3859), scoped to this block so the sync's own commits
+                # stay gated as before.
+                with open_store_scope(ctx.knowledge_root, ctx.config):
+                    ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
+                    _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
                 if _duty:
                     log.info("verdict ledger duty cycle: %s", _duty)
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
