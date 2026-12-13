@@ -73,12 +73,17 @@ def test_resolving_does_not_register_or_misroute(tmp_path: Path) -> None:
     assert local.store_locations() == before
 
 
-def test_unopened_knowledge_root_wiki_is_facade_for_the_root(tmp_path: Path) -> None:
-    """AC3: with no live store, d/wiki is facade_for(d) at the default location."""
+def test_unopened_knowledge_root_wiki_is_detached_over_the_wiki_dir(tmp_path: Path) -> None:
+    """AC3: with no live store, d/wiki is a detached store over it; nothing is opened."""
     (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki" / "p.md").write_bytes(b"p")
+    registered = local.store_locations()
     resolved = storage.resolve_store_arg(tmp_path / "wiki", "wiki_root")
-    assert resolved.store is storage.facade_for(tmp_path)
     assert resolved.location == DEFAULT_ADAPTER_NAME
+    assert [i.meta.key.name for i in resolved.store.pages.list()] == ["p.md"]
+    assert resolved.store not in list(facade_mod._OPEN_FACADES)
+    assert not facade_mod._RETAINED
+    assert local.store_locations() == registered
 
 
 def test_detached_store_over_a_bare_directory(tmp_path: Path) -> None:
@@ -133,11 +138,75 @@ def test_a_path_inside_a_location_is_refused_naming_the_issue(tmp_path: Path) ->
     for given, kind in (
         (tmp_path / "wiki" / "sub", "wiki_root"),
         (tmp_path / "wiki" / "a.md", "wiki_root"),
-        (tmp_path, "wiki_root"),
         (tmp_path / "wiki", "raw_root"),
     ):
         with pytest.raises(TypeError, match=r"athenaeum#3940"):
             storage.resolve_store_arg(given, kind)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kind,top", [("wiki_root", "pages"), ("raw_root", "raw")])
+def test_the_root_of_a_live_store_is_detached_not_refused(
+    tmp_path: Path, kind: Any, top: str
+) -> None:
+    """Defect 1: D itself, with a store open at D, is read as the wiki (raw) directory."""
+    live = _store(tmp_path)
+    (tmp_path / "x.md").write_bytes(b"x")
+    for resolved in (
+        storage.resolve_store_arg(tmp_path, kind),
+        storage.merge_legacy(None, **{kind: tmp_path}),
+        storage.merge_legacy(tmp_path, kind=kind),
+    ):
+        assert resolved.store is not live
+        assert resolved.store._detached is not None
+        assert resolved.location == DEFAULT_ADAPTER_NAME
+        assert "x.md" in [i.meta.key.name for i in getattr(resolved.store, top).list()]
+        assert os.path.samefile(storage.legacy_path(resolved, kind), tmp_path)
+    assert storage.resolve_store_arg(tmp_path / "wiki", "wiki_root").store is live
+
+
+def test_a_path_strictly_inside_a_location_still_raises(tmp_path: Path) -> None:
+    """Rule 5 after the exemption: only the default-location root itself is exempt."""
+    _store(tmp_path)
+    (tmp_path / "wiki" / "sub").mkdir()
+    for given, kind in (
+        (tmp_path / "wiki" / "sub", "wiki_root"),
+        (tmp_path / "wiki" / "sub", "raw_root"),
+        (tmp_path / "raw", "wiki_root"),
+        (tmp_path / "wiki", "raw_root"),
+    ):
+        with pytest.raises(TypeError, match="inside a store location"):
+            storage.resolve_store_arg(given, kind)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kind", ["knowledge_root", "wiki_root", "raw_root"])
+def test_converting_a_path_never_opens_or_registers_a_store(tmp_path: Path, kind: Any) -> None:
+    """Defect 2: no store was open, so none is after; a later open behaves as without the call."""
+    d = tmp_path / "k"
+    (d / "wiki").mkdir(parents=True)
+    registered = local.store_locations()
+    live = set(facade_mod._OPEN_FACADES)
+    for given in (d, d / "wiki", d / "raw"):
+        storage.resolve_store_arg(given, kind)
+    storage.merge_legacy(None, **{kind: d})
+    storage.as_store(d)
+    assert set(facade_mod._OPEN_FACADES) == live
+    assert not facade_mod._RETAINED
+    assert local.store_locations() == registered
+    assert facade_mod._owning_facade(os.fspath(d / "wiki" / "a.md")) is None
+    # the process registry is what a later write consults: opening now registers once, as ever
+    opened = storage.open_facade(PLAIN, d, create=True)
+    assert facade_mod._owning_facade(os.fspath(d / "wiki" / "a.md")) is opened
+    assert set(local.store_locations()) - set(registered)
+
+
+def test_negative_control_facade_for_does_register(tmp_path: Path) -> None:
+    """The registry check above can fail: facade_for on the same directory registers it."""
+    d = tmp_path / "k"
+    d.mkdir()
+    registered = local.store_locations()
+    storage.facade_for(d, PLAIN)
+    assert facade_mod._RETAINED
+    assert local.store_locations() != registered
 
 
 def test_merge_legacy(tmp_path: Path) -> None:

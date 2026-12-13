@@ -24,7 +24,9 @@ LegacyWikiRoot, StoreArg``.
 
 The detached store of rule 6 is a store over a directory that belongs to no store (a
 scratch directory, a test ``tmp_path``). It is never registered anywhere, so nothing
-that looks a store up by path can find it.
+that looks a store up by path can find it. Converting a path never opens or registers a
+store: a path that no live store owns resolves to a detached one, so a function that
+never opened a store does not change where a later write in the process goes.
 """
 
 from __future__ import annotations
@@ -41,9 +43,11 @@ from athenaeum.storage.backends.files import (
 )
 from athenaeum.storage.facade import (
     _OPEN_FACADES,
+    _RETAINED,
+    _RETAINED_LOCK,
     StorageFacade,
     _detached_facade,
-    facade_for,
+    _is_root_of,
 )
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 
@@ -152,8 +156,25 @@ def _rebased(prefix: str) -> dict[str, NamespaceLayout]:
     return out
 
 
+def _live_root(path: str) -> StorageFacade | None:
+    """The live store whose knowledge root *path* is, or ``None``; never opens a store.
+
+    As :func:`~athenaeum.storage.facade.facade_for` picks among live stores: the newest
+    one somebody holds, else the newest one ``facade_for`` retained.
+    """
+    with _RETAINED_LOCK:
+        kept = {id(facade) for facade in _RETAINED.values()}
+        live = sorted(_OPEN_FACADES, key=lambda f: f._serial, reverse=True)
+        owned = [f for f in live if _is_root_of(f, path)]
+    return next((f for f in owned if id(f) not in kept), owned[0] if owned else None)
+
+
 def _matches(path: str, subdir: str) -> tuple[list[tuple[StorageFacade, str]], bool]:
-    """The live ``(store, location)`` pairs whose root *path* is, and whether it is inside one."""
+    """The live ``(store, location)`` pairs whose root *path* is, and whether it is inside one.
+
+    A path that is exactly the root of a store's default location is not "inside" it:
+    it names no ``subdir`` or surface of that store (rule 5's one exemption).
+    """
     found: list[tuple[StorageFacade, str]] = []
     inside = False
     for facade in sorted(list(_OPEN_FACADES), key=lambda f: f._serial, reverse=True):
@@ -163,6 +184,8 @@ def _matches(path: str, subdir: str) -> tuple[list[tuple[StorageFacade, str]], b
                 continue
             relative = _names(path, root)
             if relative is None:
+                continue
+            if name == DEFAULT_ADAPTER_NAME and relative == []:
                 continue
             inside = True
             if name == DEFAULT_ADAPTER_NAME:
@@ -182,24 +205,34 @@ def resolve_store_arg(
     identity, so ``/var/x`` and ``/private/var/x`` are one directory):
 
     1. A store is returned as it is.
-    2. A ``knowledge_root`` is :func:`~athenaeum.storage.facade.facade_for` of the path.
-    3. The ``wiki/`` (``raw/``) directory of a live store's default location, or of a
-       knowledge-root directory no store is open on, is that store's default location.
+    2. A ``knowledge_root`` that is the root of a live store is that store. Any other
+       ``knowledge_root`` gets a detached store over the directory with the
+       knowledge-root layout (rule 6's shape; nothing is opened or registered).
+    3. The ``wiki/`` (``raw/``) directory of a live store's default location is that
+       store's default location.
     4. The root of a live store's other location (a surface) is that location.
-    5. Any other path inside a store's location raises :class:`TypeError`.
-    6. A directory no store owns gets a detached store: its one location is that
-       directory, with the names a ``wiki/`` (``raw/``) directory holds at its top. It
-       is registered nowhere and is never found by a path lookup.
+    5. Any other path strictly inside a store's location raises :class:`TypeError`.
+       The root of a live store's default location is not such a path: for a
+       ``wiki_root`` or ``raw_root`` it falls to rule 6, as it does with no store open.
+    6. A directory no store owns (or the default-location root of rule 5) gets a
+       detached store: its one location is that directory, with the names a ``wiki/``
+       (``raw/``) directory holds at its top. It is registered nowhere and is never
+       found by a path lookup. Writes through it are as unbound as a bare path's were.
 
-    *config* is only used by rule 2 (:func:`facade_for`'s own argument).
+    No rule opens or registers a store, so converting a path leaves later writes in the
+    process where they went before. *config* is accepted for the callers of
+    :func:`as_store` and is not used: only a store opened elsewhere is ever returned.
     """
     if kind not in _KINDS:
         raise ValueError(f"kind must be one of {_KINDS}, not {kind!r}")
     if isinstance(arg, StorageFacade):
         return Resolved(arg, None if kind == "knowledge_root" else DEFAULT_ADAPTER_NAME)
-    if kind == "knowledge_root":
-        return Resolved(facade_for(arg, config), None)
     path = os.path.abspath(os.fspath(arg))
+    if kind == "knowledge_root":
+        live = _live_root(path)
+        if live is not None:
+            return Resolved(live, None)
+        return Resolved(_detached_facade(Path(path), KNOWLEDGE_ROOT_LAYOUT), None)
     subdir = _SUBDIR[kind]
     found, inside = _matches(path, subdir)
     if found:
@@ -208,9 +241,6 @@ def resolve_store_arg(
         raise _refusal(
             path, kind, f"it is inside a store location but is not its {subdir}/ or surface root"
         )
-    parent = os.path.dirname(path)
-    if os.path.basename(path) == subdir and os.path.isdir(parent):
-        return Resolved(facade_for(parent), DEFAULT_ADAPTER_NAME)
     return Resolved(_detached_facade(Path(path), _rebased(subdir)), DEFAULT_ADAPTER_NAME)
 
 
@@ -218,7 +248,7 @@ def as_store(
     store_or_root: StoreArg,
     config: dict[str, Any] | None = None,
 ) -> StorageFacade:
-    """A :class:`StorageFacade` unchanged, or :func:`facade_for` of a root path.
+    """A :class:`StorageFacade` unchanged, or the store a root path stands for.
 
     Transitional (athenaeum#3898, plan athenaeum#3275): a function being converted
     from a ``knowledge_root`` parameter to a store keeps accepting either while its
