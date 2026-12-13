@@ -149,14 +149,14 @@ undo area for the undo window. The CHANGELOG block lists each one with its step.
 ## I want to upgrade to 0.33.0 and move my cache-dir data into the store
 
 0.33.0 moves ledgers and the drop quarantine that older releases kept in the machine
-cache dir into the knowledge store. After you upgrade, a store that still
+cache dir into the knowledge directory. After you upgrade, a store that still
 has data in the old form is refused: `athenaeum run` (with or without `--dry-run`)
 exits `2` and names `athenaeum storage migrate`. A fresh store, or one with nothing to
 move, is never refused. The full list of steps is the 0.33.0 "Upgrading from 0.32.0"
 block in the [CHANGELOG](../../CHANGELOG.md#0330---2026-12-03); the command's flags are
 in the [`athenaeum storage migrate` reference](../reference/cli.md#athenaeum-storage-migrate).
 
-1. Check which knowledge root the command will use. It defaults to `~/knowledge`; pass
+1. Check which knowledge directory the command will use. It defaults to `~/knowledge`; pass
    `--path <knowledge dir>` to name another, on both the dry run and the apply.
 2. Dry run. It lists each pending step and the locations it would move, and writes
    nothing:
@@ -212,7 +212,7 @@ step. Then apply again.
 
 ## I want to check my config for removed or unknown keys before an upgrade takes over
 
-Run `athenaeum doctor` after upgrading and before the next scheduled run.
+Run `athenaeum doctor` after upgrading and before the next nightly run.
 Its `removed_config_keys` row reads your `athenaeum.yaml` against the current
 schema:
 
@@ -245,7 +245,7 @@ venv) only warns; it never blocks a deploy. Override the command with
 
 ## I want to know why page de-duplication now runs on my install
 
-Page de-duplication has no switch any more. Every librarian run compares
+Page de-duplication has no switch any more. Every nightly run compares
 near-duplicate wiki pages and queues merge proposals for you to review. Earlier
 versions did this only when `librarian.comparator_enabled` (or the environment
 variable `ATHENAEUM_COMPARATOR_ENABLED`) was on, so an install that never set it
@@ -260,13 +260,13 @@ it to clear the notice. From 0.35.0 the `librarian.comparator_enabled` yaml key
 no longer gets a notice (its two-minor notice window ended) and is ignored
 silently, so delete it from `athenaeum.yaml`.
 
-## I want to check before the first scheduled run whether an upgrade left vault data undeclared
+## I want to check before the first nightly run whether an upgrade left vault data undeclared
 
 After upgrading to 0.32.0, an unattended `athenaeum run` refuses to start when
 the installation maps a class outside the corpus (for example
 `storage.mapping: {pii: excluded}`) and no `storage.routes` rule names the
 fields. `athenaeum doctor` already checks this, read-only, so run it once after
-`pip install -U` and before the next scheduled run:
+`pip install -U` and before the next nightly run:
 
 - `[FAIL] undeclared_vault_data` (exit `1`): a `storage.mapping` entry points at
   a location outside the corpus and no rule names it. `run` and the contact
@@ -336,7 +336,7 @@ and never printed a deprecation warning, so there is no warning to watch
 for. If a cron job, wrapper script, or hook calls `athenaeum
 rebuild-index`, change it to call `athenaeum reindex` instead.
 
-`athenaeum run` doesn't just add to your knowledge base — once a
+`athenaeum run` doesn't just add to your knowledge directory — once a
 non-contradictory cluster has been compiled into its canonical
 `wiki/auto-<topic>.md` entry, the move-then-retire pass **moves** each
 underlying raw fact into the wiki entry (as an origin-traced footnote) and
@@ -350,10 +350,10 @@ through your storage medium after it.
 
 Earlier releases moved the spend ledger (`spend.jsonl`), the LLM-schema
 observation ledger (`_llm_schema_observations.jsonl`), and the push-records
-ledger (`_push_records.jsonl`) out of the knowledge root and into your
+ledger (`_push_records.jsonl`) out of the knowledge directory and into your
 cache directory, and for a while athenaeum logged a one-time warning per
 process if it found a leftover copy of one of these files still sitting at
-its old knowledge-root location.
+its old knowledge directory location.
 
 Those warnings are gone. If a leftover ledger from before that move is
 still sitting at the old location, athenaeum now simply ignores it — it is
@@ -617,7 +617,7 @@ in 0.24.0, with no deprecation period and no replacement:
 | `athenaeum paste-cleanup` |
 
 **If you are upgrading from an older release and still have the pre-fix data
-on disk** (for example, you skipped several releases, or your knowledge base
+on disk** (for example, you skipped several releases, or your knowledge directory
 predates the engine fix each command was written around), run the command you
 need on your *current, pre-upgrade* release before upgrading — each one is
 dry-run by default, so you can check first whether it finds anything to do.

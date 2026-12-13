@@ -419,6 +419,7 @@ wa2-models,tests/test_generic_heading_gate_3538.py
 wb17-recall-surfaces,tests/test_generic_read_surfaces.py
 wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
+wx-shared,tests/test_glossary_terms.py
 wb25-ops-host,tests/test_harness_recording.py
 wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py

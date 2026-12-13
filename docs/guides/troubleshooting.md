@@ -21,7 +21,7 @@ no writes; a failed check prints what is wrong and the command or doc that
 fixes it, and exits non-zero. Run it before working through the tables
 below.
 
-## Recall and the sidecar
+## Per-turn recall
 
 | Symptom | Check |
 |---|---|
@@ -30,7 +30,7 @@ below.
 | No context injected on user turns | Run `sqlite3 ~/.cache/athenaeum/wiki-index.db 'select count(*) from wiki'` — should be > 0 |
 | Vector backend silent | The per-turn hook is fail-silent by design; pipe the hook's stdin JSON into `athenaeum context --stdin-json` to see the real error — usually the vector extra is missing. See [Vector search](vector-search.md). |
 | `query-topics` not returning topics | Under the default Anthropic provider: `cat ~/.cache/athenaeum/config.env` — should contain `ANTHROPIC_API_KEY=...`. Under `llm.provider: claude-cli`, no key is needed — run `athenaeum context --stdin-json` directly to see the real error instead. |
-| Hook ran "green" but recall never fires | Check the settings snippet was merged correctly: `grep UserPromptSubmit ~/.claude/settings.json`. See [Passive recall via hooks](sidecar.md). |
+| Hook ran "green" but recall never fires | Check the settings snippet was merged correctly: `grep UserPromptSubmit ~/.claude/settings.json`. See [Per-turn recall via hooks](sidecar.md). |
 | A hook seems to ignore an `athenaeum.yaml` change | `AUTO_RECALL` / `SEARCH_BACKEND` exports in your shell profile beat the cached config — check your shell environment before the yaml. |
 
 ## Claude Code auth
@@ -54,7 +54,7 @@ below.
 |---|---|
 | A run ended with `Done (DEGRADED — budget exhausted)` | The run hit its API-call ceiling (`ATHENAEUM_MAX_API_CALLS`, default 800) or file batch cap and wrote `wiki/_deferred_work.md`. The deferred files stay on disk and are picked up automatically by the next run. A degraded run exits `0` by default; pass `--strict-budget` for exit-code-based alerting. See [Upgrading](upgrading.md) and [reference/exit-codes.md](../reference/exit-codes.md). |
 | A script needs to distinguish "graceful stop" from "was killed" | Both used to collapse to exit `124`. They no longer do: `75` is athenaeum's own internal wall-clock deadline (resumable, partial progress committed) or the run lock being held by another process; `124` is reserved for an externally-delivered kill signal. Full contract: [reference/exit-codes.md](../reference/exit-codes.md). |
-| Two overlapping invocations (nightly cron + manual) seem to race | `run`, `ingest`, `reindex`, and `session-end` are single-flight against each other on the same knowledge root via a shared run lock — one waits or exits `EXIT_LOCK_HELD` rather than racing wiki writes or the budget. |
+| Two overlapping invocations (nightly cron + manual) seem to race | `run`, `ingest`, `reindex`, and `session-end` are single-flight against each other on the same knowledge directory via a shared run lock — one waits or exits `EXIT_LOCK_HELD` rather than racing wiki writes or the budget. |
 
 ## Deploy freshness
 
@@ -83,7 +83,7 @@ These are intentional for the current release line, not things to debug:
 
 ## See also
 
-- Guides — [Daily operation](daily-operation.md) · [Passive recall via hooks](sidecar.md) · [Vector search](vector-search.md) · [Upgrading](upgrading.md) · [Answering pending decisions](decisions.md)
+- Guides — [Daily operation](daily-operation.md) · [Per-turn recall via hooks](sidecar.md) · [Vector search](vector-search.md) · [Upgrading](upgrading.md) · [Answering pending decisions](decisions.md)
 - Modules — [recall](../modules/recall.md) · [mcp](../modules/mcp.md)
 - Design — [recall architecture](../design/recall-architecture.md) · [security posture](../design/security-posture.md)
 - Reference — [exit codes](../reference/exit-codes.md) · [configuration](../reference/configuration.md)

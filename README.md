@@ -83,7 +83,7 @@ Run it again once you have finished the quick start (through
 run the `claude mcp add` line above; `init`, `doctor`, `run` and `session-end`
 do not register the server, so it stays `WARN` until you do. `hooks` stays
 a `WARN` because the per-turn recall hook is optional and the quick start does
-not wire it (see [Passive recall via hooks](docs/guides/sidecar.md)).
+not wire it (see [Per-turn recall via hooks](docs/guides/sidecar.md)).
 The session-start, session-end and pre-compact hooks ship as the
 `athenaeum-claude-lifecycle` console script, with one subcommand per hook; the same
 guide lists them and the `settings.json` entries that register them.
@@ -123,8 +123,9 @@ athenaeum decisions list   # anything the pipeline refused to resolve on its own
 ```
 
 → [Daily operation](docs/guides/daily-operation.md) ·
-[Passive recall via hooks](docs/guides/sidecar.md) ·
-[MCP tool reference](docs/modules/mcp.md)
+[Per-turn recall via hooks](docs/guides/sidecar.md) ·
+[MCP tool reference](docs/modules/mcp.md) ·
+[Glossary](docs/glossary.md)
 
 <p align="center">
   <img src="https://github.com/Kromatic-Innovation/athenaeum/raw/main/docs/assets/athena.png" alt="Athena with her owl companion, holding an open book showing a knowledge graph" width="360">
@@ -140,7 +141,7 @@ a human authority.
 
 Athenaeum is a memory layer that sits outside any one agent session. Agents **write**
 observations to an append-only intake log. A separate compiler — **the librarian** — turns
-that raw stream into a structured, deduplicated **wiki** of entities. A **sidecar** injects
+that raw stream into a structured, deduplicated **wiki** of entities. **Per-turn recall** injects
 the relevant slice of that wiki back into context automatically, on every turn.
 
 The result is memory that survives across sessions, across agents, and across a team — not
@@ -214,8 +215,8 @@ model calls every night; the cost, bounds and off switch are in
 [guides/nightly-cost](docs/guides/nightly-cost.md).
 
 **Recall happens without being asked.** Memory an agent has to remember to look things up
-in is memory that goes unused. A sidecar injects the relevant slice of the wiki into
-context on every turn, no tool call required. → [guides/sidecar](docs/guides/sidecar.md)
+in is memory that goes unused. Per-turn recall injects the relevant slice of the wiki into
+context on every turn, no tool call required. → [Per-turn recall via hooks](docs/guides/sidecar.md)
 
 **Runs on an API key or your Claude subscription.** Metering a separate API key for a
 nightly batch job is a barrier when you already pay for Claude Code. One provider seam, two

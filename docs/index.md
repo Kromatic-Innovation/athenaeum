@@ -106,6 +106,7 @@ integrating anything.
   `[0.23.5]` changelog section.
 - [Changelog archive](../CHANGELOG-archive.md) — the release sections for 0.24.0 and older,
   moved out of `CHANGELOG.md` unchanged.
+- [Glossary](glossary.md) — one term per concept, with the retired synonyms.
 
 ## Extending
 

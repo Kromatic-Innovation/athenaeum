@@ -220,7 +220,7 @@ claude mcp add --scope user athenaeum -- athenaeum serve --path ~/knowledge
 For Claude Desktop, Cursor and other local clients, follow
 [Other clients and platforms](clients.md) (use absolute paths for both the binary and
 `--path`) or [Cursor](cursor.md). For per-turn recall in Claude Code, see
-[Sidecar](sidecar.md).
+[Per-turn recall via hooks](sidecar.md).
 
 Then ask the assistant something only the shared pages can answer ("what is in the
 sourdough recipe?"). It calls `recall`, and the result includes the shared page with

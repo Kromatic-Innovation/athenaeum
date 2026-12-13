@@ -50,7 +50,7 @@ prompt.
 
 ### How to opt in
 
-Set the key in `athenaeum.yaml` at the knowledge root:
+Set the key in `athenaeum.yaml` at the knowledge directory:
 
 ```yaml
 storage:

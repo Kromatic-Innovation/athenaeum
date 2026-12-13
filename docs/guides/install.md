@@ -48,7 +48,7 @@ the declared floor to 3.13, so anything older is a version pip could only
 have chosen for an older interpreter — you are on the wrong interpreter, not
 looking at a broken install.
 
-## I want a knowledge base to start from
+## I want a knowledge directory to start from
 
 ```bash
 athenaeum init                  # default: ~/knowledge
@@ -126,7 +126,7 @@ All checks passed, with 4 warning(s).
 
 ## I want first-person facts ("I prefer...") to land on my own page
 
-A fresh knowledge base has no page for you, so a note like "I prefer terse
+A fresh knowledge directory has no page for you, so a note like "I prefer terse
 status updates" has nowhere to attach and is dropped by the compile. Tell
 Athenaeum who the owner is, once:
 
@@ -139,7 +139,7 @@ athenaeum init --path ~/my-knowledge --owner-name "Ada Example"     # the same t
 `owner set` is non-interactive and idempotent. It creates your person page in
 `wiki/` and records `owner.uid` plus your name and aliases in
 `athenaeum.yaml`, leaving every other key and comment in that file untouched,
-so an existing knowledge base can opt in. Running it again changes nothing; a
+so an existing knowledge directory can opt in. Running it again changes nothing; a
 new `--alias` adds only that alias. Use full names (two or more words): the
 name matcher ignores single-word aliases, and `owner set` warns when you pass
 one. Pass `--path` to point it at a knowledge directory other than the default.
@@ -223,15 +223,15 @@ claude mcp add --scope user athenaeum -- athenaeum serve --path ~/knowledge
 ```
 
 That gives an agent `remember`/`recall` and the decision-queue tools. For a
-fully passive recall experience (no explicit tool calls needed on every
-turn), see [Passive recall via hooks](sidecar.md); for bridging Claude
+fully automatic experience with per-turn recall (no explicit tool calls needed on every
+turn), see [Per-turn recall via hooks](sidecar.md); for bridging Claude
 Code's own auto-memory files into Athenaeum's intake, see
 [Claude Code auto-memory integration](claude-code.md).
 
 ## I use a client other than Claude Code, or Linux or Windows
 
 Claude Desktop, Cursor, and other local (stdio) MCP clients can use the MCP
-tools, without auto-recall; ChatGPT and Grok are not supported; Linux is
+tools, without per-turn recall; ChatGPT and Grok are not supported; Linux is
 supported and Windows is not. See
 [Other clients and platforms](clients.md).
 
@@ -290,7 +290,7 @@ athenaeum serve --path ~/knowledge --audience ops
 ```
 
 Untagged pages fail closed for a restricted audience; the owner (no
-audience pinned) still sees everything. See [Passive recall via
+audience pinned) still sees everything. See [Per-turn recall via
 hooks](sidecar.md) and the module reference for the exact predicate.
 
 ## I want semantic (vector) recall, not just keyword search
@@ -356,7 +356,7 @@ git checkout "$(git describe --tags --abbrev=0)"
 
 Installing the package and registering the MCP server does not, by itself,
 put anything on a timer. Two different things can run without you present —
-a sidecar reacting to a live Claude Code session, and a compile step you
+per-turn recall reacting to a live Claude Code session, and a compile step you
 schedule yourself — and they write and spend very differently.
 
 | What | When it fires | What it writes | What it can spend |
@@ -365,7 +365,7 @@ schedule yourself — and they write and spend very differently.
 | UserPromptSubmit hook (`user-prompt-recall.sh`, via the packaged Claude Code adapter) | Every user turn, only if wired | One row per rendered recall hit, appended to a push-record ledger under the cache dir | Up to one small-model LLM call per turn for topic extraction, bounded by a short timeout — skipped entirely (falls back to a regex extractor, $0) with no cached API key, and never metered at all under the Claude-subscription provider |
 | PreCompact hook (`pre-compact-save.sh`) | Before Claude Code compacts context, only if wired | Nothing on disk — emits one reminder for the model to call `remember` | None |
 | `remember` (MCP tool) | Whenever an agent calls it, in any session | One markdown file per observation under `<knowledge_root>/raw/claude-session/` | None — a plain file write |
-| The librarian compile (`athenaeum run`) | **Only if you schedule it.** Neither `athenaeum init` nor the hook install above puts this on a timer — see "Nothing compiles itself" below | Compiled entity pages under `<knowledge_root>/wiki/`, one git commit per run (the knowledge root is a git repository), a lockfile held for the run's duration, and, after the compile, the search index under the cache dir for the pages it changed | Up to the run's API-call budget (800 calls by default, `--max-api-calls` to override) and, under the metered API provider, a default limit of $10 per run and $20 per day (`spend.max_usd_per_run` and `spend.max_usd_per_day`; set a key to `null` for no limit, and `athenaeum doctor` shows what is in force); $0 under the Claude-subscription provider; always bounded by a wall-clock deadline regardless of provider. The index refresh after the compile is local CPU work with no API spend; see "`run` refreshes the search index" below |
+| The librarian compile (`athenaeum run`) | **Only if you schedule it.** Neither `athenaeum init` nor the hook install above puts this on a timer — see "Nothing compiles itself" below | Compiled entity pages under `<knowledge_root>/wiki/`, one git commit per run (the knowledge directory is a git repository), a lockfile held for the run's duration, and, after the compile, the search index under the cache dir for the pages it changed | Up to the run's API-call budget (800 calls by default, `--max-api-calls` to override) and, under the metered API provider, a default limit of $10 per run and $20 per day (`spend.max_usd_per_run` and `spend.max_usd_per_day`; set a key to `null` for no limit, and `athenaeum doctor` shows what is in force); $0 under the Claude-subscription provider; always bounded by a wall-clock deadline regardless of provider. The index refresh after the compile is local CPU work with no API spend; see "`run` refreshes the search index" below |
 | SessionEnd index rebuild (`rebuild-index.sh`) | Every session end — **this is wired by the example `settings-snippet.json` itself** (a live `"SessionEnd"` block, detached with `nohup`), not an opt-in the operator adds | The same index files as the SessionStart background job, plus its own rebuild log | Same as that background job: local embedding compute only, no API spend |
 | Stop-hook validator (`stop-hook-validate.sh`) | Session stop — **opt-in**; there is no `"Stop"` entry in the example settings snippet, so this one the operator must wire themselves | Nothing — prints warnings to stderr only | None; exits `2` only under `VALIDATE_MODE=block` |
 
@@ -380,7 +380,7 @@ growing raw backlog either way.
 
 **`run` refreshes the search index.** After its compile, `athenaeum run`
 brings the search index up to date with the pages it wrote and the raw notes
-it deleted, so `recall` right after a scheduled run returns the compiled
+it deleted, so `recall` right after a nightly run returns the compiled
 pages. The refresh embeds only the pages that changed, on the CPU, and makes
 no model calls. Measured on a 12-vCPU Linux container, it adds about 4 s to a
 run that changes 5 pages on the default `vector` backend, and under 0.2 s on
@@ -409,7 +409,7 @@ and comparing `athenaeum --version` against the PyPI badge is how you find
 out.
 
 **API key.** With no `ANTHROPIC_API_KEY` cached and no `llm.provider:
-claude-cli`, the per-turn sidecar does not fail — topic extraction quietly
+claude-cli`, per-turn recall does not fail — topic extraction quietly
 falls back to a regex-and-stopword extractor, so recall still works with
 less topic awareness. The shipped `session-start-recall.sh` does print a
 warning for this (`No ANTHROPIC_API_KEY cached — LLM topic extraction will
@@ -503,4 +503,4 @@ upgrade one minor at a time) is covered in
 - Modules — [librarian](../modules/librarian.md) · [mcp](../modules/mcp.md)
 - Design — [security posture](../design/security-posture.md) (§2.1, audience scoping)
 - Reference — [configuration](../reference/configuration.md) · [exit codes](../reference/exit-codes.md)
-- Guides — [Claude Code integration](claude-code.md) · [Other clients and platforms](clients.md) · [Passive recall via hooks](sidecar.md) · [Vector search](vector-search.md) · [Troubleshooting](troubleshooting.md)
+- Guides — [Claude Code integration](claude-code.md) · [Other clients and platforms](clients.md) · [Per-turn recall via hooks](sidecar.md) · [Vector search](vector-search.md) · [Troubleshooting](troubleshooting.md)

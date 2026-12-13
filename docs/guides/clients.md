@@ -5,18 +5,18 @@
 Athenaeum's MCP server (`athenaeum serve`) speaks MCP over **stdio by default** — no
 network listener, no authentication — and over **streamable HTTP** when you opt in and
 deploy it yourself behind TLS and an external OIDC provider, which is
-[Remote mode](remote.md). Auto-recall (context injected on every turn without a tool
+[Remote mode](remote.md). Per-turn recall (context injected on every turn without a tool
 call) exists only through Claude Code's hooks. Those two facts decide what works
 where.
 
 | Client | Status | What you get |
 |---|---|---|
-| Claude Code | Works, supported | All MCP tools **and** auto-recall via hooks — see [Passive recall via hooks](sidecar.md) |
+| Claude Code | Works, supported | All MCP tools **and** per-turn recall via hooks — see [Per-turn recall via hooks](sidecar.md) |
 | Cursor | Works | All MCP tools by explicit call; see [Cursor guide](cursor.md) |
-| Claude Desktop, other local (stdio) MCP clients | Works | All MCP tools, by **explicit tool call only** — no auto-recall |
-| Grok Build | Not yet probed | All MCP tools by explicit call, no auto-recall, as xAI documents it — see [I want to use Grok Build](#i-want-to-use-grok-build) |
-| ChatGPT | Needs remote mode | All MCP tools by explicit call, no auto-recall — once you deploy [Remote mode](remote.md) |
-| Grok apps (grok.com, iOS, Android) | Needs remote mode | All MCP tools by explicit call, no auto-recall — once you deploy [Remote mode](remote.md) |
+| Claude Desktop, other local (stdio) MCP clients | Works | All MCP tools, by **explicit tool call only** — no per-turn recall |
+| Grok Build | Not yet probed | All MCP tools by explicit call, no per-turn recall, as xAI documents it — see [I want to use Grok Build](#i-want-to-use-grok-build) |
+| ChatGPT | Needs remote mode | All MCP tools by explicit call, no per-turn recall — once you deploy [Remote mode](remote.md) |
+| Grok apps (grok.com, iOS, Android) | Needs remote mode | All MCP tools by explicit call, no per-turn recall — once you deploy [Remote mode](remote.md) |
 | xAI API | Out of scope | — |
 | OpenAI Codex | Static snapshot | A periodically refreshed context file — see [Codex context file](codex.md) |
 
@@ -30,13 +30,13 @@ measurement published yet. The method is in
 ## I want to use Claude Code
 
 It works and is supported (see the [published measurement](../measurements/recall-metrics-real-sessions-2026-11-15.md)). Register the server and wire the hooks: [Install](install.md) and
-[Passive recall via hooks](sidecar.md).
+[Per-turn recall via hooks](sidecar.md).
 
 ## I want to use Claude Desktop, Cursor, or another local MCP client
 
 Any client that can launch a local process over stdio can run `athenaeum serve`.
 The model gets every MCP tool (`remember`, `recall`, the decision-queue tools), but
-it calls them only when it decides to — there is no per-turn auto-recall outside
+it calls them only when it decides to — there is no per-turn recall outside
 Claude Code. **Cursor has its own guide** — see [Cursor](cursor.md) for setup, the
 Claude Code hook passthrough, and what it does not do. Further Cursor work is
 tracked in the
@@ -97,7 +97,7 @@ not a tested athenaeum installation, pending a report from the Grok Build probe.
    ```
 
    Use absolute paths for both the binary and `--path` — adjust them to wherever
-   your own virtualenv and knowledge store actually live.
+   your own virtualenv and knowledge directory actually live.
 
 Two things set Grok Build apart from a generic stdio client:
 
@@ -109,9 +109,9 @@ Two things set Grok Build apart from a generic stdio client:
   that applies to any MCP client talking to a different model provider.
 
 Grok Build gets every MCP tool by **explicit tool call only** — there is no
-per-turn auto-recall on Grok Build, the same limitation other local (stdio)
+per-turn recall on Grok Build, the same limitation other local (stdio)
 clients have above. For the fuller host analysis (including why no Grok surface
-gets Tier-1 auto-recall), see the
+gets Tier-1 per-turn recall), see the
 [Grok host design note](https://github.com/Kromatic-Innovation/athenaeum/pull/2369)
 — landing separately and not yet merged as of this writing.
 
@@ -136,7 +136,7 @@ call, not a host that registers a connector, so there is nothing to serve it to.
 
 **Do not expose `athenaeum serve` through a stdio-to-HTTP proxy and a public tunnel**
 to work around any of this. That server has no authentication: anyone who finds the
-URL can read and write your entire knowledge store. Remote mode is the supported path
+URL can read and write your entire knowledge directory. Remote mode is the supported path
 precisely because it does not skip the authorization server — and with no issuer
 configured, `athenaeum serve --transport http` refuses a non-loopback bind outright.
 
@@ -159,5 +159,5 @@ Codex reads. See [Codex context file](codex.md).
 
 ## See also
 
-- Guides — [Cursor](cursor.md) · [Install](install.md) · [Passive recall via hooks](sidecar.md) · [Codex context file](codex.md) · [Troubleshooting](troubleshooting.md)
+- Guides — [Cursor](cursor.md) · [Install](install.md) · [Per-turn recall via hooks](sidecar.md) · [Codex context file](codex.md) · [Troubleshooting](troubleshooting.md)
 - Modules — [mcp](../modules/mcp.md) · [recall](../modules/recall.md)
