@@ -682,6 +682,7 @@ wb17-recall-surfaces,tests/test_resolve_handles.py
 wa2-models,tests/test_resolved_semantic_match.py
 wa2-models,tests/test_resolver_inputs.py
 wa2-models,tests/test_resolver_trust_overrides.py
+wb09-retire-erasure,tests/test_retire_contact_cascade_open_store.py
 wb09-retire-erasure,tests/test_retire_index_sweep_682.py
 wb09-retire-erasure,tests/test_retire_ledger_eligibility.py
 wb09-retire-erasure,tests/test_retire_live_session_guard.py
