@@ -49,7 +49,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +61,7 @@ from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.principals import PrincipalsError, load_configured_principals
 from athenaeum.access.vocab import Right
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, ConflictError, dir_view, local, target_root
+from athenaeum.storage import ConflictError, dir_view, local, target_root
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ __all__ = [
     "require_full_fingerprint",
     "sightings",
     "start_link",
+    "store_location",
     "store_root_for",
     "write_members_view",
     "writer_rows",
@@ -121,7 +122,7 @@ _MAX_RECORD_BYTES = 65_536
 _FINGERPRINT_BODY = re.compile(r"[A-Za-z0-9+/]{43}")
 _PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
 _RECORD_ID = re.compile(r"[0-9a-f]{32}")
-_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z")
 _OWN_PERSON = "self"
 _LABEL_LIMIT = 120
 
@@ -139,6 +140,22 @@ class WritersRefused(WritersError):
 
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _utcnow() -> datetime:
+    """The current UTC time; the one clock read an introduction's date comes from."""
+    return datetime.now(UTC)
+
+
+def _parse_at(text: str) -> datetime:
+    """The instant of a record's ``at`` (whole seconds, or microseconds after a point)."""
+    fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in text else "%Y-%m-%dT%H:%M:%SZ"
+    return datetime.strptime(text, fmt).replace(tzinfo=UTC)
+
+
+def _order(item: Introduction) -> tuple[datetime, str]:
+    """The order introductions apply in: ``at`` as an instant, then the record id."""
+    return (_parse_at(item.at), item.id)
 
 
 def _canonical(obj: Mapping[str, Any]) -> bytes:
@@ -229,7 +246,8 @@ def _authorize(
     """Refuse unless *context* may perform the registered act *name* on *store_id*.
 
     The act rule of :mod:`athenaeum.access.acts` (the right held, the channel local),
-    checked against the store's own location in the policy rather than the default one.
+    checked on :func:`store_location`, the same location the store's directory comes from.
+    A store an ``access:`` policy does not describe is refused.
     """
     right = acts.required_right(name)
     if right is None:
@@ -237,13 +255,7 @@ def _authorize(
     unusable = acts.config_unusable(knowledge_root)
     if unusable is not None:
         raise WritersRefused("refused: not-permitted (athenaeum.yaml cannot be trusted)")
-    location = DEFAULT_ADAPTER_NAME
-    try:
-        block = load_policy(dict(config) if config is not None else None).stores.get(store_id)
-    except PolicyError:
-        block = None
-    if block is not None and isinstance(block.get("location"), str):
-        location = str(block["location"])
+    location = store_location(store_id, config)
     verdict = authorizer(
         dict(config) if config is not None else None,
         knowledge_root if knowledge_root is not None else ".",
@@ -352,19 +364,38 @@ def _parse_acceptance(value: Any) -> str | dict[str, int]:
     )
 
 
-def store_root_for(store_id: str, config: Mapping[str, Any] | None, knowledge_root: Path) -> Path:
-    """The directory that holds *store_id*'s ``_store/`` folder.
+def store_location(store_id: str, config: Mapping[str, Any] | None) -> str:
+    """The storage location of *store_id*: the one name authorization and the store root use.
 
-    The policy's ``stores.<id>.location`` names the storage location; with no such entry the
-    id itself is the location name (``main`` is the default wiki surface).
+    With an ``access:`` policy, the store must be described in ``stores:`` with a
+    ``location``, and that is the answer; otherwise :class:`WritersRefused` (fail closed).
+    A single-user install (no ``access:`` block) has no stores block: the id itself is the
+    location name (the default wiki surface is ``DEFAULT_ADAPTER_NAME``).
     """
     _store_id(store_id)
     try:
         policy = load_policy(dict(config) if config is not None else None)
     except PolicyError as exc:
         raise WritersError(f"the access policy does not compile: {exc}") from exc
+    if policy.is_single_owner:
+        return store_id
     block = policy.stores.get(store_id)
-    location = block.get("location", store_id) if block is not None else store_id
+    location = block.get("location") if block is not None else None
+    if not isinstance(location, str) or not location:
+        raise WritersRefused(
+            f"refused: store {store_id!r} is not described in the access policy's stores "
+            "with a location"
+        )
+    return location
+
+
+def store_root_for(store_id: str, config: Mapping[str, Any] | None, knowledge_root: Path) -> Path:
+    """The directory that holds *store_id*'s ``_store/`` folder: the root of :func:`store_location`.
+
+    Raises what :func:`store_location` raises, so a store the policy does not describe is
+    refused before anything is read or written.
+    """
+    location = store_location(store_id, config)
     try:
         return target_root(
             str(location), dict(config) if config is not None else None, knowledge_root
@@ -499,6 +530,11 @@ class Introduction:
     person: str | None
     introducer: str
     at: str
+    #: For an introduction just written: whether the set this installation honours,
+    #: re-evaluated right after, has the intended outcome (an ``accept`` is in it, a
+    #: ``remove`` is out of it). ``False`` only for an ``accept`` under ``{quorum: k}``,
+    #: which may need more signers.
+    effective: bool = True
 
 
 @dataclass(frozen=True)
@@ -536,6 +572,20 @@ def _introduction_payload(
     }
 
 
+def _next_at(store_root: Path | str, store_id: str, fingerprint: str, now: datetime) -> str:
+    """A date strictly after every introduction already in the store for *fingerprint*.
+
+    *now* with microseconds, or one microsecond after the latest existing introduction of
+    that fingerprint when *now* is not later (the same second, or a skewed peer's clock),
+    so an ``accept`` and a ``remove`` order as they were made.
+    """
+    existing, _ = _read_introductions(store_root, store_id)
+    latest = max((_parse_at(i.at) for i in existing if i.fingerprint == fingerprint), default=None)
+    if latest is not None and now <= latest:
+        now = latest + timedelta(microseconds=1)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _write_introduction(
     action: str,
     act: str,
@@ -564,7 +614,14 @@ def _write_introduction(
         own = install_key.installation_id(cache_dir)[1]
     except install_key.InstallKeyError as exc:
         raise WritersRefused(f"refused: the installation key is unusable ({exc})") from exc
-    when = at or _now()
+    seeds = registry_members(knowledge_root, config) if knowledge_root else {}
+    if action == "remove" and (fingerprint == own or fingerprint in seeds):
+        who = "this installation" if fingerprint == own else "listed in the principals registry"
+        raise WritersRefused(
+            f"refused: {fingerprint} is {who} and cannot be removed here by an introduction; "
+            "nothing was written"
+        )
+    when = at or _next_at(store_root, store_id, fingerprint, _utcnow())
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
     canonical = _canonical(payload)
     pub, sig = _sign(INTRODUCTION_DOMAIN, canonical, cache_dir)
@@ -574,33 +631,26 @@ def _write_introduction(
         f"{_INTRODUCTIONS_DIR}/{rid}.json",
         {"payload": payload, "public_key": _b64(pub), "sig": _b64(sig)},
     )
-    _refresh_members_view(store_id, store_root, own, config, knowledge_root)
-    return Introduction(rid, action, store_id, fingerprint, person, own, when)
-
-
-def _refresh_members_view(
-    store_id: str,
-    store_root: Path | str,
-    own: str,
-    config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None,
-) -> None:
-    """Rewrite ``_store/members.yaml`` from the set this installation now honours.
-
-    The introduction is already written; the view is derived, so a failure to write it
-    is logged and does not undo the act.
-    """
+    acceptance = acceptance_from_config(config)
+    members = accepted_writers(
+        store_root,
+        store_id=store_id,
+        own_fingerprint=own,
+        acceptance=acceptance,
+        local_members=seeds,
+    )
     try:
-        members = accepted_writers(
-            store_root,
-            store_id=store_id,
-            own_fingerprint=own,
-            acceptance=acceptance_from_config(config),
-            local_members=registry_members(knowledge_root, config) if knowledge_root else None,
-        )
         write_members_view(store_root, members)
     except Exception as exc:  # noqa: BLE001 - a derived view never fails the act
         log.warning("writers: members.yaml not refreshed (%s)", exc)
+    effective = (fingerprint in members) == (action == "accept")
+    if not effective and not (action == "accept" and isinstance(acceptance, dict)):
+        outcome = "does not honour" if action == "accept" else "still honours"
+        raise WritersRefused(
+            f"refused: the {action} introduction {rid} was written, but re-evaluating the "
+            f"store {outcome} {fingerprint}; inspect `athenaeum writers list`"
+        )
+    return Introduction(rid, action, store_id, fingerprint, person, own, when, effective)
 
 
 def accept(
@@ -619,10 +669,13 @@ def accept(
 
     The ``writers_accept`` act (``manage-identities``): refused unless *context* holds the
     right on a local channel. *fingerprint* must be the full form
-    (:func:`require_full_fingerprint`). The introduction is written under *store_root*
-    and signed by this installation's key; whether other installations honour it is their
-    own policy's decision (:func:`accepted_writers`). ``_store/members.yaml`` is then
-    rewritten from the set this installation honours.
+    (:func:`require_full_fingerprint`). The introduction is dated strictly after every
+    existing introduction of that fingerprint, written under *store_root* and signed by
+    this installation's key. It then re-evaluates the store and raises
+    :class:`WritersRefused` if the fingerprint is still not honoured here (unless the rule
+    is ``{quorum: k}``, where ``effective`` is ``False``). Whether other installations
+    honour it is their own policy's decision (:func:`accepted_writers`).
+    ``_store/members.yaml`` is then rewritten from the set this installation honours.
     """
     return _write_introduction(
         "accept",
@@ -652,7 +705,10 @@ def remove(
 ) -> Introduction:
     """Remove the writer *fingerprint* from *store_id*: a signed ``remove`` introduction.
 
-    The same act and the same rules as :func:`accept` (``writers_remove``).
+    The same act and the same rules as :func:`accept` (``writers_remove``), including the
+    re-evaluation: it raises :class:`WritersRefused` if the fingerprint is still honoured. A
+    seed (this installation, or an installation the principals registry lists) is refused
+    before anything is written: an introduction cannot remove it here.
     """
     return _write_introduction(
         "remove",
@@ -678,6 +734,10 @@ def _parse_introduction(rid: str, doc: Mapping[str, Any], store_id: str) -> Intr
     action, person, at = payload.get("action"), payload.get("person"), payload.get("at")
     fingerprint, introducer = payload.get("fingerprint"), payload.get("introducer")
     if action not in ("accept", "remove") or not isinstance(at, str) or not _AT.fullmatch(at):
+        return Ignored(rid, "malformed")
+    try:
+        _parse_at(at)
+    except ValueError:
         return Ignored(rid, "malformed")
     if action == "accept" and not (isinstance(person, str) and _PERSON.fullmatch(person)):
         return Ignored(rid, "malformed")
@@ -715,7 +775,7 @@ def _read_introductions(
             bad.append(parsed)
         else:
             good.append(parsed)
-    good.sort(key=lambda i: (i.at, i.id))
+    good.sort(key=_order)
     return good, bad
 
 
@@ -756,7 +816,7 @@ def evaluate_introductions(
     seed: dict[str, str] = dict(local_members or {})
     if own_fingerprint:
         seed.setdefault(own_fingerprint, _OWN_PERSON)
-    intros, ignored = _read_introductions(store_root, store_id)  # sorted by (at, id)
+    intros, ignored = _read_introductions(store_root, store_id)  # sorted by _order
     accepts = [i for i in intros if i.action == "accept" and i.fingerprint not in seed]
     removes = [i for i in intros if i.action == "remove" and i.fingerprint not in seed]
 
@@ -791,7 +851,7 @@ def evaluate_introductions(
                 cancelled.update(
                     a.id
                     for a in accepts
-                    if a.fingerprint == r.fingerprint and (a.at, a.id) < (r.at, r.id)
+                    if a.fingerprint == r.fingerprint and _order(a) < _order(r)
                 )
         if len(cancelled) == before:
             return Honoured(members, tuple(ignored))

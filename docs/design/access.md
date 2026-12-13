@@ -524,7 +524,13 @@ ordered after a `remove` admits the fingerprint again; one that was cancelled
 stays cancelled even if the remover is later out. `at` only orders and is never
 compared with the current time. `_store/members.yaml` is rewritten after each
 accept or remove from the honoured set, for people to read; nothing reads it
-back. A held key stays held until its installation is replaced: no command clears
+back. A new introduction is dated strictly after every existing one for the same
+fingerprint (microsecond resolution; one microsecond after the latest when the
+clock is not later), and after writing, the store is re-evaluated: a result that
+is not the intended one is reported as a refusal, not as success. An
+`access:` policy must describe the store in `stores:` with a `location`, and
+that one location is used both to authorize the act and to find the store's
+directory; an undescribed store is refused. A held key stays held until its installation is replaced: no command clears
 a flag. A peer answer is applied only when the principals
 registry names the person behind the peer installation and the policy grants
 that person `approve` on the store. A link is two signatures over one
