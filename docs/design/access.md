@@ -343,8 +343,8 @@ Rules:
   bytes that omit the other's chunk, so the item reads as unadopted until the
   next adoption, which re-stamps it as a drop (or holds it in quarantine on a
   multi-principal install). No bytes are lost and no label is forged; the cost
-  is availability of the store's own label, accepted because raw appends are
-  not written concurrently by the engine's own routines.
+  is availability of the store's own label, accepted because it fails safe:
+  the item is re-adopted or held, never wrongly vouched for.
 - No routine rewrites the core, and a test runs a real compile over a stamped
   item to show it. Compiled pages do not yet record the `request_id` of the
   raw items they came from; that link is planned.
