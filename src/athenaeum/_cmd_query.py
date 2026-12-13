@@ -1053,6 +1053,8 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
+    # athenaeum#3855: the page rename and its provenance record run under the store.
+    facade_for(knowledge_root, cfg)
     try:
         by = (getattr(args, "by", None) or "").strip() or getpass.getuser()
         result = apply_rename(wiki_root, preview, by=by, reason=args.reason or "")

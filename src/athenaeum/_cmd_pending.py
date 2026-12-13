@@ -699,9 +699,11 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
 
     merges_path = target / "wiki" / "_pending_merges.md"
 
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
 
     merges_config = load_config(target)
+    # athenaeum#3855: the archive rewrites run under the store of the knowledge root.
+    facade_for(target, merges_config)
     lock = _acquire_or_exit(target, args, merges_config)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
@@ -737,7 +739,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     )
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
     from athenaeum.tiers import reresolve_open_questions
 
     target, target_exists = _probe_target(args.path)
@@ -747,6 +749,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
 
     pending_path = target / "wiki" / "_pending_questions.md"
     cfg = load_config(target)
+    facade_for(target, cfg)  # athenaeum#3855: the question rewrites run under the store
 
     # Issue athenaeum#1997: resolve + preflight the Jev decision-provider knob
     # ONCE here (never per-contradiction inside propose_resolution) so a
