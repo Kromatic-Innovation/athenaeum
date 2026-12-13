@@ -482,7 +482,8 @@ before applying it. The declaration this install reads for the sync mode and
 for answering held pages is its own pin: the file as last saved by a local
 edit. A file whose bytes are an arrived version never replaces the pin, and
 with no pin yet it reads as no declaration. This covers arrivals applied by
-`sync.mode: integrate`; a plain `git pull --ff-only` is not recorded, and other
+`sync.mode: integrate` and by the plain `git pull --ff-only` before a run (the
+pull fetches first, records, and does not pull if it cannot record). Other
 readers of the declaration still read the file in the tree.
 
 **First-seen writers.** A new fingerprint is announced in status with its full

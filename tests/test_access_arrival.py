@@ -733,3 +733,36 @@ def test_the_pin_is_bytes_in_and_bytes_out(tmp_path: Path) -> None:
     assert arrival.trusted_declaration(scope, b"v: 3\n") == b"v: 3\n"
     assert arrival.trusted_declaration(scope, None) is None
     assert arrival.trusted_declaration(str(tmp_path / "other"), b"v: 2\n") == b"v: 2\n"
+
+
+def test_a_pushers_declaration_edit_arriving_through_a_plain_pull_grants_nothing(
+    tmp_path: Path,
+) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}  # pins the receiver's own file
+    w.h.first.commit("_store/access.yaml", _declaration(rights="read,answer,compile"))
+    assert w.h.first.push().ok
+    assert librarian.git_pull(w.second.root, "origin", "main")
+    assert "answer" in (w.second.root / "_store/access.yaml").read_text()  # it landed
+    assert w.rights() == {"read"}
+
+
+def test_a_plain_pull_is_not_made_when_the_arrival_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    w.rights()
+    w.h.first.commit("_store/access.yaml", _declaration(rights="read,answer"))
+    assert w.h.first.push().ok
+
+    def refuse(*a: Any, **k: Any) -> None:
+        raise arrival.ArrivalError("no space")
+
+    monkeypatch.setattr(arrival, "record_declaration_arrival", refuse)
+    before = git(w.second.root, "rev-parse", "HEAD")
+    assert librarian.git_pull(w.second.root, "origin", "main") is False
+    assert git(w.second.root, "rev-parse", "HEAD") == before

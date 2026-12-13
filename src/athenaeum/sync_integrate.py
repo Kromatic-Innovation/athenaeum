@@ -136,6 +136,7 @@ __all__ = [
     "answer_held_decision",
     "integrate_remote",
     "make_held_filer",
+    "note_incoming_declarations",
     "plan_repo_syncs",
     "push_after_compile",
     "resolve_sync_mode",
@@ -867,6 +868,19 @@ def _note_declaration_arrivals(repo: Repository, tip: str, changed: set[str]) ->
             log.warning("athenaeum sync: %s in %s not applied: %s", path, repo.root, exc)
             return False
     return True
+
+
+def note_incoming_declarations(repo: Repository, tip: str) -> bool:
+    """Record every ``_store/access.yaml`` that *tip* would bring into the tree.
+
+    For a caller that applies a fetched *tip* some other way (``git pull --ff-only``): call it
+    after the fetch and before the pull. ``False`` when a record could not be made; the
+    caller must then not apply *tip* (athenaeum#3300).
+    """
+    head = repo.head()
+    if head is None or repo.is_ancestor(tip, head):
+        return True
+    return _note_declaration_arrivals(repo, tip, set(repo.changed_paths(head, tip)))
 
 
 def _is_raw_item(path: str, roots: tuple[PageRoot, ...]) -> bool:

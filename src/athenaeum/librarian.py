@@ -1561,6 +1561,15 @@ def git_pull(
         return False
 
     try:
+        # A store declaration that arrives here is recorded before it lands in the tree
+        # (athenaeum#3300); a fetch that fails leaves the pull to fail the same way.
+        try:
+            tip: str | None = repo.fetch(branch)
+        except _storage.HistoryError:
+            tip = None
+        if tip is not None and not sync_integrate.note_incoming_declarations(repo, tip):
+            log.warning("athenaeum-pull-failed: an incoming store declaration was not recorded")
+            return False
         result = repo.pull(ff_only=True, autostash=True, branch=branch)
     except _storage.HistoryError as exc:  # a timeout or a git that would not run
         record_fetch(knowledge_root, remote, False)

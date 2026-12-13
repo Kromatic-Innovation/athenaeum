@@ -329,8 +329,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   in a machine-local ledger, and the file still lands in the tree. With
   `access.arrival.raw_retention: keep-signed-cores`, a citation of another person's statement is
   kept only when a retained signed core backs it, and is otherwise downgraded to the page signer's
-  `agent-inference` at `declared`. The integrate also stops treating a `_store/access.yaml` that
-  arrived by sync as the store's declaration: it reads the version this install itself holds
+  `agent-inference` at `declared`. The integrate, and the plain `git pull --ff-only` before a run, also
+  stop treating a `_store/access.yaml` that arrived by sync as the store's declaration: it reads the version this install itself holds
   (the file as of its last local edit), so a pusher's edit grants nothing here. A store with no
   `held: true` behaves as before. Holding such items out of compile is not part of this change.
 - `python -m athenaeum` now works, and runs the same entry point as the
