@@ -29,7 +29,7 @@ from athenaeum._cli_shared import (
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 
 #: Recovery is git-only (issue athenaeum#1625 Plan step 7): no tombstone, no
 #: second store. Named here once and reused in both the ``--apply`` help
@@ -293,6 +293,10 @@ def cmd_retire(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
+    # athenaeum#3858: the page, contact-record and ledger writes of the retirement run
+    # under the store of the knowledge root. The cascade itself is unchanged (operator
+    # ruling on athenaeum#3858).
+    facade_for(knowledge_root, cfg)
     try:
         cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
         report = apply_plan(
@@ -396,6 +400,7 @@ def _cmd_retire_reversible(
     lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
+    facade_for(knowledge_root)  # athenaeum#3858: the tombstone and restore writes
     try:
         if restoring:
             report = apply_restore(knowledge_root, plan, index_rebuilder=rebuild_index)
