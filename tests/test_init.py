@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum.init import _INDEX_CONTENT, _SCHEMA_FILES, _SUBDIRS, init_knowledge_dir
-from tests.conftest import disable_git_background_work
 
 
 def test_fresh_init_creates_dirs(tmp_path: Path) -> None:
@@ -591,14 +590,21 @@ def test_a_destination_in_the_roots_own_directories_or_outside_it_is_accepted(
 
 @pytest.mark.parametrize("relative", _INSIDE_ROOT_DESTINATIONS)
 def test_copying_into_a_refused_destination_exits_cleanly_and_writes_nothing(
-    tmp_path: Path, relative: str
+    tmp_path: Path, relative: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Without the up-front check the copy itself refuses: one line, no traceback,
     nothing created (develop wrote the files; a raw ValueError escaped before)."""
     from athenaeum.init import copy_example_rules, copy_templates
 
+    # The snapshot lists .git, and init's seed commit could start git's background
+    # maintenance, whose objects/maintenance.lock would race it (athenaeum#3934).
+    # The repository does not exist until init creates it, so turn maintenance off
+    # through the environment, before that commit.
+    for i, (key, value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0"))):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     root = init_knowledge_dir(tmp_path / "knowledge")
-    disable_git_background_work(root)  # the snapshot lists .git (athenaeum#3934)
     before = _snapshot(root)
     for copy, what in ((copy_templates, "templates"), (copy_example_rules, "rules")):
         with pytest.raises(SystemExit) as excinfo:
