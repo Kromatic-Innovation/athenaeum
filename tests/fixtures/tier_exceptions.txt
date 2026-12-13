@@ -61,6 +61,7 @@ relevance_policy -> storage
 relevance_policy -> storage.facade
 relevance_policy -> storage.loading
 schemas -> storage
+spend -> storage.facade
 spend -> storage.wiki_dir
 storage.routing -> pii
 storage.routing -> raw_screening
