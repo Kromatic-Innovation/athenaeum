@@ -83,6 +83,7 @@ from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_rec
 from athenaeum.storage import (
     LEASE_HELD,
     LEASE_TAKEN,
+    AccessDenied,
     BackendKeyError,
     ConflictError,
     HistoryError,
@@ -110,6 +111,7 @@ from athenaeum.store_decisions import (
     _rights,
     file_decision,
     load_queue,
+    open_store_scope,
     resolve_decision,
 )
 from athenaeum.store_links import extract_link_refs
@@ -1174,12 +1176,24 @@ class HeldDecisionRefused(ValueError):
     """A held-page decision could not be answered; nothing was written.
 
     ``code`` is one of ``no_decision``, ``not_pending``, ``not_allowed``,
-    ``bad_answer``, ``stale``, ``unavailable`` or ``invalid_text``.
+    ``bad_answer``, ``stale``, ``unavailable``, ``invalid_text`` or ``no_compile``
+    (the store does not grant this install compile, so its page is not written from here).
     """
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _refused_for_grant(exc: AccessDenied, store_id: str, decision_id: str) -> HeldDecisionRefused:
+    """What an operator reads when the open store refuses the answer's write."""
+    return HeldDecisionRefused(
+        "no_compile",
+        f"the answer to decision {decision_id} was refused and nothing was written: "
+        f"{store_id} does not grant this install compile ({exc.reason or exc}). "
+        f"Ask the owner of {store_id} to grant compile in its _store/access.yaml, "
+        "or answer from an install that holds it.",
+    )
 
 
 _BLOB_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -1291,7 +1305,36 @@ def answer_held_decision(
     version it was held at; otherwise the decision is ``stale`` and nothing is
     written. The commit carries the decision id and blob ids only, and the decision
     is closed after it. Raises :class:`HeldDecisionRefused` with nothing written.
+
+    The write runs under the store that owns the page (athenaeum#3864): a store that
+    does not grant this install compile refuses it, as :class:`HeldDecisionRefused`
+    with code ``no_compile``.
     """
+    with open_store_scope(knowledge_root):
+        return _answer_held_decision(
+            repo,
+            knowledge_root,
+            store_id=store_id,
+            decision_id=decision_id,
+            answer=answer,
+            text=text,
+            mounts=mounts,
+            asserter=asserter,
+        )
+
+
+def _answer_held_decision(
+    repo: Path,
+    knowledge_root: Path,
+    *,
+    store_id: str,
+    decision_id: str,
+    answer: str,
+    text: str | None = None,
+    mounts: Mapping[str, Path] | None = None,
+    asserter: Mapping[str, object] | None = None,
+) -> str:
+    """The body of :func:`answer_held_decision`, run under the open store."""
     rec = next(
         (r for r in load_queue(knowledge_root, store_id) if r.get("id") == decision_id), None
     )
@@ -1343,19 +1386,25 @@ def answer_held_decision(
         if current == handle.content_id_of(data):
             # A retry after the commit landed but closing the decision failed: the page
             # already holds the answered text, so only the closing is left.
-            resolve_decision(
-                knowledge_root,
-                store_id=store_id,
-                decision_id=decision_id,
-                disposition=f"answered-{answer}",
-            )
+            try:
+                resolve_decision(
+                    knowledge_root,
+                    store_id=store_id,
+                    decision_id=decision_id,
+                    disposition=f"answered-{answer}",
+                )
+            except AccessDenied as exc:
+                raise _refused_for_grant(exc, store_id, decision_id) from exc
             return handle.head() or ""
         raise HeldDecisionRefused(
             "stale", f"{rel} is no longer at the published version this decision was filed against"
         )
     if before is None:
         raise HeldDecisionRefused("unavailable", f"{rel} is not in the working tree")
-    pages.put(rel, data)
+    try:
+        pages.put(rel, data)
+    except AccessDenied as exc:
+        raise _refused_for_grant(exc, store_id, decision_id) from exc
     message = (
         f"athenaeum sync: settle held page {detail.get('uid')} ({answer})\n\n"
         f"Athenaeum-Decision: {decision_id} answer={answer} "

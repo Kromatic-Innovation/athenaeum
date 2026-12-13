@@ -1271,7 +1271,7 @@ def _settings_with_held_filing(
 
         from athenaeum.config import resolve_owner_asserter
         from athenaeum.store_access import StoreDeclaration, load_store_declaration
-        from athenaeum.store_decisions import resolve_mounts
+        from athenaeum.store_decisions import open_store_scope, resolve_mounts
 
         roots = plan.settings.page_roots
         declaration = None
@@ -1289,7 +1289,13 @@ def _settings_with_held_filing(
             mounts=resolve_mounts(knowledge_root, config),
             asserter=resolve_owner_asserter(config),
         )
-        return replace(plan.settings, file_held=filer)
+
+        def file_under_store(*args: Any, **kwargs: Any) -> Any:
+            # The decision queue is the store's own: the write is gated by it (athenaeum#3864).
+            with open_store_scope(knowledge_root, config):
+                return filer(*args, **kwargs)
+
+        return replace(plan.settings, file_held=file_under_store)
     except Exception as exc:  # noqa: BLE001 - never fail the sync for a decision
         log.warning("held-page decisions unavailable: %s", type(exc).__name__)
         return plan.settings
@@ -1313,7 +1319,7 @@ def _filing_checks_after_push(
         from athenaeum import sync_filing_checks
         from athenaeum.config import resolve_owner_asserter
         from athenaeum.store_access import StoreDeclaration, load_store_declaration
-        from athenaeum.store_decisions import resolve_mounts
+        from athenaeum.store_decisions import open_store_scope, resolve_mounts
 
         roots = plan.settings.page_roots
         declaration = None
@@ -1323,16 +1329,18 @@ def _filing_checks_after_push(
                 break
         if not isinstance(declaration, StoreDeclaration):
             return
-        sync_filing_checks.run_after_push(
-            plan.repo,
-            outcome,
-            roots,
-            knowledge_root=knowledge_root,
-            store_id=declaration.store_id,
-            report=report,
-            mounts=resolve_mounts(knowledge_root, config),
-            asserter=resolve_owner_asserter(config),
-        )
+        # The filing writes are gated by the open store (athenaeum#3864).
+        with open_store_scope(knowledge_root, config):
+            sync_filing_checks.run_after_push(
+                plan.repo,
+                outcome,
+                roots,
+                knowledge_root=knowledge_root,
+                store_id=declaration.store_id,
+                report=report,
+                mounts=resolve_mounts(knowledge_root, config),
+                asserter=resolve_owner_asserter(config),
+            )
     except Exception as exc:  # noqa: BLE001 - never fail the sync for a check
         log.warning("filing checks after push could not start: %s", type(exc).__name__)
         report.add("filing-checks", "failed", "check-crashed")
@@ -9178,6 +9186,7 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         return
     import importlib
 
+    from athenaeum.store_decisions import open_store_scope
     from athenaeum.store_intake_dispatch import dispatch_store_intake
 
     try:
@@ -9185,9 +9194,11 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         # module; it is loaded by name here rather than imported so the import
         # graph keeps no librarian -> raise_retract -> retire_pages -> librarian loop.
         importlib.import_module("athenaeum.raise_retract").register_retract_handler()
-        report = dispatch_store_intake(
-            ctx.knowledge_root, ctx.config, cache_dir=_resolve_cache_dir(None)
-        )
+        # The decisions and archives it writes are gated by the open store (athenaeum#3864).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            report = dispatch_store_intake(
+                ctx.knowledge_root, ctx.config, cache_dir=_resolve_cache_dir(None)
+            )
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
         return
@@ -12947,15 +12958,18 @@ def _maybe_run_nightly_anchor(ctx: "RunContext") -> None:
         )
         return
     try:
+        from athenaeum.store_decisions import open_store_scope
         from athenaeum.witness_anchor import run_nightly_anchor
         from athenaeum.witness_attestation import resolve_default_witness_dir
 
-        report = run_nightly_anchor(
-            resolve_default_witness_dir(),
-            ctx.wiki_root,
-            config=ctx.config,
-            lock=ctx.lock,
-        )
+        # The anchor and mirror writes are gated by the open store (athenaeum#3864).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            report = run_nightly_anchor(
+                resolve_default_witness_dir(),
+                ctx.wiki_root,
+                config=ctx.config,
+                lock=ctx.lock,
+            )
         log.info(
             "witness anchoring: %d partition(s) anchored, %d imported, "
             "%d unchanged, %d proof(s) upgraded, %d record(s) mirrored "

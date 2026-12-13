@@ -49,6 +49,7 @@ from athenaeum.store_access import (
     is_store_id,
     load_store_declaration,
 )
+from athenaeum.store_decisions import open_store_scope
 from athenaeum.store_rights import DirectoryAdapter, StaticDirectory
 
 __all__ = [
@@ -320,7 +321,10 @@ def record_review_run(
         "revision": run.revision,
         "counts": dict(run.counts),
     }
-    dir_view(knowledge_root).files.append(
-        _state_name(target_store_id), (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
-    )
+    # No in-tree command calls this yet (athenaeum#3864): the run is recorded under
+    # the open store of the knowledge root, whoever the caller is.
+    with open_store_scope(knowledge_root):
+        dir_view(knowledge_root).files.append(
+            _state_name(target_store_id), (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
+        )
     return run
