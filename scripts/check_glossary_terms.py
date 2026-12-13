@@ -27,7 +27,9 @@ from pathlib import Path
 GLOSSARY = "docs/glossary.md"
 _SECTION = "retired terms"
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-_INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.S)
+# A code span may wrap a line but never crosses a blank line (a paragraph break),
+# so a stray backtick cannot mask a retired term paragraphs later.
+_INLINE_CODE = re.compile(r"(`+)((?:(?!\n[ \t]*\n).)+?)\1", re.S)
 _LINK_TARGET = re.compile(r"\]\([^)]*\)")
 _REFDEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+", re.M)
 _HTML_TAG = re.compile(r"<[^>\n]+>")

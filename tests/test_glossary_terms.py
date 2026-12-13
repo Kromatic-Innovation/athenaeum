@@ -68,3 +68,15 @@ def test_code_links_and_qualified_uses_are_allowed(tmp_path: Path) -> None:
         "```\nknowledge root\n```\n\nA sidecar file sits beside the wiki.\n",
     )
     assert cgt.check(root, cgt.targets(root)) == []
+
+
+def test_an_unbalanced_backtick_does_not_hide_a_term_in_a_later_paragraph(
+    tmp_path: Path,
+) -> None:
+    # A stray backtick must not open a code span that runs across a blank line
+    # and masks a retired term several paragraphs later.
+    root = _tree(
+        tmp_path,
+        "# G\n\nA stray ` backtick here.\n\nThe knowledge root is here.\n\nAnother `.\n",
+    )
+    assert len(cgt.check(root, cgt.targets(root))) == 1

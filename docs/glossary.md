@@ -47,4 +47,4 @@ that stay legal because they name a different thing.
 | nightly librarian | nightly run | |
 | passive recall | per-turn recall | |
 | auto-recall | per-turn recall | |
-| sidecar | per-turn recall | sidecar file, sidecar adapter, markdown sidecar, legacy sidecar |
+| sidecar | per-turn recall | sidecar file, sidecar adapter |

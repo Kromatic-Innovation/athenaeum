@@ -79,7 +79,7 @@ here too, as `athenaeum decisions revalidate` / `recompare` / `scrub-pii` /
 migrate` additionally materializes every
 pending-merge and pending-question record (resolved and unresolved) into a
 persisted unified-schema file (`wiki/_decisions_queue.jsonl`) alongside the
-two legacy sidecars, with every id and disposition carried over unchanged —
+two legacy sidecar files, with every id and disposition carried over unchanged —
 useful for anything that wants to read the whole queue in one shape without
 re-deriving it from two different file formats.
 
@@ -212,7 +212,7 @@ cannot be written. `athenaeum fold-migrate --restore` writes every body it
 stripped back from the undo area, within the window.
 
 **Never hand-parse `wiki/_pending_merges.md`.** It's a hand-rolled
-markdown sidecar with nested code fences and multi-line fields —
+markdown sidecar file with nested code fences and multi-line fields —
 grep/awk against it is fragile. `parse_pending_merges()` is the only
 sanctioned reader; the `athenaeum decisions` subcommands above are the
 sanctioned CLI surface built on top of it. The MCP `list_pending_decisions`
