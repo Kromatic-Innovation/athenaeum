@@ -61,9 +61,9 @@ Both steps are change-gated so an idle SessionEnd is cheap:
 
 The result: a memory `remember`ed in one session becomes recallable as a
 fully-resolved wiki entry the moment that session ends, with no waiting on
-the nightly librarian. The hook that fires this at session end lives in
+the nightly run. The hook that fires this at session end lives in
 your Claude Code workspace config, not in this repo — this repo ships the
-command it calls. See [Passive recall via hooks](sidecar.md).
+command it calls. See [Per-turn recall via hooks](sidecar.md).
 
 ### Where full index rebuilds happen, and why session end never runs one
 
@@ -325,7 +325,7 @@ athenaeum recompile undo --dry-run <plan-id>
 athenaeum recompile undo <plan-id>
 ```
 
-Both forms take the run lock, so an undo never races the nightly compile;
+Both forms take the run lock, so an undo never races the nightly run;
 they exit 75 while another process holds it.
 
 The apply copies each page it rewrites into the shared undo area first, on every
@@ -340,7 +340,7 @@ get plus the reason for it:
 - **direct** — every page the apply touched still holds exactly what the
   apply wrote. Each one is restored byte for byte from the pre-image the
   apply recorded, the sub-pages it created are deleted, and the whole undo
-  lands as one commit in the knowledge store. A merged section's originals
+  lands as one commit in the knowledge directory. A merged section's originals
   come back verbatim.
 - **queued** — a page has been edited since the apply (or its pre-image is
   no longer in the store's git objects, which happens when the page was
@@ -363,7 +363,7 @@ comparison, not a timer.
 
 **The coarse fallback.** When undo reports queued or refused and you want
 the apply gone regardless, revert the apply's own snapshot commit in the
-knowledge store. Each apply makes exactly one commit, subject
+knowledge directory. Each apply makes exactly one commit, subject
 `page-recompile apply <uid> (<plan-id>)`:
 
 ```bash

@@ -10,7 +10,7 @@
 Remote mode is `athenaeum serve --transport http` behind a TLS reverse proxy, with
 an external OIDC authorization server in front of it and the `remote` serve profile
 pinned on. It is how a host that cannot launch a local process — ChatGPT, the Grok
-apps — reaches a knowledge store at all.
+apps — reaches a knowledge directory at all.
 
 It is also the configuration with the largest blast radius in this project, so read
 [Every recall result is egress](#every-recall-result-is-egress) before you read the
@@ -80,7 +80,7 @@ Before you start, have all of these:
 1. **athenaeum installed with the MCP extra**, on the host that will serve —
    see [Install](install.md#i-want-agents-to-write-and-read-memory-through-mcp).
    `--transport http` needs `fastmcp`, which that extra pulls in.
-2. **An initialized, compiled knowledge store** on that host, with a search index
+2. **An initialized, compiled knowledge directory** on that host, with a search index
    built: `athenaeum init`, then at least one `athenaeum run` and
    `athenaeum reindex`. A remote host pointed at an unindexed store gets empty
    `recall` results and no error.
@@ -771,7 +771,7 @@ OnUnitActiveSec=5min
 WantedBy=timers.target
 ```
 
-The nightly compile is the same pattern with `ExecStart=.../athenaeum run --path
+The nightly run is the same pattern with `ExecStart=.../athenaeum run --path
 /opt/athenaeum/knowledge` and `OnCalendar=03:30`. The `serve` unit and the scheduled
 units must run as the **same user** and share one `ATHENAEUM_CACHE_DIR`, or the
 server reads an index the compiler never wrote.
@@ -955,7 +955,7 @@ yours to rotate. What there is:
   refusal is a feature, not an obstacle to route around. Do not route around it with
   a tunnel, an SSH forward, a stdio-to-HTTP shim or a container port mapping either.
   Any of those publishes an unauthenticated server with full read and write access to
-  your entire knowledge store to whoever finds the URL, and URLs are found.
+  your entire knowledge directory to whoever finds the URL, and URLs are found.
 - **Do not expect an unauthenticated loopback server to answer under another name.**
   With no issuer configured, `serve --transport http` turns on a Host/Origin guard
   (DNS-rebinding protection): a request whose `Host` is not `localhost`, `127.0.0.1`

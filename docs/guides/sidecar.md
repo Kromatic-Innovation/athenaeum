@@ -1,8 +1,8 @@
 **Reference:** [recall](../modules/recall.md) · [mcp](../modules/mcp.md)
 
-# Passive recall via hooks
+# Per-turn recall via hooks
 
-For a fully passive experience where Claude auto-recalls relevant context
+For a fully passive experience where Claude per-turn recalls relevant context
 on every prompt and saves observations without explicit commands, wire
 Claude Code hooks around the commands this repo ships. Athenaeum does not
 install a hook for you — it ships the `athenaeum session-end` command and
@@ -10,7 +10,7 @@ an **example** hook set under `examples/claude-code/`; the actual hook
 wiring in `~/.claude/settings.json` is something you (or your workspace
 config) own.
 
-## I want auto-recall and auto-remember on every turn
+## I want per-turn recall and auto-remember on every turn
 
 1. Merge the shipped `settings-snippet.json` into `~/.claude/settings.json`.
    Every command in it is a console script the package installs
@@ -56,7 +56,7 @@ config) own.
 
 This gives you:
 
-- **Auto-recall** — an FTS5 index is built at session start (~300ms); each
+- **Per-turn recall** — an FTS5 index is built at session start (~300ms); each
   user message triggers a search that injects relevant wiki pages into
   context, with an excerpt of the best match (see
   [the per-turn push](claude-code.md#7-per-turn-push-and-the-recall-instruction-line)).
@@ -160,7 +160,7 @@ registers `index-check`, `sidecar`, `precompact` and `session-end`.
 | Subcommand | Event | What it does |
 |---|---|---|
 | `index-check` | `SessionStart` | Warns about broken `~/.claude/projects/*/memory` symlinks, runs `drift-check`, rewrites `config.env` from `athenaeum.yaml` (keeping cached credential lines), caches the stopword list, fetches missing credentials, and reports the index page count and staleness. It never rebuilds in the foreground. When there is no index it starts a detached `rebuild` and says recall is unavailable this session. |
-| `drift-check` | `SessionStart` | Lists memory files under `raw/auto-memory/`, `raw/retros/` and `wiki/` that are untracked or modified in the knowledge store's git repository. Read-only: it changes nothing, and its status read does not refresh the git index. A librarian run holding `.athenaeum.lock` with a live PID silences it. A lock with a dead or unreadable holder does not, and the report names it. |
+| `drift-check` | `SessionStart` | Lists memory files under `raw/auto-memory/`, `raw/retros/` and `wiki/` that are untracked or modified in the knowledge directory's git repository. Read-only: it changes nothing, and its status read does not refresh the git index. A nightly run holding `.athenaeum.lock` with a live PID silences it. A lock with a dead or unreadable holder does not, and the report names it. |
 | `sidecar` | `SessionStart` | Lists up to three wiki pages whose first 30 lines match a keyword from the working directory. |
 | `precompact` | `PreCompact` | Reminds the model to call `remember` before the context is compacted. |
 | `session-end` | `SessionEnd` | Reads `session_id` from the hook's stdin, starts a detached `rebuild` and returns at once. |
@@ -287,7 +287,7 @@ waiting for a compile: `recall` returns a matching note from either raw
 intake root immediately, with no model call, labelled `[uncompiled]` and
 ranked below every compiled wiki page. **That note is returned VERBATIM —
 whatever text was saved — and it stays returnable from ANY session reading
-the same knowledge base, not just the one that saved it, until it is
+the same knowledge directory, not just the one that saved it, until it is
 compiled** (after which the raw file is normally removed, so the compiled
 wiki page is what a later `recall` returns instead). The per-turn hook can
 surface the same uncompiled content too, since it queries the identical
@@ -346,7 +346,7 @@ The contract a hook can rely on:
 
 - **Cheap and independent.** No ingest, no reindex, no corpus scan, no index
   build, no LLM call, and it does not take the nightly run lock — so it is
-  safe to call on every session, and safe to call while a librarian run is in
+  safe to call on every session, and safe to call while a nightly run is in
   flight.
 - **One JSON line on stdout**, with `outcome` one of `determined`,
   `already-determined`, `noop`, `undetermined` or `error`, plus `session`,

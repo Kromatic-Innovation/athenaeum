@@ -540,6 +540,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   venv put back and manual rebuild commands in the message. The check also
   requires the interpreter to be the venv's own and reads pip's unquoted
   exec trampoline (long paths without spaces).
+- Docs: a new glossary, `docs/glossary.md`, picks one term for each concept the README and guides named several ways (knowledge directory, nightly run, per-turn recall), qualifies words that meant several things (compile tier, reasoning tier, sidecar file), and lists the retired synonyms. The README and guides now use those terms, and `scripts/check_glossary_terms.py` fails when a retired term comes back (athenaeum#3394).
 
 ### Fixed
 
