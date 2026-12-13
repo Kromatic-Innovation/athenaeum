@@ -102,7 +102,7 @@ from athenaeum.sensitivity_lint import (
     SensitivityMappingLintResult,
     lint_sensitivity_storage_mapping,
 )
-from athenaeum.storage import load_config, local, redact_file
+from athenaeum.storage import facade_for, load_config, local, redact_file
 from athenaeum.storage_migrate import (
     NameEmailRenameReport,
     PiiMigrationPlan,
@@ -1089,6 +1089,9 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
         refused = refuse_if_undeclared(config, knowledge_root)
         if refused is not None:
             return refused
+        # Open the store of the knowledge root so the record, page, rename and
+        # pending-merge sidecar writes below are gated by it (athenaeum#3853).
+        facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: consult the adjudicated allowlist BEFORE planning
     # anything, so a value the operator has already ruled is not PII is never
@@ -1234,6 +1237,9 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         refused = refuse_if_undeclared(config, knowledge_root)
         if refused is not None:
             return refused
+        # Open the store of the knowledge root so the record, page, rename and
+        # pending-merge sidecar writes below are gated by it (athenaeum#3853).
+        facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: same allowlist consultation as the single-page path —
     # see _load_migrate_pii_allowlist for the missing-vs-malformed distinction.

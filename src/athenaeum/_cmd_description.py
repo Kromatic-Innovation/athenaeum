@@ -98,6 +98,11 @@ def cmd_description(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(lock, int):
             return lock
+        # Open the store of the knowledge root so the page writes below are gated by it
+        # (athenaeum#3853).
+        from athenaeum.storage import facade_for
+
+        facade_for(knowledge_root, config)
 
     try:
         changed = apply_description_backfill(report) if should_write else 0
