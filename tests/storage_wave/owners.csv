@@ -328,6 +328,7 @@ wb06-answers,tests/test_decision_framing.py
 wb07-decisions-verdicts,tests/test_decision_item_contract.py
 wb07-decisions-verdicts,tests/test_decision_notify.py
 wx-shared,tests/test_decision_provider.py
+wb27-cli-ledgers,tests/test_decision_queue_ledgers_open_store.py
 wb04-pending-merges,tests/test_decision_subject_naming.py
 wb07-decisions-verdicts,tests/test_decisions_answer_coordinate_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli.py
