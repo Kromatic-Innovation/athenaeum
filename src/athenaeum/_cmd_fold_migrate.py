@@ -26,6 +26,7 @@ from athenaeum.fold_migrate import (
     plan_migration,
     restore_migration,
 )
+from athenaeum.storage import facade_for, load_config
 
 EXIT_REFUSED = 2
 
@@ -48,6 +49,9 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
         if isinstance(lock, int):
             return lock
         try:
+            # Open the store of the knowledge root so the page and archive writes are
+            # gated by it (athenaeum#3853).
+            facade_for(wiki_root.parent, load_config(wiki_root.parent))
             return _mutate(args, wiki_root, emit)
         finally:
             lock.release()

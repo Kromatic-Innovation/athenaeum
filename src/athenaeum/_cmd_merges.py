@@ -771,6 +771,10 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
     knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
     config = load_config(knowledge_root)
+    if getattr(args, "apply", False):
+        # Open the store of the knowledge root so the queue rewrite is gated by it
+        # (athenaeum#3853).
+        facade_for(knowledge_root, config)
     try:
         result = scrub_pending_merges(
             merges_path,
