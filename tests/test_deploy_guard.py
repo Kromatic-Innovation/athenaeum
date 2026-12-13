@@ -2614,6 +2614,43 @@ def test_guard_busy_at_the_lock_after_the_restore_is_an_escalated_alert(tmp_path
     assert '"escalation":true' in entries and "locked by another deploy run" in entries
 
 
+def test_guard_busy_at_the_in_sync_metadata_refresh_is_an_escalated_alert(
+    tmp_path: Path,
+) -> None:
+    # The busy branch of _dg_reconcile_metadata on the in-sync path: the version
+    # check reports drift (rc 10) and, standing in for the race window, a live
+    # run takes the lock before the refresh acquires it. The guard must raise
+    # the escalated busy alert, not a plain message (athenaeum#3885).
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        repo = _make_repo(tmp_path)
+        head = _head(repo)
+        (repo / "dist").mkdir()
+        (repo / "dist" / ".build-sha").write_text(head + "\n")  # in sync
+        logdir = tmp_path / "log"
+        refreshed = tmp_path / "refreshed"
+        r = _run(
+            [],
+            {
+                "ATHENAEUM_DEPLOY_DIR": str(repo),
+                "ATHENAEUM_GUARD_REF_SHA": head,
+                "ATHENAEUM_GUARD_LOG_DIR": str(logdir),
+                "ATHENAEUM_GUARD_VERSION_CHECK_CMD": (
+                    f"mkdir .venv.lock && echo {holder.pid} > .venv.lock/pid; exit 10"
+                ),
+                "ATHENAEUM_GUARD_METADATA_REFRESH_CMD": f': > "{refreshed}"',
+            },
+        )
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode != 0
+    assert "locked by another deploy run" in r.stderr
+    assert not refreshed.exists()  # the refresh never ran under someone else's lock
+    entries = "".join(p.read_text() for p in logdir.glob("*.jsonl"))
+    assert '"escalation":true' in entries and "locked by another deploy run" in entries
+
+
 def _under_set_e(body: str, shims: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [_BASH, "-c", f'. "{GUARD}"; set -euo pipefail; {body}'],
