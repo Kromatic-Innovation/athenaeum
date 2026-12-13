@@ -125,7 +125,6 @@ __all__ = [
     "VaultReadAsked",
     "acting_as",
     "as_ref",
-    "as_store",
     "content_reader_for",
     "facade_for",
     "open_store",
@@ -1220,19 +1219,44 @@ def facade_for(
         return opened
 
 
-def as_store(
-    store_or_root: StorageFacade | str | os.PathLike[str],
-    config: dict[str, Any] | None = None,
-) -> StorageFacade:
-    """A :class:`StorageFacade` unchanged, or :func:`facade_for` of a root path.
+def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:
+    """A store whose one location is *directory*, carrying *layout* (athenaeum#3940).
 
-    Transitional (athenaeum#3898, plan athenaeum#3275): a function being converted
-    from a ``knowledge_root`` parameter to a store keeps accepting either while its
-    callers move. The final child issue of the plan makes this refuse a path.
+    For the transitional store argument seam only (:mod:`athenaeum.storage.transition`).
+    It is built without :func:`open_store`'s registration path: the directory is not
+    registered with :func:`athenaeum.storage.local.register_store_location`, the facade
+    joins neither the open-facade nor the retained table, and nothing is created on
+    disk. The backend is always the files backend (no repository is made or used);
+    the authorizer and stamper are the ones :func:`open_store` would pick, so a call
+    needs the caller and the authorization a directory view over it has.
     """
-    if isinstance(store_or_root, StorageFacade):
-        return store_or_root
-    return facade_for(store_or_root, config)
+    adapter = available_adapters(None)[DEFAULT_ADAPTER_NAME]
+    authorizer: Authorizer
+    factory = current_authorizer_factory()
+    authorizer = (
+        factory(None, directory, vault_read_allowed=None, cache_dir=None)
+        if factory is not None
+        else DefaultAuthorizer(None, directory, vault_read_allowed=None)
+    )
+    stamper_factory = current_stamper_factory()
+    stamper = stamper_factory(None, directory) if stamper_factory is not None else NoStamper()
+    location = _Location(
+        DEFAULT_ADAPTER_NAME,
+        adapter,
+        FilesBackend(directory, layout, sensitive=adapter.sensitive),
+        os.fspath(directory),
+        layout,
+        "none",
+    )
+    return StorageFacade(
+        config=None,
+        knowledge_root=directory,
+        locations={DEFAULT_ADAPTER_NAME: location},
+        authorizer=authorizer,
+        stamper=stamper,
+        cache_dir=None,
+        detached=directory,
+    )
 
 
 def as_ref(store: StorageFacade, ref_or_path: Ref | str | os.PathLike[str]) -> Ref:
@@ -1585,6 +1609,7 @@ class StorageFacade:
         classifier: Classifier | None = None,
         caller_audience: CallerAudience | None = None,
         intake_roots: Sequence[_intake_roots.IntakeRoot] = (),
+        detached: Path | None = None,
     ) -> None:
         self._config = config
         self._classifier = classifier
@@ -1638,7 +1663,12 @@ class StorageFacade:
         self._serial = next(_SERIAL)
         #: How this facade was opened (set by :func:`open_store`), for :func:`_revive`.
         self._description: _Description | None = None
-        _OPEN_FACADES.add(self)
+        #: The directory of a detached transitional store (athenaeum#3940), else ``None``.
+        #: Such a store is never added to :data:`_OPEN_FACADES`, so no owner lookup,
+        #: ``place_file`` or ``facade_for`` can return it.
+        self._detached: Path | None = detached
+        if detached is None:
+            _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------
 
