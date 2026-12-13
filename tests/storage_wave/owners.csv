@@ -469,6 +469,7 @@ wl1-wl3-librarian,tests/test_librarian_heartbeat.py
 wl1-wl3-librarian,tests/test_librarian_intake_floor.py
 wl1-wl3-librarian,tests/test_librarian_interrupt.py
 wl1-wl3-librarian,tests/test_librarian_merge.py
+wl1-wl3-librarian,tests/test_librarian_per_file_compile_open_store.py
 wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
