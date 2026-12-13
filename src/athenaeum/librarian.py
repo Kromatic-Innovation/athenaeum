@@ -4151,24 +4151,28 @@ def _write_cluster_report_and_prune(
     resolved_config: dict[str, object] | None,
 ) -> None:
     """Write *clusters* to the canonical report and prune old rotations (athenaeum#311)."""
-    canonical, timestamped = write_cluster_report(clusters, output_path)
-    log.info(
-        "cluster report written: %s (rotated copy: %s)",
-        canonical,
-        timestamped,
-    )
-    if timestamped is not None:
-        retention = resolve_rotation_retention(knowledge_root, config=resolved_config)
-        try:
-            pruned = prune_cluster_rotations(output_path, keep=retention)
-            if pruned:
-                log.info(
-                    "pruned %d old cluster rotation(s) (retention=%d)",
-                    len(pruned),
-                    retention,
-                )
-        except Exception as exc:  # noqa: BLE001 — rotation prune is non-fatal
-            log.warning("cluster rotation prune failed (non-fatal): %s", exc)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The report write and the rotation prune are gated by the open store (athenaeum#3863).
+    with open_store_scope(knowledge_root, resolved_config):
+        canonical, timestamped = write_cluster_report(clusters, output_path)
+        log.info(
+            "cluster report written: %s (rotated copy: %s)",
+            canonical,
+            timestamped,
+        )
+        if timestamped is not None:
+            retention = resolve_rotation_retention(knowledge_root, config=resolved_config)
+            try:
+                pruned = prune_cluster_rotations(output_path, keep=retention)
+                if pruned:
+                    log.info(
+                        "pruned %d old cluster rotation(s) (retention=%d)",
+                        len(pruned),
+                        retention,
+                    )
+            except Exception as exc:  # noqa: BLE001 — rotation prune is non-fatal
+                log.warning("cluster rotation prune failed (non-fatal): %s", exc)
 
 
 def _run_cluster_pass(
@@ -8398,16 +8402,20 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
         allowed_providers=ctx.allowed_providers,
     )
 
-    summary = run_rule_proposal_detection(
-        wiki_root=ctx.wiki_root,
-        raw_root=ctx.raw_root,
-        config=ctx.config,
-        client=client,
-        now=ctx.now,
-        dry_run=ctx.dry_run,
-        deadline_check=ctx.deadline_exceeded,
-        usage=ctx.usage,
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The proposal ledger append is gated by the open store (athenaeum#3863).
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        summary = run_rule_proposal_detection(
+            wiki_root=ctx.wiki_root,
+            raw_root=ctx.raw_root,
+            config=ctx.config,
+            client=client,
+            now=ctx.now,
+            dry_run=ctx.dry_run,
+            deadline_check=ctx.deadline_exceeded,
+            usage=ctx.usage,
+        )
     ctx.rule_proposals_summary = summary
     if summary["proposed"] or summary["threshold_crossed"]:
         log.info(
@@ -8716,6 +8724,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
             mine_decision_shapes,
             mine_underdetermined_shapes,
         )
+        from athenaeum.store_decisions import open_store_scope
 
         verdict_shapes = mine_underdetermined_shapes(
             ctx.wiki_root, config=ctx.config, now=ctx.now
@@ -8735,14 +8744,16 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
             or resolve_signal_mining_dry_run(ctx.config)
             or resolve_dimension_proposals_dry_run(ctx.config)
         )
-        summary = run_dimension_proposal_drafting(
-            shapes,
-            wiki_root=ctx.wiki_root,
-            config=ctx.config,
-            coord_origins_by_pair=coord_origins_by_pair,
-            dry_run=dry_run,
-            now=ctx.now,
-        )
+        # The proposal ledger append is gated by the open store (athenaeum#3863).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            summary = run_dimension_proposal_drafting(
+                shapes,
+                wiki_root=ctx.wiki_root,
+                config=ctx.config,
+                coord_origins_by_pair=coord_origins_by_pair,
+                dry_run=dry_run,
+                now=ctx.now,
+            )
     except Exception:
         log.exception("signal-mining phase failed; continuing run")
         ctx.signal_mining_summary = {"skipped_failed": True}
@@ -8810,15 +8821,18 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         return
 
     try:
+        from athenaeum.store_decisions import open_store_scope
         from athenaeum.tier_movement_proposals import run_tier_movement_proposal_drafting
 
         dry_run = bool(ctx.dry_run) or resolve_signal_mining_dry_run(ctx.config)
-        summary = run_tier_movement_proposal_drafting(
-            wiki_root=ctx.wiki_root,
-            config=ctx.config,
-            dry_run=dry_run,
-            now=ctx.now,
-        )
+        # The proposal ledger append is gated by the open store (athenaeum#3863).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            summary = run_tier_movement_proposal_drafting(
+                wiki_root=ctx.wiki_root,
+                config=ctx.config,
+                dry_run=dry_run,
+                now=ctx.now,
+            )
     except Exception:
         log.exception("tier-movement-proposals phase failed; continuing run")
         ctx.tier_movement_proposals_summary = {"skipped_failed": True}
@@ -8917,15 +8931,18 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     try:
         from athenaeum.auto_apply_proposals import run_auto_apply_proposal_detection
         from athenaeum.resolutions import DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION
+        from athenaeum.store_decisions import open_store_scope
 
         actions = sorted(DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION)
-        summary = run_auto_apply_proposal_detection(
-            actions,
-            wiki_root=ctx.wiki_root,
-            config=ctx.config,
-            dry_run=dry_run,
-            now=ctx.now,
-        )
+        # The proposal ledger append is gated by the open store (athenaeum#3863).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            summary = run_auto_apply_proposal_detection(
+                actions,
+                wiki_root=ctx.wiki_root,
+                config=ctx.config,
+                dry_run=dry_run,
+                now=ctx.now,
+            )
     except Exception:
         log.exception("auto-apply-proposals phase failed; continuing run")
         ctx.auto_apply_proposals_summary = {"skipped_failed": True}
@@ -8954,15 +8971,18 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     try:
         from athenaeum.auto_apply_proposals import run_attribution_threshold_proposal_detection
         from athenaeum.pii_attribution import QUESTION_CLASSES
+        from athenaeum.store_decisions import open_store_scope
 
         question_classes = sorted(QUESTION_CLASSES)
-        attribution_summary = run_attribution_threshold_proposal_detection(
-            question_classes,
-            wiki_root=ctx.wiki_root,
-            config=ctx.config,
-            dry_run=dry_run,
-            now=ctx.now,
-        )
+        # The proposal ledger append is gated by the open store (athenaeum#3863).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            attribution_summary = run_attribution_threshold_proposal_detection(
+                question_classes,
+                wiki_root=ctx.wiki_root,
+                config=ctx.config,
+                dry_run=dry_run,
+                now=ctx.now,
+            )
     except Exception:
         log.exception("attribution-threshold-proposals phase failed; continuing run")
         ctx.attribution_threshold_proposals_summary = {"skipped_failed": True}
