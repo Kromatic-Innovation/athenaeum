@@ -136,7 +136,8 @@ __all__ = [
     "answer_held_decision",
     "integrate_remote",
     "make_held_filer",
-    "note_incoming_declarations",
+    "declaration_pull_guard",
+    "note_pulled_declarations",
     "plan_repo_syncs",
     "push_after_compile",
     "resolve_sync_mode",
@@ -870,17 +871,42 @@ def _note_declaration_arrivals(repo: Repository, tip: str, changed: set[str]) ->
     return True
 
 
-def note_incoming_declarations(repo: Repository, tip: str) -> bool:
-    """Record every ``_store/access.yaml`` that *tip* would bring into the tree.
+def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
+    """Why a plain ``git pull --ff-only`` of the fetched *tip* must not run, or ``None``.
 
-    For a caller that applies a fetched *tip* some other way (``git pull --ff-only``): call it
-    after the fetch and before the pull. ``False`` when a record could not be made; the
-    caller must then not apply *tip* (athenaeum#3300).
+    Call it after the fetch and before the pull (athenaeum#3300). It refuses when an
+    incoming ``_store/access.yaml`` has uncommitted local changes (the pull's autostash
+    would merge the two into bytes that match no recorded version), and otherwise records
+    every ``_store/access.yaml`` version the pull would bring as arrived, refusing when a
+    record cannot be made. The answer is a reason to log; ``None`` means go ahead.
     """
     head = repo.head()
     if head is None or repo.is_ancestor(tip, head):
+        return None
+    changed = set(repo.changed_paths(head, tip))
+    incoming = sorted(p for p in changed if _is_declaration(p))
+    dirty = repo.uncommitted(incoming) if incoming else []
+    if dirty:
+        return (
+            f"{', '.join(dirty)} has uncommitted local changes and the incoming range "
+            "changes it; commit or discard them first"
+        )
+    if not _note_declaration_arrivals(repo, tip, changed):
+        return "an incoming store declaration was not recorded"
+    return None
+
+
+def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
+    """Record every ``_store/access.yaml`` that changed between *old_head* and the new ``HEAD``.
+
+    For after a pull has landed: it covers what the pull brought beyond the tip
+    :func:`declaration_pull_guard` recorded (a push that raced in between). ``False`` when a
+    record could not be made; the file is then already in the tree and unrecorded.
+    """
+    new_head = repo.head()
+    if old_head is None or new_head is None or new_head == old_head:
         return True
-    return _note_declaration_arrivals(repo, tip, set(repo.changed_paths(head, tip)))
+    return _note_declaration_arrivals(repo, new_head, set(repo.changed_paths(old_head, new_head)))
 
 
 def _is_raw_item(path: str, roots: tuple[PageRoot, ...]) -> bool:
@@ -925,7 +951,12 @@ def _arrival_held(
 
 
 def _load_trusted_declaration(root: Path) -> StoreDeclaration | StoreDeclarationInvalid | None:
-    """The declaration this install trusts at surface *root*: its pin, never an arrived file."""
+    """The declaration this install trusts at surface *root*: its pin, never an arrived file.
+
+    Applies to every store. A file in the tree that is not a recorded arrival is pinned and
+    used; one that is a recorded arrival gives the earlier pin, or no declaration when
+    there is none.
+    """
     scope = str(storage_local.probe(root).resolved)
     return load_store_declaration(
         root, trust=lambda raw: access.arrival.trusted_declaration(scope, raw)
@@ -1682,8 +1713,11 @@ def _current_branch(repo: Path) -> str | None:
 def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list[RepoSyncPlan]:
     """One plan per git repository that holds a writable surface and has a remote.
 
-    The declaration is the first one found at a held surface's root
-    (``_store/access.yaml``); the local narrowing is the most restrictive
+    The declaration is the first one found at a writable surface's root
+    (``_store/access.yaml``), read through this install's pin
+    (:func:`athenaeum.access.arrival.trusted_declaration`), never the file as it arrived by
+    sync; this applies to every store, whether or not its policy block says ``held``. The
+    local narrowing is the most restrictive
     ``sync_mode`` among the repository's adapters. A repository with no
     declaration resolves to ``fast_forward``, so a caller acts only on the plans
     whose ``decision.integrate`` is true and reports ``decision.local_ignored``.

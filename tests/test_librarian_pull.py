@@ -119,7 +119,14 @@ def _capture_pull(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
         captured.append((remote, branch, ff_only, autostash))
         return storage_git.PullResult(ok=True, returncode=0)
 
+    def fake_fetch(root: Path, *args: Any, **kwargs: Any) -> str:
+        # The pull is preceded by a fetch (athenaeum#3300); nothing is incoming here.
+        head = storage_git.repo_head(root)
+        assert head is not None
+        return head
+
     monkeypatch.setattr(storage_git, "pull_branch", fake_pull)
+    monkeypatch.setattr(storage_git, "fetch_remote_branch", fake_fetch)
     return captured
 
 

@@ -4,8 +4,10 @@
 Access epic athenaeum#3282, design note ``docs/design/access.md`` section 9.
 
 A store is *separately held* when its block in the local ``access:`` policy says
-``held: true``. Nothing here changes behaviour for any other store, or for an install
-with no ``access:`` block.
+``held: true``. Signing and the arrival checks apply only to such stores; a store with no
+such block, and an install with no ``access:`` block, is not signed for and not checked.
+The declaration pin (the last section) is different: it applies to the
+``_store/access.yaml`` of every store, held or not.
 
 **Signing.** :func:`sign_record` builds the ``signed`` block the stamper
 (:mod:`athenaeum.access.source`) adds to a held store's source label. Its *core* is
@@ -40,9 +42,16 @@ to the cited principal; otherwise the citation is downgraded to the page signer'
 ``agent-inference`` / ``declared``. Cores are retained only under
 ``access.arrival.raw_retention: keep-signed-cores``.
 
-**The store declaration is not authority.** :func:`record_declaration_arrival` and
-:func:`trusted_declaration` keep a machine-local pin of ``_store/access.yaml``: the bytes
-this install itself holds, never a version that arrived by sync.
+**The store declaration is not authority, for every store.**
+:func:`record_declaration_arrival` and :func:`trusted_declaration` keep a machine-local pin
+of ``_store/access.yaml``, whether or not the store is held: the bytes this install holds
+that did not arrive by sync, never a version recorded as arrived. Upgrade effect: a
+declaration already in the working tree is pinned as this install's own the first time it
+is loaded; one that first arrives by sync after that is not authority until it is edited
+locally, and until then it resolves as no declaration (``fast_forward``, read-only rights).
+An arrival is recorded by ``sync.mode: integrate`` and by ``librarian.git_pull`` (the plain
+``git pull --ff-only``); a version that reaches the tree some other way is not recorded and
+is pinned as this install's own.
 
 **Writers** (athenaeum#3301, :mod:`athenaeum.access.writers`). A validly signed item notes its
 writer's first sighting and its ``(writer_seq, content_digest)`` for clone detection; a key
@@ -724,6 +733,25 @@ def trusted_declaration(
     change the file. Line endings are folded before comparing.
     """
     try:
+        with local.lock(_LOCK, cache_dir=cache_dir):
+            return _trusted_locked(scope, current, cache_dir)
+    except (OSError, local.LocalRefusal) as exc:
+        _LOGGER.warning(
+            "store declaration not read (%s): no declaration is trusted", type(exc).__name__
+        )
+        return None
+
+
+def _trusted_locked(
+    scope: str, current: bytes | None, cache_dir: Path | str | None
+) -> bytes | None:
+    """The body of :func:`trusted_declaration`: every read and the pin write under one lock.
+
+    The pin is written with a compare-and-swap on the version just read, so a concurrent
+    writer that does not hold the lock cannot be overwritten blindly. A pins file that
+    cannot be read is replaced (there is nothing in it to lose).
+    """
+    try:
         arrived = {
             r.get("digest") for r in _read_rows(_ARRIVALS, cache_dir) if r.get("scope") == scope
         }
@@ -732,21 +760,22 @@ def trusted_declaration(
         arrived, known_ledger = set(), False
     is_arrival = (not known_ledger) or (current is not None and _digest_of(current) in arrived)
     state = local.state(_PINS, cache_dir=cache_dir)
+    expect: Any = local.ANY
     try:
         stored = state.get()
         doc = _as_doc(stored.value if stored is not None else None)
+        expect = stored.version if stored is not None else None
     except (OSError, ValueError, local.LocalRefusal):
         doc = {}
     if is_arrival:
         return _pinned(doc.get(scope))
+    if current is None:
+        doc.pop(scope, None)
+    else:
+        doc[scope] = {"digest": _digest_of(current), "text": _b64(current)}
     try:
-        if current is None:
-            doc.pop(scope, None)
-        else:
-            doc[scope] = {"digest": _digest_of(current), "text": _b64(current)}
-        with local.lock(_LOCK, cache_dir=cache_dir):
-            state.put(doc, expect=local.ANY)
-    except (OSError, ValueError, local.LocalRefusal) as exc:
+        state.put(doc, expect=expect)
+    except (OSError, ValueError, local.LocalRefusal, local.VersionConflict) as exc:
         _LOGGER.warning("store declaration pin not saved (%s)", type(exc).__name__)
     return current
 

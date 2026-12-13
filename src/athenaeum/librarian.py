@@ -1554,6 +1554,16 @@ def git_pull(
     When *branch* is ``None``, ``git pull`` defaults to the configured
     upstream for the current branch. Passing an explicit branch makes the
     refspec deterministic.
+
+    Before pulling it fetches, and refuses to pull (returns ``False``, logged) when the
+    fetch fails, when an incoming ``_store/access.yaml`` has uncommitted local changes
+    (the autostash would merge them into bytes no one recorded), or when an incoming
+    ``_store/access.yaml`` version cannot be recorded as arrived (athenaeum#3300). After a
+    successful pull it records every ``_store/access.yaml`` version between the old and
+    new ``HEAD``, which also covers a push that landed between the fetch and the pull. The
+    remaining window: that post-pull record can fail, and then the declaration is in the
+    tree unrecorded; the call logs an error and returns ``False``, and nothing records
+    that version later, so the next load of the declaration pins it as this install's own.
     """
     repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
@@ -1562,15 +1572,39 @@ def git_pull(
 
     try:
         # A store declaration that arrives here is recorded before it lands in the tree
-        # (athenaeum#3300); a fetch that fails leaves the pull to fail the same way.
+        # (athenaeum#3300): fetch first, so the incoming range is known. A fetch that
+        # fails means no pull, because the range cannot be recorded.
+        old_head = repo.head()
         try:
-            tip: str | None = repo.fetch(branch)
-        except _storage.HistoryError:
-            tip = None
-        if tip is not None and not sync_integrate.note_incoming_declarations(repo, tip):
-            log.warning("athenaeum-pull-failed: an incoming store declaration was not recorded")
+            tip = repo.fetch(branch)
+        except _storage.HistoryError as exc:
+            record_fetch(knowledge_root, remote, False)
+            log.warning(
+                "athenaeum-pull-failed: git fetch %s%s raised %s, so nothing was pulled "
+                "(run proceeds against local tree): %s",
+                remote,
+                f" {branch}" if branch else "",
+                type(exc).__name__,
+                exc,
+            )
+            return False
+        refusal = sync_integrate.declaration_pull_guard(repo, tip)
+        if refusal is not None:
+            log.warning(
+                "athenaeum-pull-failed: nothing was pulled (run proceeds against local tree): %s",
+                refusal,
+            )
             return False
         result = repo.pull(ff_only=True, autostash=True, branch=branch)
+        if result.ok and not sync_integrate.note_pulled_declarations(repo, old_head):
+            # A push that raced in between the fetch and the pull brought a declaration
+            # that is in the tree and not recorded as arrived; nothing records it later.
+            log.error(
+                "athenaeum-pull-failed: the pull landed a store declaration that could not "
+                "be recorded as arrived; treat the pull as failed"
+            )
+            record_fetch(knowledge_root, remote, False)
+            return False
     except _storage.HistoryError as exc:  # a timeout or a git that would not run
         record_fetch(knowledge_root, remote, False)
         log.warning(

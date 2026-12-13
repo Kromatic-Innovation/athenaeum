@@ -462,7 +462,8 @@ installation key under a domain-separation prefix.
 - There are no time windows.
 
 As built: a store is "separately held" when its block in the local `access:`
-policy says `held: true`; with no such block nothing here changes. The stamper
+policy says `held: true`. Signing and the arrival checks apply only to such
+stores. The declaration pin described below is not limited to them. The stamper
 adds the `signed` block (core, public key, signature) to each raw item written
 to such a store; `writer_seq` is a counter per installation and store kept in a
 machine-local file, and a revoked key writes the item unsigned, which a
@@ -477,15 +478,30 @@ work. Citations are checked at arrival against signed cores retained under
 no cores and every cross-person citation downgrades.
 
 The receiver no longer treats a store's own `_store/access.yaml` as authority,
-so a pusher cannot grant themselves rights. As built: the integrate records
-every version of that file that arrives from the remote (by digest, machine-local)
-before applying it. The declaration this install reads for the sync mode and
-for answering held pages is its own pin: the file as last saved by a local
-edit. A file whose bytes are an arrived version never replaces the pin, and
-with no pin yet it reads as no declaration. This covers arrivals applied by
-`sync.mode: integrate` and by the plain `git pull --ff-only` before a run (the
-pull fetches first, records, and does not pull if it cannot record). Other
-readers of the declaration still read the file in the tree.
+so a pusher cannot grant themselves rights. As built, this applies to the
+declaration of every store, held or not, and to installs with no `access:`
+block. The sync records, by digest in a machine-local ledger, every version of
+the file that arrives from the remote before it can reach the tree; the
+declaration this install reads for the sync mode and for answering held pages is
+its pin. When the declaration is loaded, a working-tree file that is not a
+recorded arrival becomes the pin and is used; a file that is a recorded arrival
+never replaces the pin, and with no pin yet it reads as no declaration
+(`fast_forward`, read-only rights). A local edit that leaves the bytes
+identical to an arrived version is itself read as arrived. Upgrade effect: a
+declaration already in the working tree is pinned as this install's own the
+first time it is loaded, and one that first arrives by sync after the upgrade
+is not authority until it is edited locally. Arrivals are recorded by
+`sync.mode: integrate` and by the plain `git pull --ff-only` before a run. That
+pull fetches first and does not pull when the fetch fails, when an incoming
+declaration cannot be recorded, or when an incoming declaration has uncommitted
+local changes (the autostash would merge bytes nobody recorded). After the pull
+it records every declaration version between the old and new `HEAD`, which
+covers a push that landed between the fetch and the pull. If that last record
+fails, the declaration is already in the tree and unrecorded: the call logs an
+error and reports a failed pull, and nothing records that version later, so the
+next load pins it as this install's own. Other readers of the declaration
+(rights checks outside the sync, the librarian's decision filer) still read the
+file in the tree.
 
 **First-seen writers.** A new fingerprint is announced in status with its full
 fingerprint, first-seen date, self-given label (marked unverified) and who

@@ -954,3 +954,134 @@ def test_unreadable_writer_state_holds_an_arrival(cache: Path) -> None:
         arrival.Verdict.UNRECOGNISED,
         "writer-state-unreadable",
     )
+
+
+# -- the plain pull guard ------------------------------------------------------------------
+
+
+def test_a_failed_fetch_means_no_pull(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from athenaeum import librarian
+    from athenaeum.storage import HistoryError, Repository
+
+    w = Wired(tmp_path)
+    w.h.first.commit("notes.md", "a note\n")
+    assert w.h.first.push().ok
+
+    def boom(*a: Any, **k: Any) -> str:
+        raise HistoryError("no route to the remote")
+
+    monkeypatch.setattr(Repository, "fetch", boom)
+    pulled: list[object] = []
+    monkeypatch.setattr(Repository, "pull", lambda *a, **k: pulled.append(1))
+    before = git(w.second.root, "rev-parse", "HEAD")
+    assert librarian.git_pull(w.second.root, "origin", "main") is False
+    assert pulled == [] and git(w.second.root, "rev-parse", "HEAD") == before
+
+
+def test_a_declaration_pushed_between_the_fetch_and_the_pull_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    w.h.first.commit("notes.md", "a note\n")
+    assert w.h.first.push().ok
+    real = sync_integrate.declaration_pull_guard
+
+    def racing(repo: Any, tip: str) -> str | None:
+        reason = real(repo, tip)  # fetched and checked at the first tip ...
+        w.h.first.commit("_store/access.yaml", _declaration(rights="read,answer,compile"))
+        assert w.h.first.push().ok  # ... then a declaration lands before the pull
+        return reason
+
+    monkeypatch.setattr(sync_integrate, "declaration_pull_guard", racing)
+    assert librarian.git_pull(w.second.root, "origin", "main") is True
+    assert "answer" in (w.second.root / "_store/access.yaml").read_text()
+    assert w.rights() == {"read"}  # recorded as arrived after the pull, so it grants nothing
+
+
+def test_a_post_pull_record_failure_is_a_failed_pull(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    w.rights()
+    w.h.first.commit("notes.md", "a note\n")
+    assert w.h.first.push().ok
+    real = sync_integrate.declaration_pull_guard
+
+    def racing(repo: Any, tip: str) -> str | None:
+        reason = real(repo, tip)
+        w.h.first.commit("_store/access.yaml", _declaration(rights="read,answer"))
+        assert w.h.first.push().ok
+        return reason
+
+    monkeypatch.setattr(sync_integrate, "declaration_pull_guard", racing)
+    monkeypatch.setattr(sync_integrate, "note_pulled_declarations", lambda *a: False)
+    with caplog.at_level("ERROR"):
+        assert librarian.git_pull(w.second.root, "origin", "main") is False
+    assert "could not be recorded as arrived" in caplog.text
+
+
+def test_a_dirty_declaration_with_an_incoming_change_is_not_pulled(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    w.rights()
+    local_text = _declaration(rights="read,answer")
+    (w.second.root / "_store/access.yaml").write_text(local_text)  # uncommitted local edit
+    w.h.first.commit("_store/access.yaml", _declaration(rights="read,compile"))
+    assert w.h.first.push().ok
+    before = git(w.second.root, "rev-parse", "HEAD")
+    with caplog.at_level("WARNING"):
+        assert librarian.git_pull(w.second.root, "origin", "main") is False
+    assert "uncommitted local changes" in caplog.text
+    assert git(w.second.root, "rev-parse", "HEAD") == before
+    assert (w.second.root / "_store/access.yaml").read_text() == local_text
+
+
+def test_a_dirty_declaration_with_no_incoming_change_still_pulls(tmp_path: Path) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    (w.second.root / "_store/access.yaml").write_text(_declaration(rights="read,answer"))
+    w.h.first.commit("notes.md", "a note\n")
+    assert w.h.first.push().ok
+    assert librarian.git_pull(w.second.root, "origin", "main") is True
+    assert (w.second.root / "notes.md").exists()
+
+
+# -- the pin under a lock -----------------------------------------------------------------
+
+
+def test_concurrent_pins_of_different_surfaces_are_all_kept() -> None:
+    import threading
+
+    scopes = [f"/surface/{i}" for i in range(12)]
+    errors: list[BaseException] = []
+
+    def pin(scope: str) -> None:
+        try:
+            for n in range(5):
+                arrival.trusted_declaration(scope, f"{scope}: {n}\n".encode())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=pin, args=(s,)) for s in scopes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    from athenaeum.storage import local
+
+    stored = local.state("access_declaration_pins").get()
+    assert stored is not None and set(stored.value) == set(scopes)
+    for scope in scopes:
+        assert (
+            arrival.trusted_declaration(scope, f"{scope}: 4\n".encode()) == f"{scope}: 4\n".encode()
+        )
