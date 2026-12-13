@@ -73,3 +73,35 @@ def test_negative_control_stale_baseline_line_fails_the_ratchet(tmp_path: Path) 
     baseline = [*sorted(path_params.census(src)), ("gone", "h", "raw_root")]
     failures = _failures(path_params.census(src), baseline)
     assert failures == ["baseline line the census no longer finds: gone,h,raw_root"]
+
+
+def test_closure_passing_an_outer_parameter_counts_on_the_outer_function() -> None:
+    source = (
+        "def outer(where, other):\n"
+        "    def inner():\n"
+        "        return dir_view(where)\n"
+        "    return inner, (lambda: wiki_view(other)), other\n"
+    )
+    assert path_params.scan_source(source, "m") == {
+        ("m", "outer", "where"),
+        ("m", "outer", "other"),
+    }
+
+
+def test_closure_whose_own_name_shadows_the_outer_parameter_does_not_count() -> None:
+    source = (
+        "def outer(where, a, b, c):\n"
+        "    def by_param(where):\n"
+        "        return dir_view(where)\n"
+        "    def by_local():\n"
+        "        a = make()\n"
+        "        return dir_view(a)\n"
+        "    def by_nonlocal():\n"
+        "        nonlocal b\n"
+        "        return dir_view(b)\n"
+        "    return by_param, by_local, by_nonlocal, (lambda c: facade_for(c))\n"
+    )
+    assert path_params.scan_source(source, "m") == {
+        ("m", "outer", "b"),
+        ("m", "outer.by_param", "where"),
+    }

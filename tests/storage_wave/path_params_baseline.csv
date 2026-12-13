@@ -608,6 +608,7 @@ page_recompile_apply,_remove_journal,wiki_root
 page_recompile_apply,_undo_copy,config
 page_recompile_apply,_undo_copy,knowledge_root
 page_recompile_apply,_write_journal,wiki_root
+page_recompile_apply,compute_apply,config
 page_recompile_apply,compute_apply,wiki_root
 page_recompile_apply,find_never_merge_rulings,wiki_root
 page_recompile_apply,rollback_stale_journal,wiki_root

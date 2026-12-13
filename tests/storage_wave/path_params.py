@@ -3,8 +3,9 @@
 
 A *store-path parameter* is a parameter of a function outside
 ``src/athenaeum/storage/`` that either is named ``knowledge_root``, ``wiki_root``
-or ``raw_root``, or is passed by the function into one of the seam calls
-``ref_for_path``, ``dir_view``, ``wiki_view``, ``facade_for`` or ``content_reader_for``.
+or ``raw_root``, or is passed by the function, or by a closure inside it that does not
+shadow the name, into one of the seam calls ``ref_for_path``, ``dir_view``, ``wiki_view``,
+``facade_for`` or ``content_reader_for``.
 The census is an AST scan, so it is deterministic and reads no file but the
 sources. ``tests/storage_wave/path_params_baseline.csv`` is its committed
 snapshot; ``test_path_params.py`` ratchets against it, so the baseline only
@@ -49,21 +50,69 @@ def _module_name(path: Path, root: Path) -> str:
     return ".".join(parts)
 
 
-def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+_SCOPES = (*_FUNCTIONS, ast.Lambda)
+
+
+def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[str]:
     a = node.args
     names = [x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)]
     names += [x.arg for x in (a.vararg, a.kwarg) if x is not None]
     return names
 
 
-def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
-    """Every node of a function body, not descending into nested functions or classes."""
-    stack = list(ast.iter_child_nodes(node))
+def _local_names(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
+    """Names a nested function or lambda binds itself: its parameters and local bindings.
+
+    A name declared ``nonlocal`` or ``global`` is not local. Deeper scopes are not
+    entered (they bind their own names); only the name a nested def or class binds is.
+    """
+    local = set(_parameters(node))
+    declared: set[str] = set()
+    stack: list[ast.AST] = [node.body] if isinstance(node, ast.Lambda) else list(node.body)
     while stack:
-        child = stack.pop()
-        yield child
-        if not isinstance(child, (*_FUNCTIONS, ast.ClassDef)):
-            stack.extend(ast.iter_child_nodes(child))
+        n = stack.pop()
+        if isinstance(n, (ast.Nonlocal, ast.Global)):
+            declared.update(n.names)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            local.add(n.id)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            local.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            local.update((a.asname or a.name).split(".")[0] for a in n.names)
+        if isinstance(n, (*_FUNCTIONS, ast.ClassDef)):
+            local.add(n.name)
+            continue
+        if isinstance(n, ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(n))
+    return local - declared
+
+
+def _seam_hits(func: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> set[str]:
+    """The *params* passed into a seam call, in the function or in a closure over it.
+
+    A name used in a nested function or lambda resolves to the outer parameter unless
+    that nested scope shadows it with a parameter or a local binding.
+    """
+    hits: set[str] = set()
+    stack: list[tuple[ast.AST, frozenset[str]]] = [(n, frozenset(params)) for n in func.body]
+    while stack:
+        node, live = stack.pop()
+        if not live:
+            continue
+        if isinstance(node, ast.Call) and _call_name(node) in SEAM_CALLS:
+            hits.update(n for n in _passed_names(node) if n in live)
+        if isinstance(node, _SCOPES):
+            # Decorators and defaults run in the enclosing scope; the body in its own.
+            outer = [*getattr(node, "decorator_list", []), *node.args.defaults]
+            outer += [d for d in node.args.kw_defaults if d is not None]
+            stack.extend((n, live) for n in outer)
+            inner = live - _local_names(node)
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            stack.extend((n, inner) for n in body)
+        else:
+            stack.extend((n, live) for n in ast.iter_child_nodes(node))
+    return hits
 
 
 def _call_name(call: ast.Call) -> str | None:
@@ -95,9 +144,7 @@ def scan_source(source: str, module: str) -> set[Entry]:
                 qualified = f"{prefix}{child.name}"
                 params = _parameters(child)
                 hit = {p for p in params if p in PATH_PARAM_NAMES}
-                for node in _own_nodes(child):
-                    if isinstance(node, ast.Call) and _call_name(node) in SEAM_CALLS:
-                        hit.update(n for n in _passed_names(node) if n in params)
+                hit |= _seam_hits(child, set(params))
                 entries.update((module, qualified, p) for p in hit)
                 visit(child, f"{qualified}.")
             else:
