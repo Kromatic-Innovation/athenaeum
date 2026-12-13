@@ -2553,9 +2553,8 @@ def test_guard_escalates_a_failed_check_on_a_fresh_plan_to_one_rebuild(tmp_path:
     }
     r = _run([], env)
     assert r.returncode == 0, r.stderr
-    assert f"install check failed after the fresh refresh; rebuilding {repo}/.venv once on {py}" in (
-        r.stderr
-    )
+    assert "install check failed after the fresh refresh" in r.stderr
+    assert f"rebuilding {repo}/.venv once on {py}" in r.stderr
     assert "install check passes" in r.stderr
     assert (repo / ".venv" / "bin" / "python").exists()
     assert not (repo / ".venv.old").exists() and not (repo / ".venv.lock").exists()

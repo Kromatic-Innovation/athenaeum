@@ -328,6 +328,23 @@ Rules:
   it: the write adopts the new bytes, stamped as a drop. Where no screening is
   configured nothing adopts a dropped file, so every stored raw file is read as
   the store's own there.
+- A directory view's append to a raw file the store has not adopted (an outside
+  drop) is narrower than the facade's `raw.append` (athenaeum#3885). The facade
+  adopts the drop as a drop, or refuses it when it is held in quarantine; the
+  view appends the chunk and does nothing else. It does not adopt the file,
+  stamp it, or refuse a held drop, and it records nothing in the adoption
+  ledger, so the file stays unadopted (still named by `raw.unadopted`, still
+  held on a multi-principal install) and nothing in it is vouched for. A later
+  write through the store adopts it or is refused as above. This fails safe:
+  the only effect is that the appended chunk sits in a file that is still
+  untrusted.
+- The adoption ledger records the bytes a view append leaves, read just after
+  the write. Two views appending to the same raw item at once can each record
+  bytes that omit the other's chunk, so the item reads as unadopted until the
+  next adoption, which re-stamps it as a drop (or holds it in quarantine on a
+  multi-principal install). No bytes are lost and no label is forged; the cost
+  is availability of the store's own label, accepted because raw appends are
+  not written concurrently by the engine's own routines.
 - No routine rewrites the core, and a test runs a real compile over a stamped
   item to show it. Compiled pages do not yet record the `request_id` of the
   raw items they came from; that link is planned.

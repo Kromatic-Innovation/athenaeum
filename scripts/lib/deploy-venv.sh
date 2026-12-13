@@ -113,7 +113,13 @@ ATHENAEUM_VENV_BUSY=75
 # the next run clears the lock as stale.) Accepted race: clearing a stale lock
 # renames it first, but a run that read it as stale just before another run
 # cleared it and took a fresh one can rename that fresh lock; this needs two
-# runs to judge the same stale lock within the same instant. A lock with no live record is a crashed
+# runs to judge the same stale lock within the same instant. Also accepted
+# (athenaeum#3885): how the caller signals a timed-out guard (its PID alone, or
+# its process group) is not decided here, and both are safe: a PID-only signal
+# leaves the rebuild and its pip running as recorded workers that keep the lock
+# live; a group signal reaches the rebuild's TERM/INT/HUP traps, which stop the
+# step and drop its record, and the next run restores the parked `.venv.old`.
+# A lock with no live record is a crashed
 # run's and is cleared. A lock directory with no record at all is treated as
 # live for one minute (its owner may be between mkdir and the record write).
 #
@@ -151,7 +157,10 @@ _athenaeum_proc_start() {
 
 # True when PID $1 is alive and (when $2 is non-empty) still the process that
 # started at $2. Without a usable `ps`, falls back to kill -0, where EPERM (a
-# live process of another user) counts as alive.
+# live process of another user) counts as alive. Accepted residual
+# (athenaeum#3885): with no `ps` a reused PID cannot be told from the holder, so
+# a dead run's lock can read busy; that only delays a deploy, and the busy
+# message names the `rm -rf` remedy. `ps` ships on every supported host.
 _athenaeum_pid_alive() {
   local now
   case "$1" in '' | *[!0-9]*) return 1 ;; esac

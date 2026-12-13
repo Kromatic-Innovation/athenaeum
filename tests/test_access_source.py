@@ -844,7 +844,7 @@ def test_a_facade_raw_write_records_each_location_with_its_own_bytes(tmp_path: P
     with acting_as(access.context.cli()):
         store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
         ref = Ref("raw", "s/a.md")
-        (home, home_key), = resolve(ref, None, config=store._config)  # type: ignore[misc]
+        ((home, home_key),) = resolve(ref, None, config=store._config)  # type: ignore[misc]
         assert home == DEFAULT_ADAPTER_NAME
         other = store._locations["vault"].backend
         other.put(home_key, stamp(access.context.cli(), "s/a.md", b"- elsewhere\n"), expect=None)
