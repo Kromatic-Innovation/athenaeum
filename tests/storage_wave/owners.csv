@@ -340,6 +340,7 @@ wb07-decisions-verdicts,tests/test_decisions_session_start_and_review_2532.py
 wx-shared,tests/test_declared_imports.py
 wa2-models,tests/test_declared_types_wiring.py
 wb10-merge-dedupe,tests/test_dedupe.py
+wb10-merge-dedupe,tests/test_dedupe_supersession_open_store.py
 wa1-config,tests/test_default_knowledge_root_537.py
 wx-shared,tests/test_default_root_guard.py
 wb10-merge-dedupe,tests/test_delta.py

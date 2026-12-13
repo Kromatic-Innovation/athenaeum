@@ -221,9 +221,10 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         resolve_owner,
         resolve_strong_identifier_keys,
     )
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
 
     cfg = load_config(wiki_root.parent)
+    facade_for(wiki_root.parent, cfg)  # athenaeum#3857: the merge's page writes run under the store
     lock = _acquire_or_exit(wiki_root.parent, args, cfg)
     if isinstance(lock, int):
         return lock
@@ -280,7 +281,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     athenaeum#715's cut-over this command's own OLD confidence/suppression-gate
     algorithm no longer exists, so it needs no switch (athenaeum#3367).
     """
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
@@ -290,6 +291,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
+    facade_for(knowledge_root, config)  # athenaeum#3857: the verdict effects run under the store
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
