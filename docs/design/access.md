@@ -476,6 +476,27 @@ writer_seq)` flag "key in use in two places", and new items from that key are
 held. Out-of-order arrival, which folder sync produces routinely, is never
 flagged.
 
+**First-seen writers and clone detection, as built (athenaeum#3301).** The
+first-seen registry and the clone ledger are machine-local; neither is read as
+authority. `writers accept`, `remove` and `link` are `manage-identities` acts on
+a local channel, checked against the store's own location in the policy. An
+introduction is `{v, action, store_id, fingerprint, person, introducer, at}`
+signed by the introducing installation's key under its own domain prefix and
+kept as `_store/introductions/<id>.json`; the id is a hash of the signed
+payload, so a record renamed or edited is ignored. The honoured set starts from
+this installation and the installations its principals registry lists, and no
+introduction removes those. Under `any-member` an introduction counts when its
+signer is already in the set, repeated until the set stops changing, so the
+order of clocks does not matter; `at` only orders the introductions for one
+fingerprint (ties break on the id) and is never compared with the current time.
+A `remove` from a signer that counts clears the earlier introductions of that
+fingerprint. `_store/members.yaml` is rewritten from the honoured set for
+people to read. A held key stays held until its installation is replaced: no
+command clears a flag. A peer answer is applied only when the principals
+registry names the person behind the peer installation and the policy grants
+that person `approve` on the store. A link is two signatures over one
+statement; it ties installations to a person and accepts neither as a writer.
+
 **What this does not protect against.** A copied key signs as its owner until
 the clone is noticed. An accepted member can write false statements under their
 own key. A member whose installation holds a store can read every record in it.
