@@ -80,3 +80,14 @@ def test_an_unbalanced_backtick_does_not_hide_a_term_in_a_later_paragraph(
         "# G\n\nA stray ` backtick here.\n\nThe knowledge root is here.\n\nAnother `.\n",
     )
     assert len(cgt.check(root, cgt.targets(root))) == 1
+
+
+def test_a_shorter_fence_inside_a_longer_one_does_not_close_it(tmp_path: Path) -> None:
+    # CommonMark: a closing fence must be at least as long as the opening one,
+    # so the ``` line below is content and the block stays masked.
+    root = _tree(
+        tmp_path,
+        "# G\n\n````\n```\nknowledge root\n````\n\nThe knowledge root is here.\n",
+    )
+    problems = cgt.check(root, cgt.targets(root))
+    assert len(problems) == 1 and "g.md:8" in problems[0]

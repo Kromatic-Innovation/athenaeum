@@ -75,10 +75,10 @@ def _mask(text: str) -> str:
     for line in text.splitlines(keepends=True):
         m = _FENCE.match(line)
         if fence is None and m:
-            fence = m.group(1)[0]
+            fence = m.group(1)  # the opening run: closed only by a run as long or longer
             out.append(re.sub(r"[^\n]", " ", line))
         elif fence is not None:
-            if m and m.group(1)[0] == fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
                 fence = None
             out.append(re.sub(r"[^\n]", " ", line))
         else:

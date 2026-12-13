@@ -10,7 +10,7 @@ names several things, always qualify it ("compile tier", "reasoning tier").
 |---|---|
 | knowledge directory | The directory that holds your raw intake, wiki and configuration (default `~/knowledge`). `--path` points at it. |
 | wiki | The compiled, deduplicated entity pages inside the knowledge directory. |
-| nightly run | The scheduled compile, `athenaeum run`: it reads new raw intake and writes the wiki. Athenaeum never schedules it for you. |
+| nightly run | The scheduled compile, `athenaeum run`: it reads new raw intake and writes the wiki. Athenaeum never schedules it for you. A run you start by hand behaves the same, so what the guides say about a nightly run applies to it too. |
 | per-turn recall | Recall that runs on every user message without a tool call, so relevant wiki pages are in context before the model answers. See [Per-turn recall via hooks](guides/sidecar.md). |
 | recall hook | The hook script a client runs to do per-turn recall (for example `user-prompt-recall.sh`). It is the mechanism; per-turn recall is the feature. |
 
