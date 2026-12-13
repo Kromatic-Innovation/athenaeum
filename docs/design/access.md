@@ -438,7 +438,8 @@ signs a human's approval, which is out of scope.
 
 ## 9. Separately held stores: installation keys, arrival checks, first-seen writers
 
-*Planned* (athenaeum#3300 arrival, athenaeum#3301 writers).
+*Partly shipped.* Signing and arrival checks shipped (athenaeum#3300); first-seen writers and
+clone detection are *planned* (athenaeum#3301).
 
 In this topology the place that holds a store enforces who may fetch and push.
 The engine adds what that place cannot: who authored each record.
@@ -459,8 +460,30 @@ installation key under a domain-separation prefix.
   `agent-inference` at `declared`.
 - There are no time windows.
 
+As built: a store is "separately held" when its block in the local `access:`
+policy says `held: true`; with no such block nothing here changes. The stamper
+adds the `signed` block (core, public key, signature) to each raw item written
+to such a store; `writer_seq` is a counter per installation and store kept in a
+machine-local file, and a revoked key writes the item unsigned, which a
+receiver quarantines. `sync.mode: integrate` runs the arrival check on each raw
+item (`.md` or `.jsonl`, not a page, record or engine file) that the remote
+changed, fetch or merge alike. The verdict goes into a machine-local envelope
+ledger (`first_seen` is the first time this install saw the `request_id`), and
+a non-accepted item is reported as a held `arrival` item. The arriving file is
+never rewritten and stays in the tree; keeping it out of compile is separate
+work. Citations are checked at arrival against signed cores retained under
+`access.arrival.raw_retention: keep-signed-cores`; with retention off there are
+no cores and every cross-person citation downgrades.
+
 The receiver no longer treats a store's own `_store/access.yaml` as authority,
-so a pusher cannot grant themselves rights.
+so a pusher cannot grant themselves rights. As built: the integrate records
+every version of that file that arrives from the remote (by digest, machine-local)
+before applying it. The declaration this install reads for the sync mode and
+for answering held pages is its own pin: the file as last saved by a local
+edit. A file whose bytes are an arrived version never replaces the pin, and
+with no pin yet it reads as no declaration. This covers arrivals applied by
+`sync.mode: integrate`; a plain `git pull --ff-only` is not recorded, and other
+readers of the declaration still read the file in the tree.
 
 **First-seen writers.** A new fingerprint is announced in status with its full
 fingerprint, first-seen date, self-given label (marked unverified) and who

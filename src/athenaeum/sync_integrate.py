@@ -70,6 +70,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import access
 from athenaeum.config import (
     StructuredUpsertSpec,
     resolve_push_branch,
@@ -159,10 +160,12 @@ HELD_STORE_FILE = "store-file"
 HELD_UNREGISTERED = "unregistered-path"
 HELD_CONTESTED = "contested"
 HELD_RECORD = "record"
+HELD_ARRIVAL = "arrival"
 BLOCK_UNRELATED = "unrelated-histories"
 BLOCK_UID_COLLISION = "uid-collision"
 BLOCK_FETCH = "fetch-failed"
 BLOCK_DIRTY = "uncommitted-changes"
+BLOCK_ARRIVAL = "arrival-unrecorded"
 
 _NONE_BLOB = "none"
 
@@ -264,6 +267,11 @@ class SyncSettings:
     #: Files one held page as a decision and returns its id (``None`` when it could
     #: not be). ``None`` here means no decision is filed (athenaeum#2995).
     file_held: HeldFiler | None = None
+    #: Checks one remote-changed raw item of a separately held store:
+    #: ``(repo-relative path, remote bytes, blob id) -> (verdict, reason)`` for an item
+    #: that is not accepted, ``None`` otherwise. ``None`` here is today's behaviour: no
+    #: arrival check (athenaeum#3300, :func:`athenaeum.access.arrival.arrival_checker`).
+    arrival: access.arrival.ArrivalCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -636,11 +644,15 @@ def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateRes
     if repo.is_ancestor(tip, local_rev):
         return IntegrateResult("up-to-date")
     if repo.is_ancestor(local_rev, tip):
+        arrived = set(repo.changed_paths(local_rev, tip))
+        if not _note_declaration_arrivals(repo, tip, arrived):
+            return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
         try:
             repo.fast_forward(tip)
         except HistoryError:
             return IntegrateResult("blocked", reason=BLOCK_DIRTY)
-        return IntegrateResult("fast-forward", commit=tip)
+        held = _arrival_held(repo, tip, arrived, cfg)
+        return IntegrateResult("fast-forward", commit=tip, held=tuple(held))
     ancestor = repo.merge_base(local_rev, tip)
     if ancestor is None:
         return IntegrateResult("blocked", reason=BLOCK_UNRELATED)
@@ -690,6 +702,8 @@ def _merge(
 ) -> IntegrateResult:
     local_changed = set(repo.changed_paths(ancestor, local))
     remote_changed = set(repo.changed_paths(ancestor, tip))
+    if not _note_declaration_arrivals(repo, tip, remote_changed):
+        return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
     specs = resolve_structured_upsert(dict(cfg.config) if cfg.config is not None else None)
 
     final: dict[str, bytes | None] = {}  # merged content of every path either side changed
@@ -780,6 +794,8 @@ def _merge(
         both_pages,
     )
 
+    held.extend(_arrival_held(repo, tip, remote_changed, cfg))
+
     _validate(repo, local, tip, final, both_pages, held, page_lines, roots, cfg.config)
 
     # One uid still on two pages either side changed (§7.4 could not settle it: the uid
@@ -815,6 +831,90 @@ def _merge(
         pages_changed_both=uids,
         reminted=tuple(reminted),
         erased=tuple(erased),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Arrival checks and the store declaration (athenaeum#3300)
+# ---------------------------------------------------------------------------
+
+
+def _is_declaration(path: str) -> bool:
+    return PurePosixPath(path).parts[-2:] == ("_store", "access.yaml")
+
+
+def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
+    """The key the pin of the declaration at *declaration_path* (in the repository) lives under."""
+    surface = repo_root / PurePosixPath(declaration_path).parent.parent
+    return str(storage_local.probe(surface).resolved)
+
+
+def _note_declaration_arrivals(repo: Repository, tip: str, changed: set[str]) -> bool:
+    """Record each ``_store/access.yaml`` the remote changed, before it can reach the tree.
+
+    The receiver's own pin decides which declaration is authority
+    (:func:`athenaeum.access.arrival.trusted_declaration`); a version recorded here as
+    arrived is never taken as one. ``False`` when a record could not be made: the
+    integrate must then not touch the tree.
+    """
+    for path in sorted(p for p in changed if _is_declaration(p)):
+        data = _read_at(repo, tip, path)
+        if data is None:
+            continue
+        try:
+            access.arrival.record_declaration_arrival(_declaration_scope(repo.root, path), data)
+        except access.arrival.ArrivalError as exc:
+            log.warning("athenaeum sync: %s in %s not applied: %s", path, repo.root, exc)
+            return False
+    return True
+
+
+def _is_raw_item(path: str, roots: tuple[PageRoot, ...]) -> bool:
+    """A ``.md`` / ``.jsonl`` file that is neither a page, a record, derived, nor engine state."""
+    pure = PurePosixPath(path)
+    return (
+        pure.suffix in (".md", ".jsonl")
+        and not pure.name.startswith("_")
+        and _classify(path, roots)[0] == "unregistered"
+    )
+
+
+def _arrival_held(
+    repo: Repository, tip: str, changed: set[str], cfg: SyncSettings
+) -> list[HeldItem]:
+    """One ``arrival`` :class:`HeldItem` for each remote-changed raw item that is not accepted.
+
+    Reads each item at the remote tip. The bytes land in the tree as usual: nothing is
+    rewritten or removed. Reasons are ``(verdict, reason)``; blob ids only.
+    """
+    check = cfg.arrival
+    if check is None:
+        return []
+    out: list[HeldItem] = []
+    for path in sorted(changed):
+        if not _is_raw_item(path, cfg.page_roots):
+            continue
+        data = _read_at(repo, tip, path)
+        if data is None:
+            continue
+        blob = _blob_at(repo, tip, path)
+        try:
+            judged = check(path, data, blob)
+        except Exception:  # noqa: BLE001 - a failing check holds the item; it never ends the sync
+            log.warning("athenaeum sync: arrival check of %s failed", path)
+            judged = ("quarantined", "check-failed")
+        if judged is not None:
+            out.append(
+                HeldItem(HELD_ARRIVAL, judged, remote=blob or _NONE_BLOB, path=path)
+            )
+    return out
+
+
+def _load_trusted_declaration(root: Path) -> StoreDeclaration | StoreDeclarationInvalid | None:
+    """The declaration this install trusts at surface *root*: its pin, never an arrived file."""
+    scope = str(storage_local.probe(root).resolved)
+    return load_store_declaration(
+        root, trust=lambda raw: access.arrival.trusted_declaration(scope, raw)
     )
 
 
@@ -1344,7 +1444,9 @@ def _answer_held_decision(
         raise HeldDecisionRefused(
             "not_pending", f"{decision_id} is not a pending held-page decision"
         )
-    if mounts is not None and "answer" not in _rights(store_id, mounts, asserter):
+    if mounts is not None and "answer" not in _rights(
+        store_id, mounts, asserter, load=_load_trusted_declaration
+    ):
         raise HeldDecisionRefused("not_allowed", f"this install may not answer for {store_id}")
     if answer not in HELD_ANSWERS:
         raise HeldDecisionRefused("bad_answer", f"answer must be one of {', '.join(HELD_ANSWERS)}")
@@ -1600,7 +1702,7 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
                 continue
             roots.append(PageRoot("" if rel == "." else rel, name))
             if declaration is None:
-                declaration = load_store_declaration(root)
+                declaration = _load_trusted_declaration(root)
             if adapter.sync_mode:
                 local_modes.add(adapter.sync_mode)
         local = (
@@ -1619,7 +1721,14 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
                     else _current_branch(repo)
                 ),
                 decision=decision,
-                settings=SyncSettings(page_roots=tuple(roots), config=config, remote=remote),
+                settings=SyncSettings(
+                    page_roots=tuple(roots),
+                    config=config,
+                    remote=remote,
+                    arrival=access.arrival.arrival_checker(
+                        config, knowledge_root, [(r.rel, r.surface) for r in roots]
+                    ),
+                ),
             )
         )
     return plans

@@ -43,7 +43,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,7 +52,12 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import available_adapters
-from athenaeum.store_access import StoreDeclaration, is_store_id, load_store_declaration
+from athenaeum.store_access import (
+    StoreDeclaration,
+    StoreDeclarationInvalid,
+    is_store_id,
+    load_store_declaration,
+)
 from athenaeum.store_rights import resolve_rights
 
 __all__ = [
@@ -202,12 +207,19 @@ def _rights(
     store_id: str,
     mounts: Mapping[str, Path],
     asserter: Mapping[str, object] | None,
+    load: Callable[[Path], StoreDeclaration | StoreDeclarationInvalid | None] = (
+        load_store_declaration
+    ),
 ) -> frozenset[str]:
-    """What the owner holds on a mounted store; empty when it is not mounted."""
+    """What the owner holds on a mounted store; empty when it is not mounted.
+
+    *load* reads the store's declaration; a caller that must not take the file in a
+    shared store as authority passes a loader that reads the trusted version instead.
+    """
     root = mounts.get(store_id)
     if root is None:
         return frozenset()
-    declaration = load_store_declaration(root)
+    declaration = load(root)
     if not isinstance(declaration, StoreDeclaration):
         return frozenset({"read"})  # an invalid declaration resolves as a reader
     return resolve_rights(declaration, asserter)

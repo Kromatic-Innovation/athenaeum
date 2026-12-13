@@ -318,6 +318,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Separately held stores sign what they write and check what arrives
+  (`athenaeum.access.arrival`, athenaeum#3300). A store whose block in the local `access:` policy
+  says `held: true` gets a `signed` block on every raw item it writes: a core of `store_id`,
+  `signed_at`, `content_digest`, the full installation fingerprint, a per-store `writer_seq` and
+  `request_id`, signed with the installation key. `sync.mode: integrate` checks each raw item
+  that arrives from the remote: an unsigned or tampered one is `quarantined`, one signed for
+  another store or repeating a `request_id` is `refused`, one from an installation the principals
+  registry does not list is `unrecognised`; each is reported as a held `arrival` item and recorded
+  in a machine-local ledger, and the file still lands in the tree. With
+  `access.arrival.raw_retention: keep-signed-cores`, a citation of another person's statement is
+  kept only when a retained signed core backs it, and is otherwise downgraded to the page signer's
+  `agent-inference` at `declared`. The integrate also stops treating a `_store/access.yaml` that
+  arrived by sync as the store's declaration: it reads the version this install itself holds
+  (the file as of its last local edit), so a pusher's edit grants nothing here. A store with no
+  `held: true` behaves as before. Holding such items out of compile is not part of this change.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter
   already told users to run it (athenaeum#3392).

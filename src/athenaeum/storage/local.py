@@ -535,6 +535,32 @@ register_kind(
 # One-time access notices an install has already shown (athenaeum#3304): notice key ->
 # the time it was shown. Holds no content.
 register_kind("access_notices", private=True, relpath="access-notices.json", apis=("state",))
+# Signing on write and checking on arrival in a separately held store (athenaeum#3300).
+# The per-(installation, store) writer counter and its lock.
+register_kind("access_writer_seq", private=True, relpath="access-writer-seq.json", apis=("state",))
+register_kind(
+    "access_writer_seq_lock", private=True, relpath="access-writer-seq.lock", apis=("lock",)
+)
+# What this install saw arrive: one envelope row per verdict. Machine-local; never in a store.
+register_kind(
+    "access_arrival_ledger", private=True, relpath="access-arrival.jsonl", apis=("ledger",)
+)
+# Signed cores retained under ``access.arrival.raw_retention: keep-signed-cores``.
+register_kind(
+    "access_arrival_cores", private=True, relpath="access-arrival-cores.jsonl", apis=("ledger",)
+)
+register_kind("access_arrival_lock", private=True, relpath="access-arrival.lock", apis=("lock",))
+# The store declaration this install trusts (a pin per surface) and the versions that
+# arrived by sync, by digest.
+register_kind(
+    "access_declaration_pins", private=True, relpath="access-declaration-pins.json", apis=("state",)
+)
+register_kind(
+    "access_declaration_arrivals",
+    private=True,
+    relpath="access-declaration-arrivals.jsonl",
+    apis=("ledger",),
+)
 register_kind("wiki_index", private=False, relpath="wiki-index.db", apis=("sqlite",))
 register_kind(
     "wiki_dedupe_embeddings",
