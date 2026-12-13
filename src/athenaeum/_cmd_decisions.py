@@ -72,7 +72,7 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 
 def _format_block(decision: dict) -> str:
@@ -193,6 +193,7 @@ def _cmd_scan_retractions(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
+    facade_for(knowledge_root, config)  # athenaeum#3854: the ledger append runs under the store
     contacts_root = contacts_surface_root(knowledge_root, config)
     newly = scan_retraction_cascade(wiki_root, contacts_root)
     if args.json:
@@ -359,6 +360,7 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     cfg = load_config(knowledge_root)
+    facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under the store
     lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
@@ -950,6 +952,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
+    facade_for(knowledge_root, config)  # athenaeum#3854: the answer writes run under the store
 
     # athenaeum#3295: answering is an `approve` act (a `relevance-policy-edit` item is
     # `manage-policy`: its answer applies or discards a capture rule). The command

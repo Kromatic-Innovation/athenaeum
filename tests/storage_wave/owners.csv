@@ -331,6 +331,7 @@ wx-shared,tests/test_decision_provider.py
 wb04-pending-merges,tests/test_decision_subject_naming.py
 wb07-decisions-verdicts,tests/test_decisions_answer_coordinate_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli.py
+wb07-decisions-verdicts,tests/test_decisions_cli_open_store_3854.py
 wb07-decisions-verdicts,tests/test_decisions_core.py
 wb07-decisions-verdicts,tests/test_decisions_migration.py
 wb07-decisions-verdicts,tests/test_decisions_moved_merges_cli.py
@@ -339,6 +340,7 @@ wb07-decisions-verdicts,tests/test_decisions_session_start_and_review_2532.py
 wx-shared,tests/test_declared_imports.py
 wa2-models,tests/test_declared_types_wiring.py
 wb10-merge-dedupe,tests/test_dedupe.py
+wb10-merge-dedupe,tests/test_dedupe_supersession_open_store.py
 wa1-config,tests/test_default_knowledge_root_537.py
 wx-shared,tests/test_default_root_guard.py
 wb10-merge-dedupe,tests/test_delta.py
@@ -418,6 +420,7 @@ wa2-models,tests/test_generic_heading_gate_3538.py
 wb17-recall-surfaces,tests/test_generic_read_surfaces.py
 wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
+wx-shared,tests/test_glossary_terms.py
 wb25-ops-host,tests/test_harness_recording.py
 wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
@@ -452,6 +455,7 @@ wx-shared,tests/test_json_utils.py
 wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
+wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py
@@ -667,6 +671,7 @@ wb11-fold-repair,tests/test_repair.py
 wa1-config,tests/test_replay_push_merge.py
 wa2-models,tests/test_reresolve_open_questions.py
 wb07-decisions-verdicts,tests/test_resolution_claims.py
+wb18-relevance-rules,tests/test_resolution_enactment_open_store.py
 wb07-decisions-verdicts,tests/test_resolutions.py
 wb07-decisions-verdicts,tests/test_resolutions_jev.py
 wb17-recall-surfaces,tests/test_resolve_handles.py
@@ -735,6 +740,7 @@ wb24-metrics,tests/test_signal_mining.py
 wb24-metrics,tests/test_signal_mining_phase.py
 wb03-pii-attribution,tests/test_single_detector.py
 wx-shared,tests/test_skill_packaging.py
+wb27-cli-ledgers,tests/test_small_cli_writers_open_store.py
 wx-shared,tests/test_smoke.py
 wb23-spend-batch,tests/test_spend.py
 wb23-spend-batch,tests/test_spend_account.py

@@ -19,8 +19,8 @@ entity wiki pages, and flags contradictions for review. Claude Code keeps
 writing the same files it always did; Athenaeum reads them as another intake
 source.
 
-This guide is the generic, adopter-facing setup. If you also want a per-turn
-shell-hook sidecar (auto-recall, pre-compact save), see
+This guide is the generic, adopter-facing setup. If you also want a shell-hook
+setup (per-turn recall, pre-compact save), see
 [`examples/claude-code/README.md`](../../examples/claude-code/README.md).
 The two are complementary and can be run together.
 
@@ -438,14 +438,14 @@ All five steps run from a single `athenaeum run`. You can inspect any stage
 in isolation with `--cluster-only` or `--merge-only`.
 
 **Which provider runs the compile.** `athenaeum init` picks (and prints) the
-LLM provider a fresh knowledge base compiles against: with no
+LLM provider a fresh knowledge directory compiles against: with no
 `ANTHROPIC_API_KEY` set, it selects the Claude Code subscription login
 (`llm.provider: claude-cli`) when a logged-in `claude` binary is already on
 `PATH`, so step 5 below draws on your Claude Code plan's usage limits
 instead of a metered API bill — no key to manage for a first compile. With
 `ANTHROPIC_API_KEY` set, compiles use the Anthropic API and bill against
 that key as before. See
-[Installing Athenaeum](install.md#i-want-a-knowledge-base-to-start-from) for
+[Installing Athenaeum](install.md#i-want-a-knowledge-directory-to-start-from) for
 the full three-way selection (including the case where neither is
 available, and what `athenaeum doctor` reports then).
 
@@ -482,7 +482,7 @@ already consolidated are skipped on re-runs.
 ## 7. Per-turn push and the recall instruction line
 
 If you also run the per-turn recall hook (`athenaeum-claude-hook`, see
-[Passive recall via hooks](sidecar.md)), each message starts with a
+[Per-turn recall via hooks](sidecar.md)), each message starts with a
 `[Knowledge context]` block. It lists the matching wiki pages as
 `name — description` bullets and ends with an excerpt of the top match: the
 passage of that page which matched the message, under a
@@ -539,7 +539,7 @@ When a `[Knowledge context]` item pushed into your turn looks relevant, call `re
 ```
 
 It is in `examples/claude-code/CLAUDE.md.example`, which the setup steps in
-[Passive recall via hooks](sidecar.md) have you copy. It costs one line of
+[Per-turn recall via hooks](sidecar.md) have you copy. It costs one line of
 context per session. In testing it never lowered accuracy, and it helped most
 on tasks that never mention memory.
 
@@ -597,7 +597,7 @@ push, `recall` and the `CLAUDE.md` instruction line all took effect with the
 setting on.
 
 **How to check on your own install.** Start a session with the variable set and
-send a message that names something in your knowledge base:
+send a message that names something in your knowledge directory:
 
 - The reply's context should still begin with the `[Knowledge context]` block
   from the hook (section 7), so the push is unaffected.

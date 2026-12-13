@@ -62,6 +62,7 @@ from typing import Any
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
+    _resolve_knowledge_root,
     _resolve_wiki_root,
     add_path_json_args,
     exit_when_compile_disabled,
@@ -75,7 +76,7 @@ from athenaeum.pending_merges import (
     _universal_newlines,
 )
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.storage import BackendKeyError, load_config, local
+from athenaeum.storage import BackendKeyError, facade_for, load_config, local
 
 #: Same shape as ``models._FM_RE``, re-declared rather than imported per the
 #: established convention in ``memory_class_backfill`` / ``page_description`` /
@@ -1095,6 +1096,10 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
         return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
     meta = meta if isinstance(meta, dict) else {}
     apply = bool(getattr(args, "apply", False))
+    if apply:
+        # athenaeum#3854: the restore / un-supersede writes run under the store.
+        knowledge_root = _resolve_knowledge_root(args)
+        facade_for(knowledge_root, load_config(knowledge_root))
 
     if is_tombstone(meta):
         kind = "fold"

@@ -28,7 +28,9 @@ if TYPE_CHECKING:
 def apply_owner_set(knowledge_root: Path, name: str, aliases: list[str] | None) -> int:
     """Run :func:`athenaeum.owner_page.set_owner` and print the outcome."""
     from athenaeum.owner_page import set_owner
+    from athenaeum.storage import facade_for
 
+    facade_for(knowledge_root)  # the page and config writes run under an open store
     try:
         result = set_owner(knowledge_root, name, aliases)
     except ValueError as exc:

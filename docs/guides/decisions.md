@@ -35,7 +35,7 @@ the offered decisions change, so a host can notify only on change. The MCP tool
 Push is off by default; the digest above is a poll. To be told, add a
 `notify.yaml` to your per-user config directory (`$XDG_CONFIG_HOME/athenaeum/`,
 which is `.config/athenaeum/` under your home directory when the variable is
-unset). The librarian run then runs your command with the digest JSON on stdin:
+unset). The nightly run then runs your command with the digest JSON on stdin:
 
 ```yaml
 decisions:
@@ -58,8 +58,8 @@ channel leaves the machine. A send is skipped when `digest_id` is unchanged
 (`digest_change`), inside quiet hours (it is deferred, not dropped), or within
 `min_interval_minutes` of the last attempt. A failing command is logged and not
 retried for at least 15 minutes. These settings are read only from your
-per-user file: a `decisions.notify` block in a knowledge base's `athenaeum.yaml`
-is refused with a warning and never run, because a shared knowledge base must
+per-user file: a `decisions.notify` block in a knowledge directory's `athenaeum.yaml`
+is refused with a warning and never run, because a shared knowledge directory must
 not be able to run commands on your machine.
 
 `athenaeum decisions` unifies the two human-decision queues Athenaeum
@@ -79,7 +79,7 @@ here too, as `athenaeum decisions revalidate` / `recompare` / `scrub-pii` /
 migrate` additionally materializes every
 pending-merge and pending-question record (resolved and unresolved) into a
 persisted unified-schema file (`wiki/_decisions_queue.jsonl`) alongside the
-two legacy sidecars, with every id and disposition carried over unchanged —
+two legacy sidecar files, with every id and disposition carried over unchanged —
 useful for anything that wants to read the whole queue in one shape without
 re-deriving it from two different file formats.
 
@@ -212,7 +212,7 @@ cannot be written. `athenaeum fold-migrate --restore` writes every body it
 stripped back from the undo area, within the window.
 
 **Never hand-parse `wiki/_pending_merges.md`.** It's a hand-rolled
-markdown sidecar with nested code fences and multi-line fields —
+markdown sidecar file with nested code fences and multi-line fields —
 grep/awk against it is fragile. `parse_pending_merges()` is the only
 sanctioned reader; the `athenaeum decisions` subcommands above are the
 sanctioned CLI surface built on top of it. The MCP `list_pending_decisions`
@@ -291,7 +291,7 @@ to see what would change first.
 
 ## See also
 
-- Guides — [Daily operation](daily-operation.md) · [Sidecar](sidecar.md)
+- Guides — [Daily operation](daily-operation.md) · [Per-turn recall via hooks](sidecar.md)
 - Modules — [conflicts](../modules/conflicts.md) · [corrections](../modules/corrections.md) · [mcp](../modules/mcp.md)
 - Design — [conflict resolution](../design/conflict-resolution.md) · [auto-resolve](../design/auto-resolve.md) · [contradiction detection](../design/contradiction-detection.md)
 - Reference — [configuration](../reference/configuration.md)

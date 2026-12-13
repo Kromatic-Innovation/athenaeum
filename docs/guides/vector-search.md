@@ -74,7 +74,7 @@ Acme Corp contract
 The naive regex+stopword fallback returns something like
 `block,calling,quote,contract,tools,verbatim,without` — burying "Acme
 Corp contract" behind meta-instruction tokens. The example recall hook
-(`user-prompt-recall.sh`, see [Passive recall via hooks](sidecar.md)) uses
+(`user-prompt-recall.sh`, see [Per-turn recall via hooks](sidecar.md)) uses
 `query-topics` to rescue named-entity recall on instruction-heavy prompts,
 and falls back silently to the regex extractor if the API key or CLI is
 unavailable.
@@ -95,7 +95,7 @@ Full list with precedence chains: [reference/configuration.md](../reference/conf
 
 ## See also
 
-- Guides — [Passive recall via hooks](sidecar.md) · [Troubleshooting](troubleshooting.md)
+- Guides — [Per-turn recall via hooks](sidecar.md) · [Troubleshooting](troubleshooting.md)
 - Modules — [recall](../modules/recall.md)
 - Design — [recall architecture](../design/recall-architecture.md)
 - Reference — [configuration](../reference/configuration.md)

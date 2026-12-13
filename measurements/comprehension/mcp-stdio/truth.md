@@ -6,6 +6,11 @@ server instructions. Written and committed before any reader ran
 (athenaeum#3194), for the agent comprehension test that athenaeum#3163's
 `include_sensitive` rename requires. Readers never see this file.
 
+Revised 2026-12-12 for athenaeum#3896, before any reader of that run: the
+server-instructions section now states the meaning of the athenaeum#3795 copy,
+which names all four tools that take `include_sensitive`. No other section
+changed.
+
 ## server-instructions
 
 Athenaeum is a knowledge memory server. `remember` saves a note to raw intake,
@@ -18,12 +23,17 @@ tools triage things that need a human: `list_pending_questions` /
 `resolve_question` for contradictions, `list_pending_merges` / `resolve_merge`
 for proposed merges, and `list_pending_decisions` for both in one queue.
 Sensitive fields (a person's contact data, and anything else the operator keeps
-off the main corpus) are read through one flag, `include_sensitive=True`: on
-`recall` when you are searching, on `read_entity` when you already hold the
-entity's uid. Never open the excluded storage directly.
+off the main corpus) are read through one flag, `include_sensitive=True`, and
+exactly four tools take it: `recall` when you are searching, `read_entity` when
+you already hold the entity's uid, `enumerate_entities` when you filter on or
+return the `google_contact_*` fields, and `list_pending_decisions` to see a
+sensitive proposed value in a field-correction question. Never open the excluded
+storage directly.
 
-- Misreading: `include_sensitive` is a separate tool, or a different flag name is
-  used on `recall` and on `read_entity`.
+- Misreading: `include_sensitive` is a separate tool, or the four tools use
+  different flag names.
+- Misreading: only `recall` and `read_entity` can return sensitive values, or
+  every tool accepts the flag.
 - Misreading: sensitive data can be read by opening the excluded files or store
   directly.
 - Misreading: `remember` writes straight into the compiled wiki.

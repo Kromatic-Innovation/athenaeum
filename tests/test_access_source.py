@@ -805,6 +805,59 @@ def test_a_view_append_to_an_unadopted_drop_does_not_adopt_its_forged_core(
     assert label["asserter"]["authorship"] == "unknown"
 
 
+def test_a_view_append_to_a_held_multi_principal_drop_leaves_it_held(tmp_path: Path) -> None:
+    """The multi-principal variant (athenaeum#3885): a view append onto a held drop.
+
+    On a multi-principal install a dropped file no principal is mapped to is held in
+    quarantine. A directory-view append is not refused for that (the facade's append is),
+    but it adopts nothing and vouches for nothing: the file keeps its own bytes plus the
+    chunk, stays unadopted, and a later write through the store is still refused.
+    """
+    from athenaeum.storage import dir_view
+
+    config = {**screening_config(), **MULTI}
+    with acting_as(access.context.scheduled()):
+        store = open_stamped(tmp_path, config, classifier=SentinelClassifier())
+        path = _drop(tmp_path, "dropped/x.md")
+        path.write_text(forged_core_text())
+        dir_view(tmp_path / "knowledge" / "raw").files.append("dropped/x.md", b"- more\n")
+        assert store.raw.unadopted() == ["dropped/x.md"]
+        with pytest.raises(Exception, match="held in quarantine"):
+            store.raw.put("dropped/x.md", forged_core_text().encode())
+        with pytest.raises(Exception, match="held in quarantine"):
+            store.raw.append("dropped/x.md", b"- again\n")
+    assert path.read_text() == forged_core_text() + "- more\n"
+    assert store.raw.unadopted() == ["dropped/x.md"]
+
+
+def test_a_facade_raw_write_records_each_location_with_its_own_bytes(tmp_path: Path) -> None:
+    """Per-location marking of the facade's ``_write`` (athenaeum#3885).
+
+    Raw routes to one location in every configuration the tests can build, so a second
+    target is forced here: one that already holds the item under another core, so the
+    two locations store different bytes. The adoption ledger tracks the home location,
+    and must record what the home location stores, not what the other one does.
+    """
+    from athenaeum.storage.facade import DEFAULT_ADAPTER_NAME
+    from athenaeum.storage.routing import resolve
+
+    with acting_as(access.context.cli()):
+        store = open_stamped(tmp_path, screening_config(), classifier=SentinelClassifier())
+        ref = Ref("raw", "s/a.md")
+        ((home, home_key),) = resolve(ref, None, config=store._config)  # type: ignore[misc]
+        assert home == DEFAULT_ADAPTER_NAME
+        other = store._locations["vault"].backend
+        other.put(home_key, stamp(access.context.cli(), "s/a.md", b"- elsewhere\n"), expect=None)
+        seeded = other.read(home_key)
+        store._resolve = lambda r, f: [(home, home_key), ("vault", home_key)]  # type: ignore[method-assign]
+        store.raw.put("s/a.md", b"- one chunk\n")
+        stored_home = store.raw.read("s/a.md")
+        stored_other = other.read(home_key)
+    assert core_of(stored_other) == core_of(seeded)  # the other location kept its own core
+    assert core_of(stored_home) != core_of(stored_other)  # so the two differ
+    assert store.raw.unadopted() == []  # the home location is recorded as it is stored
+
+
 def test_a_write_to_several_locations_stamps_a_new_item_once_and_carries_each_core(
     tmp_path: Path,
 ) -> None:

@@ -23,6 +23,7 @@ import athenaeum.librarian as lib
 from athenaeum.cli import main
 from athenaeum.librarian import RawTargetError, ingest, resolve_raw_targets
 from athenaeum.models import RawFile
+from tests.conftest import disable_git_background_work
 
 # ---------------------------------------------------------------------------
 # fixtures / helpers
@@ -48,6 +49,7 @@ def _seed(tmp_path: Path) -> Path:
     )
     (root / "raw" / "auto-memory" / "scope").mkdir(parents=True)
     _git(root, "init", "-q", "-b", "main")
+    disable_git_background_work(root)  # the digest reads .git (athenaeum#3934)
     _git(root, "config", "user.email", "t@example.com")
     _git(root, "config", "user.name", "Test")
     _git(root, "add", "-A")

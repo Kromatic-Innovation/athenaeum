@@ -91,11 +91,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- Docs: `tests/test_storage_move_type.py` and six other tests that list or hash a temporary repository's `.git` before and after a call now turn off git's background maintenance in it (athenaeum#3934), so a `.git/objects/maintenance.lock` that a commit's `git maintenance run --auto` leaves for a moment no longer fails the comparison intermittently. Tests only; no behaviour change.
+- Storage: the page-recompile `apply` and `undo` commands now run under an open store, and the resolution-enactment writers (resolutions, rule and relevance-policy edits, page recompile apply and undo) are tested to write through a bound view from `ingest-answers`, from `decisions answer` (rule-proposal, relevance-policy and recompile answers) and from the MCP `set_capture_rule` tool (athenaeum#3856).
+- Storage: the answer-path writers of `athenaeum ingest-answers` and of `athenaeum decisions answer`, `scan-retractions`, `challenge-coordinate` and `unfold --apply` now run under an open store (athenaeum#3854).
+- Storage: `athenaeum dedupe persons --apply` and `athenaeum dedupe wiki-pages` now open the knowledge root's store themselves, and the librarian's wiki-page dedup phase runs its comparison pass under a store scoped to that pass. The person merge (`dedupe.py`), the verdict effects (`verdict_effects.py`), the supersession enactment (`supersession.py`) and the reasoning-tier decision log (`reasoning_tiers.py`) write through a view bound to an open store from those entry points; a test per entry point and writer pins it (athenaeum#3857). No behaviour changes.
 - `athenaeum import-memory` now opens the knowledge root's store before staging, so its writes into `raw/auto-memory/` run through that store (athenaeum#3848). A bridged scope whose symlink leads to the source's own memory directory is unchanged: the destination is the source file, so nothing is written and the file is compiled and marked imported as before. A scope symlinked inside the store binds. A write that would land outside the store (a scope linked to some other outside directory) is refused: nothing is written, the file is not marked imported and does not count against the file cap, so the other scopes still stage, a stderr line names the scope and where it leads and suggests declaring it under `storage.intake_roots`, and the command exits 1.
 - The MCP server instructions, under both the local and the remote profile, no longer call `recall` and `read_entity` the one path to sensitive fields: they name `include_sensitive` as the one flag and the four tools that take it (`recall`, `read_entity`, `enumerate_entities`, `list_pending_decisions`), with what each returns (athenaeum#3795). `list_pending_decisions`'s `include_sensitive` parameter now has a description in its served input schema, and a test pins that every served `include_sensitive` parameter is described.
 - Storage: the sync and push decision filings, the store intake phase, the nightly witness anchor, `athenaeum receipts seal` and `athenaeum receipts anchor`, and the held-page answer now run under an open store (athenaeum#3864). `answer_held_decision` into a store whose declaration does not grant this install compile is now refused with a `HeldDecisionRefused` (code `no_compile`) that names the decision and the store and says to ask the owner to grant compile; nothing is written. Before, the page was written without the store's grants being applied.
 - CLI help text, MCP tool and parameter descriptions and the MCP server instructions no longer cite tracker issues or describe former command names and removed spellings, and no longer point at documents by a repository-relative path; a help string that names a document not shipped in the package gives its URL (athenaeum#3393). A new test fails on any tracker reference, the words "former" or "removed", a `docs/` or `examples/` path, an `AC<number>` label, or a history phrase ("no longer carried", "used to carry", "were renamed", "legacy ... aliases") in what the CLI or either MCP profile serves.
+- `athenaeum authority convert`, `axiom promote` and `demote`, `calibration review` and `close-not-applicable`, `owner set`, `relate`, `decompose-page`, `correct-notes` and `pii-restore` now open the knowledge root's store before they write, so their page and ledger writes go through the store that owns the root instead of straight to disk (athenaeum#3849). No output or exit code changes. `drops restore` already did, and a new test per command fails if a write takes the path no store owns.
 - `athenaeum doctor` and `athenaeum init` fix hints no longer print repository paths a package user does not have (athenaeum#3393). A shipped example is named at its installed location (`<site-packages>/athenaeum/examples/claude-code/...`, or a source checkout's `examples/` for an editable install), and a document not in the wheel by its URL, built from a new `Documentation` entry in the package metadata. The API-key hint now names the "Supplying an API key" section of the installed example README instead of a `README.md#supplying-an-api-key` fragment.
+- Storage: the one-time move of a legacy `batch_reservations.jsonl` or `batch_reconcile.jsonl` out of the wiki directory into the cache directory now runs under the open store of the knowledge root (athenaeum#3865). Its behaviour is unchanged: where opening a store would make it fail (no ambient caller, or a cache directory inside the knowledge root) it runs as before, without one.
 - `examples/claude-code/settings-snippet.json` now wires only the packaged console scripts (`athenaeum-claude-lifecycle index-check`, `sidecar`, `precompact`, `session-end`, and `athenaeum-claude-hook` with and without `--session-start`), so there are no scripts to copy and no `/path/to/` to edit (athenaeum#3393). On a first session with no index, `index-check` starts a background rebuild instead of building the FTS5 index in the foreground as `session-start-recall.sh` did. The snippet's `SessionEnd` entry changes too: `rebuild-index.sh` only reindexed, whereas `athenaeum-claude-lifecycle session-end` starts a detached, change-gated, single-flight rebuild that also compiles the raw intake new since the last build (an ingest through the tiered LLM librarian), so it can call the model and incur spend. An install that wants index-only behaviour leaves `SessionEnd` out; the example README, the sidecar guide and the snippet now say so. The shell scripts still ship as a kit. Docs: the example README and the sidecar guide describe this one wiring.
 - `athenaeum registry`, `recompile generic-headings --apply`, `recover-parked --apply` and `quarantine requeue|release --apply` now write through the open store of the knowledge root instead of an unowned directory view. `athenaeum test-mcp` opens a store on its scratch directory, and a `registry --out` file outside the knowledge root is written as a plain export. A file `recover-parked restore` puts back into `raw/` now carries the store's source label like any other raw item (athenaeum#3850).
 - Storage: `athenaeum.storage` gains the transitional `as_store` and `as_ref`, which accept a store or a root path and a `Ref` or a path while functions move from path parameters to a store; a census and ratchet over the remaining store-path parameters guards the rename (athenaeum#3898).
@@ -301,6 +307,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `Status:` line in its first ten lines, and tests assert that and that no
   hand-written Markdown file names `athenaeum query` or `athenaeum remember` as
   a command.
+- Docs: `docs/design/access.md` now states how a directory view's append to a
+  raw file the store has not adopted differs from the facade's `raw.append`:
+  the view appends the chunk and adopts, stamps and refuses nothing (a held
+  multi-principal drop is not refused, and stays unadopted), where the facade
+  adopts the drop or refuses a held one. It also states that two concurrent view
+  appends to one item can leave it reading as unadopted until the next
+  adoption (athenaeum#3885).
 
 ### Added
 
@@ -533,12 +546,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   naming the script or module. The check is shared in
   `scripts/lib/deploy-verify.sh` and also gates the interpreter-change rebuild. When the check fails after an in-place
   refresh (a kept or a fresh venv), the guard and `deploy-sync.sh` rebuild the
-  venv once on the interpreter it was built from, because an in-place
+  venv once on the interpreter its `bin/python` runs on (the `sys._base_executable`
+  that interpreter reports, else the target of the `bin/python` symlink; this
+  can differ from the Python `pyvenv.cfg` names), because an in-place
   `pip install -e` never rewrites pip's own shebang or those of dependencies
   it skips; only if that rebuild fails too do they stop, with the previous
   venv put back and manual rebuild commands in the message. The check also
   requires the interpreter to be the venv's own and reads pip's unquoted
   exec trampoline (long paths without spaces).
+- Docs: a new glossary, `docs/glossary.md`, picks one term for each concept the README and guides named several ways (knowledge directory, nightly run, per-turn recall), qualifies words that meant several things (compile tier, reasoning tier, sidecar file), and lists the retired synonyms. The README and guides now use those terms, and `scripts/check_glossary_terms.py` fails when a retired term comes back (athenaeum#3394).
 
 ### Fixed
 

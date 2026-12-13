@@ -17,6 +17,7 @@ from athenaeum.storage.backends.files import FilesBackend
 from athenaeum.storage.backends.git import GitBackend
 from athenaeum.storage.facade import open_store, place_file
 from athenaeum.storage.routing import Ref
+from tests.conftest import disable_git_background_work
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
 
 
@@ -251,6 +252,7 @@ def test_a_facade_directory_in_the_wrong_namespace_is_refused(
 ) -> None:
     root = tmp_path / "kb"
     store = open_store(None, root, create=True, create_surfaces=False)
+    disable_git_background_work(root)  # the listing includes .git (athenaeum#3934)
     before = sorted(p.name for p in root.rglob("*"))
     for ref in (Ref("config", "_schema"), Ref("config", "_abc"), Ref("queue", "_verdicts")):
         with pytest.raises(BackendKeyError):

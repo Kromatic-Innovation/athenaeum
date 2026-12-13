@@ -9656,18 +9656,23 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # below this phase stays exactly where it was — it is still what
             # stops the RUN — but it is no longer the only thing standing
             # between a large dedup backlog and the whole night's budget.
-            _decided_pairs = propose_wiki_page_merges(
-                ctx.knowledge_root,
-                config=ctx.config,
-                dry_run=ctx.dry_run,
-                client=_client,
-                usage=ctx.usage,
-                lock=ctx.lock,
-                max_api_calls=ctx.max_api_calls,
-                deadline=ctx.run_deadline,
-                out_stop=_wiki_dedup_stop,
-                cache_dir=_resolve_cache_dir(ctx.cache_dir),
-            )
+            # The verdict-effect and tier-log writes are gated by the open store
+            # (athenaeum#3857); scoped, so the run's own git commits stay gated as before.
+            from athenaeum.store_decisions import open_store_scope
+
+            with open_store_scope(ctx.knowledge_root, ctx.config):
+                _decided_pairs = propose_wiki_page_merges(
+                    ctx.knowledge_root,
+                    config=ctx.config,
+                    dry_run=ctx.dry_run,
+                    client=_client,
+                    usage=ctx.usage,
+                    lock=ctx.lock,
+                    max_api_calls=ctx.max_api_calls,
+                    deadline=ctx.run_deadline,
+                    out_stop=_wiki_dedup_stop,
+                    cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
                 "escalations": sum(

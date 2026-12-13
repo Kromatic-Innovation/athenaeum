@@ -2,7 +2,7 @@
 
 # Nightly cost and page recompile
 
-The nightly librarian run spends model calls. The largest optional piece is
+The nightly run spends model calls. The largest optional piece is
 the page-recompile pass, which restructures oversized pages automatically and
 is **on by default**. This page states what it costs and how to bound or turn
 it off. For the full operating procedure see

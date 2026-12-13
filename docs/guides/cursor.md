@@ -61,8 +61,8 @@ tool call**: Cursor decides when to call a tool, the same as any other local
 (stdio) MCP client (see [Other clients and platforms](clients.md)). See
 [the MCP surface](../modules/mcp.md) for the full tool list.
 
-**Per-turn auto-recall is not available on Cursor as documented.** Claude
-Code's passive, every-turn context injection (see [Passive recall via
+**Per-turn recall is not available on Cursor as documented.** Claude
+Code's passive, every-turn context injection (see [Per-turn recall via
 hooks](sidecar.md)) is implemented as a Claude Code `UserPromptSubmit` hook;
 Cursor has no equivalent per-turn injection point of its own, and the hook
 passthrough described below is an explicit no-op for athenaeum today. The
@@ -73,13 +73,13 @@ agent to call `recall` itself — see the next section.
 
 A Cursor rule with `alwaysApply: true` is applied to every chat session,
 including cloud agents, so it can carry an explicit instruction to call
-`recall` and `remember` where Cursor has no auto-recall hook of its own
+`recall` and `remember` where Cursor has no per-turn recall hook of its own
 ([Rules](https://cursor.com/docs/context/rules)). An example rule ships at
 `examples/cursor/athenaeum.mdc` — see its
 [README](../../examples/cursor/README.md) for how to install it as a
 project or user rule.
 
-This is **instructed recall, not auto-recall**: Cursor guarantees the rule
+This is **instructed recall, not per-turn recall**: Cursor guarantees the rule
 is loaded into every chat, but whether the agent actually calls `recall`
 before answering, or `remember` when the user states a durable fact, still
 depends on the model following the instruction. Treat it as a tier with an
@@ -96,7 +96,7 @@ If you have athenaeum's hook wired for Claude Code, Cursor will invoke it.
 
 Athenaeum's hook adapter detects a Cursor-origin invocation and **no-ops**:
 no recall, no output, exit 0 — the same guard that makes the adapter no-op
-under Grok Build extends to Cursor. See [Passive recall via
+under Grok Build extends to Cursor. See [Per-turn recall via
 hooks](sidecar.md), which carries the same note. To stop Cursor from
 invoking Claude Code hooks at all, turn off "Include Third-Party Plugins,
 Skills, and Other Configs" — that is the user-side opt-out
@@ -131,5 +131,5 @@ subprocess — are supported.
 
 ## See also
 
-- Guides — [Other clients and platforms](clients.md) · [Install](install.md) · [Passive recall via hooks](sidecar.md) · [Daily operation](daily-operation.md)
+- Guides — [Other clients and platforms](clients.md) · [Install](install.md) · [Per-turn recall via hooks](sidecar.md) · [Daily operation](daily-operation.md)
 - Modules — [mcp](../modules/mcp.md) · [recall](../modules/recall.md)
