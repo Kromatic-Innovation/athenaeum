@@ -473,6 +473,7 @@ wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
 wl1-wl3-librarian,tests/test_librarian_quarantine.py
+wl1-wl3-librarian,tests/test_librarian_retire_finalize_open_store.py
 wl1-wl3-librarian,tests/test_librarian_run_phases.py
 wl1-wl3-librarian,tests/test_librarian_run_refusal.py
 wl1-wl3-librarian,tests/test_librarian_run_summary.py
