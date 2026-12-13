@@ -485,14 +485,22 @@ signed by the introducing installation's key under its own domain prefix and
 kept as `_store/introductions/<id>.json`; the id is a hash of the signed
 payload, so a record renamed or edited is ignored. The honoured set starts from
 this installation and the installations its principals registry lists, and no
-introduction removes those. Under `any-member` an introduction counts when its
-signer is already in the set, repeated until the set stops changing, so the
-order of clocks does not matter; `at` only orders the introductions for one
-fingerprint (ties break on the id) and is never compared with the current time.
-A `remove` from a signer that counts clears the earlier introductions of that
-fingerprint. `_store/members.yaml` is rewritten from the honoured set for
-people to read. A held key stays held until its installation is replaced: no
-command clears a flag. A peer answer is applied only when the principals
+introduction removes those. Introductions are evaluated by a rule that does not
+depend on listing order. A set of cancelled `accept` introductions starts empty
+and only grows. Each round, the honoured set is the seeds plus the closure, taken
+to its fixed point, over the `accept` introductions not cancelled: under
+`any-member` the signer is already in the set, under `self-only` the signer is
+this installation, under `{quorum: k}` k distinct signers in the set named the
+same fingerprint and person. Then every `remove` whose signer counts (in the set,
+or this installation under `self-only`) cancels every `accept` of that
+fingerprint ordered before it by `(at, id)`. Rounds repeat until nothing new is
+cancelled, which ends because there are finitely many introductions. An `accept`
+ordered after a `remove` admits the fingerprint again; one that was cancelled
+stays cancelled even if the remover is later out. `at` only orders and is never
+compared with the current time. `_store/members.yaml` is rewritten after each
+accept or remove from the honoured set, for people to read; nothing reads it
+back. A held key stays held until its installation is replaced: no command clears
+a flag. A peer answer is applied only when the principals
 registry names the person behind the peer installation and the policy grants
 that person `approve` on the store. A link is two signatures over one
 statement; it ties installations to a person and accepts neither as a writer.

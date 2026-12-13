@@ -627,3 +627,129 @@ def test_writers_link_cli_round_trip(
     assert cli.main(["writers", "link", "--countersign", link_id, "--path", str(knowledge)]) == 0
     links, _ = writers.honoured_links(knowledge / "wiki", store_id=STORE)
     assert [link.id for link in links] == [link_id]
+
+
+# -- the removal rule: monotone, order-independent --------------------------------------------
+
+
+def _remove(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
+    writers.remove(
+        fingerprint,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache,
+        at=at,
+    )
+
+
+def test_self_removal_is_out_stable_and_unaffected_by_an_unrelated_introduction(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _, fp_e = install("e")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _remove(cache_c, shared, fp_c, "2026-01-02T00:00:00Z")
+    assert fp_c not in _members(shared, fp_a)
+    _accept(cache_a, shared, fp_e, "erin", at="2026-01-03T00:00:00Z")
+    after = _members(shared, fp_a)
+    assert fp_c not in after and after[fp_e] == "erin"
+    assert _members(shared, fp_a) == after
+
+
+def test_mutual_removal_of_two_non_seed_members_removes_both_deterministically(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    cache_d, fp_d = install("d")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
+    _remove(cache_c, shared, fp_d, "2026-01-02T00:00:00Z")
+    _remove(cache_d, shared, fp_c, "2026-01-02T00:00:01Z")
+    first = _members(shared, fp_a)
+    assert fp_c not in first and fp_d not in first
+    assert _members(shared, fp_a) == first == {fp_a: "self"}
+
+
+def test_a_later_accept_readmits_after_a_remove(install: Any, shared: Path) -> None:
+    cache_a, fp_a = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _remove(cache_a, shared, fp_c, "2026-01-02T00:00:00Z")
+    assert fp_c not in _members(shared, fp_a)
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-03T00:00:00Z")
+    assert _members(shared, fp_a)[fp_c] == "carol"
+
+
+def test_a_cancelled_accept_stays_cancelled_when_the_remover_is_later_removed(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    cache_d, fp_d = install("d")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
+    _remove(cache_d, shared, fp_c, "2026-01-02T00:00:00Z")  # dan removes carol
+    _remove(cache_a, shared, fp_d, "2026-01-03T00:00:00Z")  # then ada removes dan
+    members = _members(shared, fp_a)
+    assert fp_c not in members and fp_d not in members
+
+
+def test_the_result_does_not_depend_on_listing_order(
+    install: Any, shared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import random
+
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    cache_d, fp_d = install("d")
+    _, fp_e = install("e")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
+    _accept(cache_c, shared, fp_e, "erin", at="2026-01-02T00:00:00Z")
+    _remove(cache_d, shared, fp_c, "2026-01-03T00:00:00Z")
+    _remove(cache_a, shared, fp_d, "2026-01-04T00:00:00Z")
+    expected = _members(shared, fp_a)
+    real = writers._list_records
+    for seed in range(5):
+
+        def shuffled(root: Any, directory: str, _seed: int = seed) -> Any:
+            rows = list(real(root, directory))
+            random.Random(_seed).shuffle(rows)
+            return rows
+
+        monkeypatch.setattr(writers, "_list_records", shuffled)
+        assert _members(shared, fp_a) == expected
+
+
+def test_accept_and_remove_rewrite_the_derived_members_view(
+    knowledge: Path, install: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, fp = install("c")
+    view = knowledge / "wiki" / "_store" / "members.yaml"
+    assert cli.main(["writers", "accept", fp, "--as", "carol", "--path", str(knowledge)]) == 0
+    text = view.read_text()
+    assert fp in text and "carol" in text and "never read as authority" in text
+    assert cli.main(["writers", "remove", fp, "--path", str(knowledge)]) == 0
+    assert fp not in view.read_text()
+
+
+def test_countersigning_a_link_that_changed_underneath_is_refused_not_a_traceback(
+    install: Any, shared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_a, _ = install("a")
+    cache_b, fp_b = install("b")
+    link_id = writers.start_link(fp_b, "carol", **_link_kw(cache_a, shared))
+    real = writers._read_json
+    monkeypatch.setattr(
+        writers,
+        "_read_json",
+        lambda root, name: (
+            lambda got: (got[0], "stale-version") if isinstance(got, tuple) else got
+        )(real(root, name)),
+    )
+    with pytest.raises(writers.WritersRefused, match="changed while"):
+        writers.countersign_link(link_id, **_link_kw(cache_b, shared))
