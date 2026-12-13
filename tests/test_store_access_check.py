@@ -14,6 +14,7 @@ import yaml
 from athenaeum import store_access_evidence as evidence
 from athenaeum.cli import main
 from athenaeum.storage.filestore import ARTIFACT_REGISTRY
+from tests.conftest import disable_git_background_work
 
 ISS = "https://git.example.net"
 ME = {"iss": ISS, "sub": "1042"}
@@ -40,6 +41,7 @@ def _mount(
     (pages / "_store").mkdir(parents=True)
     (pages / "_store" / "access.yaml").write_text(yaml.safe_dump(declaration), encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(pages)], check=True)
+    disable_git_background_work(pages)  # a test lists .git (athenaeum#3934)
     kr.mkdir()
     cfg = {
         "owner": {"asserter": asserter},

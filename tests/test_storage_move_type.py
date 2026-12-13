@@ -29,6 +29,7 @@ from athenaeum.storage import (
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
 )
+from tests.conftest import disable_git_background_work
 
 CONFIG: dict[str, Any] = {
     "search_backend": "fts5",
@@ -63,6 +64,10 @@ def _git(cwd: Path, *args: str) -> str:
 def _init_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     _git(path, "init", "-q")
+    # A commit can start git's background maintenance, which briefly holds
+    # ``.git/objects/maintenance.lock``; tests here list ``.git`` before and after
+    # a call, so the lock would race the comparison (athenaeum#3934).
+    disable_git_background_work(path)
     _git(path, "config", "user.email", "t@example.invalid")
     _git(path, "config", "user.name", "t")
 

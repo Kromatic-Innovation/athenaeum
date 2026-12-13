@@ -35,6 +35,7 @@ import pytest
 
 from athenaeum import doctor
 from athenaeum.cli import main as cli_main
+from tests.conftest import disable_git_background_work
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str]:
@@ -1249,6 +1250,7 @@ def layout_install(healthy_install: dict) -> dict:
     root = healthy_install["knowledge_root"]
     (root / ".git").rmdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
+    disable_git_background_work(root)  # the snapshots list .git (athenaeum#3934)
     return healthy_install
 
 
