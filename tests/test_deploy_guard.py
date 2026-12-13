@@ -2504,3 +2504,218 @@ def test_runner_survives_set_e_when_ps_cannot_see_the_child(tmp_path: Path) -> N
     )
     assert r.returncode == 3, r.stderr  # the command's status, from wait
     assert not list((tree / ".venv.lock").glob("w.*"))  # the record was dropped
+
+
+# --- athenaeum#3885: the non-blocking review findings ------------------------------
+# Every test below was proved by mutation: the behaviour it names was removed
+# from the script and the test went red (see the PR for the mutation list).
+
+
+def test_verify_runs_the_cli_and_fails_when_it_does_not(tmp_path: Path) -> None:
+    # Check 3: `athenaeum --version` must run. Everything else about this venv is
+    # healthy (one interpreter, no extras to import), so only the CLI probe can
+    # fail it.
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    assert _verify(venv, "dev")[0] == 0
+    py = venv / "bin" / "python"
+    # a CLI that fails on --version (the script is run as `python <script> --version`)
+    py.write_text('#!/bin/sh\n[ "$2" = "--version" ] && exit 1\nexit 0\n')
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "--version' did not run" in err
+    # and a venv whose CLI is not executable at all
+    py.write_text(_FAKE_VENV_PY)
+    (venv / "bin" / "athenaeum").chmod(0o644)
+    rc, err = _verify(venv, "dev")
+    assert rc != 0 and "athenaeum is missing or not executable" in err
+
+
+def test_verify_fails_loudly_on_an_unreadable_dependency_trampoline(tmp_path: Path) -> None:
+    # The athenaeum scripts are fine; a DEPENDENCY's `#!/bin/sh` exec line cannot
+    # be read. It must fail by name, not read as `/bin/sh` and be skipped as "not
+    # a python script".
+    venv = _fake_install(tmp_path, _ALL_SCRIPTS)
+    _trampoline(venv / "bin" / "chroma", "'''exec' \"unterminated")
+    rc, err = _verify(venv, "dev")
+    assert rc != 0
+    assert "cannot read the python interpreter from chroma's #!/bin/sh exec line" in err
+
+
+def test_guard_escalates_a_failed_check_on_a_fresh_plan_to_one_rebuild(tmp_path: Path) -> None:
+    # Plan `fresh` (no .venv yet): the install check fails once, the guard
+    # rebuilds once on the interpreter it just chose, and the check then passes.
+    repo, _old = _guard_rebuild_repo(tmp_path, "3.13")
+    shutil.rmtree(repo / ".venv")
+    py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    seen = tmp_path / "check-ran"
+    env = {
+        **_guard_env(repo, py),
+        "ATHENAEUM_GUARD_VERIFY_CMD": f'if [ -e "{seen}" ]; then exit 0; fi; : > "{seen}"; exit 1',
+    }
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert f"install check failed after the fresh refresh; rebuilding {repo}/.venv once on {py}" in (
+        r.stderr
+    )
+    assert "install check passes" in r.stderr
+    assert (repo / ".venv" / "bin" / "python").exists()
+    assert not (repo / ".venv.old").exists() and not (repo / ".venv.lock").exists()
+
+
+def _base_python(tree: Path, env_extra: dict[str, str]) -> tuple[int, str]:
+    r = subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_base_python "{tree}"'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **env_extra},
+    )
+    return r.returncode, r.stdout
+
+
+def test_base_python_refuses_an_interpreter_inside_the_venv(tmp_path: Path) -> None:
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    vpy = _fake_interpreter(tree / ".venv" / "bin" / "python", "3.13")
+    outside = _fake_interpreter(tmp_path / "base" / "python3.13", "3.13")
+    # control: a base interpreter outside the venv is returned
+    assert _base_python(tree, {"FAKE_BASE": str(outside)}) == (0, str(outside))
+    # sys._base_executable points back into the venv: nothing a rebuild could use
+    inside = _fake_interpreter(tree / ".venv" / "bin" / "python3.13", "3.13")
+    assert _base_python(tree, {"FAKE_BASE": str(inside)}) == (1, "")
+    # no usable sys._base_executable and bin/python a regular file in the venv
+    # (its own resolved target is inside the venv)
+    assert vpy.exists() and _base_python(tree, {"FAKE_BASE": ""}) == (1, "")
+    # a symlink out to the base install is the normal venv shape
+    vpy.unlink()
+    vpy.symlink_to(outside)
+    assert _base_python(tree, {"FAKE_BASE": ""}) == (0, str(outside))
+
+
+def test_guard_busy_at_the_lock_after_the_restore_is_an_escalated_alert(tmp_path: Path) -> None:
+    # The SECOND busy branch of _dg_sync: nothing is parked and no lock exists at
+    # the restore, then a live run takes the lock before the guard does (the
+    # config check stands in for the window), so the guard's own acquire reads
+    # busy. It must raise the same escalated alert as the restore's busy branch.
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        repo = _make_repo(tmp_path)
+        logdir = tmp_path / "log"
+        take_lock = f"mkdir .venv.lock && echo {holder.pid} > .venv.lock/pid"
+        env, c1, _c2 = _drift_env(
+            repo,
+            {"ATHENAEUM_GUARD_CONFIG_CHECK_CMD": take_lock, "ATHENAEUM_GUARD_LOG_DIR": str(logdir)},
+        )
+        r = _run([], env)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode != 0
+    assert f"held by live pid {holder.pid}" in r.stderr
+    assert "deploy-guard: ABORT" in r.stderr
+    assert _head(repo) == c1  # busy before any git change
+    entries = "".join(p.read_text() for p in logdir.glob("*.jsonl"))
+    assert '"escalation":true' in entries and "locked by another deploy run" in entries
+
+
+def _under_set_e(body: str, shims: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [_BASH, "-c", f'. "{GUARD}"; set -euo pipefail; {body}'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shims}:{os.environ.get('PATH', '')}"},
+    )
+
+
+def test_proc_start_exits_zero_when_ps_fails(tmp_path: Path) -> None:
+    # Fix 1 of the Linux race, alone: `_athenaeum_proc_start` itself never fails.
+    # Observed through the owner-record write, which has no `|| :` around it.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shims = tmp_path / "shims"
+    _shim(shims, "ps", "exit 1\n")
+    r = _under_set_e(f'athenaeum_venv_lock_acquire "{tree}"; echo acquired', shims)
+    assert r.returncode == 0 and "acquired" in r.stdout, r.stderr
+    assert (tree / ".venv.lock" / "pid").exists()
+
+
+def test_lock_add_worker_returns_zero_when_the_record_cannot_be_written(tmp_path: Path) -> None:
+    # Fix 2 of the Linux race, alone: `_athenaeum_lock_add_worker` never fails,
+    # whatever happens to the record write (here the record path is a directory,
+    # so the redirect fails on any platform and uid).
+    tree = tmp_path / "tree"
+    (tree / ".venv.lock" / "w.12345").mkdir(parents=True)
+    r = _under_set_e(f'_athenaeum_lock_add_worker "{tree}" 12345; echo survived', tmp_path)
+    assert r.returncode == 0 and "survived" in r.stdout, r.stderr
+
+
+def test_eval_registered_subshell_keeps_the_lock_live_when_its_caller_dies(
+    tmp_path: Path,
+) -> None:
+    # The caller (the lock's owner) is killed alone while the eval'd command
+    # runs. The eval subshell's own record must keep the lock live, so a second
+    # run reads busy rather than clearing it as stale.
+    import signal
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    release = tmp_path / "release"
+    started = tmp_path / "started"
+    cmd = f': > "{started}"; while [ ! -e "{release}" ]; do sleep 0.05; done'
+    proc = subprocess.Popen(
+        [
+            _BASH,
+            "-c",
+            f'. "{GUARD}"; athenaeum_venv_with_lock "{tree}" '
+            f"athenaeum_venv_eval_registered \"{tree}\" '{cmd}'",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    lock = tree / ".venv.lock"
+    try:
+        _wait_for(started, proc)  # type: ignore[arg-type]
+        assert _poll(lambda: bool(_live_records(lock))), "the eval subshell was not recorded"
+        os.kill(proc.pid, signal.SIGKILL)  # the owner dies; its record is now dead
+        proc.wait(timeout=30)
+        r = subprocess.run(
+            [_BASH, "-c", f'. "{GUARD}"; athenaeum_venv_lock_acquire "{tree}"'],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 75, r.stderr
+        assert "removing stale" not in r.stderr
+    finally:
+        release.touch()
+        assert _poll(lambda: not _live_records(lock)), "the subshell did not finish"
+
+
+def test_rebuild_inside_a_held_lock_joins_as_a_recorded_worker_not_the_owner(
+    tmp_path: Path,
+) -> None:
+    # Called under a lock its caller holds (the guard's shape), the rebuild joins
+    # as a recorded WORKER: it is on the lock while it runs, and when it ends the
+    # caller's own owner record is still the one on the lock.
+    tree = _tree_with_floor(tmp_path, ">=3.13")
+    _fake_interpreter(tree / ".venv" / "bin" / "python", "3.11")
+    new_py = _fake_interpreter(tmp_path / "py313" / "python3", "3.13")
+    log = tmp_path / "lock-during-pip"
+    body = (
+        f'cd "{tree}" && athenaeum_venv_rebuild "{new_py}" mcp -q -e . || exit 9; '
+        f'echo "owner=$(sed -n 1p .venv.lock/pid) outer=$$"; ls .venv.lock'
+    )
+    script = (
+        f'. "{GUARD}"; export ATHENAEUM_VERIFY_FN=true FAKE_PIP_LOCK_LOG="{log}"; '
+        f"_inner() {{ {body}; }}; "
+        f'athenaeum_venv_with_lock "{tree}" _inner'
+    )
+    r = subprocess.run([_BASH, "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.split()
+    owner = next(x for x in lines if x.startswith("owner=")).split("=", 1)[1]
+    outer = next(x for x in lines if x.startswith("outer=")).split("=", 1)[1]
+    assert owner == outer  # still the caller's record after the rebuild ended
+    assert "pid" in lines and not [x for x in lines if x.startswith("w.")]  # workers dropped
+    during = log.read_text().split()
+    pip_pid = next(x for x in during if x.startswith("self=")).split("=", 1)[1]
+    workers = [x for x in during if x.startswith("w.")]
+    assert f"w.{pip_pid}" in workers
+    assert len(workers) == 2, during  # the rebuild subshell itself, and its pip
+    assert not (tree / ".venv.lock").exists()  # released by the caller at the end
