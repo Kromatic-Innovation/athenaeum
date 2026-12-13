@@ -140,7 +140,7 @@ wa1-config,tests/test_2766_init_disclosure_magnitude.py
 wb05-mcp-memory,tests/test_2779_remote_remember_audience.py
 wb05-mcp-memory,tests/test_2781_remember_reply_path.py
 wa1-config,tests/test_3042_remember_recall_uncompiled.py
-wb05-mcp-memory,tests/test_3090_recall_after_run.py
+wb29-uncovered-modules,tests/test_3090_recall_after_run.py
 wb05-mcp-memory,tests/test_3175_intake_screen.py
 wl1-wl3-librarian,tests/test_3178_raw_screen_hold.py
 wb21-storage-ops,tests/test_3181_storage_status.py
@@ -194,10 +194,10 @@ wb26-ops-health,tests/test_audit_queue.py
 wb26-ops-health,tests/test_audit_retirement_rules.py
 wb27-cli-ledgers,tests/test_authority_manifest.py
 wb02-pii,tests/test_authorized_reader_facts.py
-wb07-decisions-verdicts,tests/test_auto_apply.py
-wa2-models,tests/test_auto_apply_human_verdict.py
+wb29-uncovered-modules,tests/test_auto_apply.py
+wb29-uncovered-modules,tests/test_auto_apply_human_verdict.py
 wb27-cli-ledgers,tests/test_auto_apply_proposals.py
-wb07-decisions-verdicts,tests/test_auto_apply_threshold.py
+wb29-uncovered-modules,tests/test_auto_apply_threshold.py
 wb18-relevance-rules,tests/test_auto_memory_class_gate_3560.py
 wb14-intake,tests/test_auto_memory_frontmatter_type.py
 wa2-models,tests/test_auto_resolve.py
@@ -263,7 +263,7 @@ wb26-ops-health,tests/test_cmd_quiesce.py
 wb12-page-recompile,tests/test_cmd_recompile.py
 wb23-spend-batch,tests/test_cmd_recovery_yield.py
 wb13-page-structure,tests/test_cmd_relate.py
-wx-shared,tests/test_cmd_run_live_session_guard.py
+wb29-uncovered-modules,tests/test_cmd_run_live_session_guard.py
 wb22-subjects-owner,tests/test_cmd_subject_population.py
 wb22-subjects-owner,tests/test_cmd_subject_population_raw_members.py
 wb17-recall-surfaces,tests/test_cmd_viewer.py
@@ -323,7 +323,7 @@ wb06-answers,tests/test_decision_answers.py
 wb06-answers,tests/test_decision_answers_immediate_apply_2531.py
 wb06-answers,tests/test_decision_answers_pending_visibility.py
 wb07-decisions-verdicts,tests/test_decision_budget.py
-wb07-decisions-verdicts,tests/test_decision_digest.py
+wb29-uncovered-modules,tests/test_decision_digest.py
 wb06-answers,tests/test_decision_framing.py
 wb07-decisions-verdicts,tests/test_decision_item_contract.py
 wb07-decisions-verdicts,tests/test_decision_notify.py
@@ -407,7 +407,7 @@ wx-shared,tests/test_fix_hint_paths.py
 wx-shared,tests/test_floors_ci_wiring.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
 wa2-models,tests/test_fold_question_answers.py
-wb11-fold-repair,tests/test_fold_stub_3619.py
+wb29-uncovered-modules,tests/test_fold_stub_3619.py
 wb04-pending-merges,tests/test_fold_stub_canonical_and_stale_widen_2514.py
 wa2-models,tests/test_fold_target_identity.py
 wb11-fold-repair,tests/test_fold_target_repair.py
@@ -443,7 +443,7 @@ wa1-config,tests/test_init_destination_and_hooks_notice.py
 wa1-config,tests/test_init_templates.py
 wb05-mcp-memory,tests/test_injection_hardening.py
 wb14-intake,tests/test_intake_audit.py
-wb14-intake,tests/test_intake_check.py
+wb29-uncovered-modules,tests/test_intake_check.py
 wb14-intake,tests/test_intake_decision.py
 wb14-intake,tests/test_intake_destination.py
 wb14-intake,tests/test_intake_format_version.py
@@ -481,7 +481,7 @@ wl1-wl3-librarian,tests/test_librarian_stuck_files.py
 wl1-wl3-librarian,tests/test_librarian_zero_yield.py
 wb05-mcp-memory,tests/test_list_pending_decisions_vault_gate.py
 wa1-config,tests/test_live_delta_cadence.py
-wb06-answers,tests/test_llm_schemas.py
+wb29-uncovered-modules,tests/test_llm_schemas.py
 wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_logconf.py
@@ -577,7 +577,7 @@ wx-shared,tests/test_pin_parity_ci_wiring.py
 wb27-cli-ledgers,tests/test_policy_pack_edit_proposals.py
 wb07-decisions-verdicts,tests/test_precedence.py
 wl1-wl3-librarian,tests/test_pricing_config.py
-wb10-merge-dedupe,tests/test_prior_rulings_2077.py
+wb29-uncovered-modules,tests/test_prior_rulings_2077.py
 wa1-config,tests/test_progress.py
 wb01-tiers,tests/test_prompt_fragments.py
 wb25-ops-host,tests/test_prompt_goldens.py
@@ -594,7 +594,7 @@ wb24-metrics,tests/test_pull_diagnosis.py
 wb05-mcp-memory,tests/test_push_declared_skip.py
 wb27-cli-ledgers,tests/test_push_floor_sweep.py
 wb05-mcp-memory,tests/test_push_harness_injected.py
-wb17-recall-surfaces,tests/test_push_ledger_query_terms.py
+wb29-uncovered-modules,tests/test_push_ledger_query_terms.py
 wb24-metrics,tests/test_push_metrics.py
 wb24-metrics,tests/test_push_metrics_cli.py
 wb17-recall-surfaces,tests/test_push_relevance_floor.py
@@ -608,7 +608,7 @@ wb09-retire-erasure,tests/test_quarantine_registry_open_store.py
 wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
-wb25-ops-host,tests/test_query_topics.py
+wb29-uncovered-modules,tests/test_query_topics.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
 wb20-raise-witness,tests/test_raise_acceptance.py
@@ -827,8 +827,8 @@ wx-shared,tests/test_underdetermined_sentence_split.py
 wa2-models,tests/test_undo_history_none_writers_3790.py
 wb11-fold-repair,tests/test_unfold.py
 wx-shared,tests/test_unreferenced_definitions.py
-wb24-metrics,tests/test_usage_report.py
-wb24-metrics,tests/test_usage_report_cli.py
+wb29-uncovered-modules,tests/test_usage_report.py
+wb29-uncovered-modules,tests/test_usage_report_cli.py
 wa2-models,tests/test_validate_declared_types.py
 wb14-intake,tests/test_vault_pages.py
 wb05-mcp-memory,tests/test_vault_read_grant.py

@@ -4,6 +4,7 @@ _cmd_attribution,wb27-cli-ledgers
 _cmd_audit,wb26-ops-health
 _cmd_authority,wb27-cli-ledgers
 _cmd_bounce_contract,wb22-subjects-owner
+_cmd_calibration,wb29-uncovered-modules
 _cmd_contact_surface_lint,wb21-storage-ops
 _cmd_convergence,wb24-metrics
 _cmd_correct_notes,wb08-corrections
@@ -18,6 +19,7 @@ _cmd_drain,wb24-metrics
 _cmd_drops,wb15-raw-recovery
 _cmd_enumerate,wb17-recall-surfaces
 _cmd_explain_routing,wb25-ops-host
+_cmd_fold_migrate,wb29-uncovered-modules
 _cmd_import_memory,wb05-mcp-memory
 _cmd_index,wb17-recall-surfaces
 _cmd_lifecycle,wb27-cli-ledgers
@@ -39,6 +41,7 @@ _cmd_recovery_yield,wb23-spend-batch
 _cmd_relate,wb13-page-structure
 _cmd_repair,wb11-fold-repair
 _cmd_retire,wb09-retire-erasure
+_cmd_run,wb29-uncovered-modules
 _cmd_schedule,wb25-ops-host
 _cmd_schema,wa1-config
 _cmd_serve,wb05-mcp-memory
@@ -53,6 +56,7 @@ audit,wb26-ops-health
 audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
 authority,wb27-cli-ledgers
+auto_apply,wb29-uncovered-modules
 auto_apply_proposals,wb27-cli-ledgers
 auto_memory_prune,wb05-mcp-memory
 axiom_governance,wb27-cli-ledgers
@@ -87,6 +91,7 @@ decay_bucket,wb09-retire-erasure
 decay_sweep,wb09-retire-erasure
 decision_answers,wb06-answers
 decision_budget,wb07-decisions-verdicts
+decision_digest,wb29-uncovered-modules
 decision_notify,wb07-decisions-verdicts
 decision_presentations,wb07-decisions-verdicts
 decisions,wb07-decisions-verdicts
@@ -106,8 +111,11 @@ entity_schema,wa1-config
 enumeration,wb17-recall-surfaces
 erasure,wb09-retire-erasure
 field_constraints,wb18-relevance-rules
+filing_checks,wb29-uncovered-modules
 fingerprint,wb06-answers
+fold_bodies,wb29-uncovered-modules
 fold_graph_lint,wb11-fold-repair
+fold_migrate,wb29-uncovered-modules
 fold_target_repair,wb11-fold-repair
 hook_status,wb25-ops-host
 identity_resolution,wb22-subjects-owner
@@ -115,11 +123,13 @@ index_rebuild_marker,wb16-search-index
 init,wa1-config
 intake,wb14-intake
 intake_audit,wb14-intake
+intake_check,wb29-uncovered-modules
 intake_destination,wb14-intake
 killswitch,wb23-spend-batch
 layout_migrate,wb21-storage-ops
 librarian,wl1-wl3-librarian
 live_session_guard,wb09-retire-erasure
+llm_schemas,wb29-uncovered-modules
 mcp_server,wb05-mcp-memory
 measurement_docs,wb24-metrics
 memory_class_backfill,wb05-mcp-memory
@@ -156,6 +166,7 @@ pii_hazard_classifier,wb03-pii-attribution
 pii_restore,wb03-pii-attribution
 pii_verdicts,wb03-pii-attribution
 policy_pack_edit_proposals,wb27-cli-ledgers
+prior_rulings,wb29-uncovered-modules
 prompt_registry,wb25-ops-host
 provenance,wb10-merge-dedupe
 provider,wb25-ops-host
@@ -163,6 +174,7 @@ push_metrics,wb24-metrics
 push_state,wb24-metrics
 push_used_scoring,wb24-metrics
 quarantine,wb09-retire-erasure
+query_topics,wb29-uncovered-modules
 quiesce,wb26-ops-health
 raise_acceptance,wb20-raise-witness
 raise_acceptance_ledger,wb20-raise-witness
@@ -173,6 +185,7 @@ raise_provenance,wb20-raise-witness
 raise_retract,wb20-raise-witness
 raise_supersede,wb20-raise-witness
 raw_screening,wb28-raw-screening
+reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
@@ -232,6 +245,7 @@ sync_integrate,wb19-sync-federation
 sync_machine_local,wb19-sync-federation
 tier_movement_proposals,wb27-cli-ledgers
 tiers,wb01-tiers
+tombstone_repair,wb29-uncovered-modules
 transcript_receipts,wb08-corrections
 transcript_verify,wb08-corrections
 triage,wb07-decisions-verdicts
@@ -239,6 +253,7 @@ turn_context,wb17-recall-surfaces
 type_guidance,wb18-relevance-rules
 uid_collision_lint,wb11-fold-repair
 unfold,wb11-fold-repair
+usage_report,wb29-uncovered-modules
 vault_declaration,wb21-storage-ops
 verdict_effects,wb07-decisions-verdicts
 verdicts,wb07-decisions-verdicts

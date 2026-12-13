@@ -124,6 +124,8 @@ __all__ = [
     "UnclassifiedPathError",
     "VaultReadAsked",
     "acting_as",
+    "as_ref",
+    "as_store",
     "content_reader_for",
     "facade_for",
     "open_store",
@@ -1216,6 +1218,32 @@ def facade_for(
         while len(_RETAINED) > _RETAINED_MAX:
             _RETAINED.popitem(last=False)
         return opened
+
+
+def as_store(
+    store_or_root: StorageFacade | str | os.PathLike[str],
+    config: dict[str, Any] | None = None,
+) -> StorageFacade:
+    """A :class:`StorageFacade` unchanged, or :func:`facade_for` of a root path.
+
+    Transitional (athenaeum#3898, plan athenaeum#3275): a function being converted
+    from a ``knowledge_root`` parameter to a store keeps accepting either while its
+    callers move. The final child issue of the plan makes this refuse a path.
+    """
+    if isinstance(store_or_root, StorageFacade):
+        return store_or_root
+    return facade_for(store_or_root, config)
+
+
+def as_ref(store: StorageFacade, ref_or_path: Ref | str | os.PathLike[str]) -> Ref:
+    """A :class:`Ref` unchanged, or ``store.ref_for_path(path)`` of a path.
+
+    Transitional, like :func:`as_store`: the final child issue of the plan
+    (athenaeum#3275) makes this refuse a path.
+    """
+    if isinstance(ref_or_path, Ref):
+        return ref_or_path
+    return store.ref_for_path(ref_or_path)
 
 
 def place_file(

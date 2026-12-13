@@ -996,3 +996,25 @@ def content_reader(tmp_path: Path) -> Any:
     from tests.reader_support import reader_over
 
     return reader_over(tmp_path)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Any]:
+    """A files-backed ``StorageFacade`` over ``tmp_path`` (athenaeum#3898).
+
+    Opened with ``storage.open_facade({"storage": {"history": "none"}}, tmp_path,
+    create=True)`` inside ``acting_as(RequestContext.system("cli"))``. The caller is
+    ``cli`` because ``system("test")`` is not a known system caller and is denied
+    every write.
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
