@@ -59,7 +59,6 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -70,6 +69,7 @@ from typing import Any
 
 from athenaeum.access import install_key, writers
 from athenaeum.access.policy import PolicyError, load_policy
+from athenaeum.access.signing import RECORD_DOMAIN, canonical_core, next_writer_seq, sign_record
 from athenaeum.access.source import read_label, verify_label
 from athenaeum.access.vocab import AsserterKind, Authorship
 from athenaeum.storage import local
@@ -95,13 +95,9 @@ __all__ = [
     "verify_citation",
 ]
 
-#: Prefix of the bytes a record core is signed over (after the install key's own prefix).
-RECORD_DOMAIN = b"athenaeum-record-core-v1\0"
 #: The ``access.arrival.raw_retention`` value that keeps signed cores of accepted arrivals.
 RAW_RETENTION_KEEP = "keep-signed-cores"
 
-_SEQ_STATE = "access_writer_seq"
-_SEQ_LOCK = "access_writer_seq_lock"
 _LEDGER = "access_arrival_ledger"
 _CORES = "access_arrival_cores"
 _LOCK = "access_arrival_lock"
@@ -146,100 +142,16 @@ class ArrivalResult:
 Resolver = Callable[[str], str | None]
 
 
+def _as_doc(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
-
-
-def canonical_core(core: Mapping[str, Any]) -> bytes:
-    """The bytes a core is signed over (after :data:`RECORD_DOMAIN`): sorted, compact JSON."""
-    return json.dumps(dict(core), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-        "utf-8"
-    )
-
-
-# -- signing on write ---------------------------------------------------------------
-
-
-def next_writer_seq(store_id: str, *, cache_dir: Path | str | None = None) -> int:
-    """The ``writer_seq`` the next signature in *store_id* would carry (1 on the first).
-
-    Above the counter kept here and every number observed under this installation's key
-    in the store. Read only: :func:`sign_record` is what advances the counter.
-    """
-    fp = install_key.installation_id(cache_dir)[1]
-    current = local.state(_SEQ_STATE, cache_dir=cache_dir).get()
-    return writers.next_writer_seq(
-        [_seq_of(current.value if current is not None else None, fp, store_id)],
-        writers.observed_seqs(store_id, fp, cache_dir=cache_dir),
-    )
-
-
-def _seq_of(doc: Any, fingerprint: str, store_id: str) -> int:
-    entry = doc.get(fingerprint) if isinstance(doc, dict) else None
-    value = entry.get(store_id) if isinstance(entry, dict) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
-
-
-def _as_doc(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
-
-
-def sign_record(
-    label: Mapping[str, Any], *, cache_dir: Path | str | None = None
-) -> dict[str, Any] | None:
-    """The ``signed`` block for *label* (a held store's label), or ``None`` when unsigned.
-
-    The core copies ``store_id``, ``signed_at``, ``content_digest`` and ``request_id`` from
-    *label* and adds the installation's full fingerprint and the next ``writer_seq`` for
-    (this installation, ``store_id``). The counter is advanced only after the signature
-    succeeded, under a lock. A revoked key, an unreadable key ledger or an unwritable
-    counter gives ``None`` and a logged warning: the item is then written unsigned, which a
-    receiver quarantines. It never raises.
-    """
-    try:
-        store_id = label["store_id"]
-        with local.lock(_SEQ_LOCK, cache_dir=cache_dir):
-            fp = install_key.installation_id(cache_dir)[1]
-            pub = install_key.public_key(cache_dir)
-            state = local.state(_SEQ_STATE, cache_dir=cache_dir)
-            current = state.get()
-            doc = _as_doc(current.value if current is not None else None)
-            # Above every number remembered here and every one observed under this key in the
-            # store, so a number is never reused (athenaeum#3301).
-            seq = writers.next_writer_seq(
-                [_seq_of(doc, fp, store_id)],
-                writers.observed_seqs(store_id, fp, cache_dir=cache_dir),
-            )
-            core = {
-                "store_id": store_id,
-                "signed_at": label["signed_at"],
-                "content_digest": label["content_digest"],
-                "fingerprint": fp,
-                "writer_seq": seq,
-                "request_id": label["request_id"],
-            }
-            sig = install_key.sign(RECORD_DOMAIN + canonical_core(core), cache_dir)
-            per_store = _as_doc(doc.get(fp))
-            per_store[store_id] = seq
-            state.put({**doc, fp: per_store}, expect=local.ANY)
-    except (
-        install_key.InstallKeyError,
-        writers.WritersError,
-        OSError,
-        ValueError,
-        KeyError,
-        local.LocalRefusal,
-    ) as exc:
-        _LOGGER.warning(
-            "raw item for a held store is written unsigned (%s): receivers will quarantine it",
-            type(exc).__name__,
-        )
-        return None
-    return {"core": core, "public_key": _b64(pub), "sig": _b64(sig)}
 
 
 # -- checking on arrival ------------------------------------------------------------

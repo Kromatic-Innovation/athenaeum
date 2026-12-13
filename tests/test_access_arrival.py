@@ -781,6 +781,17 @@ def as_install(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> Iterator[str
         yield install_key.installation_id()[1]
 
 
+def _seen_rows(fingerprint: str) -> list[dict[str, Any]]:
+    """The clone-ledger rows for *fingerprint* in the test store (this install's cache)."""
+    from athenaeum.storage import local
+
+    return [
+        r
+        for r in local.ledger("writers_clone_ledger").read()
+        if r.get("type") == "seen" and r.get("store") == STORE and r.get("fp") == fingerprint
+    ]
+
+
 def _held_config(tmp_path: Path, members: dict[str, str]) -> dict[str, Any]:
     """The receiver's config: a held store at a real directory, a registry of *members*."""
     store = tmp_path / "shared-store"
@@ -875,7 +886,7 @@ def test_a_validly_signed_arrival_notes_the_writer_and_its_sequence(
     assert check(labelled, known=lambda fp: None).verdict is arrival.Verdict.UNRECOGNISED
     (seen,) = writers.sightings(STORE)
     assert (seen.fingerprint, seen.label, seen.introducer) == (ada, "Ada's laptop", None)
-    assert writers.observed_seqs(STORE, ada) == [1]
+    assert [r["seq"] for r in _seen_rows(ada)] == [1]
     # an invalid signature notes nobody
     other = text.replace("sig: ", "sig: AAAA")
     check(other, path="raw/x.md", known=lambda fp: None)

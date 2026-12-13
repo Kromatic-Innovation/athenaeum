@@ -21,7 +21,8 @@ What is here
 * **Honouring introductions** (:func:`accepted_writers`, :func:`evaluate_introductions`).
   Which introductions this installation honours follows the local policy's
   ``access.arrival.acceptance`` (:func:`acceptance_from_config`). ``members.yaml`` is a
-  derived view (:func:`write_members_view`) that nothing reads back.
+  derived view (:func:`write_members_view`), rewritten after each :func:`accept` and
+  :func:`remove` from the set this installation then honours; nothing reads it back.
 * **Clone detection** (:func:`observe`, :func:`is_held`, :func:`own_unknown_items`,
   :func:`next_writer_seq`). Only two different content digests under one
   ``(fingerprint, writer_seq)`` flag a key as in use in two places. Gaps and out-of-order
@@ -90,7 +91,6 @@ __all__ = [
     "note_writer",
     "notices",
     "observe",
-    "observed_seqs",
     "own_unknown_items",
     "peer_answer_honoured",
     "registry_members",
@@ -574,7 +574,33 @@ def _write_introduction(
         f"{_INTRODUCTIONS_DIR}/{rid}.json",
         {"payload": payload, "public_key": _b64(pub), "sig": _b64(sig)},
     )
+    _refresh_members_view(store_id, store_root, own, config, knowledge_root)
     return Introduction(rid, action, store_id, fingerprint, person, own, when)
+
+
+def _refresh_members_view(
+    store_id: str,
+    store_root: Path | str,
+    own: str,
+    config: Mapping[str, Any] | None,
+    knowledge_root: Path | str | None,
+) -> None:
+    """Rewrite ``_store/members.yaml`` from the set this installation now honours.
+
+    The introduction is already written; the view is derived, so a failure to write it
+    is logged and does not undo the act.
+    """
+    try:
+        members = accepted_writers(
+            store_root,
+            store_id=store_id,
+            own_fingerprint=own,
+            acceptance=acceptance_from_config(config),
+            local_members=registry_members(knowledge_root, config) if knowledge_root else None,
+        )
+        write_members_view(store_root, members)
+    except Exception as exc:  # noqa: BLE001 - a derived view never fails the act
+        log.warning("writers: members.yaml not refreshed (%s)", exc)
 
 
 def accept(
@@ -595,7 +621,8 @@ def accept(
     right on a local channel. *fingerprint* must be the full form
     (:func:`require_full_fingerprint`). The introduction is written under *store_root*
     and signed by this installation's key; whether other installations honour it is their
-    own policy's decision (:func:`accepted_writers`).
+    own policy's decision (:func:`accepted_writers`). ``_store/members.yaml`` is then
+    rewritten from the set this installation honours.
     """
     return _write_introduction(
         "accept",
@@ -702,62 +729,73 @@ def evaluate_introductions(
 ) -> Honoured:
     """The members this installation honours in *store_id*, and the records it ignored.
 
-    The starting set is *local_members* plus this installation itself; it is never
-    removed by an introduction. Under ``any-member`` an introduction counts when its
-    signer is already a member, so members are found by repeating until the set stops
-    changing (a chain of introductions resolves whatever order the clocks put them in).
-    Under ``self-only`` only an introduction signed by this installation counts. Under
-    ``{quorum: k}`` a fingerprint needs ``k`` distinct member signers on introductions
-    naming the same person. Per fingerprint, introductions apply in ``(at, id)`` order and
-    a ``remove`` by a signer that counts clears everything before it. Records with a bad
-    signature, a fingerprint that does not match its key, or another store's id are
-    ignored and listed.
+    Seeds are *local_members* plus this installation itself; an introduction never removes
+    one. Records with a bad signature, a fingerprint that does not match its key, an id
+    that is not the hash of the payload or another store's id are ignored and listed. The
+    rest are evaluated by this rule, whose result does not depend on listing order:
+
+    * ``cancelled`` is a set of ``accept`` introduction ids. It starts empty and only grows.
+    * Repeat until ``cancelled`` stops growing (it is bounded by the number of
+      introductions, so this ends):
+
+      1. ``members`` is the seeds plus the closure, iterated to its fixed point (it only
+         grows), over the ``accept`` introductions not in ``cancelled`` under the
+         acceptance rule. ``any-member``: the signer is in ``members``. ``self-only``: the
+         signer is this installation. ``{quorum: k}``: ``k`` distinct signers that are in
+         ``members`` have signed introductions naming the same fingerprint and person.
+      2. Every valid ``remove`` whose signer counts (in ``members`` under ``any-member`` and
+         quorum; this installation under ``self-only``) adds to ``cancelled`` every
+         ``accept`` introduction for its fingerprint ordered before it by ``(at, id)``.
+
+    An ``accept`` ordered after a ``remove`` admits the fingerprint again. Once cancelled,
+    an ``accept`` stays cancelled even if the signer of the ``remove`` is later out
+    (fail closed). ``at`` only orders; it is never compared with the current time.
     """
     mode = _parse_acceptance(acceptance)
     k = mode["quorum"] if isinstance(mode, dict) else 1
     seed: dict[str, str] = dict(local_members or {})
     if own_fingerprint:
         seed.setdefault(own_fingerprint, _OWN_PERSON)
-    intros, ignored = _read_introductions(store_root, store_id)
-    by_fp: dict[str, list[Introduction]] = {}
-    for item in intros:
-        by_fp.setdefault(item.fingerprint, []).append(item)
+    intros, ignored = _read_introductions(store_root, store_id)  # sorted by (at, id)
+    accepts = [i for i in intros if i.action == "accept" and i.fingerprint not in seed]
+    removes = [i for i in intros if i.action == "remove" and i.fingerprint not in seed]
 
     def counts(signer: str, members: Mapping[str, str]) -> bool:
         if mode == "self-only":
             return own_fingerprint is not None and signer == own_fingerprint
         return signer in members
 
-    def derive(members: Mapping[str, str]) -> dict[str, str]:
-        out: dict[str, str] = {}
-        for fp, items in by_fp.items():
-            if fp in seed:
-                continue
-            active: str | None = None
-            votes: dict[str, set[str]] = {}
-            for item in items:
-                if not counts(item.introducer, members):
-                    continue
-                if item.action == "remove":
-                    votes.clear()
-                    active = None
-                    continue
-                assert item.person is not None
-                signers = votes.setdefault(item.person, set())
-                signers.add(item.introducer)
+    def closure(cancelled: set[str]) -> dict[str, str]:
+        members = dict(seed)
+        live = [a for a in accepts if a.id not in cancelled]
+        while True:
+            votes: dict[tuple[str, str], set[str]] = {}
+            for a in live:
+                if counts(a.introducer, members):
+                    assert a.person is not None
+                    votes.setdefault((a.fingerprint, a.person), set()).add(a.introducer)
+            grown = dict(members)
+            for (fp, person), signers in votes.items():
                 if len(signers) >= k:
-                    active = item.person
-            if active is not None:
-                out[fp] = active
-        return {**out, **seed}
+                    grown[fp] = person
+            if grown == members:
+                return members
+            members = grown
 
-    members = dict(seed)
-    for _ in range(len(intros) + 2):
-        nxt = derive(members)
-        if nxt == members:
-            break
-        members = nxt
-    return Honoured(members, tuple(ignored))
+    cancelled: set[str] = set()
+    for _ in range(len(accepts) + 2):
+        members = closure(cancelled)
+        before = len(cancelled)
+        for r in removes:
+            if counts(r.introducer, members):
+                cancelled.update(
+                    a.id
+                    for a in accepts
+                    if a.fingerprint == r.fingerprint and (a.at, a.id) < (r.at, r.id)
+                )
+        if len(cancelled) == before:
+            return Honoured(members, tuple(ignored))
+    raise AssertionError("cancelled grows by at least one accept per round")  # pragma: no cover
 
 
 def accepted_writers(
@@ -898,25 +936,6 @@ def observe(
                 }
             )
         return Observation("conflict", True)
-
-
-def observed_seqs(
-    store_id: str, fingerprint: str, *, cache_dir: Path | str | None = None
-) -> list[int]:
-    """Every ``writer_seq`` observed under *fingerprint* in *store_id*, sorted.
-
-    Raises :class:`WritersError` when the clone ledger cannot be read.
-    """
-    return sorted(
-        {
-            int(r["seq"])
-            for r in _clone_rows(cache_dir)
-            if r.get("type") == "seen"
-            and r.get("store") == store_id
-            and r.get("fp") == fingerprint
-            and isinstance(r.get("seq"), int)
-        }
-    )
 
 
 def is_held(store_id: str, fingerprint: str, *, cache_dir: Path | str | None = None) -> bool:
@@ -1179,7 +1198,12 @@ def countersign_link(
     pub, sig = _sign(LINK_DOMAIN, _canonical(statement), cache_dir)
     doc["b"] = {"public_key": _b64(pub), "sig": _b64(sig)}
     data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode("utf-8")
-    dir_view(store_root).files.put(name, data, expect=version)
+    try:
+        dir_view(store_root).files.put(name, data, expect=version)
+    except ConflictError as exc:
+        raise WritersRefused(
+            f"refused: link {link_id} changed while it was being countersigned; run it again"
+        ) from exc
     return HonouredLink(link_id, statement["person"], statement["a"], statement["b"])
 
 

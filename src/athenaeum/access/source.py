@@ -20,7 +20,7 @@ the caller said.
 
 **Signed block** (``signed``): only on an item of a separately held store (a store whose
 block in the local policy has ``held: true``). It carries the signed core of the record,
-the installation's public key and the signature (:func:`athenaeum.access.arrival.sign_record`,
+the installation's public key and the signature (:func:`athenaeum.access.signing.sign_record`,
 athenaeum#3300); the core repeats ``store_id``, ``signed_at``, ``content_digest`` and
 ``request_id`` of this label and adds the installation fingerprint and ``writer_seq``.
 A revoked key leaves the block out. :meth:`AccessStamper.carry` keeps it with the core.
@@ -67,6 +67,7 @@ from typing import Any
 import yaml
 
 from athenaeum.access.policy import Policy, PolicyError, load_policy
+from athenaeum.access.signing import sign_record
 from athenaeum.access.vocab import AsserterKind, Authorship
 from athenaeum.models import asserter_identity_key, parse_frontmatter, render_frontmatter
 from athenaeum.provenance import declared_claims
@@ -376,9 +377,7 @@ class AccessStamper:
         }
         label = {k: v for k, v in label.items() if v is not None}
         if self._held(label["store_id"]):
-            from athenaeum.access import arrival  # arrival imports this module
-
-            signed = arrival.sign_record(label)
+            signed = sign_record(label)
             if signed is not None:
                 label["signed"] = signed
         return label
