@@ -644,6 +644,19 @@ def _remove(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
     )
 
 
+def _write_remove_by(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
+    """A valid signed ``remove`` the writing API would refuse (an installation removing itself)."""
+    own = install_key.installation_id(cache)[1]
+    payload = writers._introduction_payload("remove", STORE, fingerprint, None, own, at)
+    canonical = writers._canonical(payload)
+    pub, sig = writers._sign(writers.INTRODUCTION_DOMAIN, canonical, cache)
+    writers._put_new(
+        shared,
+        f"_store/introductions/{writers._record_id(canonical)}.json",
+        {"payload": payload, "public_key": writers._b64(pub), "sig": writers._b64(sig)},
+    )
+
+
 def test_self_removal_is_out_stable_and_unaffected_by_an_unrelated_introduction(
     install: Any, shared: Path
 ) -> None:
@@ -651,7 +664,7 @@ def test_self_removal_is_out_stable_and_unaffected_by_an_unrelated_introduction(
     cache_c, fp_c = install("c")
     _, fp_e = install("e")
     _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _remove(cache_c, shared, fp_c, "2026-01-02T00:00:00Z")
+    _write_remove_by(cache_c, shared, fp_c, "2026-01-02T00:00:00Z")
     assert fp_c not in _members(shared, fp_a)
     _accept(cache_a, shared, fp_e, "erin", at="2026-01-03T00:00:00Z")
     after = _members(shared, fp_a)
@@ -753,3 +766,119 @@ def test_countersigning_a_link_that_changed_underneath_is_refused_not_a_tracebac
     )
     with pytest.raises(writers.WritersRefused, match="changed while"):
         writers.countersign_link(link_id, **_link_kw(cache_b, shared))
+
+
+# -- dating, store resolution and seeds -----------------------------------------------------------
+
+
+def test_an_accept_and_a_remove_in_the_same_second_still_order_as_made(
+    install: Any, shared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    frozen = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(writers, "_utcnow", lambda: frozen)
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _, fp_e = install("e")
+    for _ in range(4):  # the id of each payload differs, so a coin flip would show quickly
+        first = _accept(cache_a, shared, fp_c)
+        second = writers.remove(
+            fp_c,
+            store_id=STORE,
+            store_root=shared,
+            context=access.context.cli(),
+            config={},
+            cache_dir=cache_a,
+        )
+        assert writers._parse_at(second.at) > writers._parse_at(first.at)
+        assert fp_c not in _members(shared, fp_a)
+    third = _accept(cache_a, shared, fp_c)
+    assert writers._parse_at(third.at) > writers._parse_at(second.at) and third.effective
+    assert _members(shared, fp_a)[fp_c] == "carol"
+    assert fp_e not in _members(shared, fp_a)
+
+
+def test_a_remove_wins_over_a_future_dated_accept(install: Any, shared: Path) -> None:
+    cache_a, fp_a = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, at="2999-01-01T00:00:00Z")  # a skewed clock
+    assert fp_c in _members(shared, fp_a)
+    removal = writers.remove(
+        fp_c,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_a,
+    )
+    assert writers._parse_at(removal.at) > writers._parse_at("2999-01-01T00:00:00Z")
+    assert fp_c not in _members(shared, fp_a)
+
+
+def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
+    install: Any, shared: Path, tmp_path: Path
+) -> None:
+    cache_a, _ = install("a")
+    _, fp_c = install("c")
+    config = {
+        "access": {
+            "version": 2,
+            "operator": "person:ada",
+            "stores": {STORE: {"location": STORE}},
+            "grants": [{"to": "owner", "rights": ["read", "manage-identities"], "on": STORE}],
+        }
+    }
+    with pytest.raises(writers.WritersRefused, match="not described"):
+        writers.accept(
+            fp_c,
+            "carol",
+            store_id="elsewhere",
+            store_root=shared,
+            context=access.context.cli(),
+            config=config,
+            knowledge_root=tmp_path,
+            cache_dir=cache_a,
+        )
+    with pytest.raises(writers.WritersRefused, match="not described"):
+        writers.store_root_for("elsewhere", config, tmp_path)
+    assert not list(shared.rglob("*"))
+    assert writers.store_location("elsewhere", {}) == "elsewhere"  # single-user: the id
+
+
+def test_writers_cli_refuses_an_undescribed_store_under_a_policy(
+    knowledge: Path, install: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (knowledge / "athenaeum.yaml").write_text(
+        "access:\n  version: 2\n  operator: person:ada\n  stores:\n"
+        f"    {STORE}: {{location: {STORE}}}\n  grants:\n"
+        f"    - {{to: owner, rights: [read, manage-identities], on: {STORE}}}\n"
+    )
+    _, fp = install("c")
+    rc = cli.main(
+        ["writers", "accept", fp, "--as", "carol", "--store", "other", "--path", str(knowledge)]
+    )
+    assert rc == 1 and "not described" in capsys.readouterr().err
+    assert not list((knowledge / "wiki").rglob("*.json"))
+
+
+def test_remove_of_this_installation_or_a_registry_installation_is_refused(
+    knowledge: Path, install: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.access import install_key as ik
+
+    own = ik.installation_id(tmp_path / "cache")[1]
+    _, listed = install("listed")
+    (knowledge / "principals.yaml").write_text(
+        "version: 2\n"
+        "people:\n  - id: bob\n    label: Bob\n"
+        "installations:\n"
+        f'  - fingerprint: "{listed}"\n    label: laptop\n    person: bob\n'
+        "    accepted_by: bob\n    valid_from: 2026-01-01T00:00:00Z\n"
+    )
+    for fp, who in ((own, "this installation"), (listed, "principals registry")):
+        rc = cli.main(["writers", "remove", fp, "--path", str(knowledge)])
+        err = capsys.readouterr()
+        assert rc == 1 and who in err.err and "cannot be removed" in err.err
+        assert "Removed" not in err.out
+    assert not list((knowledge / "wiki").rglob("introductions/*.json"))

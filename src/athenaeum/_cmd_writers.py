@@ -82,7 +82,13 @@ def cmd_writers(args: argparse.Namespace) -> int:
             return 0
         if action == "accept":
             intro = w.accept(args.fingerprint, args.person, **common)
-            print(f"Accepted {intro.fingerprint} as {intro.person} in store {store_id}.")
+            if intro.effective:
+                print(f"Accepted {intro.fingerprint} as {intro.person} in store {store_id}.")
+            else:
+                print(
+                    f"Recorded your introduction of {intro.fingerprint} in store {store_id}; "
+                    "the acceptance quorum is not met yet, so it is not honoured."
+                )
             print(
                 f"The signed introduction ({intro.id}) is in the store; "
                 "peers honour it by their own policy."
