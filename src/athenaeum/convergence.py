@@ -23,7 +23,7 @@ deterministic readings, plus a fourth for too little history:
   (highest ``at``) live entry per pair (mirroring
   :func:`athenaeum.verdicts.lookup_pair`'s own dedup rule, since
   :func:`athenaeum.verdicts.iter_live_entries` can hold more than one entry
-  per pair before the next :func:`athenaeum.verdicts.compact` run), then
+  per pair, since nothing compacts the live partitions), then
   keep only the pairs whose latest entry is still ``underdetermined`` — a
   pair re-verdicted to something else since is no longer in this
   population. Deliberately NOT :mod:`athenaeum.signal_mining`'s
@@ -232,10 +232,9 @@ def _demand_series(wiki_root: Path, *, registry: Any, current_quarter: str) -> d
     Deliberately NOT :func:`athenaeum.verdicts.list_by_verdict` directly:
     that helper reads every entry in every live monthly partition
     unfiltered-per-pair, which can hold MORE THAN ONE entry for the same
-    pair before :func:`athenaeum.verdicts.compact` next runs (compaction is
-    a separate, periodic phase — see that function's own docstring). Using
+    pair (nothing compacts the live partitions). Using
     it as-is would double-count a pair that was underdetermined and has
-    SINCE been re-verdicted but not yet compacted. This mirrors
+    SINCE been re-verdicted. This mirrors
     :func:`athenaeum.verdicts.lookup_pair`'s own "most recently decided
     (``at``) wins" dedup rule instead, applied across every pair at once.
     """

@@ -32,7 +32,6 @@ from athenaeum.subject_population import (
 )
 from athenaeum.verdicts import (
     SYSTEM_METADATA_KEYS,
-    compact,
     content_hash_for_path,
     lookup_pair,
     make_pair_key,
@@ -536,12 +535,6 @@ class TestReleaseAndHoldPaths:
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )
-            # Collapse the superseded (stale) live entry so lookup_pair's
-            # tie-break on an identical same-day `at` date reads the fresh
-            # winner, not the first-appended stale one (compact's own
-            # stable-sort winner selection picks the LAST appended entry on
-            # a tie -- see verdicts.compact).
-            compact(tmp_path, lock=lock)
 
         assert len(after.outcomes) == 1
         assert after.outcomes[0][2].verdict == "specialization"
@@ -596,7 +589,6 @@ class TestReleaseAndHoldPaths:
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )
-            compact(tmp_path, lock=lock)
 
         assert after.outcomes[0][2].verdict == "contradiction"
         eligible, reason = _move_eligibility(_entry_stub(), tmp_path, [a, b])

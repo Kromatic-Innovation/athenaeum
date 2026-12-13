@@ -28,7 +28,6 @@ from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.raise_acceptance import (
     DECISION_KIND_HELD,
     DECISION_KIND_RAISE,
-    accept_raise,
     submit_raise,
 )
 from athenaeum.raise_acceptance_ledger import (
@@ -41,6 +40,8 @@ from athenaeum.raise_messages import KIND_RAISE, KIND_SUPERSEDE, RaiseMessage, r
 from athenaeum.raise_projection import Projection, derived_uid, payload_hash, render
 from athenaeum.raise_supersede import apply_supersede
 from athenaeum.store_decisions import load_queue, resolve_decision
+from tests import raise_accept_helper as accept_helper
+from tests.raise_accept_helper import ACCEPTED, accept_raise
 
 ISS = "https://git.example.net"
 PROPOSER = {"iss": ISS, "sub": "1203"}
@@ -191,7 +192,7 @@ def env(tmp_path: Path) -> Env:
 
 def test_ac1_a_created_copy_is_checked_against_the_targets_pages(env: Env) -> None:
     out = env.raise_and_accept(body=HELD)
-    assert out.status == ra.ACCEPTED
+    assert out.status == ACCEPTED
     assert out.filing is not None and out.filing.copy == rfc.COPY_CREATED
     assert [f.check for f in out.filing.findings] == [CHECK_HELD_ELSEWHERE]
     assert out.filing.filed == 1
@@ -277,7 +278,7 @@ def test_ac1_a_copy_left_by_a_crashed_acceptance_is_checked_whole(
     (env.root / "jordan.md").write_text(_page("person-jordan-reyes", "Jordan Reyes", body="x\n"))
     env.commit_all("unrelated")
     out = env.accept(submitted.decision["id"])
-    assert out.status == ra.ACCEPTED and out.commit is None  # nothing new written
+    assert out.status == ACCEPTED and out.commit is None  # nothing new written
     assert out.filing is not None and out.filing.copy == rfc.COPY_CREATED
     assert [f.check for f in out.filing.findings] == [CHECK_HELD_ELSEWHERE]
 
@@ -347,7 +348,7 @@ def test_ac2_the_copy_is_committed_and_accepted_before_the_checks_run(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: dict[str, Any] = {}
-    real = ra.run_after_publish
+    real = accept_helper.run_after_publish
 
     def spy(knowledge_root: Path, **kw: Any) -> rfc.RaiseFilingResult:
         rel = kw["copy_path"].relative_to(env.root).as_posix()
@@ -358,7 +359,7 @@ def test_ac2_the_copy_is_committed_and_accepted_before_the_checks_run(
         seen["raise_pending"] = env.pending(DECISION_KIND_RAISE)
         return real(knowledge_root, **kw)
 
-    monkeypatch.setattr(ra, "run_after_publish", spy)
+    monkeypatch.setattr(accept_helper, "run_after_publish", spy)
     out = env.raise_and_accept(body=HELD)
     assert seen == {
         "committed": True,
@@ -366,7 +367,7 @@ def test_ac2_the_copy_is_committed_and_accepted_before_the_checks_run(
         "ledger": DISPOSITION_ACCEPTED,
         "raise_pending": [],
     }
-    assert out.status == ra.ACCEPTED and out.filing is not None and out.filing.filed == 1
+    assert out.status == ACCEPTED and out.filing is not None and out.filing.filed == 1
 
 
 def test_ac2_a_failing_check_leaves_the_outcome_as_a_clean_one(
@@ -374,7 +375,7 @@ def test_ac2_a_failing_check_leaves_the_outcome_as_a_clean_one(
 ) -> None:
     other = Env(tmp_path / "other")
     clean, failing = other.raise_and_accept(body=CLEAN), env.raise_and_accept(body=HELD)
-    assert (failing.status, failing.reason) == (clean.status, clean.reason) == (ra.ACCEPTED, None)
+    assert (failing.status, failing.reason) == (clean.status, clean.reason) == (ACCEPTED, None)
     assert [r.disposition for r in iter_rows(env.store)] == [
         r.disposition for r in iter_rows(other.store)
     ]
@@ -388,7 +389,7 @@ def test_ac2_a_crash_in_the_checks_never_undoes_the_acceptance(
 
     monkeypatch.setattr(rfc, "run_filing_checks", boom)
     out = env.raise_and_accept(body=HELD)
-    assert out.status == ra.ACCEPTED
+    assert out.status == ACCEPTED
     assert out.filing is not None and out.filing.crashed
     assert env.copy_path().exists()
     assert disposition_of(env.store, _mid(0)).disposition == DISPOSITION_ACCEPTED  # type: ignore[union-attr]
@@ -439,7 +440,7 @@ def test_ac3_one_item_per_failure_and_none_repeated(env: Env) -> None:
 
 def test_ac3_an_install_without_compile_files_nothing_and_still_accepts(env: Env) -> None:
     out = env.raise_and_accept(body=HELD, mounts={TARGET: env.root}, asserter=STRANGER)
-    assert out.status == ra.ACCEPTED
+    assert out.status == ACCEPTED
     assert out.filing is not None and out.filing.refused == 1 and out.filing.filed == 0
 
 
@@ -460,7 +461,7 @@ def test_ac4_a_failing_payload_is_not_rejected_and_is_not_an_ask(env: Env) -> No
     assert env.pending(DECISION_KIND_FILING_CHECK) == []
     assert submitted.decision is not None
     out = env.accept(submitted.decision["id"])
-    assert out.status == ra.ACCEPTED and out.reason is None
+    assert out.status == ACCEPTED and out.reason is None
     assert not is_rejected(env.store, RID)
     # The failure is a filing-check item, never a raise decision or a hold.
     assert env.pending(DECISION_KIND_RAISE) == []

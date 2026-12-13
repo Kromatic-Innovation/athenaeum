@@ -17,13 +17,13 @@
 #   pending removal               dead code; its tests need rewriting, removal is queued
 
 # --- an open issue mentions the name ---
-retire_operator_dimension, open issue athenaeum#3343
 restore_operator_dimension, open issue athenaeum#3343
 retire_batch, open issue athenaeum#3582
 
 # --- kept for planned federation work ---
 mint_raise_id, planned federation work (raise protocol identifiers)
 mint_message_id, planned federation work (raise protocol identifiers)
+raise_source_ref, planned federation work (raise protocol provenance; named by docs/design/provenance-shape.md)
 render_batch, planned federation work (raise protocol messages)
 list_surface_derived_data, planned federation work (index separable by surface)
 remove_surface_derived_data, planned federation work (index separable by surface)
