@@ -74,6 +74,7 @@ access.writers,_list_records,store_root
 access.writers,_members_for,knowledge_root
 access.writers,_put_new,store_root
 access.writers,_read_json,store_root
+access.writers,_refresh_members_view,knowledge_root
 access.writers,_write_introduction,knowledge_root
 access.writers,accept,knowledge_root
 access.writers,countersign_link,knowledge_root
