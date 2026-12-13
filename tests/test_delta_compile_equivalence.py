@@ -153,10 +153,22 @@ def _write_base(root: Path) -> None:
     (root / "wiki").mkdir(parents=True, exist_ok=True)
 
 
+def _cache_of(root: Path) -> Path:
+    """The vector cache of *root*: beside it, never inside it.
+
+    A machine-local cache may not live inside a store location
+    (``storage.local._refuse_in_store``). The compile now opens the knowledge root's
+    store to write the cluster report (athenaeum#3863), which declares the root a store
+    location for the rest of the process, so a cache inside the root would be refused
+    from then on, as it is in every real run.
+    """
+    return root.parent / f"{root.name}-cache"
+
+
 def _build_index(root: Path) -> Path:
     from athenaeum.search import VectorBackend
 
-    cache = root / ".cache"
+    cache = _cache_of(root)
     cache.mkdir(parents=True, exist_ok=True)
     VectorBackend().build_index(
         root / "wiki", cache, indexed_roots=[root / "raw" / "auto-memory"]
@@ -170,7 +182,7 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_read
     ``changed=None`` → whole-corpus; a set → delta (run's own D5/F6 gates apply
     inside ``_compile_auto_memory``).
     """
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / ".cache"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(root)))
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config, reader=content_reader)
     _compile_auto_memory(
@@ -213,13 +225,14 @@ def golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader) -> P
 
 
 def _make_branch(golden_root: Path, dest: Path) -> Path:
-    """Copy GOLDEN-BASE (raw + cache + wiki + report) into a fresh branch dir.
+    """Copy GOLDEN-BASE (raw + wiki + report, and its cache) into a fresh branch dir.
 
     ``copytree`` preserves mtimes (copy2), so an unaffected wiki file that the
     delta path does not rewrite keeps GOLDEN-BASE's mtime — the load-bearing
     signal for the "not rewritten" assertion.
     """
     shutil.copytree(golden_root, dest)
+    shutil.copytree(_cache_of(golden_root), _cache_of(dest))
     return dest
 
 
@@ -228,7 +241,7 @@ def _reindex(root: Path) -> None:
 
     # Incremental (athenaeum#348): re-embeds only the added/changed/removed file(s).
     VectorBackend().build_index(
-        root / "wiki", root / ".cache", indexed_roots=[root / "raw" / "auto-memory"]
+        root / "wiki", _cache_of(root), indexed_roots=[root / "raw" / "auto-memory"]
     )
 
 
@@ -469,7 +482,7 @@ def _chain_cosines(root: Path) -> dict[str, float]:
         "B": f"auto-memory/chain/{_CHAIN_B_NAME}.md",
         "C": f"auto-memory/chain/{_CHAIN_C_NAME}.md",
     }
-    vecs = VectorBackend().fetch_embeddings(ids.values(), root / ".cache")
+    vecs = VectorBackend().fetch_embeddings(ids.values(), _cache_of(root))
     missing = [k for k, i in ids.items() if i not in vecs]
     assert not missing, f"chain pages missing from the vector index: {missing}"
 
@@ -545,7 +558,7 @@ def test_chain_transitive_repartition(
     probe = _make_branch(golden, tmp_path / "chain-probe")
     changed = _break_bridge(probe)
     _reindex(probe)
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(probe / ".cache"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(probe)))
     config = load_config(probe)
     files = discover_auto_memory_files(probe, config=config, reader=content_reader)
     prior_rows = read_cluster_rows(resolve_cluster_output_path(probe, config=config))
@@ -554,7 +567,7 @@ def test_chain_transitive_repartition(
         prior_rows,
         files,
         indexed_roots=resolve_extra_intake_roots(probe),
-        cache_dir=probe / ".cache",
+        cache_dir=_cache_of(probe),
         threshold=DEFAULT_CLUSTER_THRESHOLD,
         max_affected_clusters=8,
         max_affected_members=200,
