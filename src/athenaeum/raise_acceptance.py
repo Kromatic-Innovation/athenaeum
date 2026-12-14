@@ -286,7 +286,7 @@ def _pages_at_uid(
             stem = parts[-1][: -len(".md")]
             if stem == uid or stem.startswith(uid + "-"):
                 found.append(root / name)
-    except (*_STORAGE_ERRORS, TypeError):  # a TypeError: the seam refused the directory
+    except _STORAGE_ERRORS:
         return found
     return found
 
@@ -400,8 +400,8 @@ def _intake_note(declaration: Any, msg: RaiseMessage) -> tuple[bool, str]:
 
 
 def submit_raise(
-    queue_store: storage.StoreArg | None,
-    record: object,
+    queue_store: storage.StoreArg | None = None,
+    record: object = None,
     *,
     target_store_id: str,
     target_root: Path,

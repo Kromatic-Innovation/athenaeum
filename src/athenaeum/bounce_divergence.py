@@ -361,8 +361,8 @@ def _scan_contacts(
 
 
 def compute_divergence(
-    store: storage.StoreArg | None,
-    contacts_root: Path,
+    store: storage.StoreArg | None = None,
+    contacts_root: Path | None = None,
     *,
     as_of: date | None = None,
     wiki_root: storage.LegacyWikiRoot = None,
@@ -373,6 +373,8 @@ def compute_divergence(
     zero — the whole point of athenaeum#853. A store where both surfaces are
     readable and hold nothing yields a clean zero report, not an error.
     """
+    if contacts_root is None:
+        raise TypeError("compute_divergence() missing the required argument: 'contacts_root'")
     wiki_scan, wiki_by_uid, unjoinable_pages = _scan_wiki(store, wiki_root=wiki_root)
     contacts_scan, marks, unjoinable_marks = _scan_contacts(contacts_root, as_of)
 

@@ -24,6 +24,9 @@ All fixtures are synthetic, invented people — never a real name or address
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from athenaeum import Deliverability, deliverability_for_page, join_identifier
 from athenaeum.pii import mark_bounced
@@ -135,3 +138,36 @@ class TestDeliverabilityContract:
         # The documented "not found" result: nothing recorded, never silently
         # read as "deliverable" by a caller who only checks for a non-empty list.
         assert results == []
+
+
+class TestJoinIdentifierCallForms:
+    """``join_identifier`` keeps every call form it had before the store rename (athenaeum#3913)."""
+
+    def _world(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+        contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
+        person = _person_record(contacts_root)
+        page = _wiki_page(wiki_root)
+        assert person.exists()
+        return contacts_root, wiki_root, page
+
+    def test_positional_and_old_keyword_forms_agree(self, tmp_path: Path) -> None:
+        contacts_root, wiki_root, page = self._world(tmp_path)
+        email = "ada@example.org"
+
+        positional = join_identifier(contacts_root, wiki_root, email)
+        old_keyword = join_identifier(contacts_root, wiki_root=wiki_root, identifier=email)
+        all_keyword = join_identifier(
+            contacts_root=contacts_root, wiki_root=wiki_root, identifier=email
+        )
+
+        assert positional == old_keyword == all_keyword
+        assert positional.wiki_page == page
+
+    def test_store_object_form(self, tmp_path: Path, store: Any) -> None:
+        contacts_root, _wiki_root, page = self._world(tmp_path)
+        assert join_identifier(contacts_root, store, "ada@example.org").wiki_page == page
+
+    def test_missing_identifier_is_a_clear_error(self, tmp_path: Path) -> None:
+        contacts_root, wiki_root, _ = self._world(tmp_path)
+        with pytest.raises(TypeError, match="identifier"):
+            join_identifier(contacts_root, wiki_root=wiki_root)

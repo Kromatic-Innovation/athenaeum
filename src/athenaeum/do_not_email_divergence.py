@@ -277,8 +277,8 @@ class DoNotEmailDivergenceReport:
 
 
 def compute_do_not_email_divergence(
-    store: storage.StoreArg | None,
-    contacts_root: Path,
+    store: storage.StoreArg | None = None,
+    contacts_root: Path | None = None,
     *,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> DoNotEmailDivergenceReport:
@@ -288,6 +288,10 @@ def compute_do_not_email_divergence(
     a zero. A store where both surfaces are readable and hold nothing yields
     a clean zero report, not an error.
     """
+    if contacts_root is None:
+        raise TypeError(
+            "compute_do_not_email_divergence() missing the required argument: 'contacts_root'"
+        )
     wiki_scan, wiki_uids = _scan_wiki_for_do_not_email(store, wiki_root=wiki_root)
     excluded_scan, excluded_uids = _scan_excluded_for_do_not_email(contacts_root)
 

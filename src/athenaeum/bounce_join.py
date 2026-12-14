@@ -153,8 +153,8 @@ def wiki_bounced_value(meta: dict[str, Any] | None) -> str | None:
 
 
 def wiki_page_for_uid(
-    store: storage.StoreArg | None,
-    uid: str,
+    store: storage.StoreArg | None = None,
+    uid: str | None = None,
     *,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path | None:
@@ -168,6 +168,8 @@ def wiki_page_for_uid(
     corpus-integrity problem the dedupe path owns, not something to guess at
     here.
     """
+    if uid is None:
+        raise TypeError("wiki_page_for_uid() missing the required argument: 'uid'")
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wanted = (uid or "").strip()
     if not wanted:
@@ -223,8 +225,8 @@ class BounceJoin:
 
 def join_identifier(
     contacts_root: Path,
-    store: storage.StoreArg | None,
-    identifier: str,
+    store: storage.StoreArg | None = None,
+    identifier: str | None = None,
     *,
     as_of: date | None = None,
     wiki_root: storage.LegacyWikiRoot = None,
@@ -257,6 +259,8 @@ def join_identifier(
     resolve through :meth:`~athenaeum.pii.ExcludedRecordIndex.by_identifier`
     directly, exactly as the compile loop does.
     """
+    if identifier is None:
+        raise TypeError("join_identifier() missing the required argument: 'identifier'")
     person = resolve_contact_record(contacts_root, identifier)
     if person is None:
         return BounceJoin(identifier=identifier)

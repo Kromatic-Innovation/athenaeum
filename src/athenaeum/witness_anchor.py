@@ -101,7 +101,7 @@ def _read_ledger_text(
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         wiki = storage.legacy_path(res, "wiki_root")
         raw = dir_view(wiki).files.read(Path(path).relative_to(wiki).as_posix())
-    except (*_LEDGER_READ_ERRORS, TypeError):  # a TypeError: the seam refused the directory
+    except _LEDGER_READ_ERRORS:
         return None
     if raw is None:
         return None

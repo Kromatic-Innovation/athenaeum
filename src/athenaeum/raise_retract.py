@@ -267,8 +267,8 @@ def _kept(store: Any, raise_id: str) -> bool:
 
 
 def apply_retract(
-    queue_store: storage.StoreArg | None,
-    record: object,
+    queue_store: storage.StoreArg | None = None,
+    record: object = None,
     *,
     target_store_id: str,
     target_root: Path,
