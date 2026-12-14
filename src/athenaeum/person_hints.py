@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_owner
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
@@ -144,10 +145,12 @@ def _owner_candidate(
 
 def build_person_hints(
     raw: "RawFile",
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     index: "EntityIndex",
     person_registry: "PersonRegistry | None",
     config: dict[str, Any] | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> PersonHintSet:
     """Build the tier-2 person-hint candidates for *raw* (athenaeum#1866, athenaeum#2653).
 
@@ -160,7 +163,10 @@ def build_person_hints(
     if is_structured_jsonl_raw_file(raw):
         return result
     if person_registry is not None:
-        person_hits = match_person_mentions(raw, wiki_root, index, person_registry)
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        person_hits = match_person_mentions(
+            raw, storage.legacy_path(res, "wiki_root"), index, person_registry
+        )
         if len(person_hits) > PERSON_HINT_MAX_CANDIDATES:
             skipped_hits = person_hits[PERSON_HINT_MAX_CANDIDATES:]
             person_hits = person_hits[:PERSON_HINT_MAX_CANDIDATES]

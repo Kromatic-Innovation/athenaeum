@@ -180,6 +180,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.footnote_markers import parse_footnote_definitions
 from athenaeum.models import (
@@ -272,8 +273,10 @@ PII_ENTITY_CLASS = "pii"
 
 def excluded_surface_root(
     entity_class: str,
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """Resolve the on-disk root for ANY surface class (issue athenaeum#883).
 
@@ -295,7 +298,9 @@ def excluded_surface_root(
     operator must explicitly map a class to the ``excluded`` adapter for this
     root to land outside the corpus.
     """
-    return surface_root_for_class(entity_class, config, knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    return surface_root_for_class(entity_class, config, knowledge_path)
 
 
 def surface_class_for_page_class(
@@ -329,8 +334,10 @@ def surface_class_for_page_class(
 
 
 def contacts_surface_root(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """Resolve the on-disk root for the ``pii`` entity class.
 
@@ -339,7 +346,8 @@ def contacts_surface_root(
     existing caller in this repo and in ``apollo-enrich`` already calls; the
     generalization added a parameter, it did not move the entry point.
     """
-    return excluded_surface_root(PII_ENTITY_CLASS, knowledge_root, config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    return excluded_surface_root(PII_ENTITY_CLASS, res.store, config)
 
 
 def is_pii_class_excluded(config: dict[str, Any] | None) -> bool:
@@ -1605,7 +1613,12 @@ def resolve_pii_scan_exclude_filenames(config: dict[str, Any] | None) -> frozens
     }
 
 
-def scan_excluded_by_name(root: Path, exclude_names: Collection[str]) -> list[Path]:
+def scan_excluded_by_name(
+    store: storage.StoreArg | None,
+    exclude_names: Collection[str],
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[Path]:
     """Return files under *root* skipped from the PII scan by filename exclusion.
 
     Reporting-only companion to :func:`iter_corpus_files`'s ``exclude_names``
@@ -1614,18 +1627,21 @@ def scan_excluded_by_name(root: Path, exclude_names: Collection[str]) -> list[Pa
     why rather than the exclusion happening invisibly. Missing root or an
     empty *exclude_names* yields ``[]``.
     """
-    if not _is_directory(root) or not exclude_names:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    if not _is_directory(wiki_path) or not exclude_names:
         return []
     return sorted(
-        root / meta.key.name
-        for meta in dir_view(root).files.list()
+        wiki_path / meta.key.name
+        for meta in dir_view(wiki_path).files.list()
         if Path(meta.key.name).name in exclude_names
     )
 
 
 def iter_corpus_files(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[Path]:
@@ -1654,7 +1670,9 @@ def iter_corpus_files(
     excluded — completeness over everything not named here is still the whole
     point of athenaeum#495.
     """
-    if not _is_directory(wiki_root):
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    if not _is_directory(wiki_path):
         return []
     skip = set()
     for p in exclude:
@@ -1664,7 +1682,7 @@ def iter_corpus_files(
             continue
     names_skip = set(exclude_names)
     out: list[Path] = []
-    for p in sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).files.list()):
+    for p in sorted(wiki_path / meta.key.name for meta in dir_view(wiki_path).files.list()):
         if p.name in names_skip:
             continue
         try:
@@ -1678,8 +1696,9 @@ def iter_corpus_files(
 
 
 def scan_corpus_pii(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[CorpusPiiFinding]:
@@ -1696,9 +1715,11 @@ def scan_corpus_pii(
     (athenaeum#936) and why a machine-generated audit log is excluded by name
     (athenaeum#1273).
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     findings: list[CorpusPiiFinding] = []
     for path in iter_corpus_files(
-        wiki_root, exclude=exclude, exclude_names=exclude_names
+        wiki_path, exclude=exclude, exclude_names=exclude_names
     ):
         try:
             text = _read_file_text(path)
@@ -2113,20 +2134,29 @@ def default_supersession_log_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / SUPERSESSION_LOG_FILENAME
 
 
-def _append_jsonl_line(path: Path, line: str, *, root: Path | None = None) -> None:
+def _append_jsonl_line(
+    path: Path,
+    line: str,
+    *,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync).
 
-    A ledger inside the contacts surface *root* goes through that directory's
-    view; an arbitrary ``log_path`` goes through :func:`athenaeum.storage.append_file`.
+    A ledger inside the contacts surface (*store*, the surface's directory) goes
+    through that directory's view; an arbitrary ``log_path`` goes through
+    :func:`athenaeum.storage.append_file`.
     """
     data = line.encode("utf-8")
-    if root is not None:
+    if store is not None or wiki_root is not None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        surface_path = storage.legacy_path(res, "wiki_root")
         try:
-            relative = Path(path).relative_to(root)
+            relative = Path(path).relative_to(surface_path)
         except ValueError:
             pass
         else:
-            dir_view(root).files.append(relative.as_posix(), data)
+            dir_view(surface_path).files.append(relative.as_posix(), data)
             return
     append_file(path, data)
 
@@ -2181,7 +2211,7 @@ def append_observation(
         else default_observation_log_path(contacts_root)
     )
     _append_jsonl_line(
-        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+        target, json.dumps(record, separators=(",", ":")) + "\n", store=Path(contacts_root)
     )
     return Observation(
         obs_id=obs_id,
@@ -2228,7 +2258,7 @@ def append_supersession(
         else default_supersession_log_path(contacts_root)
     )
     _append_jsonl_line(
-        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+        target, json.dumps(record, separators=(",", ":")) + "\n", store=Path(contacts_root)
     )
     return Supersession(
         retracts=record["retracts"], reason=record["reason"], at=record["at"]
@@ -5485,7 +5515,7 @@ def retire_contact_record(
     _append_jsonl_line(
         default_record_retirement_log_path(root),
         json.dumps(row, separators=(",", ":")) + "\n",
-        root=root,
+        store=root,
     )
     return RecordRetirement(
         record=src,
@@ -6191,9 +6221,13 @@ def _apply_retention_action(
     placement: RecordPlacement,
     retention_action: str | None,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RecordPlacement:
     """Make *placement* stricter for a retention action; never looser."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if retention_action is None or placement.kind in ("nowhere", "unplaceable"):
         return placement
     if retention_action == _PLACEMENT_REFUSE:
@@ -6203,7 +6237,7 @@ def _apply_retention_action(
         kept = tuple(
             name
             for name in placement.targets
-            if not inside_git_repository(target_root(name, config, knowledge_root))
+            if not inside_git_repository(target_root(name, config, knowledge_path))
         )
         if not kept:
             return RecordPlacement("nowhere", (), f"retention:{_PLACEMENT_OFF_CORPUS}")
@@ -6212,10 +6246,11 @@ def _apply_retention_action(
 
 
 def record_placement(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     subject_uid: str | None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     field: str | None = None,
     texts: Iterable[str] = (),
@@ -6264,6 +6299,8 @@ def record_placement(
     Pure decision apart from the one read of the subject's routed values.
     Configuration is read only through :func:`athenaeum.storage.route_for`.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     text_list = [t for t in texts if isinstance(t, str) and t]
     subject = (subject_uid or "").strip()
     if not subject and field is None and not text_list and not sensitive:
@@ -6276,13 +6313,13 @@ def record_placement(
 
     try:
         index = entity_index_for_uid(
-            knowledge_root / "wiki", subject, reader=reader
+            knowledge_path / "wiki", subject, reader=reader
         )
         page_path = index.get_by_uid(subject)
         if page_path is None:
             # A page of a type routed whole to a vault is in no index
             # (athenaeum#3174); it is still exactly one entity.
-            page_path = vault_page_path(knowledge_root, config, subject)
+            page_path = vault_page_path(res.store, config, subject)
         if page_path is None:
             return unplaceable
         frontmatter, _ = parse_frontmatter(_read_page_text(page_path))
@@ -6291,7 +6328,7 @@ def record_placement(
             return unplaceable
         surface = surface_class_for_page_class(page_type, config)
         read = read_entity(
-            knowledge_root,
+            res.store,
             config,
             subject,
             surface_class=surface,
@@ -6305,7 +6342,7 @@ def record_placement(
         return unplaceable
 
     def finish(placement: RecordPlacement) -> RecordPlacement:
-        return _apply_retention_action(placement, retention_action, config, knowledge_root)
+        return _apply_retention_action(placement, retention_action, config, res.store)
 
     if field is not None:
         hit = _placement_for_decision(route_for(page_type, field, config=config), "field-route")
@@ -6451,16 +6488,23 @@ def _rule_target_names(
 
 
 def _entity_page_type(
-    knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, reader: ContentReader
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    reader: ContentReader,
 ) -> str | None:
     """The ``type:`` of *uid*'s page, or ``None`` when no page of that uid exists."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     from athenaeum.entity_index_cache import entity_index_for_uid
 
     page = entity_index_for_uid(
-        knowledge_root / "wiki", uid, reader=reader
+        knowledge_path / "wiki", uid, reader=reader
     ).get_by_uid(uid)
     if page is None:
-        page = vault_page_path(knowledge_root, config, uid)
+        page = vault_page_path(res.store, config, uid)
     if page is None:
         return None
     try:
@@ -6471,13 +6515,14 @@ def _entity_page_type(
 
 
 def write_record_section(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uid: str,
     section: str,
     key: str,
     payload: Any,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     targets: Iterable[str],
 ) -> bool:
@@ -6499,6 +6544,8 @@ def write_record_section(
     Returns ``True`` when any target changed. Section and key are logged; the
     payload never is, and no error message carries it.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key)
     target_list = list(dict.fromkeys(str(t) for t in targets))
@@ -6507,14 +6554,14 @@ def write_record_section(
     subject = str(uid or "").strip()
     if not subject:
         raise RecordSectionError("a record section write needs the entity uid")
-    page_type = _entity_page_type(knowledge_root, config, subject, reader=reader)
+    page_type = _entity_page_type(res.store, config, subject, reader=reader)
     if page_type is None:
         raise RecordSectionError(f"no entity {subject!r}; a section never creates one")
     named = _rule_target_names(config, page_type)
     changed: list[bool] = []
 
     def _write_one(target: str) -> None:
-        root = target_root(target, config, knowledge_root)
+        root = target_root(target, config, knowledge_path)
         path, meta, body = read_surface_record(root, subject)
         if not _present(path) and target not in named:
             raise RecordSectionError(
@@ -6552,12 +6599,13 @@ def write_record_section(
 
 
 def delete_record_section(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uid: str,
     section: str,
     key: str | None = None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     targets: Iterable[str],
 ) -> bool:
     """Remove one entry (*key*) or the whole *section* from *uid*'s record in every target.
@@ -6567,6 +6615,8 @@ def delete_record_section(
     :class:`athenaeum.storage.StorageTargetError` naming it. Returns ``True``
     when any target changed.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key) if key is not None else None
     target_list = list(dict.fromkeys(str(t) for t in targets))
@@ -6576,7 +6626,7 @@ def delete_record_section(
     changed: list[bool] = []
 
     def _delete_one(target: str) -> None:
-        root = target_root(target, config, knowledge_root)
+        root = target_root(target, config, knowledge_path)
         if not _is_directory(root):
             raise FileNotFoundError(f"target root of {target!r} is not reachable")
         path, meta, body = read_surface_record(root, subject)
@@ -6638,10 +6688,11 @@ def assemble_record_sections(
 
 
 def entity_read_by_uid(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uid: str,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     include_excluded: bool,
     vault_read_allowed: Callable[[str], bool] | None = None,
@@ -6659,6 +6710,8 @@ def entity_read_by_uid(
     -- and a refusal returns ``None`` before anything is read from it.
     ``None`` (a stdio server, the command line) leaves the flag alone to decide.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     from athenaeum.entity_index_cache import entity_index_for_uid
 
     subject = str(uid or "").strip()
@@ -6666,15 +6719,15 @@ def entity_read_by_uid(
         return None
     try:
         index = entity_index_for_uid(
-            knowledge_root / "wiki", subject, reader=reader
+            knowledge_path / "wiki", subject, reader=reader
         )
-        page_path = index.get_by_uid(subject) or vault_page_path(knowledge_root, config, subject)
+        page_path = index.get_by_uid(subject) or vault_page_path(res.store, config, subject)
         if page_path is None:
             return None
         frontmatter, _ = parse_frontmatter(_read_page_text(page_path))
         surface = surface_class_for_page_class(str(frontmatter.get("type") or "").strip(), config)
         if include_excluded and vault_read_allowed is not None:
-            vault = vault_for_path(page_path, config, knowledge_root)
+            vault = vault_for_path(page_path, config, knowledge_path)
             if vault is not None:
                 permitted = vault_read_allowed(vault)
             else:
@@ -6682,7 +6735,7 @@ def entity_read_by_uid(
             if not permitted:
                 return None
         return read_entity(
-            knowledge_root,
+            res.store,
             config,
             subject,
             surface_class=surface,
@@ -6695,10 +6748,11 @@ def entity_read_by_uid(
 
 
 def read_entity(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uid: str,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     surface_class: str,
     include_excluded: bool = False,
@@ -6807,6 +6861,8 @@ def read_entity(
         athenaeum.storage.UndeclaredVaultDataError: *include_excluded* is set
             and the installation has undeclared vault data (athenaeum#3170).
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if include_excluded:
         # athenaeum#3170: with undeclared vault data a field the read was never
         # told about cannot be told apart from an absent one, so refuse.
@@ -6816,7 +6872,7 @@ def read_entity(
     if excluded_index is not None:
         record_path = excluded_index.by_uid(uid)
     else:
-        contacts_root = excluded_surface_root(surface_class, knowledge_root, config)
+        contacts_root = excluded_surface_root(surface_class, res.store, config)
         # Single lookup: resolve just this uid rather than indexing the whole
         # surface. Same one-scan cost, but it warns only about a collision on
         # the uid actually asked for — the batch builder's corpus-wide
@@ -6827,7 +6883,7 @@ def read_entity(
         from athenaeum.entity_index_cache import entity_index_for_uid
 
         entity_index = entity_index_for_uid(
-            knowledge_root / "wiki",
+            knowledge_path / "wiki",
             uid,
             cache_dir=cache_dir,
             reader=reader,
@@ -6842,12 +6898,16 @@ def read_entity(
         config=config,
     )
     if read is None:
-        return _vault_page_read(uid, knowledge_root, include_excluded, config)
+        return _vault_page_read(uid, res.store, include_excluded, config)
     return read
 
 
 def vault_page_path(
-    knowledge_root: Path, config: dict[str, Any] | None, uid: str
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
     """The file of the whole vault page with *uid*, else ``None`` (athenaeum#3174).
 
@@ -6857,7 +6917,9 @@ def vault_page_path(
     differ from the type itself (``person`` is on ``pii``), and the rule names
     the type. With no such rule nothing is scanned.
     """
-    for vault, root in vault_page_roots(config, knowledge_root).items():
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    for vault, root in vault_page_roots(config, knowledge_path).items():
         path = resolve_contact_record_for_uid(root, uid)
         if path is None:
             continue
@@ -6872,9 +6934,11 @@ def vault_page_path(
 
 def _vault_page_read(
     uid: str,
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     include_excluded: bool,
     config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> EntityRead | None:
     """The read of a whole page held in a vault (athenaeum#3174).
 
@@ -6884,7 +6948,8 @@ def _vault_page_read(
     returned; without it the result says the page exists and is withheld, and
     carries no field value, no body and not the page's file name.
     """
-    page_path = vault_page_path(knowledge_root, config, uid)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    page_path = vault_page_path(res.store, config, uid)
     if page_path is None:
         return None
     if not include_excluded:
@@ -7002,8 +7067,16 @@ class _UidPageLocator:
     exactly like holding a single eagerly-built :class:`EntityIndex`.
     """
 
-    def __init__(self, wiki_root: Path, cache_dir: Path | None, reader: ContentReader) -> None:
-        self._wiki_root = wiki_root
+    def __init__(
+        self,
+        store: storage.StoreArg | None,
+        cache_dir: Path | None,
+        reader: ContentReader,
+        *,
+        wiki_root: storage.LegacyWikiRoot = None,
+    ) -> None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        self._wiki_root = storage.legacy_path(res, "wiki_root")
         self._cache_dir = cache_dir
         self._reader = reader
         self._entity_index: EntityIndex | None = None
@@ -7027,10 +7100,11 @@ class _UidPageLocator:
 
 
 def read_identifier_facts(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     identifiers: Iterable[str],
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     surface_class: str = PII_ENTITY_CLASS,
     as_of: date | None = None,
@@ -7110,8 +7184,10 @@ def read_identifier_facts(
         ExcludedSurfaceUnavailable: The surface could not be read. Never
             swallowed, never downgraded to an empty answer.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     resolved_index = index
-    wiki_root = knowledge_root / "wiki"
+    wiki_root = knowledge_path / "wiki"
     entity_index: EntityIndex | None = None
     locator: _UidPageLocator | None = None
     for identifier in identifiers:
@@ -7122,7 +7198,7 @@ def read_identifier_facts(
             # read zero facts. The fail-closed check rides along for the same
             # reason — an empty batch asks the store nothing, so it has nothing
             # to be wrong about.
-            contacts_root = excluded_surface_root(surface_class, knowledge_root, config)
+            contacts_root = excluded_surface_root(surface_class, res.store, config)
             _require_readable_surface(contacts_root, surface_class)
             resolved_index = ExcludedRecordIndex(contacts_root)
         if cache_dir is None:
@@ -7227,10 +7303,11 @@ def _facts_for_identifier(
 
 
 def read_entities(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uids: Iterable[str],
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reader: ContentReader,
     surface_class: str,
     include_excluded: bool = False,
@@ -7269,6 +7346,8 @@ def read_entities(
             and the installation has undeclared vault data (athenaeum#3170),
             on the first item.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if include_excluded:
         from athenaeum.storage import require_declared_for_sensitive_read
 
@@ -7283,10 +7362,10 @@ def read_entities(
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
             entity_index = load_entity_index(
-                knowledge_root / "wiki", reader=reader
+                knowledge_path / "wiki", reader=reader
             )
             contact_records = build_contact_record_uid_index(
-                excluded_surface_root(surface_class, knowledge_root, config)
+                excluded_surface_root(surface_class, res.store, config)
             )
         yield (
             uid,
