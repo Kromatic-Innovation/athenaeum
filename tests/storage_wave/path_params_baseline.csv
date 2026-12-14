@@ -262,6 +262,15 @@ drain,run_drain,knowledge_root
 drain,run_drain,raw_root
 drain,run_drain,wiki_root
 drops,restore_drop,raw_root
+entity_index_cache,_cache_name,wiki_root
+entity_index_cache,_read_cache,wiki_root
+entity_index_cache,_write_cache,wiki_root
+entity_index_cache,cache_path,wiki_root
+entity_index_cache,entity_index_for_uid,wiki_root
+entity_index_cache,load_entity_index,wiki_root
+entity_index_cache,load_with_stats,wiki_root
+entity_index_cache,locate_entity_page,wiki_root
+entity_index_cache,page_by_uid_filename,wiki_root
 entity_schema,declared_entity_classes,wiki_root
 entity_schema,resolve_entity_classes,wiki_root
 entity_schema,resolve_entity_classes_cached,wiki_root
