@@ -7,15 +7,27 @@ keyword (``wiki_root=`` / ``knowledge_root=``), and refuses both together.
 
 from __future__ import annotations
 
+import gc
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from athenaeum.corrections import load_registry
+from athenaeum.corrections import load_registry, retire_batch
 from athenaeum.receipt_sealers import iter_months, seals_dir
+from athenaeum.storage import open_store
 from athenaeum.transcript_receipts import RECEIPTS_DIRNAME
+from tests.test_3178_raw_screen_hold import (  # noqa: F401  (_env is the autouse fixture)
+    RAW_REL,
+    ROUTED,
+    _all_history,
+    _cfg,
+    _env,
+    _git,
+    _kb,
+    _put_raw,
+)
 
 
 def test_wiki_family_reads_through_a_store(store: Any, tmp_path: Path) -> None:
@@ -50,3 +62,21 @@ def test_load_registry_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Pa
     assert load_registry(knowledge_root=tmp_path) == {"e1": {"name": "Ada"}}
     with pytest.raises(TypeError, match="not both"):
         load_registry(store, knowledge_root=tmp_path)
+
+
+def test_retiring_a_screenable_held_batch_with_no_store_open_adopts_and_commits_it(
+    tmp_path: Path,
+) -> None:
+    """The held batch is adopted through the store ``retire_batch`` opens, so its
+    provenance snapshot is committed, as when a store is already open."""
+    cfg = _cfg(tmp_path / "vault")
+    kb = _kb(tmp_path, cfg)
+    batch = _put_raw(kb, f"---\ntype: note\n---\nMail {ROUTED}.\n")
+    assert open_store(cfg, kb).snapshot("snap") is None  # held: not committable
+    gc.collect()
+
+    assert retire_batch(kb, batch) is True
+
+    assert not batch.exists()
+    assert _git(kb, "log", "--all", "--format=%H", "--", RAW_REL).split()  # snapshot landed
+    assert ROUTED not in _all_history(kb)

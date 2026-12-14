@@ -644,8 +644,12 @@ def append_stored_seal(
     store: storage.StoreArg | None, seal: StoredSeal, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> Path:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
-    path = seals_partition_path(wiki, seal.month)
+    return _append_stored_seal_at(storage.legacy_path(res, "wiki_root"), seal)
+
+
+def _append_stored_seal_at(wiki: Path, seal: StoredSeal) -> Path:
+    """:func:`append_stored_seal` for a wiki directory already in hand (no store to resolve)."""
+    path = ledger_dir(wiki) / SEALS_DIRNAME / f"{seal.month}.jsonl"
     line = json.dumps(seal.to_dict(), separators=(",", ":")) + "\n"
     append_ledger_bytes(wiki, _seals_name(seal.month), line.encode("utf-8"))
     return path
@@ -738,7 +742,7 @@ class SigningSealer:
             signature=base64.b64encode(signature).decode("ascii"),
             payload_digest=hashlib.sha256(payload).hexdigest(),
         )
-        append_stored_seal(_wiki_root_for(partition_path), stored)
+        _append_stored_seal_at(_wiki_root_for(partition_path), stored)
         return stored.as_seal_record()
 
     def verify(
@@ -1148,8 +1152,12 @@ def append_stored_anchor(
     """Append *record* under ``_seals/anchors/``. Requires an acquired *lock*."""
     require_lock(lock)
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
-    path = anchors_partition_path(wiki, record.month)
+    return _append_stored_anchor_at(storage.legacy_path(res, "wiki_root"), record)
+
+
+def _append_stored_anchor_at(wiki: Path, record: StoredAnchor) -> Path:
+    """:func:`append_stored_anchor` for a wiki directory already in hand (lock checked)."""
+    path = ledger_dir(wiki) / SEALS_DIRNAME / ANCHORS_DIRNAME / f"{record.month}.jsonl"
     line = json.dumps(record.to_dict(), separators=(",", ":")) + "\n"
     append_ledger_bytes(wiki, _anchors_name(record.month), line.encode("utf-8"))
     return path
@@ -1403,7 +1411,8 @@ class AnchoringSealer:
             op=op,
             attestations=obtained,
         )
-        append_stored_anchor(self.wiki_root, record, lock=self.lock)
+        require_lock(self.lock)
+        _append_stored_anchor_at(self.wiki_root, record)
         return record.as_seal_record()
 
     def verify(

@@ -543,12 +543,12 @@ def previously_applied(
     (the one torn-write case :func:`athenaeum.storage.filestore.append_line_durable`'s
     own docstring allows) never blocks a fresh batch.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         data = dir_view(storage.legacy_path(res, "wiki_root")).files.read(
             NOTE_CORRECTIONS_LEDGER_FILENAME
         )
-    except (OSError, local.LocalRefusal, BackendKeyError, ConflictError):
+    except (OSError, local.LocalRefusal, BackendKeyError, ConflictError, TypeError):
         return False
     if data is None:
         return False
