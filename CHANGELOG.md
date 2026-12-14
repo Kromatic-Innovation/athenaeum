@@ -88,6 +88,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `attestation_tiebreak`. Nothing called them once attestation stopped
   deciding equal-rank conflicts, and none of them was in `athenaeum.__all__`
   (athenaeum#3787).
+- Storage: `athenaeum.dimensions.retire_dimension` and
+  `retire_dimension_coordinate_across_wiki`, `athenaeum.config.retire_operator_dimension`,
+  `athenaeum.raise_acceptance.accept_raise`, `reject_raise`, `answer_decision` and
+  `consume_raw_file` (and `submit_raise`'s `source` argument, which no caller passed), and
+  `athenaeum.verdicts.compact`, `CompactionResult` and `save_epoch_registry` are gone,
+  with the private helpers only they used. Nothing in the package called them and none
+  was in `athenaeum.__all__`; the writes they made were the unbound-view writes of
+  group G19. `athenaeum.verdicts` no longer moves superseded entries to the history
+  file; `read_history_entries` still reads one a past compaction left
+  (athenaeum#3866).
 
 ### Changed
 

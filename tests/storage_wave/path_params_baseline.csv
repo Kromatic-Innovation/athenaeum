@@ -172,8 +172,6 @@ config,resolve_principals_path,knowledge_root
 config,resolve_reindex_full_rehash_max_age_days,knowledge_root
 config,resolve_writer_registry_path,knowledge_root
 config,restore_operator_dimension,knowledge_root
-config,retire_operator_dimension,knowledge_root
-config,retire_operator_dimension,wiki_root
 config,write_default_config,knowledge_root
 config,write_dimensions_config,knowledge_root
 config,write_owner_config,knowledge_root
@@ -341,7 +339,6 @@ dimension_proposals,list_pending_dimension_proposals,wiki_root
 dimension_proposals,mark_proposals_stale_for_decision,wiki_root
 dimension_proposals,read_dimension_proposals_ledger,wiki_root
 dimension_proposals,run_dimension_proposal_drafting,wiki_root
-dimensions,retire_dimension_coordinate_across_wiki,wiki_root
 do_not_email_divergence,_scan_wiki_for_do_not_email,wiki_root
 do_not_email_divergence,compute_do_not_email_divergence,wiki_root
 doctor,_explicit_search_backend,knowledge_root
@@ -764,11 +761,7 @@ quiesce,read_quiesce_state,knowledge_root
 quiesce,release_quiesce,knowledge_root
 quiesce,write_quiesce,knowledge_root
 raise_acceptance,_file_held,knowledge_root
-raise_acceptance,_find_decision,knowledge_root
 raise_acceptance,_pages_at_uid,root
-raise_acceptance,accept_raise,knowledge_root
-raise_acceptance,answer_decision,knowledge_root
-raise_acceptance,reject_raise,knowledge_root
 raise_acceptance,submit_raise,knowledge_root
 raise_filing_checks,run_after_publish,knowledge_root
 raise_provenance,scan_raised_from,config
@@ -1182,7 +1175,6 @@ verdicts,_read_jsonl_tolerant,wiki_root
 verdicts,append_verdict,wiki_root
 verdicts,challenge_coordinate_answer,wiki_root
 verdicts,close_wave,wiki_root
-verdicts,compact,wiki_root
 verdicts,duty_cycle_report,wiki_root
 verdicts,ensure_ledger_initialized,wiki_root
 verdicts,epoch_registry_path,wiki_root
@@ -1202,7 +1194,6 @@ verdicts,partition_path,wiki_root
 verdicts,read_history_entries,wiki_root
 verdicts,record_pair_decision,knowledge_root
 verdicts,record_pair_decision,wiki_root
-verdicts,save_epoch_registry,wiki_root
 verdicts,show_one_pair,wiki_root
 verdicts,show_stale,wiki_root
 viewer_corpus,_auto_memory_file,knowledge_root

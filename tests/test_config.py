@@ -1465,7 +1465,7 @@ class TestResolveAuditOnTouchFreshnessHours:
 
 
 # ---------------------------------------------------------------------------
-# write_dimensions_config / retire_operator_dimension / restore_operator_dimension
+# write_dimensions_config / restore_operator_dimension
 # (issue athenaeum#2016)
 # ---------------------------------------------------------------------------
 
@@ -1594,7 +1594,7 @@ class TestWriteDimensionsConfig:
         assert "dimensions:" not in (tmp_path / "athenaeum.yaml").read_text(encoding="utf-8")
 
 
-class TestRetireAndRestoreOperatorDimension:
+class TestRestoreOperatorDimension:
     def _seeded_root(self, tmp_path: Path, *, state: str = "enforced") -> tuple[Path, Path]:
         knowledge_root = tmp_path
         wiki_root = knowledge_root / "wiki"
@@ -1612,57 +1612,17 @@ class TestRetireAndRestoreOperatorDimension:
         )
         return knowledge_root, wiki_root
 
-    def test_retire_writes_state_back_and_renulls_coordinates(self, tmp_path: Path) -> None:
-        from athenaeum.config import retire_operator_dimension
-
-        knowledge_root, wiki_root = self._seeded_root(tmp_path)
-        page = wiki_root / "a.md"
-        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
-
-        result = retire_operator_dimension(knowledge_root, wiki_root, "engagement")
-        assert result["state"] == "retired"
-        assert str(page) in result["pages_renulled"]
-        assert "engagement: null" in page.read_text(encoding="utf-8")
-        assert load_config(knowledge_root)["dimensions"][0]["state"] == "retired"
-
-    def test_retire_invokes_on_retire_callback_for_stale_marking(self, tmp_path: Path) -> None:
-        from athenaeum.config import retire_operator_dimension
-
-        knowledge_root, wiki_root = self._seeded_root(tmp_path)
-        calls = []
-
-        def on_retire(dim: object) -> int:
-            calls.append(dim)
-            return 5
-
-        result = retire_operator_dimension(
-            knowledge_root, wiki_root, "engagement", on_retire=on_retire
-        )
-        assert len(calls) == 1
-        assert result["stale_marked"] == 5
-
-    def test_retire_refuses_an_unknown_dimension(self, tmp_path: Path) -> None:
-        from athenaeum.config import retire_operator_dimension
-        from athenaeum.dimensions import DimensionRegistryError
-
-        knowledge_root, wiki_root = self._seeded_root(tmp_path)
-        with pytest.raises(DimensionRegistryError):
-            retire_operator_dimension(knowledge_root, wiki_root, "nonexistent")
-
-    def test_retire_then_restore_round_trips_through_yaml_without_resurrecting(
+    def test_restore_writes_backfill_back_and_never_resurrects_coordinates(
         self, tmp_path: Path
     ) -> None:
         """AC: un-retiring restores the dimension at backfill, never
         resurrects nulled coordinates — verified through the real
         athenaeum.yaml round trip, not just the pure transition."""
-        from athenaeum.config import restore_operator_dimension, retire_operator_dimension
+        from athenaeum.config import restore_operator_dimension
 
-        knowledge_root, wiki_root = self._seeded_root(tmp_path)
+        knowledge_root, wiki_root = self._seeded_root(tmp_path, state="retired")
         page = wiki_root / "a.md"
-        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
-
-        retire_operator_dimension(knowledge_root, wiki_root, "engagement")
-        assert "engagement: null" in page.read_text(encoding="utf-8")
+        page.write_text("---\nengagement: null\n---\nbody\n", encoding="utf-8")
 
         result = restore_operator_dimension(knowledge_root, "engagement")
         assert result["state"] == "backfill"

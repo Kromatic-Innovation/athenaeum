@@ -41,9 +41,7 @@ from athenaeum.dimensions import (
     dimension_applies,
     maybe_flip_to_enforced,
     restore_dimension,
-    retire_dimension,
     retire_dimension_coordinate,
-    retire_dimension_coordinate_across_wiki,
     scope_relation,
     stamp_recorded_time,
     validate_intake_temporal,
@@ -1208,28 +1206,6 @@ class TestRetiredLifecycle:
         dim = self._operator_dim(state=LifecycleState.RETIRED)
         assert dim.state == LifecycleState.RETIRED
 
-    def test_retire_dimension_flips_backfill_to_retired(self) -> None:
-        dim = self._operator_dim(state=LifecycleState.BACKFILL)
-        retired = retire_dimension(dim)
-        assert retired.state == LifecycleState.RETIRED
-        # Everything else about the entry is preserved verbatim.
-        assert retired.name == dim.name
-        assert retired.kind == dim.kind
-        assert retired.applies_to == dim.applies_to
-        assert retired.origin == dim.origin
-
-    def test_retire_dimension_flips_enforced_to_retired(self) -> None:
-        dim = self._operator_dim(state=LifecycleState.ENFORCED)
-        assert retire_dimension(dim).state == LifecycleState.RETIRED
-
-    def test_retire_dimension_is_idempotent(self) -> None:
-        dim = self._operator_dim(state=LifecycleState.RETIRED)
-        assert retire_dimension(dim) is dim or retire_dimension(dim).state == LifecycleState.RETIRED
-
-    def test_retire_dimension_refuses_a_kernel_dimension(self) -> None:
-        with pytest.raises(DimensionRegistryError):
-            retire_dimension(SCOPE)
-
     def test_restore_dimension_reverses_to_backfill(self) -> None:
         dim = self._operator_dim(state=LifecycleState.RETIRED)
         restored = restore_dimension(dim)
@@ -1247,92 +1223,6 @@ class TestRetiredLifecycle:
             Relation.UNKNOWN
         )
         assert compare_dimension(dim, {}, {}) == Relation.UNKNOWN
-
-    def test_retire_dimension_coordinate_across_wiki_renulls_every_carrier(
-        self, tmp_path: Path
-    ) -> None:
-        wiki_root = tmp_path
-        carrier_a = wiki_root / "a.md"
-        carrier_a.write_text("---\nengagement: high\n---\nbody a\n", encoding="utf-8")
-        carrier_b = wiki_root / "b.md"
-        carrier_b.write_text("---\nengagement: low\nother: x\n---\nbody b\n", encoding="utf-8")
-        untouched = wiki_root / "c.md"
-        untouched.write_text("---\nother: y\n---\nbody c\n", encoding="utf-8")
-        sidecar = wiki_root / "_pending_questions.md"
-        sidecar.write_text("---\nengagement: high\n---\n", encoding="utf-8")
-
-        changed = retire_dimension_coordinate_across_wiki(wiki_root, "engagement")
-
-        assert sorted(p.name for p in changed) == ["a.md", "b.md"]
-        assert "engagement: null" in carrier_a.read_text()
-        meta_b = carrier_b.read_text()
-        assert "engagement: null" in meta_b
-        assert "other: x" in meta_b
-        # Untouched page was never written (no coordinate at all).
-        assert untouched.read_text() == "---\nother: y\n---\nbody c\n"
-        # Sidecar file is skipped by its leading underscore.
-        assert "null" not in sidecar.read_text()
-
-    def test_retire_across_wiki_replans_after_a_conflicting_write(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A writer that wins the compare-and-swap is re-read, never overwritten."""
-        from athenaeum.storage import wiki_dir
-
-        page = tmp_path / "a.md"
-        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
-        real_put = wiki_dir._Files.put
-        calls: list[str] = []
-
-        def racing_put(self, name, data, **kw):  # type: ignore[no-untyped-def]
-            calls.append(name)
-            if len(calls) == 1:
-                page.write_text("---\nengagement: high\nother: new\n---\nbody\n", encoding="utf-8")
-            return real_put(self, name, data, **kw)
-
-        monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
-
-        changed = retire_dimension_coordinate_across_wiki(tmp_path, "engagement")
-
-        assert changed == [page]
-        assert len(calls) == 2
-        text = page.read_text()
-        assert "engagement: null" in text
-        assert "other: new" in text  # the concurrent edit survived
-
-    def test_retire_across_wiki_gives_up_after_bounded_conflicts(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from athenaeum.storage import ConflictError, wiki_dir
-
-        page = tmp_path / "a.md"
-        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
-
-        def always_conflict(self, name, data, **kw):  # type: ignore[no-untyped-def]
-            raise ConflictError(name)
-
-        monkeypatch.setattr(wiki_dir._Files, "put", always_conflict)
-
-        with pytest.raises(RuntimeError, match="kept changing"):
-            retire_dimension_coordinate_across_wiki(tmp_path, "engagement")
-        assert "engagement: high" in page.read_text()
-
-    def test_retire_then_restore_never_resurrects_coordinates(self, tmp_path: Path) -> None:
-        """AC: un-retiring restores the dimension at backfill, never
-        resurrects nulled coordinates."""
-        wiki_root = tmp_path
-        page = wiki_root / "a.md"
-        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
-
-        dim = self._operator_dim(state=LifecycleState.ENFORCED)
-        retired = retire_dimension(dim)
-        retire_dimension_coordinate_across_wiki(wiki_root, dim.name)
-        assert "engagement: null" in page.read_text()
-
-        restored = restore_dimension(retired)
-        assert restored.state == LifecycleState.BACKFILL
-        # Restoring the REGISTRY entry does not touch any page.
-        assert "engagement: null" in page.read_text()
 
 
 

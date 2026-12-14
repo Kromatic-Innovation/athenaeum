@@ -6418,77 +6418,12 @@ def write_owner_config(
 
 def _find_dimension_entry_index(entries: list[Any], dimension_name: str) -> int | None:
     """Index of the ``dimensions:`` list entry named *dimension_name*, or
-    ``None``. Shared by :func:`retire_operator_dimension` and
-    :func:`restore_operator_dimension` so the two never disagree on lookup.
+    ``None``. Used by :func:`restore_operator_dimension`.
     """
     for i, entry in enumerate(entries):
         if isinstance(entry, dict) and entry.get("name") == dimension_name:
             return i
     return None
-
-
-def retire_operator_dimension(
-    knowledge_root: Path,
-    wiki_root: Path,
-    dimension_name: str,
-    *,
-    on_retire: "Callable[[Any], int] | None" = None,
-) -> dict[str, Any]:
-    """Retire an operator-declared dimension end to end (issue athenaeum#2016).
-
-    Composes the three pieces the issue's AC lists separately: the pure
-    state transition (:func:`athenaeum.dimensions.retire_dimension`), the
-    per-page coordinate sweep (:func:`athenaeum.dimensions.
-    retire_dimension_coordinate_across_wiki`), and the registry entry's own
-    write-back to ``athenaeum.yaml`` (:func:`write_dimensions_config`) — "the
-    lifecycle change on the Dimension registry entry itself (state:
-    retired), written back to the operator's athenaeum.yaml dimensions:
-    list".
-
-    *on_retire*, optional: mirrors :func:`athenaeum.dimensions.
-    maybe_flip_to_enforced`'s ``on_flip`` injection — the issue's own design
-    note names retirement a stale-mark trigger symmetric to a dimension
-    flipping to ``enforced``, so a caller wires athenaeum#712's targeted
-    stale-marking here the SAME way, given the still-pre-retirement
-    dimension and returning the count of pairs marked stale. ``None`` (the
-    default) marks nothing.
-
-    Raises :class:`athenaeum.dimensions.DimensionRegistryError` for an
-    unknown or kernel dimension name — never silently no-ops.
-    """
-    from athenaeum.dimensions import (
-        parse_dimension_entry,
-        retire_dimension,
-        retire_dimension_coordinate_across_wiki,
-    )
-
-    cfg = _load_config_from_disk(knowledge_root)
-    entries = list(cfg.get("dimensions") or [])
-    idx = _find_dimension_entry_index(entries, dimension_name)
-    if idx is None:
-        from athenaeum.dimensions import DimensionRegistryError
-
-        raise DimensionRegistryError(
-            f"dimension {dimension_name!r} is not declared in athenaeum.yaml's "
-            "dimensions: list (kernel dimensions are never retirable here)"
-        )
-
-    dim = parse_dimension_entry(entries[idx])
-    retired = retire_dimension(dim)  # raises on a kernel origin (never true here)
-    marked = on_retire(dim) if on_retire is not None else 0
-    changed_pages = retire_dimension_coordinate_across_wiki(wiki_root, dimension_name)
-
-    new_entry = dict(entries[idx])
-    new_entry["state"] = retired.state
-    entries[idx] = new_entry
-    write_dimensions_config(knowledge_root, entries)
-
-    return {
-        "name": dimension_name,
-        "state": retired.state,
-        "pages_renulled": [str(p) for p in changed_pages],
-        "stale_marked": marked,
-    }
 
 
 def restore_operator_dimension(knowledge_root: Path, dimension_name: str) -> dict[str, Any]:

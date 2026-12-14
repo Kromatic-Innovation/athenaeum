@@ -14,7 +14,7 @@ import yaml
 from athenaeum import raise_supersede as rs
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.raise_acceptance import Outcome, accept_raise, submit_raise
+from athenaeum.raise_acceptance import Outcome, submit_raise
 from athenaeum.raise_acceptance_ledger import (
     DISPOSITION_ACCEPTED,
     Adjustment,
@@ -34,6 +34,7 @@ from athenaeum.raise_provenance import parse_raised_from
 from athenaeum.raise_supersede import apply_supersede
 from athenaeum.storage.backends.git import read_blob
 from athenaeum.store_decisions import load_queue
+from tests.raise_accept_helper import accept_raise
 
 ISS = "https://git.example.net"
 PROPOSER = {"iss": ISS, "sub": "1203"}
