@@ -494,9 +494,11 @@ this installation, under `{quorum: k}` k distinct signers in the set named the
 same fingerprint and person. Then the valid `remove` introductions whose signer
 counts (in the set, or this installation under `self-only`) and has not been
 removed are applied, each cancelling every `accept` of its fingerprint ordered
-before it by `(at, id)`. A remove whose signer another remove in the same round
-targets waits for the next round, when that signer is out and the remove is
-ignored; writers who remove each other are all removed, but a removal by one of them of a writer outside the cycle is ignored like any other removal by a removed writer. Rounds repeat until no
+before it by `(at, id)`. A remove waits for the next round when another remove in
+the round targets its signer, or when its signer would drop out of the set if every
+other remove in the round were applied: a writer introduced by a removed writer
+cannot act on that authority. In the next round those signers are out and their
+removes are ignored; writers who remove each other are all removed, but a removal by one of them of a writer outside the cycle is ignored like any other removal by a removed writer. Rounds repeat until no
 remove is left to apply, which ends because each round applies at least one.
 **Once a writer is removed, every `remove` it signed is ignored, whatever its
 `at`.** `at` is set by the signer, so comparing it with the date of the removal
@@ -510,11 +512,13 @@ dated at that instant, so it orders after every `accept`. No introduction, by th
 target or by anyone else, can make a writer unremovable; the one cost is that once
 a `remove` sits at that instant no `accept` can be ordered after it. `_store/members.yaml` is rewritten after each
 accept or remove from the honoured set, for people to read; nothing reads it
-back. A new introduction is dated strictly after every existing one for the same
-fingerprint whose signer is honoured (microsecond resolution; one microsecond after
-the latest when the clock is not later; an `accept` that cannot be dated after the
-existing ones is a refusal), and after writing, the store is re-evaluated: a result that
-is not the intended one is reported as a refusal, not as success. An
+back. A new `accept` is dated strictly after every existing introduction of the same
+fingerprint whose signer is honoured, and a new `remove` after every one whatever its
+signer (microsecond resolution; one microsecond after the latest when the clock is not
+later; an `accept` that cannot be dated after the existing ones is a refusal), so a
+`remove` also cancels an `accept` that a removed writer dated far ahead. After
+writing, the store is re-evaluated, including the person an `accept` names: a result
+that is not the intended one is reported as a refusal, not as success. An
 `access:` policy must describe the store in `stores:` with a `location`, and
 that one location is used both to authorize the act and to find the store's
 directory; an undescribed store is refused. A held key stays held until its installation is replaced: no command clears

@@ -644,6 +644,19 @@ def _remove(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
     )
 
 
+def _write_accept_by(cache: Path, shared: Path, fingerprint: str, person: str, at: str) -> None:
+    """A valid signed ``accept`` written without the API's re-evaluation (a removed writer's)."""
+    own = install_key.installation_id(cache)[1]
+    payload = writers._introduction_payload("accept", STORE, fingerprint, person, own, at)
+    canonical = writers._canonical(payload)
+    pub, sig = writers._sign(writers.INTRODUCTION_DOMAIN, canonical, cache)
+    writers._put_new(
+        shared,
+        f"_store/introductions/{writers._record_id(canonical)}.json",
+        {"payload": payload, "public_key": writers._b64(pub), "sig": writers._b64(sig)},
+    )
+
+
 def _write_remove_by(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
     """A valid signed ``remove`` the writing API would refuse (an installation removing itself)."""
     own = install_key.installation_id(cache)[1]
@@ -959,3 +972,71 @@ def test_remove_of_this_installation_or_a_registry_installation_is_refused(
         assert rc == 1 and who in err.err and "cannot be removed" in err.err
         assert "Removed" not in err.out
     assert not list((knowledge / "wiki").rglob("introductions/*.json"))
+
+
+FAR = "2999-12-31T23:59:59.999999Z"
+
+
+def _puppet(install: Any, shared: Path, removal_at: str) -> Any:
+    """A accepts I and T, removes I; removed I accepts a puppet S, which removes T."""
+    cache_a, fp_a = install("a")
+    cache_i, fp_i = install("i")
+    cache_s, fp_s = install("s")
+    _, fp_t = install("t")
+    _accept(cache_a, shared, fp_i, "ivy", at="2026-01-01T00:00:00Z")
+    _accept(cache_a, shared, fp_t, "tom", at="2026-01-01T00:00:01Z")
+    _remove(cache_a, shared, fp_i, "2026-01-02T00:00:00Z")
+    _write_accept_by(cache_i, shared, fp_s, "sam", "2026-01-03T00:00:00Z")
+    _write_remove_by(cache_s, shared, fp_t, removal_at)
+    return cache_a, fp_a, fp_i, fp_s, fp_t
+
+
+def test_a_removed_writers_puppet_cannot_remove_a_member(install: Any, shared: Path) -> None:
+    _, fp_a, fp_i, fp_s, fp_t = _puppet(install, shared, "2026-01-04T00:00:00Z")
+    members = _members(shared, fp_a)
+    assert members[fp_t] == "tom" and fp_i not in members and fp_s not in members
+
+
+def test_a_member_can_be_removed_and_readmitted_despite_a_puppets_far_dated_removal(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a, _, _, fp_t = _puppet(install, shared, FAR)
+    assert _members(shared, fp_a)[fp_t] == "tom"
+    _remove(cache_a, shared, fp_t, "2026-02-01T00:00:00Z")
+    assert fp_t not in _members(shared, fp_a)
+    again = _accept(cache_a, shared, fp_t, "tom")  # dated now, after the honoured remove
+    assert again.effective and _members(shared, fp_a)[fp_t] == "tom"
+
+
+def test_removing_a_puppet_whose_accept_is_far_dated_still_removes_it(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_i, fp_i = install("i")
+    _, fp_s = install("s")
+    _accept(cache_a, shared, fp_i, "ivy", at="2026-01-01T00:00:00Z")
+    _write_accept_by(cache_i, shared, fp_s, "sam", FAR)
+    assert _members(shared, fp_a)[fp_s] == "sam"
+    removal = writers.remove(
+        fp_s,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_a,
+    )
+    assert removal.effective and fp_s not in _members(shared, fp_a)
+    _remove(cache_a, shared, fp_i, "2026-02-01T00:00:00Z")
+    _accept(cache_a, shared, fp_i, "ivy", at="2026-03-01T00:00:00Z")  # ivy is back
+    assert fp_s not in _members(shared, fp_a)
+
+
+def test_re_accepting_a_key_under_its_earlier_name_is_reported_truthfully(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol")
+    _accept(cache_a, shared, fp_c, "dan")
+    third = _accept(cache_a, shared, fp_c, "carol")
+    assert third.effective and _members(shared, fp_a)[fp_c] == "carol"

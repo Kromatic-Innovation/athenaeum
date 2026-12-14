@@ -591,11 +591,13 @@ def _next_at(
     honoured: Collection[str],
     action: str,
 ) -> str:
-    """A date strictly after every honoured introduction already in the store for *fingerprint*.
+    """A date strictly after the introductions already in the store for *fingerprint*.
 
     *now* with microseconds, or one microsecond after the latest existing introduction of
     that fingerprint when *now* is not later (the same second, or a skewed peer's clock),
-    so an ``accept`` and a ``remove`` order as they were made. A ``remove`` that would pass
+    so an ``accept`` and a ``remove`` order as they were made. An ``accept`` counts only
+    introductions whose signer is in *honoured*; a ``remove`` counts every one, so it
+    cancels an ``accept`` planted far ahead by a removed writer. A ``remove`` that would pass
     the last accepted date is dated at it and wins the tie, so no introduction can make a
     writer unremovable. Only introductions whose
     signer is in *honoured* count: anyone who can write to the store can plant a signed
@@ -603,11 +605,13 @@ def _next_at(
     produced is a :class:`WritersRefused`, never a traceback.
     """
     existing, _ = _read_introductions(store_root, store_id)
+    # An accept is dated after honoured introductions only: a planted date must not block a
+    # member. A remove is dated after all of them, since it wins a tie at the last instant.
     latest = max(
         (
             _parse_at(i.at)
             for i in existing
-            if i.fingerprint == fingerprint and i.introducer in honoured
+            if i.fingerprint == fingerprint and (action == "remove" or i.introducer in honoured)
         ),
         default=None,
     )
@@ -693,12 +697,22 @@ def _write_introduction(
         write_members_view(store_root, members)
     except Exception as exc:  # noqa: BLE001 - a derived view never fails the act
         log.warning("writers: members.yaml not refreshed (%s)", exc)
-    effective = (fingerprint in members) == (action == "accept")
+    if action == "accept":
+        # a seed (this installation, a registry member) keeps its own name
+        effective = fingerprint == own or fingerprint in seeds or members.get(fingerprint) == person
+    else:
+        effective = fingerprint not in members
     if not effective and not (action == "accept" and isinstance(acceptance, dict)):
-        outcome = "does not honour" if action == "accept" else "still honours"
+        honoured_as = members.get(fingerprint)
+        if action == "remove":
+            outcome = f"still honours {fingerprint}"
+        elif honoured_as is None:
+            outcome = f"does not honour {fingerprint}"
+        else:
+            outcome = f"honours {fingerprint} as {honoured_as!r}, not {person!r}"
         raise WritersRefused(
             f"refused: the {action} introduction {rid} was written, but re-evaluating the "
-            f"store {outcome} {fingerprint}; inspect `athenaeum writers list`"
+            f"store {outcome}; inspect `athenaeum writers list`"
         )
     return Introduction(rid, action, store_id, fingerprint, person, own, when, effective)
 
@@ -720,11 +734,12 @@ def accept(
     The ``writers_accept`` act (``manage-identities``): refused unless *context* holds the
     right on a local channel. *fingerprint* must be the full form
     (:func:`require_full_fingerprint`). The introduction is dated strictly after every
-    existing introduction of that fingerprint, written under *store_root* and signed by
+    existing introduction of that fingerprint whose signer is honoured (a :func:`remove`
+    after every one), written under *store_root* and signed by
     this installation's key. It then re-evaluates the store and raises
-    :class:`WritersRefused` if the fingerprint is still not honoured here (unless the rule
-    is ``{quorum: k}``, where ``effective`` is ``False``). Whether other installations
-    honour it is their own policy's decision (:func:`accepted_writers`).
+    :class:`WritersRefused` if the fingerprint is still not honoured here as *person*
+    (unless the rule is ``{quorum: k}``, where ``effective`` is ``False``). Whether other
+    installations honour it is their own policy's decision (:func:`accepted_writers`).
     ``_store/members.yaml`` is then rewritten from the set this installation honours.
     """
     return _write_introduction(
@@ -856,8 +871,10 @@ def evaluate_introductions(
          ``members`` have signed introductions naming the same fingerprint and person.
       2. The candidates are the valid ``remove`` introductions not yet applied whose signer
          counts (in ``members`` under ``any-member`` and quorum; this installation under
-         ``self-only``) and is not ``dead``. A candidate whose signer another candidate
-         removes waits, so a removal by a writer who is being removed is never applied.
+         ``self-only``) and is not ``dead``. A candidate waits when another candidate
+         removes its signer, or when its signer would drop out of ``members`` if every
+         other candidate removal were applied (the signer's membership rests on a writer
+         being removed), so a removed writer's introducee cannot act on that authority.
          The rest are applied: each adds to ``cancelled`` every ``accept`` for its
          fingerprint ordered before it by ``(at, id)``, and a remove that cancelled
          something makes its fingerprint ``dead``. When every candidate waits (writers
@@ -890,13 +907,19 @@ def evaluate_introductions(
         live = [a for a in accepts if a.id not in cancelled]
         while True:
             votes: dict[tuple[str, str], set[str]] = {}
+            latest: dict[tuple[str, str], tuple[datetime, int, str]] = {}
             for a in live:
                 if counts(a.introducer, members):
                     assert a.person is not None
-                    votes.setdefault((a.fingerprint, a.person), set()).add(a.introducer)
+                    key = (a.fingerprint, a.person)
+                    votes.setdefault(key, set()).add(a.introducer)
+                    latest[key] = max(latest.get(key, _order(a)), _order(a))
             grown = dict(members)
+            chosen: dict[str, tuple[datetime, int, str]] = {}
             for (fp, person), signers in votes.items():
-                if len(signers) >= k:
+                # several people can qualify for one fingerprint: the latest accept names it
+                if len(signers) >= k and (fp not in chosen or latest[(fp, person)] > chosen[fp]):
+                    chosen[fp] = latest[(fp, person)]
                     grown[fp] = person
             if grown == members:
                 return members
@@ -914,18 +937,29 @@ def evaluate_introductions(
         ]
         if not candidates:
             return Honoured(members, tuple(ignored))
+
+        def hits(r: Introduction) -> set[str]:
+            return {
+                a.id for a in accepts if a.fingerprint == r.fingerprint and _order(a) < _order(r)
+            } - cancelled
+
+        # A remove takes effect only if its signer survives every other candidate removal,
+        # even those that may themselves turn out to be ignored: a removed writer's
+        # introducee cannot act on the removed writer's authority.
         ready = [
             r
             for r in candidates
             if not any(o is not r and o.fingerprint == r.introducer for o in candidates)
+            and counts(
+                r.introducer,
+                closure(cancelled | {i for o in candidates if o is not r for i in hits(o)}),
+            )
         ]
         if not ready:
-            ready = _cycle_removes(candidates)
+            ready = _cycle_removes(candidates) or candidates
         for r in ready:
             applied.add(r.id)
-            hit = {
-                a.id for a in accepts if a.fingerprint == r.fingerprint and _order(a) < _order(r)
-            } - cancelled
+            hit = hits(r)
             if hit:
                 cancelled |= hit
                 dead.add(r.fingerprint)
