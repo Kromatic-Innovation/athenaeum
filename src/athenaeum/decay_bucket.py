@@ -131,15 +131,15 @@ def _wiki_path(store: storage.StoreArg | None, wiki_root: storage.LegacyWikiRoot
     """The wiki directory the optional store or legacy ``wiki_root`` names, or ``None``.
 
     Only the observation sink uses it, and the classifier never raises, so a directory the
-    argument seam refuses (or both a store and ``wiki_root``) leaves the observations
-    unrecorded instead of failing the classification.
+    argument seam refuses (or both a store and ``wiki_root``, or an unusable path) leaves
+    the observations unrecorded instead of failing the classification.
     """
     if store is None and wiki_root is None:
         return None
     try:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         return storage.legacy_path(res, "wiki_root")
-    except TypeError as exc:
+    except (TypeError, ValueError, OSError) as exc:
         log.warning("decay_bucket: observations not recorded (%s)", exc)
         return None
 

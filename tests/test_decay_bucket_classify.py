@@ -821,3 +821,11 @@ class TestWikiDirectoryArgument:
             )
             == "daily"
         )
+
+    def test_an_unusable_wiki_path_never_raises(self) -> None:
+        """A NUL byte in ``wiki_root`` is a ValueError for the seam; the call still returns."""
+        assert classify_decay_bucket("text", None, wiki_root="a\0b") == ""
+        assert (
+            classify_decay_bucket("text", _client('{"bucket": "daily"}'), wiki_root="a\0b")
+            == "daily"
+        )
