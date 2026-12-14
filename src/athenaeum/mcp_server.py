@@ -3163,12 +3163,11 @@ def _refresh_extra_root_index(
 
 
 def remember_write(
-    store: storage.StoreArg | None,
+    raw_root: Path,
     content: str,
     source: str = "claude-session",
     *,
-    raw_root: storage.LegacyRawRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path | None = None,
     sources: str | dict | None = None,
     screening: dict | None = None,
     bucket: str | None = None,
@@ -3179,12 +3178,12 @@ def remember_write(
     audit_transport: str = "stdio",
     pinned_audience: set[str] | None = None,
     config: dict | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    knowledge_root: Path | None = None,
 ) -> str:
     """Save a piece of knowledge to the raw intake directory.
 
     Args:
-        store: The store, or the path of its raw intake tree.
+        raw_root: Root of the raw intake tree.
         content: Markdown body. May already contain a YAML frontmatter
             block — in that case provenance keys merge into it. If no
             frontmatter is present, one is prepended.
@@ -3326,21 +3325,6 @@ def remember_write(
     Returns:
         Confirmation message with the file path, or an error string.
     """
-    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_path = storage.legacy_path(raw_res, "raw_root")
-    wiki_path: Path | None = None
-    if wiki_root is not None:
-        wiki_path = storage.legacy_path(
-            storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
-    elif isinstance(store, StorageFacade):
-        wiki_path = storage.legacy_path(store, "wiki_root")
-    knowledge_path: Path | None = None
-    if knowledge_root is not None:
-        knowledge_path = storage.legacy_path(
-            storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
     if len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES:
         return f"Error: content exceeds {_MAX_CONTENT_BYTES // (1024 * 1024)} MB limit."
 
@@ -3404,8 +3388,8 @@ def remember_write(
     if not safe_source:
         return "Error: source must contain at least one alphanumeric character."
 
-    target_dir = local.probe(raw_path / safe_source).resolved
-    raw_root_resolved = local.probe(raw_path).resolved
+    target_dir = local.probe(raw_root / safe_source).resolved
+    raw_root_resolved = local.probe(raw_root).resolved
 
     # Guard: must stay inside raw_root, never touch wiki. Use Path.is_relative_to
     # rather than string-prefix compare — str.startswith("/a/raw") matches
@@ -3415,8 +3399,8 @@ def remember_write(
         target_dir == raw_root_resolved or target_dir.is_relative_to(raw_root_resolved)
     ):
         return "Error: path traversal detected \u2014 writes are restricted to raw/."
-    if wiki_path:
-        wiki_root_resolved = local.probe(wiki_path).resolved
+    if wiki_root:
+        wiki_root_resolved = local.probe(wiki_root).resolved
         if target_dir == wiki_root_resolved or target_dir.is_relative_to(
             wiki_root_resolved
         ):
@@ -3436,19 +3420,13 @@ def remember_write(
     # athenaeum#3175: route / discard BEFORE the raw note exists. The label above
     # was resolved on the original text (so a routed value still raises the
     # note's access label); the vault write happens here, the raw write below.
-    if knowledge_path is not None:
-        store_root = knowledge_path
-    elif isinstance(store, StorageFacade):
-        store_root = storage.legacy_path(store, "knowledge_root")
-    else:
-        store_root = wiki_path.parent if wiki_path is not None else raw_path.parent
+    store_root = knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent)
     # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
     # and the raw write, so both writers find the store that owns their directory and a
     # memory-configured location (a vault, or the raw store) is written in memory
     # instead of on disk. Opened on demand from the config and root the screening uses;
     # ``facade_for`` returns a live one when a caller holds it.
-    store_config = config
-    held = store if isinstance(store, StorageFacade) else facade_for(store_root, store_config)
+    store = facade_for(store_root, config)
     # athenaeum#3878: the import sits OUTSIDE the ``try`` whose handler names
     # ``SensitivityRoutingError``. Inside it, a failing import left the name unbound and
     # the handler's own lookup raised ``UnboundLocalError``, masking the real failure.
@@ -3491,12 +3469,12 @@ def remember_write(
         pinned_audience=pinned_audience,
         replaced=replaced_notes,
     )
-    if wiki_path is not None:
-        override_error = _audit_relevance_override(wiki_path, final_content, audit_transport)
+    if wiki_root is not None:
+        override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
         if override_error:
             return override_error
     filepath = write_raw_intake(target_dir, final_content)
-    del held
+    del store
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
     # any frontmatter the server replaced rides on following ``Note:`` lines.
     return "\n".join([f"Saved to {filepath}", *(f"Note: {n}" for n in replaced_notes)])

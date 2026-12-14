@@ -518,6 +518,10 @@ llm_schemas,observe_query_topics,wiki_root
 llm_schemas,observe_resolutions,wiki_root
 llm_schemas,observe_tier2_classify,wiki_root
 llm_schemas,observe_tier3_merge_ops,wiki_root
+mcp_server,remember_write,config
+mcp_server,remember_write,knowledge_root
+mcp_server,remember_write,raw_root
+mcp_server,remember_write,wiki_root
 merge,_off_corpus_erasure_class_slugs,knowledge_root
 merge,_route_merged_entry_write,knowledge_root
 merge,_route_merged_entry_write,wiki_root

@@ -60,10 +60,6 @@ mcp_server,entity_read,legacy_path,1
 mcp_server,entity_read,param:knowledge_root,1
 mcp_server,recall_search,legacy_path,1
 mcp_server,recall_search,param:wiki_root,1
-mcp_server,remember_write,legacy_path,5
-mcp_server,remember_write,param:knowledge_root,1
-mcp_server,remember_write,param:raw_root,1
-mcp_server,remember_write,param:wiki_root,1
 memory_class_backfill,build_backfill_report,legacy_path,2
 memory_class_backfill,build_backfill_report,param:wiki_root,1
 memory_class_backfill,classify_residual,legacy_path,1

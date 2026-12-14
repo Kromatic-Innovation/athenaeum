@@ -267,12 +267,9 @@ class TestStdioUnchanged:
     def test_remember_write_without_a_pin_is_byte_identical(self, tmp_path: Path) -> None:
         from athenaeum.mcp_server import remember_write
 
-        # Each raw root sits in its own knowledge root: the first write opens a store at
-        # the root above its raw directory, and a path inside that store that is not its
-        # raw/ directory no longer stands for a raw root (athenaeum#3940).
-        a, b = tmp_path / "a" / "raw", tmp_path / "b" / "raw"
-        a.mkdir(parents=True)
-        b.mkdir(parents=True)
+        a, b = tmp_path / "a", tmp_path / "b"
+        a.mkdir()
+        b.mkdir()
         remember_write(a, "A fact.", "s", sources="user:x")
         remember_write(b, "A fact.", "s", sources="user:x", pinned_audience=None)
         (fa,) = (a / "s").glob("*.md")
