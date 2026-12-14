@@ -324,10 +324,6 @@ enumeration,enumerate_entities,wiki_root
 field_constraints,guard_entity_field_constraints,wiki_root
 field_constraints,load_field_constraints,wiki_root
 filing_checks,file_findings,knowledge_root
-fingerprint,_cache_path,knowledge_root
-fingerprint,find_resolved_record,knowledge_root
-fingerprint,load_resolved_records,knowledge_root
-fingerprint,record_resolution,knowledge_root
 fold_bodies,_open,wiki_root
 fold_bodies,knowledge_root_of,wiki_root
 fold_bodies,restore_page,wiki_root

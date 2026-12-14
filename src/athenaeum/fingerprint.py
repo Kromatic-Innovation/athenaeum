@@ -110,8 +110,13 @@ def claim_pair_fingerprint(text_a: str, text_b: str, conflict_type: str | None) 
     return hashlib.sha1(payload).hexdigest()[:16]
 
 
-def _cache_path(knowledge_root: Path) -> Path:
-    return knowledge_root.joinpath(*RESOLVED_CONTRADICTIONS_RELPATH)
+def _cache_path(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Path:
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    return storage.legacy_path(res, "knowledge_root").joinpath(*RESOLVED_CONTRADICTIONS_RELPATH)
 
 
 def knowledge_root_from_pending(pending_path: Path) -> Path:
@@ -142,8 +147,9 @@ RESOLVED_BY_HUMAN_UNVERIFIED = "human-unverified"
 
 
 def record_resolution(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     fingerprint: str,
     verdict: str,
     resolved_by: str,
@@ -187,6 +193,7 @@ def record_resolution(
     """
     if not fingerprint:
         return
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     # Deferred import (module scope stays stdlib-only, per this module's own
     # docstring) — mirrors the existing deferred ``athenaeum.search`` import
     # in :func:`find_resolved_record`. :func:`athenaeum.clock.now_iso` is the
@@ -209,7 +216,7 @@ def record_resolution(
         "pair_text": pair_text,
     }
     try:
-        path = _cache_path(knowledge_root)
+        path = _cache_path(res.store)
         # Byte-exact append on the directory view: a facade append would screen ``note``.
         storage.dir_view(path.parent).files.append(
             path.name, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
@@ -222,7 +229,11 @@ def record_resolution(
         )
 
 
-def load_resolved_records(knowledge_root: Path) -> dict[str, dict]:
+def load_resolved_records(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> dict[str, dict]:
     """Return a ``fingerprint -> record`` map collapsed by precedence (athenaeum#199).
 
     The auto-apply lane (athenaeum#199) needs the
@@ -241,7 +252,8 @@ def load_resolved_records(knowledge_root: Path) -> dict[str, dict]:
 
     Missing file -> empty map. Malformed lines are skipped.
     """
-    path = _cache_path(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    path = _cache_path(res.store)
     records: dict[str, dict] = {}
     try:
         raw = storage.dir_view(path.parent).files.read(path.name)
@@ -353,8 +365,9 @@ def _pair_text_from_passages(passage_a: str, passage_b: str) -> str:
 
 
 def find_resolved_record(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     fingerprint: str | None,
     member_key: str | None,
     pair_text: str | None,
@@ -385,7 +398,8 @@ def find_resolved_record(
     ``embedder`` is an injectable callable ``list[str] -> list[list[float]] | None``
     so tests can supply a deterministic stub without real chromadb.
     """
-    records = load_resolved_records(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    records = load_resolved_records(res.store)
     if not records:
         return None
 
