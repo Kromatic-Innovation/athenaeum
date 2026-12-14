@@ -69,8 +69,8 @@ def test_a_refused_decision_log_write_is_warned_and_counted_never_raised(
     decision: Any,
 ) -> None:
     monkeypatch.setattr(reasoning_tiers, "_append_jsonl_line", _refuse)
-    before = reasoning_tiers.unbound_ledger_write_count()
+    before = reasoning_tiers._UNBOUND_LEDGER_WRITES
     with caplog.at_level(logging.WARNING, logger=reasoning_tiers.log.name):
         assert record(tmp_path / "wiki", decision) is False
-    assert reasoning_tiers.unbound_ledger_write_count() == before + 1
+    assert reasoning_tiers._UNBOUND_LEDGER_WRITES == before + 1
     assert any("no open store owns it" in r.getMessage() for r in caplog.records)

@@ -538,8 +538,8 @@ def _build_log_record(
     )
 
 
-#: How many ledger writes this process refused because no open store owned them
-#: (athenaeum#3646); read it with :func:`unbound_ledger_write_count`.
+#: How many decision-log writes this process refused because no open store owned them
+#: (athenaeum#3646).
 _UNBOUND_LEDGER_WRITES = 0
 
 
@@ -548,11 +548,6 @@ def _note_unbound_ledger_write(what: str, exc: Exception) -> None:
     global _UNBOUND_LEDGER_WRITES
     _UNBOUND_LEDGER_WRITES += 1
     log.warning("%s log write refused: no open store owns it (%s)", what, exc)
-
-
-def unbound_ledger_write_count() -> int:
-    """Decision-log writes refused in this process because no open store owned them."""
-    return _UNBOUND_LEDGER_WRITES
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
