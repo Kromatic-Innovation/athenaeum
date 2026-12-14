@@ -780,6 +780,7 @@ wb19-sync-federation,tests/test_store_intake.py
 wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
+wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
 wb19-sync-federation,tests/test_store_rights_run_start.py

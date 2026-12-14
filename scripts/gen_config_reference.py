@@ -667,7 +667,7 @@ def _find_yaml_path(info: _ResolverInfo) -> str | None:
 def _invoke_default(info: _ResolverInfo, config_mod: Any) -> Any:
     fn = getattr(config_mod, info.name)
     params = list(inspect.signature(fn).parameters.keys())
-    if params and params[0] == "knowledge_root":
+    if params and params[0] == "knowledge_dir":
         return fn(_PLACEHOLDER_KNOWLEDGE_ROOT, {})
     return fn(None)
 

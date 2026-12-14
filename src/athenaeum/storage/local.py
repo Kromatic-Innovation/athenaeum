@@ -918,6 +918,19 @@ def _refuse_in_store(label: str, path: Path) -> None:
             raise _store_refusal(label)
 
 
+def in_store_location(path: Path | str) -> bool:
+    """Whether *path* is inside a declared store location, as :func:`_refuse_in_store` decides.
+
+    A caller with an operator-named path uses it to pick the writer: a path inside a store
+    goes through that store's view, any other through :func:`export`.
+    """
+    try:
+        _refuse_in_store("path", Path(path))
+    except LocalRefusal:
+        return True
+    return False
+
+
 def is_within(path: Path | str, root: Path | str) -> bool:
     """Whether *path* is *root* or something inside it, decided by file identity.
 
@@ -2445,6 +2458,34 @@ def text(
 # ---------------------------------------------------------------------------
 
 
+def _remove_file(path: Path, label: str) -> bool:
+    """Remove the file, or the symlink itself, at *path*; ``False`` when nothing is there.
+
+    The directory is opened once and checked against the store locations (*label* names
+    the caller in the refusal); the leaf is judged and unlinked in it, never followed. A
+    directory is refused, not removed.
+    """
+    try:
+        parent_fd = _open_parent(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    try:
+        _refuse_dir_in_store(label, parent_fd)
+        try:
+            st = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISDIR(st.st_mode):
+            raise LocalRefusal(f"{label}: {path} is a directory; refusing to remove it")
+        try:
+            os.unlink(path.name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return False  # removed by someone else since the stat
+        return True
+    finally:
+        os.close(parent_fd)
+
+
 class Export:
     """A file the user named. Written atomically, with the user's own umask."""
 
@@ -2480,6 +2521,108 @@ class Export:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+    @staticmethod
+    def version_of(data: bytes) -> str:
+        """The version token of file content: what :meth:`swap` compares against."""
+        return _version(data)
+
+    def read_versioned(self) -> tuple[bytes, str] | None:
+        """``(bytes, version)`` of the file, or ``None`` when it is absent.
+
+        The version is of the bytes returned, so a :meth:`swap` at it fails if the file
+        changed after this read. Refused for a path inside a store location, as
+        :meth:`read` is.
+        """
+        data = self._read_or_none()
+        return None if data is None else (data, _version(data))
+
+    def _read_or_none(self) -> bytes | None:
+        _refuse_in_store("export source", self._path)
+        try:
+            return self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def create_only(self, data: bytes | str, *, private: bool = False) -> None:
+        """Create the file only if the name is free; raise :class:`VersionConflict` if it is not.
+
+        Atomic in the kernel, not a check followed by a write: the content is written to a
+        temporary file and hard-linked into place (``link`` fails if the name exists), so a
+        file created by anyone, at any moment, is never replaced and a reader never sees a
+        short file. A filesystem without hard links falls back to ``O_CREAT|O_EXCL``. The
+        parents are created. ``private=True`` makes the new file ``0600``; otherwise it takes
+        the umask, as :meth:`write` does.
+        """
+        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        _refuse_in_store("export target", self._path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(
+            self._path, payload, private=private, guard="export target", exclusive=True
+        )
+
+    def swap(self, data: bytes | str, *, expect: str | None) -> None:
+        """Replace the file only if it is still at version *expect* (a compare-and-swap).
+
+        *expect* is a token from :meth:`read_versioned` / :meth:`version_of`, or ``None``
+        for "the file is absent" (which is :meth:`create_only`). A different version, or a
+        file that is gone, raises :class:`VersionConflict` and changes nothing; the caller
+        re-reads and tries again. The check and the replace run under an advisory ``flock``
+        on the directory (no lock file appears), the serialisation the files backend uses
+        for an in-store compare-and-swap, so two cooperating writers cannot both pass the
+        check. A writer that bypasses this class is not serialised. The file keeps the mode
+        it has.
+        """
+        if expect is None:
+            self.create_only(data)
+            return
+        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        _refuse_in_store("export target", self._path)
+        try:
+            parent_fd = _open_parent(self._path)
+        except (FileNotFoundError, NotADirectoryError):
+            raise VersionConflict(
+                f"{self._path}: expected version {expect!r}, found none"
+            ) from None
+        try:
+            _refuse_dir_in_store("export target", parent_fd)
+            fcntl.flock(parent_fd, fcntl.LOCK_EX)
+            try:
+                fd = os.open(
+                    self._path.name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=parent_fd
+                )
+            except FileNotFoundError:
+                current: str | None = None
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise LocalRefusal(f"{self._path}: is a symlink; not swapping it") from exc
+                raise
+            else:
+                with os.fdopen(fd, "rb") as fh:
+                    current = _version(fh.read())
+            if current != expect:
+                raise VersionConflict(
+                    f"{self._path}: expected version {expect!r}, found {current!r}"
+                )
+            _write_atomic_at(
+                parent_fd,
+                self._path.name,
+                payload,
+                private=False,
+                exclusive=False,
+                shown=self._path,
+            )
+        finally:
+            os.close(parent_fd)  # also drops the flock
+
+    def delete(self) -> bool:
+        """Remove the file, or the symlink itself; ``False`` when nothing is there.
+
+        Delete-if-present: an absent file, or an absent directory, is not an error. Never
+        follows a link and never removes a directory (that is refused).
+        """
+        _refuse_in_store("export target", self._path)
+        return _remove_file(self._path, "export target")
 
     def size(self) -> int:
         """The file's size in bytes, from ``stat``; the file is not read.
@@ -3007,24 +3150,7 @@ class HostFile:
         """
         self._need_writable("remove")
         _guard(self._k, self._path)
-        try:
-            parent_fd = _open_parent(self._path)
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        try:
-            _refuse_dir_in_store(f"kind {self._k.name!r}", parent_fd)
-            try:
-                st = os.stat(self._path.name, dir_fd=parent_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                return False
-            if stat.S_ISDIR(st.st_mode):
-                raise LocalRefusal(
-                    f"kind {self._k.name!r}: {self._path} is a directory; refusing to remove it"
-                )
-            os.unlink(self._path.name, dir_fd=parent_fd)
-            return True
-        finally:
-            os.close(parent_fd)
+        return _remove_file(self._path, f"kind {self._k.name!r}")
 
 
 class _ReadOnlyExport(Export):
@@ -3035,6 +3161,15 @@ class _ReadOnlyExport(Export):
 
     def append(self, data: bytes | str) -> None:
         raise KindError("this file belongs to a read-only directory kind; it cannot be appended to")
+
+    def create_only(self, data: bytes | str, *, private: bool = False) -> None:
+        raise KindError("this file belongs to a read-only directory kind; it cannot be written")
+
+    def swap(self, data: bytes | str, *, expect: str | None) -> None:
+        raise KindError("this file belongs to a read-only directory kind; it cannot be written")
+
+    def delete(self) -> bool:
+        raise KindError("this file belongs to a read-only directory kind; it cannot be deleted")
 
 
 def _glob_segments(pattern: str, *, most: int, what: str) -> list[str]:

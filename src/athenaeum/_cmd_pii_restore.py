@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -154,7 +155,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     try:
         try:
             facade_for(knowledge_root, config)  # the page rewrites run under an open store
-            result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
+            result = apply_restore_plan(plan, store=wiki_root, contacts_root=contacts_root)
         except PiiRestoreSafetyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -166,7 +167,11 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
 
 
 def _post_apply_index_step(
-    args: argparse.Namespace, knowledge_root: Path, config: dict[str, Any] | None
+    args: argparse.Namespace,
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Reindex (if ``--reindex``) or instruct one, matching ``migrate-pii``'s
     convention (:func:`athenaeum._cmd_storage._post_apply_index_step`).
@@ -180,12 +185,14 @@ def _post_apply_index_step(
     text) and factoring out a two-line body for one shared caller would cost
     more than it saves.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if not args.reindex:
         print(
             "NOTE: the search index still carries the pre-restore (corrupted) "
             "page text -- the restored prose remains unreachable via recall "
             "until you reindex. Run:\n"
-            f"  athenaeum reindex --path {knowledge_root}\n"
+            f"  athenaeum reindex --path {knowledge_path}\n"
             "(incremental is sufficient; rewritten pages change content hash).",
             file=sys.stderr,
         )
@@ -195,13 +202,13 @@ def _post_apply_index_step(
     except ImportError as exc:  # pragma: no cover - defensive
         print(
             f"warning: could not import the reindexer ({exc}); run "
-            f"`athenaeum reindex --path {knowledge_root}` manually so the "
+            f"`athenaeum reindex --path {knowledge_path}` manually so the "
             "restored text is reachable via recall.",
             file=sys.stderr,
         )
         return
     try:
-        backend_name, pages = _reindex(knowledge_root, config=config)
+        backend_name, pages = _reindex(knowledge_path, config=config)
     except ImportError as exc:
         from athenaeum.config import resolve_search_backend
 
@@ -210,7 +217,7 @@ def _post_apply_index_step(
         backend = resolve_search_backend(config)
         print(
             f"warning: reindex failed to load the '{backend}' backend ({exc}); "
-            f"run `athenaeum reindex --path {knowledge_root}` manually so the "
+            f"run `athenaeum reindex --path {knowledge_path}` manually so the "
             "restored text is reachable via recall.",
             file=sys.stderr,
         )
