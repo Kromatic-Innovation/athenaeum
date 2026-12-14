@@ -273,3 +273,41 @@ def test_mypy_accepts_the_seam_and_rejects_unknown_keywords(tmp_path: Path) -> N
     assert status == 1, out
     assert "Unexpected keyword argument" in out, out
     assert out.count("error:") == 3, out
+
+
+@pytest.mark.parametrize("kind,subdir", [("raw_root", "raw"), ("wiki_root", "wiki")])
+def test_a_path_under_a_store_that_no_namespace_mounts_is_detached(
+    tmp_path: Path, kind: Any, subdir: str
+) -> None:
+    """athenaeum#3956: ``<root>/kb/raw`` inside a live store is detached, not refused."""
+    live = _store(tmp_path)
+    given = tmp_path / "kb" / subdir
+    given.mkdir(parents=True)
+    (given / "x.md").write_bytes(b"x")
+    for resolved in (
+        storage.merge_legacy(None, **{kind: given}),
+        storage.merge_legacy(given, kind=kind),
+    ):
+        assert resolved.store is not live
+        assert resolved.store._detached is not None
+        assert resolved.location == DEFAULT_ADAPTER_NAME
+        assert os.path.samefile(storage.legacy_path(resolved, kind), given)
+    # the F1 shape: a corpus at <root>/knowledge/wiki under a store opened at <root>
+    nested = tmp_path / "knowledge" / "wiki"
+    nested.mkdir(parents=True)
+    assert storage.merge_legacy(None, wiki_root=nested).store._detached is not None
+
+
+def test_a_store_location_and_its_interior_still_resolve_or_refuse(tmp_path: Path) -> None:
+    """athenaeum#3956: raw/ and wiki/ resolve to the store; strictly inside them is refused."""
+    live = _store(tmp_path)
+    (tmp_path / "raw" / "sub").mkdir()
+    (tmp_path / "wiki" / "sub").mkdir()
+    assert storage.merge_legacy(None, raw_root=tmp_path / "raw").store is live
+    assert storage.merge_legacy(None, wiki_root=tmp_path / "wiki").store is live
+    for given, kind in (
+        (tmp_path / "raw" / "sub", "raw_root"),
+        (tmp_path / "wiki" / "sub", "wiki_root"),
+    ):
+        with pytest.raises(TypeError, match="inside a store location"):
+            storage.merge_legacy(None, **{kind: given})

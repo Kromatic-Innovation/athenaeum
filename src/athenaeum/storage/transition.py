@@ -169,11 +169,30 @@ def _live_root(path: str) -> StorageFacade | None:
     return next((f for f in owned if id(f) not in kept), owned[0] if owned else None)
 
 
+def _mounted(relative: list[str]) -> bool:
+    """Whether the path *relative* to a default location's root lies in a directory a namespace mounts.
+
+    ``KNOWLEDGE_ROOT_LAYOUT`` mounts ``wiki/`` and ``raw/`` and, at the root itself, only
+    the named ledger and config directories and the named state and config files. Any
+    other name under the root (``<root>/kb``) belongs to no namespace (athenaeum#3956).
+    """
+    top = relative[0]
+    for layout in KNOWLEDGE_ROOT_LAYOUT.values():
+        for mount in layout.all_mounts:
+            if mount.directory:
+                if mount.directory.split("/", 1)[0] == top:
+                    return True
+            elif mount.descends(top) or mount.accepts(top):
+                return True
+    return False
+
+
 def _matches(path: str, subdir: str) -> tuple[list[tuple[StorageFacade, str]], bool]:
     """The live ``(store, location)`` pairs whose root *path* is, and whether it is inside one.
 
     A path that is exactly the root of a store's default location is not "inside" it:
-    it names no ``subdir`` or surface of that store (rule 5's one exemption).
+    it names no ``subdir`` or surface of that store (rule 5's one exemption). Nor is a
+    path under the default location that no namespace mounts (athenaeum#3956).
     """
     found: list[tuple[StorageFacade, str]] = []
     inside = False
@@ -185,7 +204,7 @@ def _matches(path: str, subdir: str) -> tuple[list[tuple[StorageFacade, str]], b
             relative = _names(path, root)
             if relative is None:
                 continue
-            if name == DEFAULT_ADAPTER_NAME and relative == []:
+            if name == DEFAULT_ADAPTER_NAME and (relative == [] or not _mounted(relative)):
                 continue
             inside = True
             if name == DEFAULT_ADAPTER_NAME:
@@ -212,8 +231,12 @@ def resolve_store_arg(
        store's default location.
     4. The root of a live store's other location (a surface) is that location.
     5. Any other path strictly inside a store's location raises :class:`TypeError`.
-       The root of a live store's default location is not such a path: for a
-       ``wiki_root`` or ``raw_root`` it falls to rule 6, as it does with no store open.
+       Inside the default location means inside a directory a namespace mounts
+       (``wiki/``, ``raw/``, and the root's named ledger, state and config entries).
+       The root of a live store's default location is not such a path, and neither is
+       a path under it that no namespace mounts (``<root>/kb/raw``): for a
+       ``wiki_root`` or ``raw_root`` those fall to rule 6, as they do with no store open
+       (athenaeum#3956).
     6. A directory no store owns (or the default-location root of rule 5) gets a
        detached store: its one location is that directory, with the names a ``wiki/``
        (``raw/``) directory holds at its top. It is registered nowhere and is never
