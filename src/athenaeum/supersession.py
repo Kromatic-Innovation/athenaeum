@@ -452,8 +452,7 @@ def decide_supersession(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path,
     config: dict[str, Any] | None = None,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     now: datetime | None = None,
@@ -474,9 +473,6 @@ def decide_supersession(
     ``SUPERSESSION_QUEUE``. See the module docstring for the winner/loser
     determination and the AC9/route-(c) asserter-relationship split.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     live_claims_tuple: tuple[ComparatorPage, ...] = tuple(live_claims)
 
@@ -568,7 +564,7 @@ def decide_supersession(
     rate_limited: str | None = None
     if route_a_same_asserter:
         winner_key = _asserter_key(put_winner.meta)
-        records = read_supersession_records(wiki_dir)
+        records = read_supersession_records(wiki_root)
         window_days = resolve_supersession_self_revision_window_days(config)
         claim_max = resolve_supersession_claim_window_max(config)
         weekly_max = resolve_supersession_asserter_weekly_max(config)
@@ -664,8 +660,7 @@ def enact_supersession(
     *,
     loser_path: Path,
     winner_id: str,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path,
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
 ) -> Path:
@@ -692,9 +687,6 @@ def enact_supersession(
     retirement, the exact trap this module exists to avoid), or the loser
     path cannot be read or written.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
     if decision.action != SUPERSESSION_APPLIED:
         raise SupersessionNotEnactable(
             f"cannot enact a {decision.action!r} decision (only "
@@ -751,7 +743,7 @@ def enact_supersession(
         "reason": decision.reason,
         "at": stamped_at,
     }
-    append_supersession_record(wiki_dir, record)
+    append_supersession_record(wiki_root, record)
     return loser_path
 
 
@@ -760,18 +752,11 @@ def enact_supersession(
 # ---------------------------------------------------------------------------
 
 
-def _ledger_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / SUPERSESSION_LEDGER_NAME
+def _ledger_path(wiki_root: Path) -> Path:
+    return Path(wiki_root) / SUPERSESSION_LEDGER_NAME
 
 
-def append_supersession_record(
-    store: storage.StoreArg, record: dict[str, Any], *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
+def append_supersession_record(wiki_root: Path, record: dict[str, Any]) -> Path:
     """Append *record* (any JSON-serializable dict) to the audit ledger.
 
     Durable ``O_APPEND`` + fsync via
@@ -781,28 +766,20 @@ def append_supersession_record(
     crash mid-write can at worst leave a torn TRAILING line, never corrupt an
     already-written record. Returns the ledger path.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    path = _ledger_path(wiki_dir)
+    path = _ledger_path(wiki_root)
     line = json.dumps(record, separators=(",", ":")) + "\n"
     storage.append_file(path, line.encode("utf-8"))
     return path
 
 
-def read_supersession_records(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[dict[str, Any]]:
+def read_supersession_records(wiki_root: Path) -> list[dict[str, Any]]:
     """Read the audit ledger as JSONL, tolerantly. ``[]`` if absent.
 
     Skips blank lines and any line that fails to parse as a JSON object
     (a torn trailing write, or a hand-edit) rather than raising -- mirrors
     :mod:`athenaeum.verdicts`'s ``_read_jsonl_tolerant`` posture.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    path = _ledger_path(wiki_dir)
+    path = _ledger_path(wiki_root)
     try:
         raw = storage.read_file(path)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):

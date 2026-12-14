@@ -1288,7 +1288,6 @@ class TestPublicAPIShape:
             "page_a",
             "page_b",
             "outcome",
-            "store",
             "wiki_root",
             "config",
             "registry",
