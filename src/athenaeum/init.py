@@ -338,6 +338,13 @@ def check_copy_destination(
     """
     from athenaeum.storage import local, open_facade
 
+    if store is _MISSING:
+        store = None
+    # A tilde is expanded before the seam, which would make it absolute under the cwd.
+    if isinstance(store, (str, Path)):
+        store = Path(store).expanduser()
+    if isinstance(knowledge_root, (str, Path)):
+        knowledge_root = Path(knowledge_root).expanduser()
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     root = local.probe(storage.legacy_path(res, "knowledge_root").expanduser()).resolved
     dest = local.probe(dest.expanduser()).resolved
