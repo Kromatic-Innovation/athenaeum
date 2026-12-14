@@ -46,7 +46,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.claim_kind import _snippet
 from athenaeum.config import get_classify_model as _get_classify_model
@@ -133,8 +132,7 @@ def classify_decay_bucket(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path | None = None,
 ) -> str:
     """Classify a memory snippet into one of :data:`MEMORY_BUCKETS`, or ``""``.
 
@@ -154,10 +152,6 @@ def classify_decay_bucket(
         raises, and never guesses ``durable`` as a fallback — see the module
         docstring for why an unstamped file is the correct failure state.
     """
-    wiki_path: Path | None = None
-    if store is not None or wiki_root is not None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(res, "wiki_root")
     if client is None:
         return ""
     snippet = _snippet(text)
@@ -234,7 +228,7 @@ def classify_decay_bucket(
             contract="decay_bucket",
             call_site="decay_bucket.classify_decay_bucket",
             detail="malformed-classify-response",
-            wiki_root=wiki_path,
+            wiki_root=wiki_root,
         )
         return ""
 
@@ -248,7 +242,7 @@ def classify_decay_bucket(
             contract="decay_bucket",
             call_site="decay_bucket.classify_decay_bucket",
             detail="no-json-object",
-            wiki_root=wiki_path,
+            wiki_root=wiki_root,
         )
         return ""
     # Observe-only schema validation: log any delta from the accepted
@@ -258,7 +252,7 @@ def classify_decay_bucket(
     from athenaeum.llm_schemas import observe_decay_bucket
 
     observe_decay_bucket(
-        payload, call_site="decay_bucket.classify_decay_bucket", wiki_root=wiki_path
+        payload, call_site="decay_bucket.classify_decay_bucket", wiki_root=wiki_root
     )
     value = payload.get("bucket")
     if isinstance(value, str) and value in MEMORY_BUCKETS:
@@ -273,8 +267,7 @@ def stamp_decay_bucket(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path | None = None,
 ) -> str:
     """Classify + stamp ``bucket:`` into a raw file's frontmatter, once.
 
@@ -310,7 +303,7 @@ def stamp_decay_bucket(
         return existing
 
     bucket = classify_decay_bucket(
-        content, client, config=config, usage=usage, store=store, wiki_root=wiki_root
+        content, client, config=config, usage=usage, wiki_root=wiki_root
     )
     if not bucket:
         return ""

@@ -361,3 +361,33 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
 
         count = KeywordBackend().build_index(wiki_root, tmp_path / "cache")
         assert count == 1
+
+
+def test_record_attempt_in_a_store_above_the_wiki_still_writes(tmp_path: Path) -> None:
+    """``record_attempt`` keeps its path-typed ``wiki_root`` (athenaeum#3906).
+
+    A store live at ``tmp_path`` with the wiki at ``tmp_path/knowledge/wiki`` and no store
+    on ``tmp_path/knowledge`` is a path the store-argument seam refuses; the ledger row
+    must still be written.
+    """
+    from types import SimpleNamespace
+
+    from athenaeum import storage
+    from athenaeum.quarantine import record_attempt
+    from athenaeum.request_context import RequestContext
+
+    kr = tmp_path / "knowledge"
+    (kr / "wiki").mkdir(parents=True)
+    (kr / "raw").mkdir()
+    member = kr / "raw" / "m.md"
+    member.write_text("---\nname: x\n---\ntext\n", encoding="utf-8")
+    raw = SimpleNamespace(path=member, ref="raw/m.md", source="auto-memory", origin_scope="s")
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+        try:
+            record = record_attempt(raw, wiki_root=kr / "wiki", attempt={"outcome": "x"})
+            assert record["kind"] == "attempt"
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()

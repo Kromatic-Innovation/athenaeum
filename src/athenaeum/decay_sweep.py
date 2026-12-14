@@ -263,23 +263,19 @@ class SweepLedgerRecord:
         }
 
 
-def discover_daily_bucket_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[Path]:
+def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
     """Return sorted wiki pages carrying ``bucket: daily`` in frontmatter.
 
     Shallow scan (mirrors :mod:`athenaeum.auto_memory_prune`'s ``wiki/*.md``
     convention) — the underscore-prefixed operational subtree
     (``_pending_questions.md`` etc.) is never a candidate.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    view = dir_view(wiki_path)
+    view = dir_view(wiki_root)
     if not view.present():
         return []
     candidates: list[Path] = []
     for found in view.files.list("", recursive=False, pattern="*.md"):
-        path = wiki_path / found.key.name
+        path = wiki_root / found.key.name
         if path.name.startswith("_"):
             continue
         try:
@@ -293,12 +289,11 @@ def discover_daily_bucket_pages(
 
 
 def build_sweep_report(
-    store: storage.StoreArg | None = None,
+    wiki_root: Path,
     *,
     as_of: date | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    knowledge_root: Path | None = None,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> SweepReport:
     """Classify every ``bucket: daily`` page into kill vs retained (issue athenaeum#904, AC6).
 
@@ -342,28 +337,19 @@ def build_sweep_report(
     """
     from athenaeum.off_corpus import off_corpus_store
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    kroot = (
-        storage.legacy_path(
-            storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
-        if knowledge_root is not None
-        else wiki_path.parent
-    )
+    kroot = knowledge_root if knowledge_root is not None else wiki_root.parent
     off_corpus_configured = off_corpus_store(config, kroot) is not None
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
     report = SweepReport()
     try:
-        policy = load_relevance_policy(wiki_path)
+        policy = load_relevance_policy(wiki_root)
     except RelevancePolicyError as exc:
         # Fail closed: with an unreadable policy nothing may be proposed for removal.
         report.errors.append(f"relevance policy invalid - nothing swept: {exc}")
         return report
-    for path in discover_daily_bucket_pages(wiki_path):
+    for path in discover_daily_bucket_pages(wiki_root):
         report.scanned += 1
         try:
             text = _read_text(path)
