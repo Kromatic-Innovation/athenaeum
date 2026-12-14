@@ -139,11 +139,13 @@ from athenaeum.config import (
     resolve_cache_dir,
 )
 from athenaeum.request_context import current_caller
-from athenaeum.storage import BackendError, dir_view, local
-from athenaeum.storage.transition import (
+from athenaeum.storage import (
+    BackendError,
     LegacyWikiRoot,
     StoreArg,
+    dir_view,
     legacy_path,
+    local,
     merge_legacy,
 )
 
