@@ -100,9 +100,16 @@ ACTION_DEMOTE = "demote"
 VALID_ACTIONS: frozenset[str] = frozenset({ACTION_PROMOTE, ACTION_DEMOTE})
 
 
-def default_axiom_ledger_path(wiki_root: Path) -> Path:
+def default_axiom_ledger_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default ledger path: ``<wiki_root>/_axiom_governance.jsonl``."""
-    return Path(wiki_root) / AXIOM_LEDGER_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / AXIOM_LEDGER_FILENAME
 
 
 def build_axiom_record(
@@ -158,7 +165,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def _record_action(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     slug: str,
     action: str,
@@ -167,15 +174,19 @@ def _record_action(
     scope: str | None,
     ledger_path: Path | None,
     ts: datetime | None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     record = build_axiom_record(slug=slug, action=action, reason=reason, by=by, scope=scope, ts=ts)
-    target = ledger_path if ledger_path is not None else default_axiom_ledger_path(wiki_root)
+    target = (
+        ledger_path if ledger_path is not None
+        else default_axiom_ledger_path(store, wiki_root=wiki_root)
+    )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
 
 
 def record_promotion(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     slug: str,
     reason: str,
@@ -183,6 +194,7 @@ def record_promotion(
     scope: str | None = None,
     ledger_path: Path | None = None,
     ts: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Append a promotion record. Returns the record written.
 
@@ -194,7 +206,7 @@ def record_promotion(
     which is the exact silent-mint failure mode athenaeum#434 exists to close.
     """
     return _record_action(
-        wiki_root,
+        store,
         slug=slug,
         action=ACTION_PROMOTE,
         reason=reason,
@@ -202,17 +214,19 @@ def record_promotion(
         scope=scope,
         ledger_path=ledger_path,
         ts=ts,
+        wiki_root=wiki_root,
     )
 
 
 def record_demotion(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     slug: str,
     reason: str,
     by: str,
     ledger_path: Path | None = None,
     ts: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Append a demotion record. Returns the record written.
 
@@ -222,7 +236,7 @@ def record_demotion(
     the whole promotion, not a narrower slice of it).
     """
     return _record_action(
-        wiki_root,
+        store,
         slug=slug,
         action=ACTION_DEMOTE,
         reason=reason,
@@ -230,14 +244,16 @@ def record_demotion(
         scope=None,
         ledger_path=ledger_path,
         ts=ts,
+        wiki_root=wiki_root,
     )
 
 
 def read_axiom_ledger(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     ledger_path: Path | None = None,
     slug: str | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read axiom governance records, tolerating a torn/partial trailing line.
 
@@ -246,7 +262,10 @@ def read_axiom_ledger(
     hand-editing) are skipped, not fatal — mirrors
     :func:`athenaeum.provenance.read_merge_provenance`.
     """
-    target = ledger_path if ledger_path is not None else default_axiom_ledger_path(wiki_root)
+    target = (
+        ledger_path if ledger_path is not None
+        else default_axiom_ledger_path(store, wiki_root=wiki_root)
+    )
     try:
         raw_bytes = storage.read_file(target)
     except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
@@ -272,10 +291,11 @@ def read_axiom_ledger(
 
 
 def is_axiom_promoted(
-    wiki_root: Path,
+    store: storage.StoreArg,
     slug: str,
     *,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """True when ``slug``'s MOST RECENT ledger action is a promotion.
 
@@ -287,7 +307,7 @@ def is_axiom_promoted(
     Records are read in file (append) order, which is write order given
     the ``O_APPEND`` discipline; ties in ``at`` fall back to that order.
     """
-    records = read_axiom_ledger(wiki_root, ledger_path=ledger_path, slug=slug)
+    records = read_axiom_ledger(store, ledger_path=ledger_path, slug=slug, wiki_root=wiki_root)
     if not records:
         return False
     return records[-1].get("action") == ACTION_PROMOTE
@@ -295,10 +315,11 @@ def is_axiom_promoted(
 
 def warn_if_unbacked_axiom(
     meta: dict[str, Any],
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     slug: str | None = None,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Flag (via :class:`UserWarning`) a ``memory_class: axiom`` page with no
     active promotion record. Returns ``True`` when it flagged.
@@ -330,7 +351,9 @@ def warn_if_unbacked_axiom(
             resolved_slug = raw_uid.strip()
         elif isinstance(raw_name, str) and raw_name.strip():
             resolved_slug = slugify(raw_name)
-    if resolved_slug and is_axiom_promoted(wiki_root, resolved_slug, ledger_path=ledger_path):
+    if resolved_slug and is_axiom_promoted(
+        store, resolved_slug, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         return False
     import warnings
 
@@ -345,9 +368,10 @@ def warn_if_unbacked_axiom(
 
 
 def list_axiom_audit(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Queryable audit listing: every slug's current status + its full history.
 
@@ -359,7 +383,7 @@ def list_axiom_audit(
     subsequent demotion) is fully visible. Ordered by each slug's earliest
     record's ``at`` (oldest first) for stable, readable output.
     """
-    all_records = read_axiom_ledger(wiki_root, ledger_path=ledger_path)
+    all_records = read_axiom_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     by_slug: dict[str, list[dict[str, Any]]] = {}
     order: list[str] = []
     for record in all_records:
