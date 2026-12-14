@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -845,6 +846,29 @@ class TestReceiptsVerifyCli:
 # ---------------------------------------------------------------------------
 
 
+
+@pytest.fixture
+def knowledge_store(tmp_path: Path) -> Iterator[Any]:
+    """A files-backed store over ``tmp_path / "knowledge"``, open for the whole test.
+
+    The wiki these tests write receipts into is ``knowledge/wiki`` of this store, so the
+    store-reference seam resolves the wiki path to the store's own wiki directory
+    (athenaeum#3905).
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    root = tmp_path / "knowledge"
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 def _member(
     tmp_path: Path, name: str, claim: str, session_id: str, content_reader
 ) -> AutoMemoryFile:
@@ -878,6 +902,7 @@ class TestNightlyHasNoKey:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         content_reader,
+        knowledge_store,
     ) -> None:
         from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
 
