@@ -57,6 +57,50 @@ def test_sidecar_context_store_matches_path(store: Any, tmp_path: Path) -> None:
     assert sidecar_context("/projects/widgetworks", wiki_root=wiki) == from_path
 
 
+def test_remember_write_store_matches_path(store: Any, tmp_path: Path) -> None:
+    from athenaeum.mcp_server import remember_write
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    from_store = remember_write(store, "A fact about widgets.", "s", sources="user:x")
+    from_path = remember_write(raw, "A fact about widgets.", "t", sources="user:x")
+    from_keyword = remember_write(
+        None, "A fact about widgets.", "u", sources="user:x", raw_root=raw
+    )
+    assert from_store.startswith(f"Saved to {raw / 's'}")
+    assert from_path.startswith(f"Saved to {raw / 't'}")
+    assert from_keyword.startswith(f"Saved to {raw / 'u'}")
+    (a,), (b,), (c,) = ((raw / d).glob("*.md") for d in "stu")
+    assert (
+        a.read_text().split("---")[-1]
+        == b.read_text().split("---")[-1]
+        == c.read_text().split("---")[-1]
+    )
+    assert "A fact about widgets." in a.read_text()
+
+
+def test_wiki_root_keyword_still_works_on_the_merge_and_dedupe_readers(
+    store: Any, tmp_path: Path, content_reader: Any
+) -> None:
+    from athenaeum.pending_merges import (
+        classify_write_kind,
+        find_identity_pages,
+        resolve_target_page,
+    )
+    from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
+
+    wiki = _wiki(tmp_path)
+    (wiki / "widgets.md").write_text("---\ntype: note\n---\nbody\n", encoding="utf-8")
+    assert find_identity_pages("Widgets", store) == find_identity_pages("Widgets", wiki_root=wiki)
+    assert find_identity_pages("Widgets", wiki_root=wiki) == [wiki / "widgets.md"]
+    assert resolve_target_page("Widgets", wiki_root=wiki) == wiki / "widgets.md"
+    assert classify_write_kind("Widgets", wiki_root=wiki) == "fold-into-existing"
+    assert classify_write_kind("Nope", wiki_root=wiki) == "create-merged"
+    assert [
+        c.path for c in discover_wiki_dedupe_candidates(wiki_root=wiki, reader=content_reader)
+    ] == [c.path for c in discover_wiki_dedupe_candidates(store, reader=content_reader)]
+
+
 def test_recall_search_store_matches_path(store: Any, tmp_path: Path) -> None:
     from athenaeum.mcp_server import recall_search
 
@@ -76,9 +120,7 @@ def test_corpus_relative_saved_reply_store_matches_path(store: Any, tmp_path: Pa
     raw = tmp_path / "raw"
     (raw / "s").mkdir(parents=True)
     result = f"Saved to {raw / 's' / 'n.md'}"
-    assert _corpus_relative_saved_reply(result, store) == _corpus_relative_saved_reply(
-        result, raw
-    )
+    assert _corpus_relative_saved_reply(result, store) == _corpus_relative_saved_reply(result, raw)
     assert _corpus_relative_saved_reply(result, store) == "Saved to raw/s/n.md"
 
 

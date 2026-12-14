@@ -385,7 +385,9 @@ class TestT1Armed:
     def test_only_the_rejected_pair_is_dropped(self, tmp_path: Path, content_reader) -> None:
         """A three-member cluster with one cross-class member: the two pairs
         containing it drop, the remaining same-class pair is compared."""
-        scope = tmp_path / "raw" / "auto-memory" / "scope-x"
+        # The members' root is passed as ``wiki_root``: it is the store's ``wiki/``, which
+        # stands for the store (athenaeum#3901).
+        scope = tmp_path / "wiki" / "scope-x"
         a = _write_am(
             scope, "alpha.md", "text a", memory_class="fact", content_reader=content_reader
         )

@@ -22,6 +22,18 @@ from athenaeum.pending_merges import (
 )
 
 
+@pytest.fixture
+def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ``wiki/`` directory under its own knowledge root (athenaeum#3901).
+
+    The functions under test take the wiki directory and open the store at its parent, so a
+    flat ``tmp_path`` layout names a directory inside that store that is not its ``wiki/``.
+    """
+    wiki = tmp_path_factory.mktemp("kr") / "wiki"
+    wiki.mkdir()
+    return wiki
+
+
 def _write_source(path: Path, *, name: str, body: str = "body\n") -> None:
     path.write_text(
         "---\n" f"name: {name}\n" "type: feedback\n" "---\n" f"{body}",
