@@ -880,6 +880,19 @@ def _refuse_in_store(label: str, path: Path) -> None:
             raise _store_refusal(label)
 
 
+def in_store_location(path: Path | str) -> bool:
+    """Whether *path* is inside a declared store location, as :func:`_refuse_in_store` decides.
+
+    A caller with an operator-named path uses it to pick the writer: a path inside a store
+    goes through that store's view, any other through :func:`export`.
+    """
+    try:
+        _refuse_in_store("path", Path(path))
+    except LocalRefusal:
+        return True
+    return False
+
+
 def is_within(path: Path | str, root: Path | str) -> bool:
     """Whether *path* is *root* or something inside it, decided by file identity.
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.cli import main
+from athenaeum.storage import local
 from athenaeum.subject_population import SubjectRegistry
 from tests.test_cmd_subject_population import _commit_all, _init_git_repo, _page
 from tests.unbound_writes import record_unbound_writes
@@ -134,4 +135,46 @@ def test_registry_out_outside_the_root_removes_the_stale_index_off_store(tmp_pat
     assert rc == 0
     assert (out_dir / "registry.json").is_file()
     assert not stale.exists()
+    assert not writes, writes.describe()
+
+
+# A target inside an open store keeps going through that store's view; only a target
+# outside every store goes to the off-store writer (athenaeum#3922).
+
+
+@pytest.fixture
+def open_root(tmp_path: Path) -> Path:
+    from athenaeum import storage
+    from tests.storage.facade_support import _store_locations  # noqa: F401
+
+    root = tmp_path / "knowledge"
+    storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+    return root
+
+
+def test_rewrite_text_inside_an_open_store_goes_through_the_store(open_root: Path) -> None:
+    from athenaeum.measurement_docs import rewrite_text
+
+    docs = open_root / "wiki" / "measurements.md"
+    docs.parent.mkdir(parents=True, exist_ok=True)
+    assert local.in_store_location(docs.parent)
+    with record_unbound_writes() as writes:
+        rewrite_text(docs, lambda existing: (existing or "") + "one\n")
+        rewrite_text(docs, lambda existing: (existing or "") + "two\n")
+    assert docs.read_text(encoding="utf-8") == "one\ntwo\n"
+    assert not writes, writes.describe()
+
+
+def test_write_report_inside_an_open_store_goes_through_the_store(open_root: Path) -> None:
+    from athenaeum.shadow_parity import render_report, write_report
+    from tests.test_shadow_parity import TestReportShape
+
+    report = TestReportShape()._sample_report()
+    out = open_root / "wiki" / "reports"
+    assert local.in_store_location(out)
+    with record_unbound_writes() as writes:
+        first = write_report(report, out_dir=out)
+        second = write_report(report, out_dir=out)
+    assert first != second and second.name.endswith("-2.md")
+    assert first.read_text(encoding="utf-8") == render_report(report)
     assert not writes, writes.describe()
