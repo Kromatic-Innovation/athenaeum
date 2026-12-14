@@ -3705,17 +3705,17 @@ class EntityIndex:
     raises :class:`AmbiguousPageUidError`.
     """
 
-    def __init__(self, wiki_root: Path, locator: EntityIndexLocator) -> None:
+    def __init__(self, wiki_dir: Path, locator: EntityIndexLocator) -> None:
         if not all(
             callable(getattr(locator, name, None))
             for name in ("iter_pages", "surface_of", "check_uid_unique")
         ):
             raise TypeError(
-                "EntityIndex(wiki_root, locator) takes a page locator, not "
+                "EntityIndex(wiki_dir, locator) takes a page locator, not "
                 f"{type(locator).__name__}; to index a wiki directory call "
                 "athenaeum.storage.load_entity_index(wiki_root, surfaces, reader=...)"
             )
-        self.wiki_root = wiki_root
+        self.wiki_root = wiki_dir
         self.locator = locator
         self._by_name: dict[str, IndexEntry] = {}
         self._entities: dict[str, dict] = {}
@@ -3861,7 +3861,7 @@ class EntityIndex:
     @classmethod
     def from_page_records(
         cls,
-        wiki_root: Path,
+        wiki_dir: Path,
         records: "Iterable[tuple[Path, PageIndexRecord]]",
         locator: EntityIndexLocator,
     ) -> "EntityIndex":
@@ -3874,7 +3874,7 @@ class EntityIndex:
         enough for every reader of it (:meth:`pages_of_type`), and the same
         reduced shape :meth:`register` already stores.
         """
-        index = cls(wiki_root, locator)
+        index = cls(wiki_dir, locator)
         for fpath, record in records:
             index._apply_record(fpath, record, record.meta())
         return index
