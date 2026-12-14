@@ -502,8 +502,9 @@ def policy_hash_token(
     except TypeError:
         # The seam refuses a path inside a store; this token never raises (athenaeum#3956).
         return None
+    wiki_path = storage.legacy_path(res, "wiki_root")
     try:
-        policy = load_relevance_policy(storage.legacy_path(res, "wiki_root"))
+        policy = load_relevance_policy(wiki_path)
     except RelevancePolicyError:
         return "invalid"
     except _REFUSALS:
