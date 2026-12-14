@@ -347,7 +347,7 @@ def _check_locked(
         cites = _citations(label, person or core["fingerprint"], known, cache_dir)
         if cites:
             envelope["citations"] = cites
-    if not any(_same_sighting(r, envelope) for r in prior):
+    if not _is_latest_sighting(prior, envelope):
         local.ledger(_LEDGER, cache_dir=cache_dir).append(envelope)
     if verdict is Verdict.ACCEPTED and retain_cores and isinstance(signed, Mapping):
         _retain(core, signed, cache_dir)
@@ -430,6 +430,19 @@ _SIGHTING_KEYS = (
 def _same_sighting(row: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool:
     """Whether *row* already records this sighting (a re-sight appends nothing)."""
     return all(row.get(k) == envelope.get(k) for k in _SIGHTING_KEYS)
+
+
+def _is_latest_sighting(prior: Sequence[Mapping[str, Any]], envelope: Mapping[str, Any]) -> bool:
+    """Whether the latest row for this ``(store_id, path)`` already records this sighting.
+
+    Only the latest row counts: :func:`held` answers from it, so a re-sight of an older
+    version (A, then B, then A again) must append a row of its own.
+    """
+    key = (envelope.get("store_id"), envelope.get("path"))
+    latest = next(
+        (r for r in reversed(prior) if (r.get("store_id"), r.get("path")) == key), None
+    )
+    return latest is not None and _same_sighting(latest, envelope)
 
 
 # -- citations and retained cores ---------------------------------------------------
@@ -622,7 +635,7 @@ def _record_undecodable(
     try:
         with local.lock(_LOCK, cache_dir=cache_dir):
             prior = _read_rows(_LEDGER, cache_dir)
-            if not any(_same_sighting(r, envelope) for r in prior):
+            if not _is_latest_sighting(prior, envelope):
                 local.ledger(_LEDGER, cache_dir=cache_dir).append(envelope)
     except (ArrivalError, OSError, ValueError, local.LocalRefusal):
         _LOGGER.warning("arrival of %s not recorded", path)
