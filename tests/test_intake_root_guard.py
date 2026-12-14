@@ -259,3 +259,20 @@ class TestDiscoverRawBacklogBytesWrongRoot:
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
         assert discover_raw_backlog_bytes(empty_raw_root, reader=content_reader) == 0
+
+
+def test_check_raw_retention_degrades_when_the_store_seam_refuses(tmp_path: Path) -> None:
+    """``check_raw_retention`` never raises: a seam refusal reads as a missing raw tree."""
+    from athenaeum.intake import check_raw_retention
+
+    raw_root = tmp_path / "raw"
+    raw_root.mkdir()
+    cfg = {"librarian": {"raw_retention": {"max_file_bytes": 100, "max_source_bytes": 100}}}
+    # A store and the legacy keyword together is the seam's TypeError.
+    summary = check_raw_retention(raw_root, cfg, raw_root=raw_root)
+    assert summary == {
+        "raw-oversize-file": 0,
+        "raw-oversize-source": 0,
+        "oversize_files": [],
+        "oversize_sources": [],
+    }

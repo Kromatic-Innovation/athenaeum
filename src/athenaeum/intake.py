@@ -1805,10 +1805,6 @@ def check_raw_retention(
     raising. Tolerant of a file vanishing mid-walk (race with a concurrent
     compile/retire pass), same as :func:`discover_raw_backlog_bytes`.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
     summary: dict[str, Any] = {
         "raw-oversize-file": 0,
         "raw-oversize-source": 0,
@@ -1818,6 +1814,13 @@ def check_raw_retention(
     max_file_bytes = resolve_raw_retention_max_file_bytes(config)
     max_source_bytes = resolve_raw_retention_max_source_bytes(config)
     if max_file_bytes is None and max_source_bytes is None:
+        return summary
+    try:
+        raw_dir = storage.legacy_path(
+            storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
+            "raw_root",
+        )
+    except TypeError:  # a root the store seam refuses degrades like a missing raw tree
         return summary
     # Plain view: ``os.walk`` never entered a symlinked directory, so neither does this.
     raw_view = storage.dir_view(raw_dir)
