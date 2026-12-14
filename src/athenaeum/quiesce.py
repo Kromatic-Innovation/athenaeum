@@ -88,7 +88,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_quiesce_max_hours
 from athenaeum.storage import local
@@ -149,37 +148,18 @@ class QuiesceState:
     expires_at: datetime
 
 
-def quiesce_path(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Path:
+def quiesce_path(knowledge_root: Path) -> Path:
     """Resolve the sentinel path for ``knowledge_root`` (issue athenaeum#1898)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    return knowledge_dir / QUIESCE_FILENAME
+    return knowledge_root / QUIESCE_FILENAME
 
 
-def _marker(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> local.Text:
+def _marker(knowledge_root: Path) -> local.Text:
     """The sentinel file, through the ``quiesce_marker`` kind (athenaeum#3257)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    return local.text("quiesce_marker", root=knowledge_dir)
+    return local.text("quiesce_marker", root=knowledge_root)
 
 
 def read_quiesce_state(
-    store: storage.StoreArg | None = None,
-    *,
-    now: datetime | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    knowledge_root: Path, *, now: datetime | None = None
 ) -> QuiesceState | None:
     """Read the quiesce sentinel, or ``None`` when nothing is quiesced (issue athenaeum#1898).
 
@@ -191,12 +171,8 @@ def read_quiesce_state(
     own docstring ("Expiry is read-time, not write-time") for why an expired
     sentinel is left on disk rather than unlinked here.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     try:
-        text = _marker(knowledge_dir).read()
+        text = _marker(knowledge_root).read()
         data = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
@@ -232,7 +208,7 @@ def read_quiesce_state(
 
 
 def write_quiesce(
-    store: storage.StoreArg | None = None,
+    knowledge_root: Path,
     *,
     holder: str,
     reason: str,
@@ -240,7 +216,6 @@ def write_quiesce(
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
     force: bool = False,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> QuiesceState:
     """Write a new quiesce sentinel, capped at the configured maximum (issue athenaeum#1898).
 
@@ -269,16 +244,12 @@ def write_quiesce(
     wants "was this rejected" can catch the parent class while a caller
     that wants to distinguish the three can catch the specific child.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     if for_duration <= timedelta(0):
         raise ValueError(f"--for must be a positive duration, got {for_duration}")
 
     effective_now = now if now is not None else datetime.now(timezone.utc)
 
-    existing = read_quiesce_state(knowledge_dir, now=effective_now)
+    existing = read_quiesce_state(knowledge_root, now=effective_now)
     if existing is not None and existing.holder != holder and not force:
         raise QuiesceHeldByAnother(
             f"quiesce sentinel is held by {existing.holder!r} (reason: "
@@ -309,17 +280,11 @@ def write_quiesce(
         "created_at": now_iso(state.created_at),
         "expires_at": now_iso(state.expires_at),
     }
-    _marker(knowledge_dir).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _marker(knowledge_root).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return state
 
 
-def release_quiesce(
-    store: storage.StoreArg | None = None,
-    *,
-    holder: str,
-    force: bool = False,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> bool:
+def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -> bool:
     """Remove the quiesce sentinel, if present (issue athenaeum#1898; holder
     check added issue athenaeum#1965).
 
@@ -358,12 +323,8 @@ def release_quiesce(
     explicit ``--release`` is an operator asking to clean up the file
     itself, not merely to stop it from being honored.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    path = quiesce_path(knowledge_dir)
-    marker = _marker(knowledge_dir)
+    path = quiesce_path(knowledge_root)
+    marker = _marker(knowledge_root)
     on_disk_holder: str | None = None
     try:
         text = marker.read()
@@ -387,7 +348,7 @@ def release_quiesce(
     is_contested = (
         on_disk_holder is not None
         and on_disk_holder != holder
-        and read_quiesce_state(knowledge_dir) is not None
+        and read_quiesce_state(knowledge_root) is not None
     )
     if is_contested and not force:
         logger.warning(

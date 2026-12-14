@@ -15,8 +15,6 @@ _cmd_merges,_resolve_page_by_uid,legacy_path,1
 _cmd_merges,_resolve_wiki_page,legacy_path,1
 _cmd_pii_restore,_post_apply_index_step,legacy_path,1
 _cmd_pii_restore,_post_apply_index_step,param:knowledge_root,1
-_cmd_quiesce,_read_on_disk_holder,legacy_path,1
-_cmd_quiesce,_read_on_disk_holder,param:knowledge_root,1
 _cmd_retire,_cmd_retire_reversible,legacy_path,1
 _cmd_retire,_cmd_retire_reversible,param:knowledge_root,1
 audit,_apply_verdict,legacy_path,1
@@ -307,16 +305,6 @@ pii_verdicts,record_is_pii,legacy_path,1
 pii_verdicts,record_is_pii,param:knowledge_root,1
 pii_verdicts,record_not_pii,legacy_path,1
 pii_verdicts,record_not_pii,param:wiki_root,1
-quiesce,_marker,legacy_path,1
-quiesce,_marker,param:knowledge_root,1
-quiesce,quiesce_path,legacy_path,1
-quiesce,quiesce_path,param:knowledge_root,1
-quiesce,read_quiesce_state,legacy_path,1
-quiesce,read_quiesce_state,param:knowledge_root,1
-quiesce,release_quiesce,legacy_path,1
-quiesce,release_quiesce,param:knowledge_root,1
-quiesce,write_quiesce,legacy_path,1
-quiesce,write_quiesce,param:knowledge_root,1
 receipt_sealers,_months,legacy_path,1
 receipt_sealers,_months,param:wiki_root,1
 receipt_sealers,_physical_line_count,legacy_path,1

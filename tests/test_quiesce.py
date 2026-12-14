@@ -460,16 +460,3 @@ class TestReleaseQuiesce:
         quiesce_path(tmp_path).write_text("not json", encoding="utf-8")
         assert release_quiesce(tmp_path, holder="anyone") is True
         assert not quiesce_path(tmp_path).exists()
-
-
-def test_quiesce_round_trips_with_a_store_or_a_path(tmp_path: Path, store: object) -> None:
-    """A store open at the root: the store and its path name the one sentinel (athenaeum#3915)."""
-    from datetime import timedelta
-
-    from athenaeum.quiesce import quiesce_path, read_quiesce_state, write_quiesce
-
-    write_quiesce(store, holder="a@b", reason="r", for_duration=timedelta(hours=1))
-    assert quiesce_path(store) == tmp_path / ".athenaeum-quiesce"
-    state = read_quiesce_state(tmp_path)
-    assert state is not None
-    assert state.holder == "a@b"

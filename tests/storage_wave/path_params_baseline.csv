@@ -23,6 +23,7 @@ _cmd_owner,apply_owner_set,knowledge_root
 _cmd_pending,_resolve_fold_question,wiki_root
 _cmd_query,_excluded_suffix_for_hit,knowledge_root
 _cmd_query,_recall_index_unusable,wiki_root
+_cmd_quiesce,_read_on_disk_holder,knowledge_root
 _cmd_recovery_yield,_scan_corpus,knowledge_root
 _cmd_repair,_cmd_repair_board_retellings,wiki_root
 _cmd_repair,_cmd_repair_legacy_slugs,wiki_root
@@ -546,6 +547,11 @@ quarantine,release_quarantine,wiki_root
 quarantine,requeue_legacy_quarantine,raw_root
 quarantine,requeue_legacy_quarantine,wiki_root
 query_topics,extract_topics,wiki_root
+quiesce,_marker,knowledge_root
+quiesce,quiesce_path,knowledge_root
+quiesce,read_quiesce_state,knowledge_root
+quiesce,release_quiesce,knowledge_root
+quiesce,write_quiesce,knowledge_root
 raise_acceptance,_file_held,knowledge_root
 raise_acceptance,_pages_at_uid,root
 raise_acceptance,submit_raise,knowledge_root

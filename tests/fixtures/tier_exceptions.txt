@@ -56,7 +56,6 @@ never_ingest -> storage
 off_corpus -> search
 person_registry -> storage.wiki_dir
 provenance -> storage.wiki_dir
-quiesce -> storage
 relevance_policy -> storage
 relevance_policy -> storage.facade
 relevance_policy -> storage.loading
