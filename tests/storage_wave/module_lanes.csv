@@ -183,7 +183,6 @@ raise_ledger,wb20-raise-witness
 raise_ledgers_migrate,wb21-storage-ops
 raise_provenance,wb20-raise-witness
 raise_retract,wb20-raise-witness
-raise_supersede,wb20-raise-witness
 raw_screening,wb28-raw-screening
 reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers

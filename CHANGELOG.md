@@ -98,6 +98,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   group G19. `athenaeum.verdicts` no longer moves superseded entries to the history
   file; `read_history_entries` still reads one a past compaction left
   (athenaeum#3866).
+- Storage: `athenaeum.raise_supersede` (the whole module, including `apply_supersede`)
+  and `athenaeum.raise_retract.answer_retract` are gone, with the private helpers only
+  they used (`athenaeum.raise_acceptance._write_text`). Nothing in the package called
+  them and neither was in `athenaeum.__all__`; the writes they made were the last
+  unbound-view row of group G19. A retract still applies through `handle_retract`, but a
+  `raise_retract` decision for an edited copy now stays pending: nothing applies its
+  answer. Federation supersede and the retract answer are rebuilt from
+  `docs/design/federation-raise-retract.md` and git history if they are wired later
+  (athenaeum#3952).
 
 ### Changed
 

@@ -5,7 +5,6 @@ raise_filing_checks
 raise_ledger
 raise_provenance
 raise_retract
-raise_supersede
 shadow_linkage
 witness_anchor
 witness_attestation
