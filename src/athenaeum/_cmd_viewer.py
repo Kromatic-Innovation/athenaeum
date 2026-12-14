@@ -106,6 +106,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import AccessDenied, BackendKeyError, local
@@ -637,7 +638,11 @@ def _load_topics_for_query_hash(query_hash: str, *, cache_dir: Path | None) -> l
 
 
 def enrich_payload(
-    payload: dict[str, Any], *, wiki_root: Path, cache_dir: Path | None = None
+    payload: dict[str, Any],
+    *,
+    store: storage.StoreArg | None = None,
+    cache_dir: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Join the shaped payload against the local corpus (issue athenaeum#1528).
 
@@ -645,7 +650,10 @@ def enrich_payload(
     from :func:`shape_viewer_payload` so the ledger-shaping logic stays a pure
     function of the records and can be tested without a corpus on disk.
     """
-    index = build_uid_index(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    index = build_uid_index(wiki_dir)
     all_items: dict[str, dict[str, Any]] = payload.pop("all_items", {})
     pushed_ids = set(payload.pop("pushed_ids", []))
     pulled_ids = set(payload.pop("pulled_ids", []))
@@ -654,7 +662,7 @@ def enrich_payload(
     last_turn_record = payload.pop("last_turn_record", None)
     push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    knowledge_root = Path(wiki_root).parent  # athenaeum#3730: auto-memory ids
+    knowledge_root = Path(wiki_dir).parent  # athenaeum#3730: auto-memory ids
     info = {uid: load_page_info(uid, index, knowledge_root=knowledge_root) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some

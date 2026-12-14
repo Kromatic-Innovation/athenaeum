@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     EXIT_INTERNAL_ERROR,
     EXIT_NOT_FOUND,
@@ -840,17 +841,26 @@ def cmd_recall(args: argparse.Namespace) -> int:
     return 0
 
 
-def _recall_index_unusable(backend_name: str, cache_dir: Path, wiki_root: Path) -> bool:
+def _recall_index_unusable(
+    backend_name: str,
+    cache_dir: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> bool:
     """True when the recall index for *backend_name* is missing or empty.
 
     ``fts5`` needs its DB file, ``vector`` its vector directory; ``keyword``
     scans the wiki on query, so it is "empty" only when the wiki holds no
     pages. An existing-but-empty fts5/vector index is also reported.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     from athenaeum import search
 
     if backend_name == "keyword":
-        return not dir_view(wiki_root).pages.list(hidden=True)
+        return not dir_view(wiki_dir).pages.list(hidden=True)
     if backend_name == "fts5":
         if not local.probe(cache_dir / search._DB_NAME).is_file:
             return True
@@ -872,10 +882,11 @@ def _excluded_suffix_for_hit(
     page_path: Path | None,
     fm: dict[str, object],
     *,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, object] | None,
     indexes: dict[str, "ExcludedRecordIndex"],
     usage_classes: list[str] | None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """One hit's excluded fields as tab-separated ``field=value`` pairs, or ``""``.
 
@@ -891,6 +902,10 @@ def _excluded_suffix_for_hit(
     as ``field=[redacted:N]`` rather than vanishing, so withheld and absent
     stay distinguishable on the shell surface too.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum import pii
     from athenaeum.storage import is_excluded
 
@@ -910,7 +925,7 @@ def _excluded_suffix_for_hit(
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
-            pii.excluded_surface_root(surface_class, knowledge_root, config)
+            pii.excluded_surface_root(surface_class, knowledge_dir, config)
         )
         indexes[surface_class] = index
 
