@@ -1262,21 +1262,22 @@ class TestReportWriteIsCreateOnly:
     ) -> None:
         """Another run claims the dated name just before this one writes. Without a
         create-only write this run would overwrite that report; it takes the next suffix."""
-        from athenaeum.storage.wiki_dir import _Files
+        from athenaeum.storage.local import Export
 
         out_dir = tmp_path / "measurements"
         report = TestReportShape()._sample_report()
         target = out_dir / "shadow-parity-2026-01-02.md"
-        original = _Files.put
+        original = Export.create_only
         fired: list[int] = []
 
-        def put(self: Any, name: str, data: bytes, **kwargs: Any) -> str:
+        def create_only(self: Any, data: Any, **kwargs: Any) -> None:
             if not fired:
                 fired.append(1)
+                target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("the other run's report", encoding="utf-8")
-            return original(self, name, data, **kwargs)
+            return original(self, data, **kwargs)
 
-        monkeypatch.setattr(_Files, "put", put)
+        monkeypatch.setattr(Export, "create_only", create_only)
         written = write_report(report, out_dir=out_dir)
         assert written == out_dir / "shadow-parity-2026-01-02-2.md"
         assert target.read_text(encoding="utf-8") == "the other run's report"
