@@ -247,6 +247,9 @@ def run_checks(
 
 #: What a storage call on a file can raise short of a bug: the filesystem, a refusal by the
 #: local face or a backend, and a name the view will not take.
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
 _STORAGE_ERRORS = (
     OSError,
     storage.local.LocalRefusal,
@@ -401,7 +404,7 @@ def _intake_note(declaration: Any, msg: RaiseMessage) -> tuple[bool, str]:
 
 def submit_raise(
     queue_store: storage.StoreArg | None = None,
-    record: object = None,
+    record: object = _MISSING,
     *,
     target_store_id: str,
     target_root: Path,
@@ -421,6 +424,8 @@ def submit_raise(
     A message (of any kind) for a ``raise_id`` that is already rejected is
     dropped by rule: recorded, no decision (status ``dropped``).
     """
+    if record is _MISSING:
+        raise TypeError("submit_raise() missing the required argument: 'record'")
     parsed = parse_message(record)
     if isinstance(parsed, Fallthrough) or (
         parsed.kind != KIND_RAISE

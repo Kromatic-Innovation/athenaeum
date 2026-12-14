@@ -72,6 +72,7 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.raise_acceptance import (
+    _MISSING,
     _STORAGE_ERRORS,
     ASKED,
     COMMIT_LINE_KEY,
@@ -268,7 +269,7 @@ def _kept(store: Any, raise_id: str) -> bool:
 
 def apply_retract(
     queue_store: storage.StoreArg | None = None,
-    record: object = None,
+    record: object = _MISSING,
     *,
     target_store_id: str,
     target_root: Path,
@@ -292,6 +293,8 @@ def apply_retract(
     remove or keep), :data:`IGNORED` (recorded, nothing
     to do), ``held`` (recorded, with a decision) or ``duplicate``.
     """
+    if record is _MISSING:
+        raise TypeError("apply_retract() missing the required argument: 'record'")
     parsed = record if isinstance(record, RaiseMessage) else parse_message(record)
     if isinstance(parsed, Fallthrough) or parsed.kind != KIND_RETRACT:
         decision = file_decision(

@@ -579,3 +579,14 @@ def test_the_retract_handler_is_called_from_a_stores_raw_intake(
     rows = list(sid._ledger_rows(kb.cache))
     assert rows[-1]["kind"] == "retract" and rows[-1]["outcome"] == "handled"
     assert sid.DEFAULT_REGISTRY.get(KIND_RAISE) is not None
+
+
+def test_apply_retract_and_submit_raise_without_a_record_raise_type_error(
+    env: RetractEnv,
+) -> None:
+    with pytest.raises(TypeError, match="record"):
+        rr.apply_retract(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+                         location="install_raw")
+    with pytest.raises(TypeError, match="record"):
+        submit_raise(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+                     location="install_raw")

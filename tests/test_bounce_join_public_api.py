@@ -171,3 +171,15 @@ class TestJoinIdentifierCallForms:
         contacts_root, wiki_root, _ = self._world(tmp_path)
         with pytest.raises(TypeError, match="identifier"):
             join_identifier(contacts_root, wiki_root=wiki_root)
+
+    def test_explicit_none_identifier_is_not_found_as_before(self, tmp_path: Path) -> None:
+        contacts_root, wiki_root, _ = self._world(tmp_path)
+        assert join_identifier(contacts_root, wiki_root, None).reached == "identifier"  # type: ignore[arg-type]
+
+    def test_explicit_none_uid_is_none_as_before(self, tmp_path: Path) -> None:
+        from athenaeum.bounce_join import wiki_page_for_uid
+
+        _, wiki_root, _ = self._world(tmp_path)
+        assert wiki_page_for_uid(wiki_root, None) is None  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="uid"):
+            wiki_page_for_uid(wiki_root)
