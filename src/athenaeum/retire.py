@@ -84,6 +84,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Callable
 
+from athenaeum import storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.config import (
     resolve_cache_dir,
@@ -104,6 +105,7 @@ from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.session_recovery import SessionRecoverer
 from athenaeum.storage import (
     ConflictError,
+    DirView,
     HistoryError,
     IntakeRoot,
     Repository,
@@ -191,16 +193,19 @@ class RetireReport:
     held_live_session: list[str] = field(default_factory=list)
 
 
-def _repository(knowledge_root: Path) -> Repository:
-    """The repository that holds *knowledge_root*; :class:`HistoryError` when there is none."""
-    repo = repository(knowledge_root)
+def _repository(store: storage.StoreArg) -> Repository:
+    """The repository that holds the store's directory; :class:`HistoryError` when there is none."""
+    knowledge_path = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
+    )
+    repo = repository(knowledge_path)
     if repo is None:
-        raise HistoryError(f"{knowledge_root} is not inside a git repository")
+        raise HistoryError(f"{knowledge_path} is not inside a git repository")
     return repo
 
 
 def _commit_paths_if_staged(
-    knowledge_root: Path, rel_paths: list[str], message: str
+    store: storage.StoreArg, rel_paths: list[str], message: str
 ) -> bool:
     """Stage ONLY ``rel_paths`` and commit iff that produces staged changes.
 
@@ -216,8 +221,11 @@ def _commit_paths_if_staged(
     # athenaeum#3178: a raw file neither screened nor processed is never staged;
     # the screened text of the rest is what the provenance snapshot commits
     # (``Repository.commit_paths`` leaves the held ones out).
-    made = _repository(knowledge_root).commit_paths(
-        [knowledge_root / rel for rel in rel_paths], message
+    knowledge_path = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
+    )
+    made = _repository(store).commit_paths(
+        [knowledge_path / rel for rel in rel_paths], message
     )
     if made is None:
         return False
@@ -225,12 +233,15 @@ def _commit_paths_if_staged(
     return True
 
 
-def _prune_empty_dirs(root: Path, rel_paths: list[str]) -> None:
-    """Remove each directory the removal of *rel_paths* left empty, up to *root*.
+def _prune_empty_dirs(store: storage.StoreArg, rel_paths: list[str]) -> None:
+    """Remove each directory the removal of *rel_paths* left empty, up to the store's root.
 
     ``git rm`` does this as it removes a file; a plain delete does not, so the history
     path does it by hand to leave the tree as ``git rm`` did.
     """
+    root = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
+    )
     view = dir_view(root)
     for rel in rel_paths:
         parts = Path(rel).parent.parts
@@ -260,7 +271,7 @@ def _hold_after_page_conflict(
 
 
 def _move_eligibility(
-    entry: MergedWikiEntry, wiki_root: Path, members: list[Path]
+    entry: MergedWikiEntry, store: storage.StoreArg, members: list[Path]
 ) -> tuple[bool, str]:
     """Decide whether a cluster may be MOVED, and the HOLD reason if not.
 
@@ -297,7 +308,7 @@ def _move_eligibility(
 
     Args:
         entry: The cluster's :class:`MergedWikiEntry`.
-        wiki_root: The SAME root the ledger is read from
+        store: The wiki store (or wiki directory path): the SAME root the ledger is read from
             (``athenaeum.verdicts.get_verdict_status(wiki_root, ...)``) and
             that member ids are computed against
             (``athenaeum.verdicts.page_id_for_path(path, root=wiki_root)``)
@@ -322,6 +333,7 @@ def _move_eligibility(
         # note above.
         return True, ""
 
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     for member_a, member_b in combinations(members, 2):
         id_a = page_id_for_path(member_a, root=wiki_root)
         id_b = page_id_for_path(member_b, root=wiki_root)
@@ -431,7 +443,7 @@ def _unaccounted_sidecar_text(sidecar_path: Path, parsed_raw_blocks: list[str]) 
     return remainder
 
 
-def _unresolved_pending_text(wiki_root: Path) -> str:
+def _unresolved_pending_text(store: storage.StoreArg) -> str:
     """Concatenated raw-block text of pending-confirmation entries still IN FLIGHT.
 
     Quine S1: the retire decision must also respect prior-run human
@@ -475,6 +487,7 @@ def _unresolved_pending_text(wiki_root: Path) -> str:
     blank out the other's holds.
     """
     parts: list[str] = []
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     questions_path = wiki_root / "_pending_questions.md"
     try:
         pending_questions = parse_pending_questions(questions_path)
@@ -723,7 +736,9 @@ def _plan_index_sweep(
 
     plan: dict[Path, tuple[str, list[str]]] = {}
     for scope_dir, retired_names in retired_by_scope.items():
-        planned = _plan_one_index(scope_dir, retired_names, require_absent=require_absent)
+        planned = _plan_one_index(
+            dir_view(scope_dir), retired_names, require_absent=require_absent
+        )
         if planned is not None:
             new_text, dropped, _version = planned
             plan[scope_dir / INDEX_FILENAME] = (new_text, dropped)
@@ -731,7 +746,7 @@ def _plan_index_sweep(
 
 
 def _plan_one_index(
-    scope_dir: Path, retired_names: set[str], *, require_absent: bool
+    scope: DirView, retired_names: set[str], *, require_absent: bool
 ) -> tuple[str, list[str], str | None] | None:
     """Plan one scope's ``MEMORY.md`` rewrite: ``(new_text, dropped, version_read)``.
 
@@ -739,11 +754,12 @@ def _plan_one_index(
     a write guarded by ``expect=version_read`` is refused if anyone replaced or appended
     to the index in between (athenaeum#3255). ``None`` when nothing is to be rewritten.
     """
+    scope_dir = scope.root
     index_path = scope_dir / INDEX_FILENAME
     if not local.probe(index_path).is_file:
         return None
     try:
-        stat = dir_view(scope_dir).files.meta(INDEX_FILENAME)
+        stat = scope.files.meta(INDEX_FILENAME)
         text = _read_text(index_path)
     except _READ_ERRORS:
         return None
@@ -764,7 +780,7 @@ def _plan_one_index(
 _REPLAN_ATTEMPTS = 5
 
 
-def _sweep_one_index(scope_dir: Path, retired_names: set[str]) -> list[str] | None:
+def _sweep_one_index(scope: DirView, retired_names: set[str]) -> list[str] | None:
     """Rewrite one scope's index guarded by the version read; re-plan on a lost race.
 
     Returns the dropped targets (``None`` when there is nothing to drop). A
@@ -773,18 +789,16 @@ def _sweep_one_index(scope_dir: Path, retired_names: set[str]) -> list[str] | No
     :data:`_REPLAN_ATTEMPTS` the conflict propagates rather than overwriting blind.
     """
     for _attempt in range(_REPLAN_ATTEMPTS):
-        planned = _plan_one_index(scope_dir, retired_names, require_absent=True)
+        planned = _plan_one_index(scope, retired_names, require_absent=True)
         if planned is None:
             return None
         new_text, dropped, version = planned
         try:
-            dir_view(scope_dir).files.put(
-                INDEX_FILENAME, new_text.encode("utf-8"), expect=version
-            )
+            scope.files.put(INDEX_FILENAME, new_text.encode("utf-8"), expect=version)
         except ConflictError:
             continue
         return dropped
-    raise ConflictError(f"{scope_dir / INDEX_FILENAME} kept changing under the retire sweep")
+    raise ConflictError(f"{scope.root / INDEX_FILENAME} kept changing under the retire sweep")
 
 
 def _repo_members(
@@ -795,7 +809,7 @@ def _repo_members(
 
 
 def _delete_in_intake_root(
-    knowledge_root: Path, root: IntakeRoot, name: str
+    store: storage.StoreArg, root: IntakeRoot, name: str
 ) -> None:
     """Delete *name* from the declared intake root *root*, through the root's own directory.
 
@@ -805,7 +819,10 @@ def _delete_in_intake_root(
     that directory still is the one the root was pinned to. A link stored in the root is
     removed itself, never followed.
     """
-    if not intake_root_leads_to(knowledge_root, root):
+    knowledge_path = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
+    )
+    if not intake_root_leads_to(knowledge_path, root):
         raise HistoryError(
             f"refusing to retire {name!r}: {root.target} is no longer the directory "
             f"declared for {root.link}"
@@ -814,9 +831,7 @@ def _delete_in_intake_root(
 
 
 def _put_undo_copy(
-    store: Store,
-    knowledge_root: Path,
-    config: dict[str, object] | None,
+    facade: StorageFacade,
     member: Path,
     cache_dir: Path,
 ) -> None:
@@ -827,8 +842,7 @@ def _put_undo_copy(
     into the store, so it is never staged or committed. Raises when the copy cannot be
     written; the caller then keeps the member.
     """
-    facade = store if isinstance(store, StorageFacade) else facade_for(knowledge_root, config)
-    put_undo(facade, facade.ref_for_path(member), cache_dir=cache_dir)
+    put_undo(facade, storage.as_ref(facade, member), cache_dir=cache_dir)
 
 
 def _keep_after_failed_delete(
@@ -859,8 +873,9 @@ def _keep_after_failed_delete(
 @undo_operation()
 def run_retire_pass(
     entries: list[MergedWikiEntry],
-    knowledge_root: Path,
+    knowledge: storage.StoreArg | None = None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     projects_root: Path | None = None,
@@ -879,8 +894,10 @@ def run_retire_pass(
             ledger (see :func:`_move_eligibility`), not by a per-entry
             contradiction flag (the C4 detector that used to set one is
             retired — issue athenaeum#1256).
-        knowledge_root: Root of the knowledge directory (``wiki/`` + ``raw/``
-            + ``.git`` live here).
+        knowledge: The knowledge store (``wiki/`` + ``raw/`` + ``.git`` live
+            in its directory); a path to the directory is still accepted, as
+            is the old ``knowledge_root=`` keyword. Named ``knowledge`` rather
+            than ``store`` because *store* below is the injectable pass store.
         config: Optional resolved ``athenaeum.yaml`` dict; resolves the intake
             roots used to map ``member_paths`` back to live files.
         dry_run: When True, compute + log the plan and return without writing
@@ -915,10 +932,12 @@ def run_retire_pass(
         moved, held, and committed.
     """
     report = RetireReport(dry_run=dry_run)
-    resolved_config = config if config is not None else load_config(knowledge_root)
-    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
-    wiki_root = knowledge_root / "wiki"
-    kr = local.probe(knowledge_root).resolved
+    res = storage.merge_legacy(knowledge, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    resolved_config = config if config is not None else load_config(knowledge_path)
+    indexed_roots = resolve_extra_intake_roots(knowledge_path, config=resolved_config)
+    wiki_root = knowledge_path / "wiki"
+    kr = local.probe(knowledge_path).resolved
     # Declared intake roots outside the knowledge directory (athenaeum#3544): a member there
     # may be retired, by deleting it in the root's own directory. It is not in this
     # repository, so no commit holds it and no index beside it is rewritten.
@@ -1080,7 +1099,13 @@ def run_retire_pass(
         _log_report(report)
         return report
 
-    store = store if store is not None else open_store(resolved_config, knowledge_root)
+    if store is None:
+        # A store the caller passed as the knowledge argument is the pass's store.
+        store = (
+            res.store
+            if isinstance(knowledge, StorageFacade)
+            else open_store(resolved_config, knowledge_path)
+        )
     # Git history is the medium's own backup where the store has it: the snapshot and
     # commit below stay on a versioned store. It is not a gate: a store with no history
     # is retired like any other, with the shared undo copy as its restore point.
@@ -1095,7 +1120,7 @@ def run_retire_pass(
     # wiki page this pass would rewrite lives on a read-only surface.
     require_writable_paths(
         [wiki_root / entry.filename for entry, _members in retiring],
-        knowledge_root,
+        knowledge_path,
         resolved_config,
         op="retire",
     )
@@ -1133,7 +1158,7 @@ def run_retire_pass(
         # A held raw file is left out of the snapshot (athenaeum#3178) and is not refused
         # for it: its restore point is the undo copy taken before it is removed.
         _commit_paths_if_staged(
-            knowledge_root,
+            res.store,
             snapshot_rel + index_backup_rel,
             "librarian: auto-memory raw intake provenance snapshot",
         )
@@ -1171,7 +1196,12 @@ def run_retire_pass(
         kept_members: list[Path] = []
         for member in members:
             try:
-                _put_undo_copy(store, knowledge_root, resolved_config, member, guard_cache_dir)
+                undo_facade = (
+                    store
+                    if isinstance(store, StorageFacade)
+                    else facade_for(knowledge_path, resolved_config)
+                )
+                _put_undo_copy(undo_facade, member, guard_cache_dir)
             except Exception as exc:  # noqa: BLE001 - fail closed: no copy, no removal
                 _keep_after_failed_delete(report, entry, member, exc, step="its undo copy")
                 continue
@@ -1191,7 +1221,7 @@ def run_retire_pass(
     if use_git and del_rel:
         untracked_rel = {
             path
-            for code, path in _repository(knowledge_root).status(del_rel)
+            for code, path in _repository(res.store).status(del_rel)
             if code == "??"
         }
     # A delete never follows a symlink: a link is removed itself, and the view refuses a
@@ -1235,7 +1265,7 @@ def run_retire_pass(
         for m in members:
             retired_by_scope.setdefault(m.parent, set()).add(m.name)
     for scope_dir, retired_names in retired_by_scope.items():
-        swept = _sweep_one_index(scope_dir, retired_names)
+        swept = _sweep_one_index(dir_view(scope_dir), retired_names)
         if not swept:
             continue
         index_path = scope_dir / INDEX_FILENAME
@@ -1253,7 +1283,7 @@ def run_retire_pass(
     # recoverable commit). Scoped staging (Quine C2): exactly the deleted members,
     # the wiki entries and the indexes we rewrote, not ``-A``.
     if use_git:
-        made = _repository(knowledge_root).commit_paths(
+        made = _repository(res.store).commit_paths(
             [
                 kr / rel
                 for rel in (*del_rel, *wiki_rel, *index_rel)

@@ -80,6 +80,17 @@ def _hand_write_block(merges_path: Path, **block_kwargs) -> str:
 
 
 class TestWriteKindDerived:
+    @pytest.fixture
+    def tmp_path(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
+        """A ``wiki/`` directory under its own knowledge root (athenaeum#3901).
+
+        The functions under test take the wiki directory and open the store at its parent, so a
+        flat ``tmp_path`` layout names a directory inside that store that is not its ``wiki/``.
+        """
+        wiki = tmp_path_factory.mktemp("kr") / "wiki"
+        wiki.mkdir()
+        return wiki
+
     def test_nonexistent_target_classified_create_merged_regardless_of_caller(
         self, tmp_path: Path
     ) -> None:
@@ -399,6 +410,17 @@ class TestAugust2Regression:
 
 
 class TestIdentityTargetResolution:
+    @pytest.fixture
+    def tmp_path(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
+        """A ``wiki/`` directory under its own knowledge root (athenaeum#3901).
+
+        The functions under test take the wiki directory and open the store at its parent, so a
+        flat ``tmp_path`` layout names a directory inside that store that is not its ``wiki/``.
+        """
+        wiki = tmp_path_factory.mktemp("kr") / "wiki"
+        wiki.mkdir()
+        return wiki
+
     def test_uid_prefixed_page_classifies_as_fold(self, tmp_path: Path) -> None:
         """The corpus's real shape. Before athenaeum#1642 this derived
         ``create-merged`` because ``learn-s-i-m-p-l-e.md`` does not exist."""
