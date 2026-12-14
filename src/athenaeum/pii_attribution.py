@@ -3727,6 +3727,11 @@ def escalate_contact_attribution_suspect(
             propose_merge=propose_merge,
             index=index,
         )
+    except local.UnboundStoreWrite:
+        # A writer running outside its store (athenaeum#3646) is not an answer the
+        # system could not establish: queueing it for a human would hide it, and the
+        # queue write would be refused too. It surfaces to the caller.
+        raise
     except Exception as exc:
         # Fail closed, never raise (design §6.3): nothing is written on an
         # answer the system could not establish, and the item goes to a human.
