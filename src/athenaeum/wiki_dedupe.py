@@ -438,10 +438,11 @@ def _chunk_page_text(text: str, *, chunk_chars: int = _CHUNK_CHARS) -> list[str]
 
 
 def discover_wiki_dedupe_candidates(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[AutoMemoryFile]:
     """Load ``wiki/*.md`` pages eligible for the dedup pass.
 
@@ -479,6 +480,8 @@ def discover_wiki_dedupe_candidates(
 
     Returns records sorted by filename for deterministic ordering.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = storage.legacy_path(res, "wiki_root")
     if not local.probe(wiki_root).is_dir:
         return []
 
