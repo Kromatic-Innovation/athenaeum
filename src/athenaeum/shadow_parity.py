@@ -96,7 +96,7 @@ from athenaeum.models import (
 )
 from athenaeum.provider import resolve_max_tokens
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
-from athenaeum.storage import ConflictError, RunLock, content_reader_for, dir_view, local
+from athenaeum.storage import RunLock, content_reader_for, dir_view, local
 from athenaeum.verdicts import VERDICT_VALUES
 
 if TYPE_CHECKING:
@@ -1423,8 +1423,6 @@ def write_report(
     is returned unchanged when there is no collision.
     """
     out_dir = Path(out_dir)
-    view = dir_view(out_dir)
-    view.ensure_dir()
     if filename is None:
         filename = f"shadow-parity-{report.generated[:10]}.md"
     name_path = Path(filename)
@@ -1434,10 +1432,11 @@ def write_report(
     n = 2
     while True:
         try:
-            # Create-only, so two runs can never write the same name: the loser of a
-            # race takes the next suffix. ``mode`` is what ``write_text`` created.
-            view.files.put(name, data, expect=None, mode=0o666)
+            # Atomic create-only on the operator-named path (no store owns it), so two runs
+            # can never write the same name: the loser of a race takes the next suffix. The
+            # directory is created and the file takes the umask, as ``write_text`` did.
+            local.export(out_dir / name).create_only(data)
             return out_dir / name
-        except ConflictError:
+        except local.VersionConflict:
             name = f"{stem}-{n}{suffix}"
             n += 1

@@ -949,7 +949,6 @@ shadow_linkage,run_shadow_linkage,knowledge_root
 shadow_parity,materialise_members,dest_dir
 shadow_parity,project_shadow_parity,workdir
 shadow_parity,run_shadow_parity,workdir
-shadow_parity,write_report,out_dir
 signal_mining,_meta_for_page_id,wiki_root
 signal_mining,mine_decision_shapes,wiki_root
 signal_mining,mine_underdetermined_shapes,wiki_root
