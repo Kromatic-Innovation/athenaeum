@@ -280,12 +280,7 @@ def load_queue(
 
 
 @contextlib.contextmanager
-def open_store_scope(
-    store: storage.StoreArg,
-    config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Iterator[None]:
+def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None) -> Iterator[None]:
     """Hold an open store on *knowledge_root* for the writes made inside the block.
 
     The queue, review and sync writes are gated and screened by the store that owns
@@ -293,18 +288,14 @@ def open_store_scope(
     a live facade gates every repository operation that touches its locations, and the
     sync's own commits must stay gated exactly as before, not by a handle left open.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    facade = storage.open_facade(
-        config if config is not None else storage.load_config(knowledge_dir),
-        knowledge_dir,
+    store = storage.open_facade(
+        config if config is not None else storage.load_config(Path(knowledge_root)),
+        Path(knowledge_root),
     )
     try:
         yield
     finally:
-        del facade
+        del store
         gc.collect()
 
 
