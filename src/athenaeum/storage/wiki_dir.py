@@ -458,41 +458,98 @@ def _store_root_of(target: str) -> str | None:
     A store's root is a store location registered in this process
     (:func:`local.store_locations`: every location a store has been opened on) or, on
     disk, the nearest directory above *target* that holds the store's own configuration
-    file (``athenaeum.yaml``). The path is resolved first, symlinks and ``..`` in the
-    kernel's order, so a symlinked view is judged where it leads. The search never
-    reaches the home directory or the filesystem root. A path the kernel cannot resolve
-    (a symlink loop, ``..`` through a missing directory) is not provably outside, so it
-    counts as store content, as :func:`local._refuse_in_store` decides. Everything under
-    a store's root is store content, whatever its name (operator ruling on
-    athenaeum#3646, 2026-12-14): pages, ledgers, dot-files and internal files such as
+    file (``athenaeum.yaml``). Decided by identity, as :mod:`athenaeum.storage.paths`
+    decides containment: the deepest existing directory the kernel reaches for *target*
+    (symlinks and ``..`` in the kernel's order) is opened and its ancestors are walked by
+    descriptor, so a symlinked view is judged where it leads. The walk never reaches the
+    home directory or the filesystem root. A path the kernel cannot resolve (a symlink
+    loop, ``..`` through a missing directory) is not provably outside, so it counts as
+    store content, as :func:`local._refuse_in_store` decides. Everything under a store's
+    root is store content, whatever its name (operator ruling on athenaeum#3646,
+    2026-12-14): pages, ledgers, dot-files and internal files such as
     ``_attribution/_key``.
     """
     absolute = os.path.abspath(target)
     try:
-        fd, _rest = paths._containing_dir(absolute)
+        fd, rest = paths._containing_dir(absolute)
     except (paths.PathRefused, OSError):
         return _UNRESOLVABLE
-    os.close(fd)
-    for location in local.store_locations():
-        try:
+    try:
+        for location in local.store_locations():
             if paths.is_within_path(absolute, location):
                 return os.fspath(location)
-        except paths.PathRefused:
-            return _UNRESOLVABLE
-    stop = {i for i in (_ident(os.path.expanduser("~")), _ident(os.sep)) if i is not None}
-    candidate = os.path.dirname(os.path.realpath(absolute))
-    while True:
-        if _ident(candidate) in stop:
+        stop = {i for i in (_ident(os.path.expanduser("~")), _ident(os.sep)) if i is not None}
+        levels = _marked_ancestor(fd, stop)
+        if levels is None:
             return None
-        try:
-            if stat_mod.S_ISREG(os.stat(os.path.join(candidate, _STORE_ROOT_MARKER)).st_mode):
-                return candidate
-        except OSError:
-            pass
-        parent = os.path.dirname(candidate)
-        if parent == candidate:
-            return None
-        candidate = parent
+        # Named for the message only (the decision was made by identity above): the
+        # physical path where every ancestor can be listed, else the spelling given.
+        named = _physical_path(fd, levels)
+        if named is not None:
+            return named
+        text = absolute
+        for _ in range(len(rest) + levels):
+            text = os.path.dirname(text)
+        return text
+    except (paths.PathRefused, OSError):
+        return _UNRESOLVABLE
+    finally:
+        os.close(fd)
+
+
+def _marked_ancestor(fd: int, stop: set[tuple[int, int]]) -> int | None:
+    """How many levels above *fd* the nearest directory holding the store's marker is,
+    walking by descriptor and stopping at *stop* and the filesystem root."""
+    cur = os.dup(fd)
+    levels = 0
+    try:
+        while True:
+            here = paths.identity(cur)
+            if here in stop:
+                return None
+            try:
+                marker = os.stat(_STORE_ROOT_MARKER, dir_fd=cur)
+            except (FileNotFoundError, NotADirectoryError):
+                marker = None
+            if marker is not None and stat_mod.S_ISREG(marker.st_mode):
+                return levels
+            parent = paths._open_search("..", cur)
+            if paths.identity(parent) == here:
+                os.close(parent)
+                return None
+            os.close(cur)
+            cur = parent
+            levels += 1
+    finally:
+        os.close(cur)
+
+
+def _physical_path(fd: int, levels: int) -> str | None:
+    """The path of the directory *levels* above *fd*, named by inode from the filesystem
+    root down (for a message only; it decides nothing); ``None`` when an ancestor cannot
+    be listed or is not listed in its parent (a mount point, a firmlink)."""
+    names: list[str] = []
+    cur = os.dup(fd)
+    try:
+        for _ in range(levels):
+            parent = paths._open_search("..", cur)
+            os.close(cur)
+            cur = parent
+        while True:
+            here = os.fstat(cur)
+            parent = paths._open_search("..", cur)
+            if paths.identity(parent) == paths._ident(here):
+                os.close(parent)
+                return "/" + "/".join(reversed(names))
+            try:
+                names.append(paths._child_name(parent, here))
+            except paths.PathRefused:
+                os.close(parent)
+                return None
+            os.close(cur)
+            cur = parent
+    finally:
+        os.close(cur)
 
 
 def _refuse_unbound_store_write(view: DirView, access: _Access, name: str) -> None:

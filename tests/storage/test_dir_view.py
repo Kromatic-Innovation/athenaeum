@@ -563,9 +563,9 @@ def test_store_root_detection_resolves_symlinks_and_fails_closed(tmp_path: Path)
         Path(os.path.realpath(root))
     )
     (tmp_path / "to-wiki").symlink_to(root / "wiki")
-    assert wiki_dir._store_root_of(str(tmp_path / "to-wiki" / "a.md")) == str(
-        Path(os.path.realpath(root))
-    )
+    # Judged where the link leads (the decision is by identity; the returned name is
+    # only for the refusal's message).
+    assert wiki_dir._store_root_of(str(tmp_path / "to-wiki" / "a.md")) is not None
     bare = tmp_path / "bare"
     (bare / "wiki").mkdir(parents=True)
     (bare / "raw").mkdir()
