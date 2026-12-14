@@ -957,3 +957,25 @@ def test_build_uid_index_does_not_swallow_a_refused_root() -> None:
 
     with pytest.raises(local.LocalRefusal):
         build_uid_index(Path("/"))
+
+
+def test_index_and_resolve_under_a_store_opened_above_the_wiki(
+    tmp_path: Path, store: object
+) -> None:
+    """A store open at the root and a wiki at ``<root>/knowledge/wiki`` still resolves."""
+    wiki = tmp_path / "knowledge" / "wiki"
+    path = _page(wiki, "aaaaaaaa", "orca-faq", name="Orca Partner FAQ")
+    index = build_uid_index(wiki)
+    assert load_page_info("aaaaaaaa", index).name == "Orca Partner FAQ"
+    assert resolve_path("aaaaaaaa", wiki_root=wiki, index=index) == path.resolve()
+
+
+def test_index_and_resolve_for_the_wiki_directory_of_an_open_store(
+    tmp_path: Path, store: object
+) -> None:
+    """A store open at the root and its own ``wiki/`` directory: the same answers."""
+    wiki = tmp_path / "wiki"
+    path = _page(wiki, "aaaaaaaa", "orca-faq", name="Orca Partner FAQ")
+    index = build_uid_index(wiki)
+    assert index["aaaaaaaa"] == [str(path)]
+    assert resolve_path("aaaaaaaa", wiki_root=wiki) == path.resolve()
