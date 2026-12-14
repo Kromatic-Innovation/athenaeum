@@ -289,9 +289,19 @@ injected (`open_store(..., authorizer=...)`); the default decides a read of a
 vault by who is asking. The entry points set the caller: the command line, each
 hook and each served MCP request (as that request's principal).
 
-**What is not covered.** A write made through a directory view over a path that no
-open store owns is accepted without screening. Do not rely on every write needing
-an open store.
+**Every write needs an open store.** Everything under a store's root is store
+content, whatever its name: pages, ledgers, queues, dot-files and internal files
+such as `_attribution/_key`. A write, append, move, delete or erasure of store
+content goes through an open store, which gates and screens it. A directory view
+(`storage.dir_view`) over a path that no open store owns has no configuration, no
+authorizer and no classifier, so it refuses to write under a store's root (a
+registered store location, or the nearest directory holding `wiki/` or `raw/`) and
+writes nothing. Open the store first (`storage.facade_for`, or a scoped open around
+the work). A view over a directory outside every store's root writes plain files.
+
+The refusal is in place but switched off while the last writers and their tests
+move under an open store (athenaeum#3646); until it is switched on, an unbound view
+still stores the bytes it is given, unscreened. Write new code as if it were on.
 
 ### Screening
 

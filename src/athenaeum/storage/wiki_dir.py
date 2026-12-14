@@ -101,9 +101,14 @@ Privacy (athenaeum#3221)
     facade's own screen, the code a facade write runs (vault record first, then the
     pointer; a refusal for a class no rule places), ``verify`` refuses a private value
     and never changes the bytes, ``opaque`` is untouched. A view no facade owns has no
-    configuration and no classifier, so it cannot screen, and stores the bytes it is
-    given; making such a write refuse store content is not decided yet (see
-    :func:`_privacy_step`). Just before
+    configuration and no classifier, so it cannot screen. Every write of store content
+    needs an open store: a write, append, move, delete or erasure that no open store
+    owns and that lands under a store's root (a registered store location, or the
+    nearest directory holding ``wiki/`` or ``raw/``), whatever the name, is refused
+    (:func:`_refuse_unbound_store_write`, athenaeum#3646). That refusal is switched off
+    until every writer runs under an open store; until then such a write stores the
+    bytes it is given. A write outside every store's root is not store content and is
+    stored as given. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
@@ -332,8 +337,9 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     untouched (athenaeum#3225). *name* is relative to the owning location.
 
     A view no facade owns has no configuration and no classifier, so it cannot screen:
-    its bytes are stored as given. Refusing store content there (athenaeum#3225's last
-    criterion) needs every writer bound to an open store first, and is left open.
+    its bytes are stored as given. A write of store content there is refused before this
+    step once :data:`_REFUSE_UNBOUND_STORE_WRITES` is on (athenaeum#3646); what reaches
+    this step unbound is then a write outside every store's root.
     """
     store = access.facade
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
