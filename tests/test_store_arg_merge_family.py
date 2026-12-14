@@ -321,3 +321,65 @@ def test_compile_as_of_writes_to_a_scratch_directory_inside_the_store(
     assert "Alpha guidance" in text and "Bravo guidance" in text
     with pytest.raises(ValueError, match="live wiki"):
         merge.compile_as_of(store, date(2024, 6, 1), tmp_path / "wiki")
+
+
+def _scoped_pair() -> tuple[Any, Any]:
+    from tests.test_comparator import _page
+
+    return _page("alpha", claimed_scope="org-a"), _page("beta", claimed_scope="org-b")
+
+
+def test_record_comparison_and_ledger_outcome_through_a_store(
+    store: Any, wiki: Path, tmp_path: Path
+) -> None:
+    from athenaeum.comparator import (
+        VERDICT_DISTINCT,
+        CompareOutcome,
+        ledger_outcome,
+        record_comparison,
+    )
+    from athenaeum.verdicts import lookup_pair, make_pair_key
+
+    page_a, page_b = _scoped_pair()
+    key = make_pair_key(page_a.id, page_b.id)
+    with RunLock(tmp_path) as lock:
+        first = record_comparison(store, page_a, page_b, client=None, lock=lock)
+        again = record_comparison(wiki, page_a, page_b, client=None, lock=lock)
+        by_keyword = record_comparison(None, page_a, page_b, client=None, lock=lock, wiki_root=wiki)
+        ledger_outcome(
+            None,
+            page_a,
+            page_b,
+            CompareOutcome(verdict=VERDICT_DISTINCT, comparator_version="t"),
+            lock=lock,
+            wiki_root=wiki,
+        )
+    assert first["ok"] is True and first["skipped"] is None
+    assert again["skipped"] == by_keyword["skipped"] == "fresh"
+    entry = lookup_pair(wiki, key)
+    assert entry is not None and entry.verdict == VERDICT_DISTINCT
+
+
+def test_record_comparison_with_a_store_open_above_the_wiki(store: Any, tmp_path: Path) -> None:
+    """A store open at ``<root>``, a wiki at ``<root>/knowledge/wiki`` that no namespace mounts."""
+    from athenaeum.comparator import record_comparison
+    from athenaeum.verdicts import lookup_pair, make_pair_key
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    wiki.mkdir(parents=True)
+    page_a, page_b = _scoped_pair()
+    with RunLock(wiki) as lock:
+        result = record_comparison(wiki, page_a, page_b, client=None, lock=lock)
+    assert result["ok"] is True
+    assert lookup_pair(wiki, make_pair_key(page_a.id, page_b.id)) is not None
+
+
+def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
+    from athenaeum.comparator import record_comparison
+    from athenaeum.verdicts import lookup_pair, make_pair_key
+
+    page_a, page_b = _scoped_pair()
+    with RunLock(tmp_path) as lock:
+        result = record_comparison(tmp_path, page_a, page_b, client=None, lock=lock)
+    assert result["ok"] is True
+    assert lookup_pair(tmp_path, make_pair_key(page_a.id, page_b.id)) is not None

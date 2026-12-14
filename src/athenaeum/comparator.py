@@ -167,6 +167,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.declared_relationships import DeclaredRelationshipFacts, declared_relationship
@@ -1143,7 +1144,7 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
 
 
 def ledger_outcome(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     outcome: CompareOutcome,
@@ -1154,6 +1155,7 @@ def ledger_outcome(
     registry_epoch: int | None = None,
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> None:
     """Append *outcome* (``verdict`` not ``None``) to the verdict ledger.
 
@@ -1164,6 +1166,8 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     basis = Basis(
         content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
         coords=[_coord_snapshot(registry, page_a.meta), _coord_snapshot(registry, page_b.meta)],
@@ -1184,11 +1188,11 @@ def ledger_outcome(
         assumed=outcome.assumed,
         decided_by=DECIDED_BY,
     )
-    append_verdict(wiki_root, entry, lock=lock)
+    append_verdict(wiki_path, entry, lock=lock)
 
 
 def record_comparison(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
@@ -1203,6 +1207,7 @@ def record_comparison(
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
     reopen_declared_rejection: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Compare *page_a*/*page_b*, memoized via the ledger, and append the
     resulting verdict.
@@ -1249,20 +1254,22 @@ def record_comparison(
     caller can enact its storage-side effect without re-comparing (and
     therefore without a second, redundant Gate 2 call).
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     pair_key = make_pair_key(page_a.id, page_b.id)
-    status = get_verdict_status(wiki_root, pair_key)
+    status = get_verdict_status(wiki_path, pair_key)
     reopened: str | None = None
     if status["decided"] and status["fresh"]:
         # Issue athenaeum#2080: a legacy scope-separated ``distinct`` is not a
         # memoizable decision -- re-decide it under the fixed Gate 1.
         if status["verdict"] == VERDICT_DISTINCT and _is_legacy_prose_scope_verdict(
-            lookup_pair(wiki_root, pair_key)
+            lookup_pair(wiki_path, pair_key)
         ):
             reopened = "legacy-gate1-scope"
         elif (
             reopen_declared_rejection
             and status["verdict"] == VERDICT_DISTINCT
-            and _is_declared_rejection_verdict(lookup_pair(wiki_root, pair_key))
+            and _is_declared_rejection_verdict(lookup_pair(wiki_path, pair_key))
         ):
             reopened = "lapsed-merge-rejection"
         else:
@@ -1311,7 +1318,7 @@ def record_comparison(
         }
 
     ledger_outcome(
-        wiki_root,
+        res.store,
         page_a,
         page_b,
         outcome,
