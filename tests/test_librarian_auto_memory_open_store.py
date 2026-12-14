@@ -239,9 +239,8 @@ def _bridge_scenario(
     def run_() -> None:
         bridged = _bridge_owner_memories(ctx, files)  # owner_memory_bridge._stamp_routed: put
         assert bridged == 1
-        assert "athenaeum_bridge_routed" in note.read_text(encoding="utf-8") or list(
-            (env.knowledge / "raw").glob("owner-memory-bridge/*.md")
-        )
+        assert "owner_routed:" in note.read_text(encoding="utf-8")
+        assert len(list((env.knowledge / "raw").glob("owner-memory-bridge/*.md"))) == 1
 
     return env.knowledge, run_
 
