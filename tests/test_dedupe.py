@@ -1034,7 +1034,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            store=wiki_root,
+            wiki_dir=wiki_root,
         )
         assert n == 0
 
@@ -1053,7 +1053,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            store=wiki_root,
+            wiki_dir=wiki_root,
         )
         assert n == 0
         assert canonical.read_text() == before
@@ -1069,7 +1069,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            store=wiki_root,
+            wiki_dir=wiki_root,
         )
         assert n == 0
         assert archive.read_text() == before

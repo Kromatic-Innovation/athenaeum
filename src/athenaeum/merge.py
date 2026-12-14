@@ -1366,7 +1366,7 @@ def _route_merged_entry_write(
     text: str,
     *,
     store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, Any] | None,
     erasure_class_slugs: set[str],
@@ -1395,12 +1395,11 @@ def _route_merged_entry_write(
     """
     from athenaeum.erasure import classify_inference_taint
 
-    # The store is the knowledge root's; the wiki directory is named separately because a
-    # compile-as-of write goes to a scratch directory that no store owns.
+    # The store is the knowledge root's. *wiki_root* stays a path: a compile-as-of write goes
+    # to a scratch directory that may lie inside the store, which a wiki_root conversion would
+    # refuse (transition seam rule 5).
     kres = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(kres, "knowledge_root")
-    wres = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(wres, "wiki_root")
     tainted = classify_inference_taint(text, erasure_class_slugs=erasure_class_slugs)
     if tainted:
         basis_slugs = sorted({basis for block in tainted for basis in block.basis})
@@ -1434,10 +1433,10 @@ def _route_merged_entry_write(
             basis_slugs,
         )
 
-    page_path = wiki_path / entry.filename
+    page_path = wiki_root / entry.filename
     # Issue athenaeum#2621: a compiled entry never lands on a read-only surface.
     require_writable_paths([page_path], knowledge_path, config, op="merge")
-    dir_view(wiki_path).pages.put(entry.filename, text.encode("utf-8"))
+    dir_view(wiki_root).pages.put(entry.filename, text.encode("utf-8"))
     return page_path
 
 
@@ -1762,17 +1761,17 @@ def compile_as_of(
     res = storage.merge_legacy(store, kind="knowledge_root")
     knowledge_root = storage.legacy_path(res, "knowledge_root")
     resolved_config = config if config is not None else load_config(knowledge_root)
-    scratch_dir = local.probe(out_dir.expanduser()).resolved
+    out_dir = local.probe(out_dir.expanduser()).resolved
     live_wiki = local.probe((knowledge_root / "wiki").expanduser()).resolved
-    if scratch_dir == live_wiki:
+    if out_dir == live_wiki:
         raise ValueError(
             "compile_as_of: out_dir must not be the live wiki directory "
             f"({live_wiki}); point --out at a scratch path"
         )
-    dir_view(scratch_dir).ensure_dir()
+    dir_view(out_dir).ensure_dir()
     return merge_clusters_to_wiki(
         knowledge_root,
         config=resolved_config,
         as_of=as_of,
-        out_wiki_root=scratch_dir,
+        out_wiki_root=out_dir,
     )

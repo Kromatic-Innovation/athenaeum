@@ -301,6 +301,7 @@ decisions,list_pending_decisions,wiki_root
 decisions,list_pending_decisions_page,wiki_root
 decisions,load_migrated_queue,wiki_root
 decisions,migrate_legacy_queues,wiki_root
+dedupe,rewrite_references,wiki_dir
 deploy_check,_run_config_check,knowledge_root
 deploy_check,check_live_config,knowledge_root
 dimension_proposals,default_dimension_proposals_ledger_path,wiki_root
@@ -504,6 +505,8 @@ mcp_server,remember_write,config
 mcp_server,remember_write,knowledge_root
 mcp_server,remember_write,raw_root
 mcp_server,remember_write,wiki_root
+merge,_route_merged_entry_write,wiki_root
+merge,compile_as_of,out_dir
 models,EntityIndex.__init__,wiki_root
 models,EntityIndex.from_page_records,wiki_root
 name_collisions,_fold_target_matches_canonical,wiki_root
@@ -594,6 +597,7 @@ parked_recovery,_raw_present,knowledge_root
 parked_recovery,_write_raw,knowledge_root
 parked_recovery,resolve_recovered,knowledge_root
 parked_recovery,restore_raw_files,knowledge_root
+pending_merges,_list_files,root
 pending_merges,classify_write_kind,wiki_root
 pending_merges,find_identity_pages,wiki_root
 pending_merges,resolve_target_page,wiki_root
@@ -1088,6 +1092,7 @@ viewer_corpus,build_uid_index,wiki_root
 viewer_corpus,load_page_info,knowledge_root
 viewer_corpus,resolve_path,wiki_root
 wiki_dedupe,discover_wiki_dedupe_candidates,wiki_root
+wiki_dedupe,find_wiki_page_clusters,config
 wiki_write_guard,guard_entity_write_type,wiki_root
 wiki_write_guard,list_type_rejected,wiki_root
 wiki_write_guard,resolve_admitted_wiki_types,wiki_root

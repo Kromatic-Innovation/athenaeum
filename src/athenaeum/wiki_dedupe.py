@@ -856,7 +856,7 @@ def find_wiki_page_clusters(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     files = discover_wiki_dedupe_candidates(
-        wiki_path, config=config, reader=res.store.content_reader()
+        wiki_path, config=config, reader=content_reader_for(wiki_path.parent, config)
     )
     if len(files) < 2:
         return []

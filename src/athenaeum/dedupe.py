@@ -977,7 +977,7 @@ def rewrite_references(
     absorbed_uid: str,
     canonical_uid: str,
     canonical_path: Path,
-    store: storage.StoreArg,
+    wiki_dir: Path,
     *,
     dry_run: bool = False,
 ) -> int:
@@ -1003,8 +1003,6 @@ def rewrite_references(
     read again and the substitution re-applied, up to five times, then
     :class:`~athenaeum.storage.ConflictError` (the caller reports it and carries on).
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_dir = storage.legacy_path(res, "wiki_root")
     n = 0
     canonical_resolved = local.probe(canonical_path).resolved
     view = dir_view(wiki_dir)
@@ -1229,7 +1227,7 @@ def merge_duplicate_persons(
                         absorbed_uid=pair.absorbed_uid,
                         canonical_uid=pair.canonical_uid,
                         canonical_path=cpath,
-                        store=sweep_dir,
+                        wiki_dir=sweep_dir,
                         dry_run=not apply,
                     )
                 except (local.LocalRefusal, AccessDenied, BackendKeyError):

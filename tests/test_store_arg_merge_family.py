@@ -19,7 +19,20 @@ from athenaeum import clusters, dedupe, entity_rename, merge, recompare, wiki_de
 from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
+from athenaeum.models import AutoMemoryFile
 from athenaeum.storage.runlock import RunLock
+from tests.test_cluster_comparator_no_batching import _fake_client
+
+
+def _am(scope_dir: Path, filename: str, body: str, content_reader: Any) -> AutoMemoryFile:
+    path = _write(scope_dir / filename, f"---\nname: {filename}\ntype: feedback\n---\n{body}\n")
+    return AutoMemoryFile(
+        path=path,
+        origin_scope="scope-x",
+        memory_type="feedback",
+        name=filename,
+        reader=content_reader,
+    )
 
 
 def _write(path: Path, text: str) -> Path:
@@ -75,11 +88,6 @@ def test_dedupe_find_and_merge_dry_run(store: Any, wiki: Path) -> None:
     report_path = dedupe.merge_duplicate_persons(by_path, False, wiki)
     assert report_store.merged == report_path.merged == 1
     pair = by_store[0]
-    assert dedupe.rewrite_references(
-        pair.absorbed_uid, pair.canonical_uid, Path(pair.canonical_path), store, dry_run=True
-    ) == dedupe.rewrite_references(
-        pair.absorbed_uid, pair.canonical_uid, Path(pair.canonical_path), wiki, dry_run=True
-    )
     # Nothing was written by a dry run.
     assert Path(pair.absorbed_path).exists()
 
@@ -90,7 +98,34 @@ def test_dedupe_merge_applies_through_a_store(store: Any, wiki: Path) -> None:
     [pair] = dedupe.find_duplicate_persons(store)
     report = dedupe.merge_duplicate_persons([pair], True, store)
     assert report.merged == 1
-    assert canonical.exists() != absorbed.exists() or canonical.exists()
+    # The canonical survives and carries the absorbed page's name; the absorbed page is
+    # no longer a live person page (it is removed or left as a tombstone).
+    assert canonical.exists()
+    assert "Alice S." in canonical.read_text(encoding="utf-8")
+    if absorbed.exists():
+        assert "folded" in absorbed.read_text(encoding="utf-8")
+
+
+def test_dedupe_merge_in_a_subdirectory_sweeps_references(store: Any, wiki: Path) -> None:
+    """A canonical on a subdirectory of the wiki still gets its reference sweep."""
+    sub = wiki / "people"
+    canonical = _person(sub, "aaaa1111", "Alice Smith", apollo="apo-1")
+    absorbed = _person(sub, "aaaa2222", "Alice S.", apollo="apo-1")
+    linker = _write(
+        sub / "linker.md", "---\nname: Linker\ntype: concept\n---\nsee [[aaaa2222-alice-s]]\n"
+    )
+    pair = dedupe.DuplicatePair(
+        canonical_uid="aaaa1111",
+        absorbed_uid="aaaa2222",
+        match_signal="apollo_id",
+        canonical_path=str(canonical),
+        absorbed_path=str(absorbed),
+    )
+    report = dedupe.merge_duplicate_persons([pair], True, store)
+    assert report.merged == 1
+    assert report.references_rewritten == 1
+    assert "aaaa1111" in linker.read_text(encoding="utf-8")
+    assert canonical.exists()
 
 
 def test_entity_rename_through_a_store(store: Any, wiki: Path) -> None:
@@ -112,9 +147,11 @@ def test_entity_rename_through_a_store(store: Any, wiki: Path) -> None:
     records = entity_rename.read_rename_provenance(store)
     assert records == entity_rename.read_rename_provenance(wiki)
     assert records and records[-1]["uid"] == "aaaa1111"
+    before = len(entity_rename.read_rename_provenance(store))
     assert entity_rename.record_rename_provenance(
         store, uid="aaaa1111", old_name="a", new_name="b", by="tester"
-    ) in (True, False)
+    )
+    assert len(entity_rename.read_rename_provenance(store)) == before + 1
 
 
 def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
@@ -192,16 +229,53 @@ def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:
         wiki, threshold=0.9, embedding_provider=embed  # type: ignore[arg-type]
     )
     assert [c.member_paths for c in clusters_store] == [c.member_paths for c in clusters_path]
+    assert [sorted(Path(p).name for p in c.member_paths) for c in clusters_store] == [
+        ["venture-a.md", "venture-b.md"]
+    ]
     assert wiki_dedupe._split_rejected_pairs([], by_store, store, config=None) == []
     assert wiki_dedupe.propose_wiki_page_merges(store, dry_run=True) == (
         wiki_dedupe.propose_wiki_page_merges(wiki.parent, dry_run=True)
     )
 
 
-def test_cluster_comparator_through_a_store(store: Any, wiki: Path) -> None:
+def test_find_wiki_page_clusters_passes_the_callers_config_to_the_reader(
+    store: Any, wiki: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The content reader is built with the caller's *config*, as it was before the rename."""
+    seen: list[Any] = []
+    real = wiki_dedupe.content_reader_for
+
+    def spy(root: Any, config: Any = None) -> Any:
+        seen.append(config)
+        return real(root, config)
+
+    monkeypatch.setattr(wiki_dedupe, "content_reader_for", spy)
+    config = {"librarian": {"wiki_dedupe_min_body_chars": 1}}
+    wiki_dedupe.find_wiki_page_clusters(store, threshold=0.9, config=config)
+    assert seen == [config]
+
+
+def test_cluster_comparator_through_a_store(store: Any, wiki: Path, content_reader: Any) -> None:
+    members = [
+        _am(wiki, "member-a.md", "claim A", content_reader),
+        _am(wiki, "member-b.md", "claim B", content_reader),
+    ]
+    client = _fake_client()
     with RunLock(wiki.parent) as lock:
-        out = run_cluster_comparator([], None, store=store, lock=lock)
-    assert out.outcomes == []
+        by_store = run_cluster_comparator(
+            members, client, config={"librarian": {}}, store=store, lock=lock
+        )
+        by_path = run_cluster_comparator(
+            members, client, config={"librarian": {}}, wiki_root=wiki, lock=lock
+        )
+    assert by_store.pair_count == by_path.pair_count == 1
+    assert len(by_store.outcomes) == 1
+    # The pair is settled once; the second call, by keyword, finds it already on the ledger.
+    assert {frozenset((a, b)) for a, b, _o in by_store.outcomes} == {
+        frozenset({"member-a", "member-b"})
+    }
+    assert by_path.outcomes == []
+    assert client.messages.create.call_count >= 1
 
 
 def test_merge_through_a_store(store: Any, tmp_path: Path) -> None:
@@ -210,9 +284,40 @@ def test_merge_through_a_store(store: Any, tmp_path: Path) -> None:
     assert merge.merge_clusters_to_wiki(store, auto_memory_files=[], dry_run=True) == (
         merge.merge_clusters_to_wiki(tmp_path, auto_memory_files=[], dry_run=True)
     )
+
+
+def test_compile_as_of_writes_to_a_scratch_directory_inside_the_store(
+    store: Any, tmp_path: Path
+) -> None:
+    """``--out`` under the knowledge root is allowed (only the live wiki is refused)."""
+    scope = "-Users-tester-Code-projectx"
+    members_dir = tmp_path / "raw" / "auto-memory" / scope
+    for name, extra in (("alpha", ""), ("bravo", "valid_until: 2024-12-31\n")):
+        _write(
+            members_dir / f"feedback_{name}.md",
+            f"---\nname: {name}\ndescription: {name}\ntype: feedback\n{extra}---\n"
+            f"{name.title()} guidance.\n",
+        )
+    _write(tmp_path / "athenaeum.yaml", "recall:\n  extra_intake_roots:\n    - raw/auto-memory\n")
+    _write(
+        tmp_path / "raw" / "_librarian-clusters.jsonl",
+        json.dumps(
+            {
+                "cluster_id": "projectx-0001",
+                "member_paths": [f"{scope}/feedback_alpha.md", f"{scope}/feedback_bravo.md"],
+                "centroid_score": 0.9,
+            }
+        )
+        + "\n",
+    )
     out_store = tmp_path / "out-store"
     out_path = tmp_path / "out-path"
-    merge.compile_as_of(store, date(2024, 6, 1), out_store)
-    merge.compile_as_of(tmp_path, date(2024, 6, 1), out_path)
-    assert sorted(p.name for p in out_store.iterdir()) == sorted(p.name for p in out_path.iterdir())
-    assert json.dumps([]) == "[]"
+    by_store = merge.compile_as_of(store, date(2024, 6, 1), out_store)
+    by_path = merge.compile_as_of(tmp_path, date(2024, 6, 1), out_path)
+    assert len(by_store) == len(by_path) == 1
+    names = sorted(p.name for p in out_store.iterdir())
+    assert names and names == sorted(p.name for p in out_path.iterdir())
+    text = "\n".join(p.read_text(encoding="utf-8") for p in out_store.glob("auto-*.md"))
+    assert "Alpha guidance" in text and "Bravo guidance" in text
+    with pytest.raises(ValueError, match="live wiki"):
+        merge.compile_as_of(store, date(2024, 6, 1), tmp_path / "wiki")

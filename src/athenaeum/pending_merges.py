@@ -405,9 +405,8 @@ def _prepend_archived(archive_path: Path, section: str) -> None:
 
 def _list_files(root: Path, *, recursive: bool = True) -> list[Path]:
     """Regular files under *root* as paths, sorted as :meth:`Path.rglob` results sort."""
-    listed = Path(root)
-    metas = storage.dir_view(listed).files.list("", recursive=recursive)
-    return sorted(listed / meta.key.name for meta in metas)
+    metas = storage.dir_view(root).files.list("", recursive=recursive)
+    return sorted(Path(root) / meta.key.name for meta in metas)
 
 
 # Same overall grammar as :data:`athenaeum.resolutions._WIKILINK_RE`

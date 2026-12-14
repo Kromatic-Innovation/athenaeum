@@ -50,7 +50,6 @@ dedupe,find_duplicate_persons,legacy_path,1
 dedupe,find_duplicate_persons,param:wiki_root,1
 dedupe,merge_duplicate_persons,legacy_path,1
 dedupe,merge_duplicate_persons,param:wiki_root,1
-dedupe,rewrite_references,legacy_path,1
 entity_rename,apply_rename,legacy_path,1
 entity_rename,build_rename_preview,legacy_path,1
 entity_rename,default_rename_provenance_path,legacy_path,1
@@ -97,9 +96,8 @@ memory_class_backfill,discover_wiki_pages,legacy_path,1
 memory_class_backfill,discover_wiki_pages,param:wiki_root,1
 merge,_off_corpus_erasure_class_slugs,legacy_path,1
 merge,_off_corpus_erasure_class_slugs,param:knowledge_root,1
-merge,_route_merged_entry_write,legacy_path,2
+merge,_route_merged_entry_write,legacy_path,1
 merge,_route_merged_entry_write,param:knowledge_root,1
-merge,_route_merged_entry_write,param:wiki_root,1
 merge,compile_as_of,legacy_path,1
 merge,merge_clusters_to_wiki,legacy_path,1
 merge,merge_clusters_to_wiki,param:knowledge_root,1
