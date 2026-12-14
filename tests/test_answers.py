@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -2635,14 +2634,12 @@ class TestStorageConflicts:
         text = archive.read_text()
         assert "raced-in entry" in text and "older entry" in text and "Acme Corp" in text
 
-    def test_answer_note_name_collision_takes_the_next_counter(
-        self, tmp_path: Path, store: Any
-    ) -> None:
+    def test_answer_note_name_collision_takes_the_next_counter(self, tmp_path: Path) -> None:
         import athenaeum.answers as answers_mod
 
         answers_dir = tmp_path / "raw" / "answers"
-        first = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "one")
-        second = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "two")
+        first = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "one")
+        second = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "two")
         assert (first, second) == (
             "20260101T000000Z-acme.md",
             "20260101T000000Z-acme-1.md",
@@ -2842,3 +2839,30 @@ class TestFreetextWritebackConflicts:
         assert len(seen) == 2 and "Added meanwhile." in seen[1]
         text = member.read_text(encoding="utf-8")
         assert "Added meanwhile." in text and "Proposed edit." in text
+
+
+class TestStoreAboveTheKnowledgeRoot:
+    """A store open at ``<root>`` while the wiki is ``<root>/knowledge/wiki`` (athenaeum#3903).
+
+    No store is open on ``<root>/knowledge``. The path-typed entry points take the
+    wiki and raw directories as given; a store-argument refusal at entry would make
+    ``ingest_answers`` raise and ``list_unanswered`` drop surface questions.
+    """
+
+    def test_ingest_answers_and_list_unanswered_take_the_paths_as_given(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        kr = tmp_path / "knowledge"
+        wiki = kr / "wiki"
+        wiki.mkdir(parents=True)
+        (kr / "raw" / "answers").mkdir(parents=True)
+        (wiki / "beta.md").write_text("---\nname: Acme\naccess: open\n---\nbody\n")
+        pending = wiki / "_pending_questions.md"
+        pending.write_text(
+            f'## [2026-07-30] Entity: "Acme" (from {wiki / "beta.md"})\n'
+            "- [ ] Which?\n**Conflict type**: value-mismatch\n**Description**: x.\n\n"
+        )
+
+        assert ingest_answers(pending, kr / "raw") == 0
+        listed = list_unanswered(pending, caller_audience={"public"}, knowledge_root=kr)
+        assert len(listed) == 1
