@@ -383,3 +383,21 @@ def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
         result = record_comparison(tmp_path, page_a, page_b, client=None, lock=lock)
     assert result["ok"] is True
     assert lookup_pair(tmp_path, make_pair_key(page_a.id, page_b.id)) is not None
+
+
+def test_record_comparison_memoizes_in_a_surface_ledger(store: Any, tmp_path: Path) -> None:
+    """A surface root of the open store reads and writes its own ledger, not ``<root>/wiki``'s."""
+    from athenaeum.comparator import record_comparison
+    from athenaeum.verdicts import lookup_pair, make_pair_key
+
+    surface = tmp_path / "excluded"
+    surface.mkdir(exist_ok=True)
+    page_a, page_b = _scoped_pair()
+    key = make_pair_key(page_a.id, page_b.id)
+    with RunLock(surface) as lock:
+        first = record_comparison(surface, page_a, page_b, client=None, lock=lock)
+        second = record_comparison(surface, page_a, page_b, client=None, lock=lock)
+    assert first["skipped"] is None
+    assert second["skipped"] == "fresh"
+    assert lookup_pair(surface, key) is not None
+    assert lookup_pair(tmp_path / "wiki", key) is None

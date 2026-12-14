@@ -1318,7 +1318,7 @@ def record_comparison(
         }
 
     ledger_outcome(
-        res.store,
+        wiki_path,
         page_a,
         page_b,
         outcome,
