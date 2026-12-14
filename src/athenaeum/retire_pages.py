@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
     settle_removed_uid_records_after_removal,
@@ -116,7 +117,10 @@ class RetireReport:
 
 
 def resolve_uids(
-    wiki_root: Path, uids: list[str]
+    store: storage.StoreArg | None,
+    uids: list[str],
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[list[RetireCandidate], list[UidResolutionError]]:
     """Resolve every uid in *uids* to exactly one wiki page.
 
@@ -136,11 +140,13 @@ def resolve_uids(
     per uid that resolved uniquely, in *uids* order (duplicates in *uids*
     collapse to one candidate). *errors* is empty iff every uid resolved.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     by_uid: dict[str, list[Path]] = {}
-    view = dir_view(wiki_root)
+    view = dir_view(wiki_path)
     if view.present():
         for found in view.files.list("", recursive=False, pattern="*.md"):
-            path = wiki_root / found.key.name
+            path = wiki_path / found.key.name
             if path.name.startswith("_"):
                 continue
             try:
@@ -170,9 +176,11 @@ def resolve_uids(
 
 
 def find_policy_protected(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     candidates: list[RetireCandidate],
     config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[tuple[RetireCandidate, Any]]:
     """Candidates an ``always`` relevance rule protects, with the rule (athenaeum#3152).
 
@@ -185,7 +193,8 @@ def find_policy_protected(
     """
     from athenaeum.relevance_policy import load_relevance_policy, protecting_rule
 
-    policy = load_relevance_policy(knowledge_root / "wiki")
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    policy = load_relevance_policy(storage.legacy_path(res, "knowledge_root") / "wiki")
     if not policy.present:
         return []
     out: list[tuple[RetireCandidate, Any]] = []
@@ -205,7 +214,12 @@ def describe_protection(cand: RetireCandidate, rule: Any) -> str:
     return f"{cand.uid}: protected by rule {rule.number} (line {rule.line}): {rule.describe()}"
 
 
-def build_retire_report(knowledge_root: Path, candidates: list[RetireCandidate]) -> RetireReport:
+def build_retire_report(
+    store: storage.StoreArg | None,
+    candidates: list[RetireCandidate],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> RetireReport:
     """Dry-run preview: the kill-list and the pending-merge proposals that
     reference each page — computed WITHOUT touching git or writing
     anything (issue athenaeum#1625 Plan step 3: "Dry run prints the
@@ -218,7 +232,8 @@ def build_retire_report(knowledge_root: Path, candidates: list[RetireCandidate])
     actually withdraws.
     """
     report = RetireReport(kill=list(candidates))
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    wiki_root = storage.legacy_path(res, "knowledge_root") / "wiki"
     retired_paths = [local.probe(c.path).resolved for c in candidates]
     merges_path = wiki_root / "_pending_merges.md"
     withdrawal = withdraw_pending_merges_for_retired_pages(
@@ -230,9 +245,10 @@ def build_retire_report(knowledge_root: Path, candidates: list[RetireCandidate])
 
 
 def apply_retirement(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     candidates: list[RetireCandidate],
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     config: dict[str, Any] | None = None,
     trailer: str | None = None,
@@ -269,8 +285,10 @@ def apply_retirement(
     if not candidates:
         return report
 
-    wiki_root = knowledge_root / "wiki"
-    kr = local.probe(knowledge_root).resolved
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kroot = storage.legacy_path(res, "knowledge_root")
+    wiki_root = kroot / "wiki"
+    kr = local.probe(kroot).resolved
     pairs: list[tuple[RetireCandidate, str]] = []
     for cand in candidates:
         try:
@@ -279,7 +297,7 @@ def apply_retirement(
             report.errors.append(f"{cand.path.name}: outside knowledge_root - not retired")
             continue
         # Issue athenaeum#2621: a page on a read-only surface is never retired.
-        refusal = refuse_read_only_write(cand.path, knowledge_root, config, op="retire")
+        refusal = refuse_read_only_write(cand.path, kroot, config, op="retire")
         if refusal is not None:
             report.errors.append(f"{cand.path.name}: {refusal}")
             continue
@@ -345,7 +363,7 @@ def apply_retirement(
             )
 
     archive_result = archive_via_two_commit_git_rm(
-        knowledge_root,
+        kroot,
         rel_paths,
         snapshot_message=(
             f"chore(retire-pages): provenance snapshot before retiring "
@@ -390,7 +408,7 @@ def apply_retirement(
             if not cand.settle_contacts:
                 continue
             settle_removed_uid_records_after_removal(
-                knowledge_root,
+                kroot,
                 cand.uid,
                 successor_uid=cand.successor_uid,
                 reason=REASON_PAGE_REMOVED,

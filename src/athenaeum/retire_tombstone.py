@@ -191,13 +191,12 @@ class _Page:
     uid: str
 
 
-def _scan(wiki_root: Path) -> list[_Page]:
+def _scan(view: storage.DirView) -> list[_Page]:
     out: list[_Page] = []
-    view = storage.dir_view(wiki_root)
     if not view.present():
         return out
     for found in view.files.list("", recursive=False, pattern="*.md"):
-        path = wiki_root / found.key.name
+        path = view.root / found.key.name
         if path.name.startswith("_"):
             continue
         try:
@@ -266,10 +265,10 @@ def _names_of(page: _Page) -> set[str]:
 
 
 def _pending_items(
-    wiki_root: Path, retired: list[_Page]
+    wiki_dir: Path, retired: list[_Page]
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """``(closable (id, why), left)`` pending-question items naming retired pages."""
-    path = wiki_root / "_pending_questions.md"
+    path = wiki_dir / "_pending_questions.md"
     if not local.probe(path).exists:
         return [], []
     ids = {page_id_for_path(p.path) for p in retired}
@@ -295,16 +294,19 @@ def _pending_items(
 
 
 def plan_tombstone_retirement(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     tokens: list[str],
     config: dict[str, Any] | None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     force: bool = False,
 ) -> TombstonePlan:
     """Resolve *tokens* (uids or filename stems), carry tombstones, preview withdrawals."""
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    wiki_dir = kdir / "wiki"
     plan = TombstonePlan()
-    pages = _scan(wiki_root)
+    pages = _scan(storage.dir_view(wiki_dir))
     named: list[_Page] = []
     seen: set[Path] = set()
     for token in tokens:
@@ -323,12 +325,12 @@ def plan_tombstone_retirement(
     for p, slug in carried:
         plan.entries.append(TombstoneEntry(p.path, p.uid, carried_with=slug))
     for e in plan.entries:
-        refusal = refuse_read_only_write(e.path, knowledge_root, config, op="retire")
+        refusal = refuse_read_only_write(e.path, kdir, config, op="retire")
         if refusal is not None:
             plan.refused.append(f"{e.path.name}: refused - {refusal}")
     cands = [RetireCandidate(uid=p.uid, path=p.path) for p in named if p.uid]
     try:
-        protected = find_policy_protected(knowledge_root, cands, config)
+        protected = find_policy_protected(res.store, cands, config)
     except RelevancePolicyError as exc:  # an invalid policy fails closed
         plan.errors.append(f"relevance policy could not be read: {exc}")
         protected = []
@@ -340,10 +342,10 @@ def plan_tombstone_retirement(
     if plan.entries and not plan.blocked:
         paths = [e.path for e in plan.entries]
         plan.withdrawn_merges = withdraw_pending_merges_for_retired_pages(
-            wiki_root / "_pending_merges.md", paths, reason="", apply=False
+            wiki_dir / "_pending_merges.md", paths, reason="", apply=False
         ).withdrawn
         closable, plan.left_items = _pending_items(
-            wiki_root, [p for p in pages if p.path in set(paths)]
+            wiki_dir, [p for p in pages if p.path in set(paths)]
         )
         plan.withdrawn_items = [f"{i}: {why}" for i, why in closable]
     return plan
@@ -387,8 +389,8 @@ def _edit_page(path: Path, edit: Any) -> bool:
     raise storage.ConflictError(f"{path} kept changing; not edited")
 
 
-def _commit(knowledge_root: Path, rels: list[str], message: str, report: TombstoneReport) -> None:
-    repo = _repository_at(knowledge_root)
+def _commit(kdir: Path, rels: list[str], message: str, report: TombstoneReport) -> None:
+    repo = _repository_at(kdir)
     if repo is None:
         return
     try:
@@ -397,14 +399,15 @@ def _commit(knowledge_root: Path, rels: list[str], message: str, report: Tombsto
         report.errors.append(f"commit failed: {exc} (the edits are on disk, uncommitted)")
 
 
-def _rel(knowledge_root: Path, path: Path) -> str:
-    return str(local.probe(path).resolved.relative_to(local.probe(knowledge_root).resolved))
+def _rel(kdir: Path, path: Path) -> str:
+    return str(local.probe(path).resolved.relative_to(local.probe(kdir).resolved))
 
 
 def apply_tombstone_retirement(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     plan: TombstonePlan,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     config: dict[str, Any] | None = None,
     index_rebuilder: Callable[[Path], None] | None = None,
@@ -419,7 +422,9 @@ def apply_tombstone_retirement(
     if plan.blocked:
         report.errors.append("plan is blocked - nothing retired")
         return report
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    wiki_dir = kdir / "wiki"
     at = now_iso()
     done: list[Path] = []
     try:
@@ -432,7 +437,7 @@ def apply_tombstone_retirement(
         return report
     paths = [e.path for e in plan.entries]
     extra: list[str] = []
-    merges_path = wiki_root / "_pending_merges.md"
+    merges_path = wiki_dir / "_pending_merges.md"
     try:
         withdrawal = withdraw_pending_merges_for_retired_pages(
             merges_path, paths, reason=reason, apply=True
@@ -442,13 +447,13 @@ def apply_tombstone_retirement(
         return report
     report.withdrawn_merges = withdrawal.withdrawn
     if withdrawal.applied:
-        extra.append(_rel(knowledge_root, merges_path))
+        extra.append(_rel(kdir, merges_path))
         archive = merges_path.parent / "_pending_merges_archive.md"
         if local.probe(archive).exists:
-            extra.append(_rel(knowledge_root, archive))
-    pages = [p for p in _scan(wiki_root) if p.path in set(paths)]
-    closable, _left = _pending_items(wiki_root, pages)
-    pending = wiki_root / "_pending_questions.md"
+            extra.append(_rel(kdir, archive))
+    pages = [p for p in _scan(storage.dir_view(wiki_dir)) if p.path in set(paths)]
+    closable, _left = _pending_items(wiki_dir, pages)
+    pending = wiki_dir / "_pending_questions.md"
     for item_id, why in closable:
         res = resolve_by_id(pending, item_id, f"withdrawn: {why}; retired: {reason}")
         if res.get("ok"):
@@ -456,11 +461,11 @@ def apply_tombstone_retirement(
         else:
             report.errors.append(f"{item_id}: could not be withdrawn: {res.get('message')}")
     if report.withdrawn_items:
-        extra.append(_rel(knowledge_root, pending))
+        extra.append(_rel(kdir, pending))
     if index_rebuilder is not None:
         try:
-            index_rebuilder(wiki_root)
-            extra.append(_rel(knowledge_root, wiki_root / "_index.md"))
+            index_rebuilder(wiki_dir)
+            extra.append(_rel(kdir, wiki_dir / "_index.md"))
         except OSError as exc:
             report.errors.append(f"wiki index rebuild failed: {exc}")
     forced = plan.forced_protected
@@ -470,8 +475,8 @@ def apply_tombstone_retirement(
             f"- {describe_protection(c, r)}\n" for c, r in forced
         )
     _commit(
-        knowledge_root,
-        [_rel(knowledge_root, p) for p in done] + extra,
+        kdir,
+        [_rel(kdir, p) for p in done] + extra,
         f"chore(retire): retire {len(done)} page(s) reversibly: {reason} (athenaeum#3560)" + note,
         report,
     )
@@ -480,18 +485,25 @@ def apply_tombstone_retirement(
 
         try:
             record_removal_override(
-                wiki_root, [(c.uid, r) for c, r in forced], command="retire"
+                wiki_dir, [(c.uid, r) for c, r in forced], command="retire"
             )
         except OSError as exc:
             log.warning("retire: override audit record not written: %s", exc)
     return report
 
 
-def plan_restore(knowledge_root: Path, tokens: list[str]) -> TombstonePlan:
+def plan_restore(
+    store: storage.StoreArg | None,
+    tokens: list[str],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> TombstonePlan:
     """Resolve *tokens* to retired pages; a named fold canonical restores its carried tombstones."""
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    wiki_dir = kdir / "wiki"
     plan = TombstonePlan()
-    pages = _scan(wiki_root)
+    pages = _scan(storage.dir_view(wiki_dir))
     named: list[_Page] = []
     seen: set[Path] = set()
     for token in tokens:
@@ -515,9 +527,10 @@ def plan_restore(knowledge_root: Path, tokens: list[str]) -> TombstonePlan:
 
 
 def apply_restore(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     plan: TombstonePlan,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     index_rebuilder: Callable[[Path], None] | None = None,
 ) -> TombstoneReport:
     """Restore every entry of *plan* byte for byte and commit once."""
@@ -525,7 +538,9 @@ def apply_restore(
     if plan.blocked:
         report.errors.append("plan is blocked - nothing restored")
         return report
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    wiki_dir = kdir / "wiki"
     done: list[Path] = []
     try:
         for e in plan.entries:
@@ -538,13 +553,13 @@ def apply_restore(
     extra: list[str] = []
     if index_rebuilder is not None:
         try:
-            index_rebuilder(wiki_root)
-            extra.append(_rel(knowledge_root, wiki_root / "_index.md"))
+            index_rebuilder(wiki_dir)
+            extra.append(_rel(kdir, wiki_dir / "_index.md"))
         except OSError as exc:
             report.errors.append(f"wiki index rebuild failed: {exc}")
     _commit(
-        knowledge_root,
-        [_rel(knowledge_root, p) for p in done] + extra,
+        kdir,
+        [_rel(kdir, p) for p in done] + extra,
         f"chore(retire): restore {len(done)} retired page(s) (athenaeum#3560)",
         report,
     )
