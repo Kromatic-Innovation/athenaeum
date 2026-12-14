@@ -109,3 +109,31 @@ def test_tilde_is_expanded_on_both_sides(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_no_explicit_wiki_root_is_never_refused() -> None:
     assert _refuse_external_wiki_root("run", None, Path("/nowhere")) is None
+
+
+def test_symlink_loop_wiki_root_gets_a_clean_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _wiki, _outside = _layout(tmp_path)
+    loop = root / "loop"
+    loop.symlink_to(loop)
+
+    assert main(_argv("repair", root, loop)) == 1
+    assert _MESSAGE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["repair", "dedupe-persons"])
+def test_wiki_root_alone_is_not_refused_for_repair_and_dedupe(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """These open the store owning ``<wiki-root>/..``, so no knowledge root means no check."""
+    _root, _wiki, outside = _layout(tmp_path)
+    argv = (
+        ["repair", "--tag-indent", "--wiki-root", str(outside)]
+        if command == "repair"
+        else ["dedupe", "persons", "--find", "--wiki-root", str(outside)]
+    )
+
+    main(argv)
+
+    assert _MESSAGE not in capsys.readouterr().err

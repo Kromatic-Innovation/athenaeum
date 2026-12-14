@@ -108,12 +108,14 @@ def _refuse_external_wiki_root(
     """
     if wiki_root is None or knowledge_root is None:
         return None
-    wiki = local.probe(Path(wiki_root).expanduser()).resolved
-    root = local.probe(Path(knowledge_root).expanduser()).resolved
+    wiki = Path(wiki_root).expanduser()
+    root = Path(knowledge_root).expanduser()
     try:
+        wiki = local.probe(wiki).resolved
+        root = local.probe(root).resolved
         inside = local.is_within(wiki, root)
         reason = ""
-    except local.LocalRefusal as exc:
+    except (OSError, RuntimeError, local.LocalRefusal) as exc:
         inside = False
         reason = f" ({exc})"
     if inside:
