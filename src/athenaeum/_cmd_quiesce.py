@@ -60,6 +60,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.quiesce import (
@@ -122,7 +123,11 @@ def _default_holder() -> str:
     return f"{user}@{socket.gethostname()}"
 
 
-def _read_on_disk_holder(knowledge_root: Path) -> str | None:
+def _read_on_disk_holder(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
     """Best-effort ``holder`` read for a refusal report (issue athenaeum#1965).
 
     Tolerant like :func:`athenaeum.quiesce.read_quiesce_state`'s own parse,
@@ -131,8 +136,12 @@ def _read_on_disk_holder(knowledge_root: Path) -> str | None:
     is called the file is known to still exist — this just re-reads the
     ``holder`` field to report it, without re-deriving activity/expiry.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     try:
-        text = local.text("quiesce_marker", root=knowledge_root).read()
+        text = local.text("quiesce_marker", root=knowledge_dir).read()
         raw = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
