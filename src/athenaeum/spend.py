@@ -127,7 +127,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import run_overrides, storage
+from athenaeum import run_overrides
 from athenaeum.clock import now_iso
 from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import (
@@ -140,6 +140,12 @@ from athenaeum.config import (
 )
 from athenaeum.request_context import current_caller
 from athenaeum.storage import BackendError, dir_view, local
+from athenaeum.storage.transition import (
+    LegacyWikiRoot,
+    StoreArg,
+    legacy_path,
+    merge_legacy,
+)
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
     from athenaeum.models import TokenUsage
@@ -504,10 +510,10 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
 
 
 def durable_ledger_path(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> Path:
     """Always ``<cache_dir>/spend.jsonl`` — NEVER ``<wiki_root>/``.
 
@@ -559,8 +565,8 @@ def resolve_ledger_path(
     config: dict[str, Any] | None = None,
     *,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StoreArg | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> Path:
     """Resolve the active ledger path: explicit override else the default.
 
@@ -805,9 +811,9 @@ def record_spend(
     files_processed: int | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Append one spend record for a finished pipeline run. Best-effort.
 
@@ -881,9 +887,9 @@ def record_spend_per_knob_provider(
     files_processed: int | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Split *usage* into one ledger row PER DISTINCT PROVIDER actually used
     this run (issue athenaeum#841 AC2), instead of :func:`record_spend`'s
@@ -1900,9 +1906,9 @@ def ceiling_tripped(
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> str | None:
     """Return a human reason when a configured spend ceiling is breached, else None.
 
@@ -2084,9 +2090,9 @@ def per_day_limit_reached(
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> str | None:
     """Return a reason when today's spend ALREADY meets a per-day limit, else None.
 
@@ -2324,10 +2330,10 @@ RESERVATION_STATE_SETTLED = "settled"
 
 
 def reservation_ledger_path(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> Path:
     """Always ``<cache_dir>/batch_reservations.jsonl`` — never ``wiki_root``.
 
@@ -2353,25 +2359,35 @@ def reservation_ledger_path(
     removed from *wiki_root*. ``_has_migrated_content`` is what gates that
     migration's "is there anything left to move" check.
     """
-    new_path = Path(
-        cache_dir if cache_dir is not None else default_cache_dir()
-    ) / RESERVATION_LEDGER_FILENAME
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    new_path = (
+        Path(cache_dir if cache_dir is not None else default_cache_dir())
+        / RESERVATION_LEDGER_FILENAME
     )
-    legacy_path = Path(wiki_dir) / RESERVATION_LEDGER_FILENAME
-    _migrate_legacy_ledger(legacy_path, new_path)
+    wiki_dir = legacy_path(merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root")
+    legacy_file = Path(wiki_dir) / RESERVATION_LEDGER_FILENAME
+    _migrate_legacy_ledger(legacy_file, new_path)
     return new_path
 
 
 def _append_reservation_record(
-    store: storage.StoreArg | None,
+    store: StoreArg | None,
     record: dict[str, Any],
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
-    path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    try:
+        path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    except TypeError as exc:
+        # The store argument names no usable wiki: fail open like the append below.
+        log.warning(
+            "could not resolve the batch-reservation ledger for %s (%s: %s) — the "
+            "ceiling check will be blind to this commitment (issue athenaeum#1147)",
+            record.get("batch_id"),
+            type(exc).__name__,
+            exc,
+        )
+        return False
     try:
         local.ledger("batch_reservations", cache_dir=path.parent).append_line(
             json.dumps(record, sort_keys=True) + "\n"
@@ -2390,7 +2406,7 @@ def _append_reservation_record(
 
 
 def record_reservation(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     batch_id: str,
     knob: str,
@@ -2402,7 +2418,7 @@ def record_reservation(
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Record a batch's committed-but-unbilled cost at SUBMIT time (AC2).
 
@@ -2440,7 +2456,7 @@ def record_reservation(
 
 
 def record_settlement(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     batch_id: str,
     knob: str,
@@ -2453,7 +2469,7 @@ def record_settlement(
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Supersede *batch_id*'s reservation with its actual cost (AC3, AC6).
 
@@ -2508,10 +2524,10 @@ def _accounting_day_key(
 
 
 def read_reservation_ledger(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read the reservation ledger, tolerating a torn trailing line (AC1).
 
@@ -2520,7 +2536,11 @@ def read_reservation_ledger(
     is still good data, and a ceiling check must never be broken by one torn
     line.
     """
-    path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    try:
+        path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    except TypeError as exc:
+        log.warning("batch-reservation ledger unresolvable (%s) — reading empty", exc)
+        return []
     try:
         text = local.ledger("batch_reservations", cache_dir=path.parent).read_all()
     except (OSError, local.LocalRefusal) as exc:
@@ -2541,10 +2561,10 @@ def read_reservation_ledger(
 
 
 def outstanding_reservations(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Reservations with no settlement yet, newest reservation per batch id.
 
@@ -2567,10 +2587,10 @@ def outstanding_reservations(
 
 
 def outstanding_reservation_usd(
-    store: storage.StoreArg | None = None,
+    store: StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> float:
     """Total committed-but-unbilled dollars across outstanding reservations."""
     total = 0.0
