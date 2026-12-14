@@ -749,21 +749,43 @@ def test_a_planted_extreme_date_cannot_stop_a_member_acting(install: Any, shared
     assert removal.effective and fp_c not in _members(shared, fp_a)
 
 
-def test_a_date_that_cannot_be_ordered_after_is_a_refusal_not_a_traceback(
+def test_an_accepted_writer_cannot_make_itself_unremovable_with_a_2999_self_accept(
     install: Any, shared: Path
 ) -> None:
-    cache_a, _ = install("a")
-    _, fp_c = install("c")
-    _accept(cache_a, shared, fp_c, "carol", at="2999-12-31T23:59:59.999999Z")
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
+    _accept(cache_c, shared, fp_c, "carol", at="2999-12-31T23:59:59.999999Z")  # self-accept
+    assert fp_c in _members(shared, fp_a)
+    removal = writers.remove(
+        fp_c,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_a,
+    )
+    assert removal.effective and fp_c not in _members(shared, fp_a)
+    # an accept cannot be dated after that removal, so it is refused, not written
     with pytest.raises(writers.WritersRefused, match="dated too late"):
-        writers.remove(
-            fp_c,
-            store_id=STORE,
-            store_root=shared,
-            context=access.context.cli(),
-            config={},
-            cache_dir=cache_a,
-        )
+        _accept(cache_a, shared, fp_c, "carol")
+    assert fp_c not in _members(shared, fp_a)
+
+
+def test_a_cycle_removal_does_not_remove_a_third_party_on_a_removed_writers_authority(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_x, fp_x = install("x")
+    cache_y, fp_y = install("y")
+    _, fp_z = install("z")
+    for fp, person in ((fp_x, "xan"), (fp_y, "yan"), (fp_z, "zed")):
+        _accept(cache_a, shared, fp, person, at="2026-01-01T00:00:00Z")
+    _remove(cache_x, shared, fp_y, "2026-01-02T00:00:00Z")
+    _remove(cache_y, shared, fp_x, "2026-01-02T00:00:01Z")
+    _remove(cache_y, shared, fp_z, "2026-01-02T00:00:02Z")  # y, being removed, removes z
+    members = _members(shared, fp_a)
+    assert fp_x not in members and fp_y not in members and members[fp_z] == "zed"
 
 
 def test_the_result_does_not_depend_on_listing_order(

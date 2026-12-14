@@ -162,9 +162,11 @@ def _parse_at(text: str) -> datetime:
     return when
 
 
-def _order(item: Introduction) -> tuple[datetime, str]:
-    """The order introductions apply in: ``at`` as an instant, then the record id."""
-    return (_parse_at(item.at), item.id)
+def _order(item: Introduction) -> tuple[datetime, int, str]:
+    """The order introductions apply in: ``at`` as an instant, then ``accept`` before
+    ``remove``, then the record id. A ``remove`` therefore wins a tie, so one dated at the
+    last accepted instant orders after every ``accept``, whatever its signer set."""
+    return (_parse_at(item.at), 1 if item.action == "remove" else 0, item.id)
 
 
 def _canonical(obj: Mapping[str, Any]) -> bytes:
@@ -587,12 +589,15 @@ def _next_at(
     fingerprint: str,
     now: datetime,
     honoured: Collection[str],
+    action: str,
 ) -> str:
     """A date strictly after every honoured introduction already in the store for *fingerprint*.
 
     *now* with microseconds, or one microsecond after the latest existing introduction of
     that fingerprint when *now* is not later (the same second, or a skewed peer's clock),
-    so an ``accept`` and a ``remove`` order as they were made. Only introductions whose
+    so an ``accept`` and a ``remove`` order as they were made. A ``remove`` that would pass
+    the last accepted date is dated at it and wins the tie, so no introduction can make a
+    writer unremovable. Only introductions whose
     signer is in *honoured* count: anyone who can write to the store can plant a signed
     record, and it must not decide how a member's act is dated. A date that cannot be
     produced is a :class:`WritersRefused`, never a traceback.
@@ -609,10 +614,15 @@ def _next_at(
     if latest is not None and now <= latest:
         now = latest + timedelta(microseconds=1)
     if now > _AT_LAST:
-        raise WritersRefused(
-            f"refused: an honoured introduction of {fingerprint} is dated too late to order "
-            "a new one after it; nothing was written"
-        )
+        if action == "remove":
+            # No signer-set date may stop a member removing a writer: a remove at the last
+            # accepted instant still orders after every accept (see _order).
+            now = _AT_LAST
+        else:
+            raise WritersRefused(
+                f"refused: an honoured introduction of {fingerprint} is dated too late to "
+                "order a new one after it; nothing was written"
+            )
     return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
@@ -662,7 +672,7 @@ def _write_introduction(
             acceptance=acceptance,
             local_members=seeds,
         )
-        when = _next_at(store_root, store_id, fingerprint, _utcnow(), honoured_now)
+        when = _next_at(store_root, store_id, fingerprint, _utcnow(), honoured_now, action)
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
     canonical = _canonical(payload)
     pub, sig = _sign(INTRODUCTION_DOMAIN, canonical, cache_dir)
@@ -851,7 +861,8 @@ def evaluate_introductions(
          The rest are applied: each adds to ``cancelled`` every ``accept`` for its
          fingerprint ordered before it by ``(at, id)``, and a remove that cancelled
          something makes its fingerprint ``dead``. When every candidate waits (writers
-         removing each other), all are applied: fail closed.
+         removing each other), the removals inside those cycles are applied (fail closed);
+         a removal by a cycle member of a writer outside it is not, and stays ignored.
 
     A removed writer's removals are ignored whatever their ``at``: ``at`` is set by the
     signer, so comparing it with the removal's date cannot be trusted. A removal made
@@ -908,7 +919,9 @@ def evaluate_introductions(
             for r in candidates
             if not any(o is not r and o.fingerprint == r.introducer for o in candidates)
         ]
-        for r in ready or candidates:
+        if not ready:
+            ready = _cycle_removes(candidates)
+        for r in ready:
             applied.add(r.id)
             hit = {
                 a.id for a in accepts if a.fingerprint == r.fingerprint and _order(a) < _order(r)
@@ -916,6 +929,29 @@ def evaluate_introductions(
             if hit:
                 cancelled |= hit
                 dead.add(r.fingerprint)
+
+
+def _cycle_removes(candidates: list[Introduction]) -> list[Introduction]:
+    """The candidates that remove a writer who, through other candidates, removes the signer.
+
+    Reached only when every candidate waits, which means writers remove each other.
+    Removals from a cycle to outside it (or downstream) are not among them: their signer is
+    being removed in this round, so they stay ignored.
+    """
+    reach: dict[str, set[str]] = {}
+    for r in candidates:
+        reach.setdefault(r.introducer, set()).add(r.fingerprint)
+    changed = True
+    while changed:
+        changed = False
+        for src, seen in reach.items():
+            grown = set(seen)
+            for mid in seen:
+                grown |= reach.get(mid, set())
+            if grown != seen:
+                reach[src] = grown
+                changed = True
+    return [r for r in candidates if r.introducer in reach.get(r.fingerprint, set())]
 
 
 def accepted_writers(

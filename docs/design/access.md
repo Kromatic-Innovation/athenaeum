@@ -496,7 +496,7 @@ counts (in the set, or this installation under `self-only`) and has not been
 removed are applied, each cancelling every `accept` of its fingerprint ordered
 before it by `(at, id)`. A remove whose signer another remove in the same round
 targets waits for the next round, when that signer is out and the remove is
-ignored; writers who remove each other are all removed. Rounds repeat until no
+ignored; writers who remove each other are all removed, but a removal by one of them of a writer outside the cycle is ignored like any other removal by a removed writer. Rounds repeat until no
 remove is left to apply, which ends because each round applies at least one.
 **Once a writer is removed, every `remove` it signed is ignored, whatever its
 `at`.** `at` is set by the signer, so comparing it with the date of the removal
@@ -504,13 +504,16 @@ cannot be trusted. A removal made earlier by a writer who was later removed has
 to be signed again by a current member. An `accept` ordered after a `remove`
 admits the fingerprint again, but a writer who was removed once stays unable to
 remove others. `at` only orders and is never compared with the current time;
-dates outside 2000 to 2999 are not accepted, so an extreme date cannot stop a
-member from dating a later introduction. `_store/members.yaml` is rewritten after each
+dates outside 2000 to 2999 are not accepted. Ties order `accept` before `remove`,
+and a `remove` that would have to be dated after 2999-12-31T23:59:59.999999Z is
+dated at that instant, so it orders after every `accept`. No introduction, by the
+target or by anyone else, can make a writer unremovable; the one cost is that once
+a `remove` sits at that instant no `accept` can be ordered after it. `_store/members.yaml` is rewritten after each
 accept or remove from the honoured set, for people to read; nothing reads it
 back. A new introduction is dated strictly after every existing one for the same
 fingerprint whose signer is honoured (microsecond resolution; one microsecond after
-the latest when the clock is not later; a date that cannot be produced is a
-refusal), and after writing, the store is re-evaluated: a result that
+the latest when the clock is not later; an `accept` that cannot be dated after the
+existing ones is a refusal), and after writing, the store is re-evaluated: a result that
 is not the intended one is reported as a refusal, not as success. An
 `access:` policy must describe the store in `stores:` with a `location`, and
 that one location is used both to authorize the act and to find the store's
