@@ -120,8 +120,6 @@ calibration,sample_tier_decision,wiki_root
 calibration,sample_triage_decision,wiki_root
 calibration,triage_confirmed_wrong_count,wiki_root
 calibration,triage_confirmed_wrong_threshold_breached,wiki_root
-comparator,ledger_outcome,wiki_root
-comparator,record_comparison,wiki_root
 compile_routing,resolve_correspondent_page,knowledge_root
 compile_routing,resolved_correspondent_uid,wiki_root
 compiled_exempt,_load,knowledge_root
@@ -540,11 +538,7 @@ raise_provenance,scan_raised_from,knowledge_root
 raise_retract,_protection,knowledge_root
 raise_retract,_remove,knowledge_root
 raise_retract,_withdraw,knowledge_root
-raise_retract,answer_retract,knowledge_root
 raise_retract,apply_retract,knowledge_root
-raise_supersede,_apply_supersede,knowledge_root
-raise_supersede,_hold,knowledge_root
-raise_supersede,apply_supersede,knowledge_root
 raw_screening,_fingerprint,knowledge_root
 raw_screening,_iter_raw_files,knowledge_root
 raw_screening,_ledger_object,knowledge_root

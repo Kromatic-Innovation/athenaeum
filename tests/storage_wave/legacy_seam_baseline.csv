@@ -55,6 +55,10 @@ clusters,resolve_cluster_threshold,legacy_path,1
 clusters,resolve_cluster_threshold,param:knowledge_root,1
 clusters,resolve_rotation_retention,legacy_path,1
 clusters,resolve_rotation_retention,param:knowledge_root,1
+comparator,ledger_outcome,legacy_path,1
+comparator,ledger_outcome,param:wiki_root,1
+comparator,record_comparison,legacy_path,1
+comparator,record_comparison,param:wiki_root,1
 contradictions,_parse_response,legacy_path,1
 contradictions,_parse_response,param:wiki_root,1
 contradictions,detect_contradictions,param:wiki_root,1

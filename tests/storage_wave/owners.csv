@@ -461,6 +461,7 @@ wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py
 wl1-wl3-librarian,tests/test_librarian_auto_memory.py
+wl1-wl3-librarian,tests/test_librarian_auto_memory_open_store.py
 wl1-wl3-librarian,tests/test_librarian_clusters.py
 wl1-wl3-librarian,tests/test_librarian_corrections.py
 wl1-wl3-librarian,tests/test_librarian_deadline.py
@@ -618,13 +619,11 @@ wb26-ops-health,tests/test_quiesce_single_writer.py
 wb20-raise-witness,tests/test_raise_acceptance.py
 wb20-raise-witness,tests/test_raise_acceptance_ledger.py
 wb06-answers,tests/test_raise_decision.py
-wb20-raise-witness,tests/test_raise_filing_checks.py
 wb20-raise-witness,tests/test_raise_ledger.py
 wb08-corrections,tests/test_raise_messages.py
 wa2-models,tests/test_raise_projection.py
 wb20-raise-witness,tests/test_raise_provenance.py
 wb20-raise-witness,tests/test_raise_retract.py
-wb20-raise-witness,tests/test_raise_supersede.py
 wa2-models,tests/test_raw_member_subject_population.py
 wa1-config,tests/test_raw_retention.py
 wx-shared,tests/test_read_blob_callers.py
