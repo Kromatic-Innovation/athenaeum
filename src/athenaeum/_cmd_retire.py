@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -336,9 +337,15 @@ def cmd_retire(args: argparse.Namespace) -> int:
 
 
 def _cmd_retire_reversible(
-    args: argparse.Namespace, knowledge_root: Path, cfg: dict[str, Any]
+    args: argparse.Namespace,
+    store: storage.StoreArg | None,
+    cfg: dict[str, Any],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """``--mode tombstone`` / ``--restore`` (athenaeum#3560). Same exit codes as above."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     from athenaeum.librarian import rebuild_index
     from athenaeum.retire_tombstone import (
         apply_restore,
@@ -356,9 +363,9 @@ def _cmd_retire_reversible(
         return 1
     tokens = _read_uids(args.uids)
     if restoring:
-        plan = plan_restore(knowledge_root, tokens)
+        plan = plan_restore(knowledge_path, tokens)
     else:
-        plan = plan_tombstone_retirement(knowledge_root, tokens, cfg, force=args.force_retire)
+        plan = plan_tombstone_retirement(knowledge_path, tokens, cfg, force=args.force_retire)
     for msg in (*plan.errors, *plan.refused):
         print(f"  ERR {msg}", file=sys.stderr)
     if plan.blocked:
@@ -397,16 +404,16 @@ def _cmd_retire_reversible(
                 print(f"    {line}")
     if not args.apply:
         return 2
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(knowledge_path, args, cfg)
     if isinstance(lock, int):
         return lock
-    facade_for(knowledge_root)  # athenaeum#3858: the tombstone and restore writes
+    facade_for(knowledge_path)  # athenaeum#3858: the tombstone and restore writes
     try:
         if restoring:
-            report = apply_restore(knowledge_root, plan, index_rebuilder=rebuild_index)
+            report = apply_restore(knowledge_path, plan, index_rebuilder=rebuild_index)
         else:
             report = apply_tombstone_retirement(
-                knowledge_root,
+                knowledge_path,
                 plan,
                 reason=args.reason,
                 config=cfg,
@@ -424,7 +431,7 @@ def _cmd_retire_reversible(
                     f"{len(report.withdrawn_items)} question/coordinate item(s)."
                 )
                 print("  Undo: `athenaeum retire --restore --uids <uid-or-stem> ... --apply`.")
-            rebuild_recall_index(knowledge_root, cfg, args)
+            rebuild_recall_index(knowledge_path, cfg, args)
         return 1 if report.errors else 0
     finally:
         lock.release()
