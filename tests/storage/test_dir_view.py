@@ -544,6 +544,74 @@ def test_a_vault_record_outside_a_declared_vault_is_stored_untouched(tmp_path: P
     del store
 
 
+def _unbound_knowledge_root(tmp_path: Path) -> Path:
+    """A knowledge root no store has been opened on: ``wiki/`` and ``raw/``, nothing else."""
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw").mkdir()
+    return root
+
+
+@pytest.mark.xfail(strict=True, reason="flip in the last child of athenaeum#3646")
+def test_unbound_view_cannot_write_store_content(tmp_path: Path) -> None:
+    """athenaeum#3646: a view no open store owns refuses a write of store content (anything
+    under a store's root, whatever its name) and writes nothing."""
+    root = _unbound_knowledge_root(tmp_path)
+    view = storage.dir_view(root / "wiki")
+    assert view._access("put", "a.md").facade is None  # no store owns it
+    with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+        view.pages.put("a.md", b"x")
+    assert not (root / "wiki" / "a.md").exists()
+    with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+        storage.write_file(root / "wiki" / "_attribution" / "_key", b"k")
+    assert not (root / "wiki" / "_attribution" / "_key").exists()
+
+
+def test_the_unbound_store_write_refusal_covers_every_write_under_a_store_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3646, with the refusal switched on: a write, append, move, delete or erase
+    under a store's root that no open store owns is refused and changes nothing, a name
+    with no namespace included; a write outside every store's root, or one an open store
+    owns, lands."""
+    monkeypatch.setattr(wiki_dir, "_REFUSE_UNBOUND_STORE_WRITES", True)
+    root = _unbound_knowledge_root(tmp_path)
+    wiki = storage.dir_view(root / "wiki")
+    (root / "wiki" / "old.md").write_bytes(b"old")
+    refusals = [
+        lambda: wiki.pages.put("a.md", b"x"),
+        lambda: wiki.files.put("_attribution/_key", b"k"),  # no namespace: still store content
+        lambda: wiki.files.append("_log.jsonl", b"{}\n"),
+        lambda: wiki.files.move("old.md", "new.md"),
+        lambda: wiki.pages.delete("old.md"),
+        lambda: storage.dir_view(root).files.put(".dot", b"d"),  # the root itself
+        lambda: storage.dir_view(root / "raw" / "deep").files.put("n.md", b"n"),
+        lambda: storage.erase_file(root / "wiki" / "old.md"),
+        lambda: storage.redact_file(root / "wiki" / "old.md", b"r"),
+    ]
+    for refused in refusals:
+        with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+            refused()
+    assert sorted(p.name for p in (root / "wiki").rglob("*")) == ["old.md"]
+    assert (root / "wiki" / "old.md").read_bytes() == b"old"
+    assert not (root / ".dot").exists()
+    assert not (root / "raw" / "deep").exists()
+
+    loose = tmp_path / "loose"  # no wiki/ or raw/ above it: no store's content
+    storage.dir_view(loose).pages.put("fresh.md", b"x")
+    assert (loose / "fresh.md").read_bytes() == b"x"
+
+    store = storage.open_facade(
+        {"storage": {"history": "none"}}, root, cache_dir=tmp_path / "cache"
+    )
+    with acting_as(Caller.system("cli")):
+        wiki.pages.put("a.md", b"x")
+        wiki.files.put("_attribution/_key", b"k")
+    assert (root / "wiki" / "a.md").read_bytes() == b"x"
+    assert (root / "wiki" / "_attribution" / "_key").read_bytes() == b"k"
+    del store
+
+
 def test_a_note_under_an_extra_intake_root_gets_the_raw_treatment(tmp_path: Path) -> None:
     """athenaeum#3225 (athenaeum#3522 audit group ``intake/<source>/*.md``): a note below a
     relative ``recall.extra_intake_roots`` entry is a raw note, so a private value in it

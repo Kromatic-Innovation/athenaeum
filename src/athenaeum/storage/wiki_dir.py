@@ -431,6 +431,65 @@ def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join([*lines, total]) + "\n"
 
 
+#: athenaeum#3646: refuse a write through a view no open store owns when it lands under a
+#: store's root (:func:`_refuse_unbound_store_write`). Off until every writer runs under an
+#: open store; the last child of athenaeum#3646 turns it on and then removes the switch. It is
+#: private on purpose: no public parameter may select, skip or weaken a view's checks.
+_REFUSE_UNBOUND_STORE_WRITES = False
+
+#: The directories whose presence marks a knowledge root (a store's root on disk).
+_STORE_ROOT_MARKERS = ("wiki", "raw")
+
+
+def _store_root_of(target: str) -> str | None:
+    """The root of the store that holds the path *target*, or ``None`` when there is none.
+
+    A store's root is a registered store location (:func:`local.store_locations`) or a
+    knowledge root: the nearest directory above *target* that holds ``wiki/`` or ``raw/``.
+    The search never reaches the home directory or the filesystem root. Everything under a
+    store's root is store content, whatever its name (operator ruling on athenaeum#3646,
+    2026-12-14): pages, ledgers, dot-files and internal files such as ``_attribution/_key``.
+    """
+    absolute = os.path.abspath(target)
+    try:
+        for location in local.store_locations():
+            if paths.is_within_path(absolute, location):
+                return os.fspath(location)
+    except paths.PathRefused:
+        return None  # _access has already refused a target that cannot be resolved
+    stop = {i for i in (_ident(os.path.expanduser("~")), _ident(os.sep)) if i is not None}
+    candidate = os.path.dirname(absolute)
+    while True:
+        if _ident(candidate) in stop:
+            return None
+        if any(os.path.isdir(os.path.join(candidate, m)) for m in _STORE_ROOT_MARKERS):
+            return candidate
+        parent = os.path.dirname(candidate)
+        if parent == candidate:
+            return None
+        candidate = parent
+
+
+def _refuse_unbound_store_write(view: DirView, access: _Access, name: str) -> None:
+    """Refuse a write of store content that no open store owns (athenaeum#3646).
+
+    A view no store owns has no configuration, no authorizer and no classifier, so a write
+    there could be neither gated nor screened. When :data:`_REFUSE_UNBOUND_STORE_WRITES` is
+    on, such a write under a store's root (:func:`_store_root_of`) raises
+    :class:`~athenaeum.storage.local.LocalRefusal` before anything changes; a write outside
+    every store's root is not store content and is unaffected.
+    """
+    if not _REFUSE_UNBOUND_STORE_WRITES or access.facade is not None:
+        return
+    root = _store_root_of(os.path.join(os.fspath(view.root), name))
+    if root is not None:
+        raise local.LocalRefusal(
+            f"{name!r} under {os.fspath(view.root)!r} is refused: it is store content (under "
+            f"the store root {root!r}) and no open store owns it, so the write could not be "
+            "gated or screened; open the store first (storage.facade_for)"
+        )
+
+
 def _view_write(
     view: DirView,
     op: str,
@@ -450,9 +509,12 @@ def _view_write(
     source's). Nothing else in this module calls a backend write. A put over an existing
     object and an overwriting move first file the replaced bytes in the undo area
     (:func:`_view_undo`, athenaeum#3790); an append replaces nothing. *erasure* is set
-    only by :func:`redact_file`: a redaction keeps no copy of the bytes it replaces.
+    only by :func:`redact_file`: a redaction keeps no copy of the bytes it replaces. A
+    write of store content that no open store owns is refused first
+    (:func:`_refuse_unbound_store_write`).
     """
     access = view._access("put", name)
+    _refuse_unbound_store_write(view, access, name)
     engine = access.engine
     if op == "move":
         assert src is not None
@@ -547,8 +609,10 @@ def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
 
 
 def _view_delete(view: DirView, name: str, expect: str | object) -> bool:
-    """Every delete of a view: gate, the undo copy, then the one backend delete."""
+    """Every delete of a view: gate, the unbound-write refusal, the undo copy, then the one
+    backend delete."""
     access = view._access("delete", name)
+    _refuse_unbound_store_write(view, access, name)
     _view_undo(view, access, name)
     return access.engine.delete(name, expect)
 
@@ -1606,6 +1670,7 @@ def erase_file(path: str | os.PathLike[str]) -> bool:
     # Gated as ``erase`` before anything changes: no undo copy is kept and earlier ones go.
     view._access("erase", name)
     access = view._access("delete", name)
+    _refuse_unbound_store_write(view, access, name)
     removed = access.engine.delete(name, ANY)
     if access.facade is not None:
         access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))
