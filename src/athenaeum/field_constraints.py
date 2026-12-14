@@ -216,7 +216,11 @@ def load_field_constraints(
     every check/guard function below fast-returns on an empty tuple before
     examining a single page.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError:
+        # The seam refuses a path inside a store's wiki; this loader is fail-open.
+        return ()
     try:
         data = storage.dir_view(storage.legacy_path(res, "wiki_root")).schema.read(
             FIELD_CONSTRAINTS_FILENAME
