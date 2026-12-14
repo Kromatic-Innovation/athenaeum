@@ -149,7 +149,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import access
+from athenaeum import access, storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.auto_apply import enact_verdict_effect
 from athenaeum.cluster_comparator import (
@@ -438,7 +438,7 @@ def _chunk_page_text(text: str, *, chunk_chars: int = _CHUNK_CHARS) -> list[str]
 
 
 def discover_wiki_dedupe_candidates(
-    wiki_root: Path,
+    store: storage.StoreArg,
     *,
     config: dict[str, Any] | None = None,
     reader: ContentReader,
@@ -479,6 +479,8 @@ def discover_wiki_dedupe_candidates(
 
     Returns records sorted by filename for deterministic ordering.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     if not local.probe(wiki_root).is_dir:
         return []
 

@@ -2134,14 +2134,19 @@ def default_supersession_log_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / SUPERSESSION_LOG_FILENAME
 
 
-def _append_jsonl_line(path: Path, line: str, *, root: Path | None = None) -> None:
+def _append_jsonl_line(
+    path: Path, line: str, *, store: storage.StoreArg | None = None
+) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync).
 
-    A ledger inside the contacts surface *root* goes through that directory's
-    view; an arbitrary ``log_path`` goes through :func:`athenaeum.storage.append_file`.
+    A ledger inside the contacts surface *store* (a store, or the directory of that
+    surface) goes through that directory's view; an arbitrary ``log_path`` goes through
+    :func:`athenaeum.storage.append_file`.
     """
     data = line.encode("utf-8")
-    if root is not None:
+    if store is not None:
+        res = storage.merge_legacy(store, kind="wiki_root")
+        root = storage.legacy_path(res, "wiki_root")
         try:
             relative = Path(path).relative_to(root)
         except ValueError:
@@ -2202,7 +2207,7 @@ def append_observation(
         else default_observation_log_path(contacts_root)
     )
     _append_jsonl_line(
-        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+        target, json.dumps(record, separators=(",", ":")) + "\n", store=Path(contacts_root)
     )
     return Observation(
         obs_id=obs_id,
@@ -2249,7 +2254,7 @@ def append_supersession(
         else default_supersession_log_path(contacts_root)
     )
     _append_jsonl_line(
-        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+        target, json.dumps(record, separators=(",", ":")) + "\n", store=Path(contacts_root)
     )
     return Supersession(
         retracts=record["retracts"], reason=record["reason"], at=record["at"]
@@ -5506,7 +5511,7 @@ def retire_contact_record(
     _append_jsonl_line(
         default_record_retirement_log_path(root),
         json.dumps(row, separators=(",", ":")) + "\n",
-        root=root,
+        store=root,
     )
     return RecordRetirement(
         record=src,
