@@ -2666,6 +2666,44 @@ def remove_config(root: Path | str) -> None:
     _locate(_config_kind(), root=root).unlink(missing_ok=True)
 
 
+#: The minimal ``athenaeum.yaml`` a store writes when it is opened without one
+#: (athenaeum#3646). It sets nothing, so the store keeps its defaults; it marks the
+#: directory as a store's root, so a write under it through a view no open store owns
+#: is refused. ``athenaeum init`` replaces it with the full default configuration.
+STORE_MARKER_CONFIG = (
+    "# athenaeum store configuration.\n"
+    "# Written when this store was first opened without one: it marks this directory as\n"
+    "# a store's root. It sets nothing; add settings below, or run `athenaeum init` to\n"
+    "# replace it with the commented default configuration.\n"
+)
+
+
+def ensure_config_marker(root: Path | str) -> bool:
+    """Write :data:`STORE_MARKER_CONFIG` as ``athenaeum.yaml`` at *root* when there is none.
+
+    Create-only: an existing file (a configuration, or a marker) is never touched, even
+    one written by another process a moment earlier. ``True`` when this call wrote it.
+    The root itself must exist.
+    """
+    path = _locate(_config_kind(), root=root)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, STORE_MARKER_CONFIG.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return True
+
+
+def is_config_marker(root: Path | str) -> bool:
+    """Whether ``athenaeum.yaml`` at *root* is exactly the marker a store opening wrote."""
+    return read_config(root) == STORE_MARKER_CONFIG
+
+
 #: Named system files :func:`system_file_target` may resolve. Callers name the
 #: file; only this table holds the path.
 _SYSTEM_FILES: Mapping[str, str] = {"localtime": "/etc/localtime"}

@@ -106,9 +106,9 @@ Privacy (athenaeum#3221)
     owns and that lands under a store's root (a registered store location, or the
     nearest directory holding the store's ``athenaeum.yaml``, judged where symlinks lead),
     whatever the name, is refused
-    (:func:`_refuse_unbound_store_write`, athenaeum#3646). That refusal is switched off
-    until every writer runs under an open store; until then such a write stores the
-    bytes it is given. A write outside every store's root is not store content and is
+    (:func:`_refuse_unbound_store_write`, athenaeum#3646) and writes nothing. Opening a
+    store writes a minimal ``athenaeum.yaml`` when it has none, so every store in use
+    carries its marker. A write outside every store's root is not store content and is
     stored as given. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
@@ -339,8 +339,8 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
 
     A view no facade owns has no configuration and no classifier, so it cannot screen:
     its bytes are stored as given. A write of store content there is refused before this
-    step once :data:`_REFUSE_UNBOUND_STORE_WRITES` is on (athenaeum#3646); what reaches
-    this step unbound is then a write outside every store's root.
+    step (:func:`_refuse_unbound_store_write`, athenaeum#3646), so what reaches this step
+    unbound is a write outside every store's root.
     """
     store = access.facade
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
@@ -438,12 +438,6 @@ def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join([*lines, total]) + "\n"
 
 
-#: athenaeum#3646: refuse a write through a view no open store owns when it lands under a
-#: store's root (:func:`_refuse_unbound_store_write`). Off until every writer runs under an
-#: open store; the last child of athenaeum#3646 turns it on and then removes the switch. It is
-#: private on purpose: no public parameter may select, skip or weaken a view's checks.
-_REFUSE_UNBOUND_STORE_WRITES = False
-
 #: The file that marks a directory as a store's root on disk: the store's own
 #: configuration (the ``config`` kind of :mod:`athenaeum.storage.local`, anchored at the root).
 _STORE_ROOT_MARKER = "athenaeum.yaml"
@@ -461,15 +455,17 @@ def _store_root_of(target: str) -> str | None:
     file (``athenaeum.yaml``). Decided by identity, as :mod:`athenaeum.storage.paths`
     decides containment: the deepest existing directory the kernel reaches for *target*
     (symlinks and ``..`` in the kernel's order) is opened and its ancestors are walked by
-    descriptor, so a symlinked view is judged where it leads. The walk never reaches the
-    home directory or the filesystem root. A path the kernel cannot resolve (a symlink
+    descriptor, so a symlinked view is judged where it leads; every directory up to the
+    filesystem root is checked, the home directory included (a store may be rooted there).
+    A path the kernel cannot resolve (a symlink
     loop, ``..`` through a missing directory) is not provably outside, so it counts as
     store content, as :func:`local._refuse_in_store` decides. Everything under a store's
     root is store content, whatever its name (operator ruling on athenaeum#3646,
     2026-12-14): pages, ledgers, dot-files and internal files such as
     ``_attribution/_key``.
     """
-    absolute = os.path.abspath(target)
+    # Never collapsed lexically: ``a/link/..`` is wherever the kernel says, not ``a``.
+    absolute = target if os.path.isabs(target) else os.path.join(os.getcwd(), target)
     try:
         fd, rest = paths._containing_dir(absolute)
     except (paths.PathRefused, OSError):
@@ -478,8 +474,7 @@ def _store_root_of(target: str) -> str | None:
         for location in local.store_locations():
             if paths.is_within_path(absolute, location):
                 return os.fspath(location)
-        stop = {i for i in (_ident(os.path.expanduser("~")), _ident(os.sep)) if i is not None}
-        levels = _marked_ancestor(fd, stop)
+        levels = _marked_ancestor(fd)
         if levels is None:
             return None
         # Named for the message only (the decision was made by identity above): the
@@ -497,16 +492,14 @@ def _store_root_of(target: str) -> str | None:
         os.close(fd)
 
 
-def _marked_ancestor(fd: int, stop: set[tuple[int, int]]) -> int | None:
+def _marked_ancestor(fd: int) -> int | None:
     """How many levels above *fd* the nearest directory holding the store's marker is,
-    walking by descriptor and stopping at *stop* and the filesystem root."""
+    walking by descriptor up to the filesystem root."""
     cur = os.dup(fd)
     levels = 0
     try:
         while True:
             here = paths.identity(cur)
-            if here in stop:
-                return None
             try:
                 marker = os.stat(_STORE_ROOT_MARKER, dir_fd=cur)
             except (FileNotFoundError, NotADirectoryError):
@@ -556,13 +549,13 @@ def _refuse_unbound_store_write(view: DirView, access: _Access, name: str) -> No
     """Refuse a write of store content that no open store owns (athenaeum#3646).
 
     A view no store owns has no configuration, no authorizer and no classifier, so a write
-    there could be neither gated nor screened. When :data:`_REFUSE_UNBOUND_STORE_WRITES` is
-    on, such a write under a store's root (:func:`_store_root_of`) raises
+    there could be neither gated nor screened. Such a write under a store's root
+    (:func:`_store_root_of`) raises
     :class:`~athenaeum.storage.local.UnboundStoreWrite` (a
     :class:`~athenaeum.storage.local.LocalRefusal`) before anything changes; a write
     outside every store's root is not store content and is unaffected.
     """
-    if not _REFUSE_UNBOUND_STORE_WRITES or access.facade is not None:
+    if access.facade is not None:
         return
     root = _store_root_of(os.path.join(os.fspath(view.root), name))
     if root is not None:

@@ -471,6 +471,37 @@ def _with_modes(
     return out
 
 
+def _mark_store_root(locations: Mapping[str, _Location]) -> None:
+    """Write the store's marker (a minimal ``athenaeum.yaml``) at the knowledge root when
+    it has none (operator ruling on athenaeum#3646, 2026-12-14).
+
+    Every store in use then carries its marker, so a write under it through a view no
+    open store owns is refused (:func:`athenaeum.storage.wiki_dir._store_root_of`). An
+    existing file is never touched. A main store in memory, or a root that does not
+    exist, has nothing to mark. A root that cannot be written (a read-only mount opened
+    for reading) is not refused for it: the failure is logged once per root.
+    """
+    main = locations.get(DEFAULT_ADAPTER_NAME)
+    if main is None or main.root is None or not os.path.isdir(main.root):
+        return
+    try:
+        local.ensure_config_marker(main.root)
+    except OSError as exc:
+        key = os.fspath(main.root)
+        if key not in _MARKER_FAILURES:
+            _MARKER_FAILURES.add(key)
+            _log.warning(
+                "could not write the store marker athenaeum.yaml at %s (%s); writes under "
+                "it through a view no open store owns are not detected",
+                key,
+                exc,
+            )
+
+
+#: Roots whose marker could not be written, so the warning is logged once.
+_MARKER_FAILURES: set[str] = set()
+
+
 def open_store(
     config: dict[str, Any] | None,
     knowledge_root: Path | str,
@@ -622,6 +653,7 @@ def open_store(
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
         _describe(store, config, Path(os.path.abspath(root)), options)
+        _mark_store_root(locations)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
