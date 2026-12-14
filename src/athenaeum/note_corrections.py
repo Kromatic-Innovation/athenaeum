@@ -124,6 +124,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from athenaeum import storage
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.page_decompose import (
@@ -530,7 +531,9 @@ def _parse_sections(body: str) -> dict[str, SectionSpan]:
 
 
 
-def previously_applied(wiki_root: Path, batch_id: str) -> bool:
+def previously_applied(
+    store: storage.StoreArg | None, batch_id: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> bool:
     """True when *batch_id* already has a ledger line (issue athenaeum#1976
     idempotency — see the module docstring).
 
@@ -540,8 +543,11 @@ def previously_applied(wiki_root: Path, batch_id: str) -> bool:
     (the one torn-write case :func:`athenaeum.storage.filestore.append_line_durable`'s
     own docstring allows) never blocks a fresh batch.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
-        data = dir_view(wiki_root).files.read(NOTE_CORRECTIONS_LEDGER_FILENAME)
+        data = dir_view(storage.legacy_path(res, "wiki_root")).files.read(
+            NOTE_CORRECTIONS_LEDGER_FILENAME
+        )
     except (OSError, local.LocalRefusal, BackendKeyError, ConflictError):
         return False
     if data is None:
@@ -625,10 +631,18 @@ def _put_if_unchanged(path: Path, text: str, version: str) -> None:
     dir_view(path.parent).files.put(path.name, text.encode("utf-8"), expect=version)
 
 
-def append_note_corrections_ledger(wiki_root: Path, outcome: CorrectionOutcome) -> None:
+def append_note_corrections_ledger(
+    store: storage.StoreArg | None,
+    outcome: CorrectionOutcome,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     record = build_ledger_record(outcome)
     line = json.dumps(record, sort_keys=True) + "\n"
-    dir_view(wiki_root).files.append(NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8"))
+    dir_view(storage.legacy_path(res, "wiki_root")).files.append(
+        NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8")
+    )
 
 
 # --- body arithmetic ---------------------------------------------------------
@@ -815,21 +829,24 @@ def _resolve(
 
 
 def dry_run_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     envelope: BatchEnvelope,
     *,
     index: EntityIndex | None = None,
     config: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DryRunReport:
     """``--dry-run``: counts only (AC4). Never reads or writes a target
     page's content, and never writes anything — including the ledger.
     """
     from athenaeum.config import resolve_page_flag_bytes, resolve_page_size_threshold_chars
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     idx = (
         index
         if index is not None
-        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+        else load_entity_index(wiki, reader=content_reader_for(wiki.parent))
     )
     source_path = idx.get_by_uid(envelope.source_uid)
     if source_path is None:
@@ -841,7 +858,7 @@ def dry_run_report(
     text_before = _read_text(source_path)
     bytes_before = len(text_before.encode("utf-8"))
 
-    if previously_applied(wiki_root, envelope.batch_id):
+    if previously_applied(wiki, envelope.batch_id):
         return DryRunReport(
             batch_id=envelope.batch_id,
             records_total=len(envelope.records),
@@ -915,11 +932,12 @@ def dry_run_report(
 
 
 def apply_batch(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     envelope: BatchEnvelope,
     *,
     index: EntityIndex | None = None,
     today: str | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> CorrectionOutcome:
     """Apply *envelope*: every id resolves against one snapshot, every
     check passes, before any write (AC1/AC5). Raises
@@ -929,14 +947,16 @@ def apply_batch(
     re-planned (5 attempts), and :class:`~athenaeum.storage.ConflictError`
     is raised if the pages never settle.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     idx = (
         index
         if index is not None
-        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+        else load_entity_index(wiki, reader=content_reader_for(wiki.parent))
     )
     stamp = today if today is not None else date.today().isoformat()
 
-    if previously_applied(wiki_root, envelope.batch_id):
+    if previously_applied(wiki, envelope.batch_id):
         source_path = idx.get_by_uid(envelope.source_uid)
         body_chars = 0
         if source_path is not None:
@@ -961,9 +981,9 @@ def apply_batch(
     # earlier attempt already wrote is not written again.
     landed: set[Path] = set()
     for _ in range(_REPLAN_ATTEMPTS):
-        outcome = _plan_and_commit(wiki_root, envelope, idx, source_path, stamp, landed)
+        outcome = _plan_and_commit(res.store, envelope, idx, source_path, stamp, landed)
         if outcome is not None:
-            append_note_corrections_ledger(wiki_root, outcome)
+            append_note_corrections_ledger(wiki, outcome)
             return outcome
     raise ConflictError(
         f"the pages of note-correction batch {envelope.batch_id} kept changing; "
@@ -989,7 +1009,7 @@ def _already_on_target(
 
 
 def _plan_and_commit(
-    wiki_root: Path,
+    store: storage.StoreArg,
     envelope: BatchEnvelope,
     idx: EntityIndex,
     source_path: Path,
