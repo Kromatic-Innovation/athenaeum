@@ -575,14 +575,14 @@ def fold_target_resolves(
 
     if bare_path is None:
         raise TypeError("fold_target_resolves() missing the required bare_path")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(res, "wiki_root")
         return (
             local.probe(wiki_path / f"{slugify(bare_path.stem)}.md").resolved
             == local.probe(bare_path).resolved
         )
-    except (OSError, TypeError):  # pragma: no cover - defensive, mirrors name_collisions
+    except OSError:  # pragma: no cover - defensive, mirrors name_collisions
         return False
 
 

@@ -125,6 +125,10 @@ def test_fold_target_resolves_takes_a_store_or_the_old_keyword(store: Any, tmp_p
     assert fold_target_resolves(wiki_root=wiki, bare_path=bare) is True
     with pytest.raises(TypeError):
         fold_target_resolves(store)
+    with pytest.raises(TypeError, match="a store is required"):
+        fold_target_resolves(bare_path=bare)
+    with pytest.raises(TypeError, match="not both"):
+        fold_target_resolves(store, bare, wiki_root=wiki)
 
 
 def test_uid_collisions_take_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:
