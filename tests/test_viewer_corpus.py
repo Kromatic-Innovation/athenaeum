@@ -979,3 +979,28 @@ def test_index_and_resolve_for_the_wiki_directory_of_an_open_store(
     index = build_uid_index(wiki)
     assert index["aaaaaaaa"] == [str(path)]
     assert resolve_path("aaaaaaaa", wiki_root=wiki) == path.resolve()
+
+
+def test_a_surface_root_passed_as_the_wiki_root_reads_only_that_surface(
+    tmp_path: Path,
+) -> None:
+    """A store open at the root and its ``excluded/`` surface as the wiki side, twice."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    cfg = {"storage": {"history": "none"}}
+    main = _page(tmp_path / "wiki", "aaaaaaaa", "main-page", name="Main")
+    surface = _page(tmp_path / "excluded", "bbbbbbbb", "hidden-page", name="Hidden")
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade(cfg, tmp_path, create=True)
+        try:
+            for _ in range(2):
+                index = build_uid_index(tmp_path / "excluded")
+                assert set(index) == {"bbbbbbbb", "bbbbbbbb-hidden-page.md"}
+                assert index["bbbbbbbb"] == [str(surface)]
+                found = resolve_path("bbbbbbbb", wiki_root=tmp_path / "excluded")
+                assert found == surface.resolve()
+                assert resolve_path("aaaaaaaa", wiki_root=tmp_path / "excluded") is None
+            assert main.exists()
+        finally:
+            assert facade is not None
