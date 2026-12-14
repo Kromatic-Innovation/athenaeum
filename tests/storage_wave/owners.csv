@@ -461,6 +461,7 @@ wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py
 wl1-wl3-librarian,tests/test_librarian_auto_memory.py
+wl1-wl3-librarian,tests/test_librarian_auto_memory_open_store.py
 wl1-wl3-librarian,tests/test_librarian_clusters.py
 wl1-wl3-librarian,tests/test_librarian_corrections.py
 wl1-wl3-librarian,tests/test_librarian_deadline.py
