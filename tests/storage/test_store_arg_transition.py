@@ -329,6 +329,10 @@ def test_one_knowledge_root_named_three_ways_is_one_store(tmp_path: Path) -> Non
     assert os.path.samefile(storage.legacy_path(resolved, "wiki_root"), kb / "wiki")
     assert os.path.samefile(storage.legacy_path(resolved, "raw_root"), kb / "raw")
     assert [i.meta.key.name for i in resolved.store.pages.list()] == ["p.md"]
+    # one knowledge_root alone is the same kind of detached store: wiki/ and raw/ live under it
+    alone = storage.merge_legacy(None, knowledge_root=kb)
+    assert os.path.samefile(storage.legacy_path(alone, "wiki_root"), kb / "wiki")
+    assert os.path.samefile(storage.legacy_path(alone, "knowledge_root"), kb)
     # without a knowledge_root, the siblings still name one tree; the first keyword's location rules
     pair = storage.merge_legacy(None, wiki_root=kb / "wiki", raw_root=kb / "raw")
     assert pair.location == DEFAULT_ADAPTER_NAME

@@ -730,7 +730,12 @@ def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) ->
     return found
 
 
-def find_identity_pages(merge_target_name: str, store: storage.StoreArg) -> list[Path]:
+def find_identity_pages(
+    merge_target_name: str,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[Path]:
     """Every live page under the wiki root *store* stands for that owns the slug of
     ``merge_target_name``.
 
@@ -753,7 +758,7 @@ def find_identity_pages(merge_target_name: str, store: storage.StoreArg) -> list
     Cost: one ``exists()`` plus a ``glob("*-<slug>.md")`` whose matches are the
     only files whose frontmatter is read — never a full-corpus scan.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
     target_slug = slugify(merge_target_name)
     if not target_slug:
@@ -849,7 +854,12 @@ def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None
     return paths[i], paths[j]
 
 
-def resolve_target_page(merge_target_name: str, store: storage.StoreArg) -> Path | None:
+def resolve_target_page(
+    merge_target_name: str,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
     """The single page a merge into *merge_target_name* folds INTO, or ``None``.
 
     The one target-resolution entry point shared by :func:`classify_write_kind`
@@ -863,7 +873,7 @@ def resolve_target_page(merge_target_name: str, store: storage.StoreArg) -> Path
     which is what preserves the invariant; ``merges propose-fold`` refuses to
     queue an ambiguous fold in the first place.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
     pages = find_identity_pages(merge_target_name, wiki_root)
     if pages:
@@ -879,7 +889,12 @@ def resolve_target_page(merge_target_name: str, store: storage.StoreArg) -> Path
     return None
 
 
-def classify_write_kind(merge_target_name: str, store: storage.StoreArg) -> str:
+def classify_write_kind(
+    merge_target_name: str,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str:
     """Classify a merge proposal by whether its target already exists.
 
     Returns ``"fold-into-existing"`` when a wiki page already owns the derived
@@ -907,7 +922,7 @@ def classify_write_kind(merge_target_name: str, store: storage.StoreArg) -> str:
     it without reintroducing the ``pending_merges`` -> ``merge`` back-edge that
     issue athenaeum#640 dissolved.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
     if resolve_target_page(merge_target_name, wiki_root) is not None:
         return "fold-into-existing"
