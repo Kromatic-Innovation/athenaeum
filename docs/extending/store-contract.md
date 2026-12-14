@@ -295,7 +295,9 @@ such as `_attribution/_key`. A write, append, move, delete or erasure of store
 content goes through an open store, which gates and screens it. A directory view
 (`storage.dir_view`) over a path that no open store owns has no configuration, no
 authorizer and no classifier, so it refuses to write under a store's root (a
-registered store location, or the nearest directory holding `wiki/` or `raw/`) and
+location a store has been opened on in the process, or the nearest directory holding
+the store's `athenaeum.yaml`, judged where symlinks lead; a path that cannot be
+resolved counts as inside) and
 writes nothing. Open the store first (`storage.facade_for`, or a scoped open around
 the work). A view over a directory outside every store's root writes plain files.
 

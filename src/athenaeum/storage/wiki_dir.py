@@ -104,7 +104,8 @@ Privacy (athenaeum#3221)
     configuration and no classifier, so it cannot screen. Every write of store content
     needs an open store: a write, append, move, delete or erasure that no open store
     owns and that lands under a store's root (a registered store location, or the
-    nearest directory holding ``wiki/`` or ``raw/``), whatever the name, is refused
+    nearest directory holding the store's ``athenaeum.yaml``, judged where symlinks lead),
+    whatever the name, is refused
     (:func:`_refuse_unbound_store_write`, athenaeum#3646). That refusal is switched off
     until every writer runs under an open store; until then such a write stores the
     bytes it is given. A write outside every store's root is not store content and is
@@ -443,33 +444,51 @@ def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
 #: private on purpose: no public parameter may select, skip or weaken a view's checks.
 _REFUSE_UNBOUND_STORE_WRITES = False
 
-#: The directories whose presence marks a knowledge root (a store's root on disk).
-_STORE_ROOT_MARKERS = ("wiki", "raw")
+#: The file that marks a directory as a store's root on disk: the store's own
+#: configuration (the ``config`` kind of :mod:`athenaeum.storage.local`, anchored at the root).
+_STORE_ROOT_MARKER = "athenaeum.yaml"
+
+#: What :func:`_store_root_of` returns for a path the kernel cannot resolve.
+_UNRESOLVABLE = "<a path that cannot be resolved>"
 
 
 def _store_root_of(target: str) -> str | None:
     """The root of the store that holds the path *target*, or ``None`` when there is none.
 
-    A store's root is a registered store location (:func:`local.store_locations`) or a
-    knowledge root: the nearest directory above *target* that holds ``wiki/`` or ``raw/``.
-    The search never reaches the home directory or the filesystem root. Everything under a
-    store's root is store content, whatever its name (operator ruling on athenaeum#3646,
-    2026-12-14): pages, ledgers, dot-files and internal files such as ``_attribution/_key``.
+    A store's root is a store location registered in this process
+    (:func:`local.store_locations`: every location a store has been opened on) or, on
+    disk, the nearest directory above *target* that holds the store's own configuration
+    file (``athenaeum.yaml``). The path is resolved first, symlinks and ``..`` in the
+    kernel's order, so a symlinked view is judged where it leads. The search never
+    reaches the home directory or the filesystem root. A path the kernel cannot resolve
+    (a symlink loop, ``..`` through a missing directory) is not provably outside, so it
+    counts as store content, as :func:`local._refuse_in_store` decides. Everything under
+    a store's root is store content, whatever its name (operator ruling on
+    athenaeum#3646, 2026-12-14): pages, ledgers, dot-files and internal files such as
+    ``_attribution/_key``.
     """
     absolute = os.path.abspath(target)
     try:
-        for location in local.store_locations():
+        fd, _rest = paths._containing_dir(absolute)
+    except (paths.PathRefused, OSError):
+        return _UNRESOLVABLE
+    os.close(fd)
+    for location in local.store_locations():
+        try:
             if paths.is_within_path(absolute, location):
                 return os.fspath(location)
-    except paths.PathRefused:
-        return None  # _access has already refused a target that cannot be resolved
+        except paths.PathRefused:
+            return _UNRESOLVABLE
     stop = {i for i in (_ident(os.path.expanduser("~")), _ident(os.sep)) if i is not None}
-    candidate = os.path.dirname(absolute)
+    candidate = os.path.dirname(os.path.realpath(absolute))
     while True:
         if _ident(candidate) in stop:
             return None
-        if any(os.path.isdir(os.path.join(candidate, m)) for m in _STORE_ROOT_MARKERS):
-            return candidate
+        try:
+            if stat_mod.S_ISREG(os.stat(os.path.join(candidate, _STORE_ROOT_MARKER)).st_mode):
+                return candidate
+        except OSError:
+            pass
         parent = os.path.dirname(candidate)
         if parent == candidate:
             return None

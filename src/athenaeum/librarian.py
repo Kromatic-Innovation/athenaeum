@@ -9215,8 +9215,13 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
 
     try:
         # The memo and log appends, the judgements, the placements and the queued
-        # questions are gated and screened by the open store (athenaeum#3646).
-        with open_store_scope(ctx.knowledge_root, ctx.config):
+        # questions are gated and screened by the open store; a dry run opens nothing,
+        # as the intake audit's does (athenaeum#3646).
+        with (
+            contextlib.nullcontext()
+            if ctx.dry_run
+            else open_store_scope(ctx.knowledge_root, ctx.config)
+        ):
             context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
             cap = resolve_attribution_max_escalations_per_run(ctx.config)
             summary = pii_attribution.escalate_shadow_suspects(
