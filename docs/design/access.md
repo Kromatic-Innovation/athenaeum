@@ -481,12 +481,20 @@ The receiver no longer treats a store's own `_store/access.yaml` as authority,
 so a pusher cannot grant themselves rights. As built, this applies to the
 declaration of every store, held or not, and to installs with no `access:`
 block. The sync records, by digest in a machine-local ledger, every version of
-the file that arrives from the remote before it can reach the tree; the
+the file that arrives from the remote before it can reach the tree, every version
+in the pulled range (each commit that touches it, side branches included, so a
+version the range later changed again or reverted is recorded too), and a
+deletion as an arrival of its own; the
 declaration this install reads for the sync mode and for answering held pages is
 its pin. When the declaration is loaded, a working-tree file that is not a
 recorded arrival becomes the pin and is used; a file that is a recorded arrival
 never replaces the pin, and with no pin yet it reads as no declaration
-(`fast_forward`, read-only rights). A local edit that leaves the bytes
+(`fast_forward`, read-only rights). An arrived deletion keeps the pin: the
+absence is an arrival, not a local edit, so the sync mode does not fall back to
+`fast_forward`; a deletion this install makes itself, with none recorded as
+arrived, drops the pin. A declaration both sides changed is never text-merged:
+the integrate takes the remote's file whole, as it does for every `_store` file,
+so the result is a recorded arrival and the local pin still decides. A local edit that leaves the bytes
 identical to an arrived version is itself read as arrived. Upgrade effect: a
 declaration already in the working tree is pinned as this install's own the
 first time it is loaded, and one that first arrives by sync after the upgrade
@@ -495,8 +503,8 @@ is not authority until it is edited locally. Arrivals are recorded by
 pull fetches first and does not pull when the fetch fails, when an incoming
 declaration cannot be recorded, or when an incoming declaration has uncommitted
 local changes (the autostash would merge bytes nobody recorded). After the pull
-it records every declaration version between the old and new `HEAD`, which
-covers a push that landed between the fetch and the pull. If that last record
+it records every declaration version between the old and new `HEAD` (the same
+range walk), which covers a push that landed between the fetch and the pull. If that last record
 fails, the declaration is already in the tree and unrecorded: the call logs an
 error and reports a failed pull, and nothing records that version later, so the
 next load pins it as this install's own. Other readers of the declaration

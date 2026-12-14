@@ -647,7 +647,7 @@ def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateRes
         return IntegrateResult("up-to-date")
     if repo.is_ancestor(local_rev, tip):
         arrived = set(repo.changed_paths(local_rev, tip))
-        if not _note_declaration_arrivals(repo, tip, arrived):
+        if not _note_declaration_arrivals(repo, local_rev, tip):
             return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
         try:
             repo.fast_forward(tip)
@@ -704,7 +704,7 @@ def _merge(
 ) -> IntegrateResult:
     local_changed = set(repo.changed_paths(ancestor, local))
     remote_changed = set(repo.changed_paths(ancestor, tip))
-    if not _note_declaration_arrivals(repo, tip, remote_changed):
+    if not _note_declaration_arrivals(repo, ancestor, tip):
         return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
     specs = resolve_structured_upsert(dict(cfg.config) if cfg.config is not None else None)
 
@@ -851,18 +851,35 @@ def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
     return str(storage_local.probe(surface).resolved)
 
 
-def _note_declaration_arrivals(repo: Repository, tip: str, changed: set[str]) -> bool:
-    """Record each ``_store/access.yaml`` the remote changed, before it can reach the tree.
+def _declaration_versions(repo: Repository, base: str, tip: str) -> list[tuple[str, bytes | None]]:
+    """Every ``_store/access.yaml`` version in ``base..tip`` as ``(path, bytes)``.
 
-    The receiver's own pin decides which declaration is authority
+    ``None`` bytes is a deletion. Each commit of the range that touches a declaration
+    is read, side branches included, so a version the range later changed again or
+    reverted is listed too (a path compared only at *tip* would miss it).
+    """
+    out: list[tuple[str, bytes | None]] = []
+    for rev, path in repo.commits_touching(base, tip, "**/_store/access.yaml"):
+        if _is_declaration(path):
+            out.append((path, _read_at(repo, rev, path)))
+    return out
+
+
+def _note_declaration_arrivals(repo: Repository, base: str, tip: str) -> bool:
+    """Record each ``_store/access.yaml`` version in ``base..tip``, before it can reach the tree.
+
+    A deletion is recorded as an arrival too, so the absence is never read as a local
+    edit. The receiver's own pin decides which declaration is authority
     (:func:`athenaeum.access.arrival.trusted_declaration`); a version recorded here as
     arrived is never taken as one. ``False`` when a record could not be made: the
     integrate must then not touch the tree.
     """
-    for path in sorted(p for p in changed if _is_declaration(p)):
-        data = _read_at(repo, tip, path)
-        if data is None:
-            continue
+    try:
+        versions = _declaration_versions(repo, base, tip)
+    except HistoryError as exc:
+        log.warning("athenaeum sync: store declarations in %s not read: %s", repo.root, exc)
+        return False
+    for path, data in versions:
         try:
             access.arrival.record_declaration_arrival(_declaration_scope(repo.root, path), data)
         except access.arrival.ArrivalError as exc:
@@ -877,27 +894,30 @@ def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
     Call it after the fetch and before the pull (athenaeum#3300). It refuses when an
     incoming ``_store/access.yaml`` has uncommitted local changes (the pull's autostash
     would merge the two into bytes that match no recorded version), and otherwise records
-    every ``_store/access.yaml`` version the pull would bring as arrived, refusing when a
-    record cannot be made. The answer is a reason to log; ``None`` means go ahead.
+    every ``_store/access.yaml`` version in the incoming range (``HEAD..tip``) as arrived,
+    refusing when a record cannot be made. The answer is a reason to log; ``None`` means
+    go ahead.
     """
     head = repo.head()
     if head is None or repo.is_ancestor(tip, head):
         return None
-    changed = set(repo.changed_paths(head, tip))
-    incoming = sorted(p for p in changed if _is_declaration(p))
+    try:
+        incoming = sorted({p for p, _ in _declaration_versions(repo, head, tip)})
+    except HistoryError:
+        return "the incoming store declarations could not be read"
     dirty = repo.uncommitted(incoming) if incoming else []
     if dirty:
         return (
             f"{', '.join(dirty)} has uncommitted local changes and the incoming range "
             "changes it; commit or discard them first"
         )
-    if not _note_declaration_arrivals(repo, tip, changed):
+    if not _note_declaration_arrivals(repo, head, tip):
         return "an incoming store declaration was not recorded"
     return None
 
 
 def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
-    """Record every ``_store/access.yaml`` that changed between *old_head* and the new ``HEAD``.
+    """Record every ``_store/access.yaml`` version between *old_head* and the new ``HEAD``.
 
     For after a pull has landed: it covers what the pull brought beyond the tip
     :func:`declaration_pull_guard` recorded (a push that raced in between). ``False`` when a
@@ -906,7 +926,7 @@ def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
     new_head = repo.head()
     if old_head is None or new_head is None or new_head == old_head:
         return True
-    return _note_declaration_arrivals(repo, new_head, set(repo.changed_paths(old_head, new_head)))
+    return _note_declaration_arrivals(repo, old_head, new_head)
 
 
 def _is_raw_item(path: str, roots: tuple[PageRoot, ...]) -> bool:

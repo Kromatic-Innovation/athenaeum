@@ -425,6 +425,32 @@ def merge_commits_between(repo: Path, rev_a: str, rev_b: str) -> list[str]:
     return [line for line in raw.decode().split("\n") if line.strip()]
 
 
+def commits_touching_between(
+    repo: Path, rev_a: str, rev_b: str, pathspec: str
+) -> list[tuple[str, str]]:
+    """``(commit, path)`` for each commit in ``rev_a..rev_b`` that changes a path matching *pathspec*.
+
+    *pathspec* is a git glob (``**/_store/access.yaml``). The history is not simplified
+    (``--full-history``) and a merge is compared with each parent (``-m``), so every side
+    branch is walked and every version a path took in the range is reachable from some
+    pair, including one the range later reverted. Oldest commit first.
+    """
+    tokens = _git_z(
+        repo,
+        "log", "--full-history", "-m", "--no-renames", "--reverse", "--format=@@%H",
+        "--name-only", "-z", f"{rev_a}..{rev_b}", "--", f":(glob){pathspec}",
+    )
+    found: list[tuple[str, str]] = []
+    rev: str | None = None
+    for raw in tokens:
+        token = raw.lstrip("\n")  # ``-z`` leaves a newline before the first name of a commit
+        if token.startswith("@@"):
+            rev = token[2:].strip()
+        elif rev is not None and token and (rev, token) not in found:
+            found.append((rev, token))
+    return found
+
+
 def remote_history_rewritten(repo: Path, last_seen: str | None, fetched_tip: str) -> bool:
     """Whether the fetched remote tip no longer contains the commit last seen there.
 
@@ -1874,6 +1900,12 @@ class Repository:
         """The merge commits reachable from *rev_b* and not from *rev_a*."""
         self._ask("history.read")
         return merge_commits_between(self.root, rev_a, rev_b)
+
+    def commits_touching(self, rev_a: str, rev_b: str, pathspec: str) -> list[tuple[str, str]]:
+        """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching the glob
+        *pathspec*, side branches included, oldest first (athenaeum#3300)."""
+        self._ask("history.read")
+        return commits_touching_between(self.root, rev_a, rev_b, pathspec)
 
     def changed_paths(self, rev_a: str, rev_b: str) -> list[str]:
         """Sorted paths that differ between two revisions, whoever owns them.

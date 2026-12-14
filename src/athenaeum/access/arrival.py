@@ -45,7 +45,9 @@ to the cited principal; otherwise the citation is downgraded to the page signer'
 **The store declaration is not authority, for every store.**
 :func:`record_declaration_arrival` and :func:`trusted_declaration` keep a machine-local pin
 of ``_store/access.yaml``, whether or not the store is held: the bytes this install holds
-that did not arrive by sync, never a version recorded as arrived. Upgrade effect: a
+that did not arrive by sync, never a version recorded as arrived. A deletion that arrived is
+recorded as an arrival too (``ABSENT``) and keeps the pin; the sync records every version in
+the pulled range, not only the last. Upgrade effect: a
 declaration already in the working tree is pinned as this install's own the first time it
 is loaded; one that first arrives by sync after that is not authority until it is edited
 locally, and until then it resolves as no declaration (``fast_forward``, read-only rights).
@@ -694,16 +696,28 @@ def _digest_of(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(_normalised(data)).hexdigest()
 
 
+#: The digest recorded for a deletion that arrived: the declaration is absent there.
+ABSENT = "absent"
+
+
+def _is_arrived(current: bytes | None, arrived: set[Any]) -> bool:
+    """Whether *current* (``None`` for an absent file) is a version that arrived by sync."""
+    return (ABSENT if current is None else _digest_of(current)) in arrived
+
+
 def record_declaration_arrival(
-    scope: str, data: bytes, *, cache_dir: Path | str | None = None
+    scope: str, data: bytes | None, *, cache_dir: Path | str | None = None
 ) -> None:
     """Record that *data* arrived by sync as the declaration of *scope* (a surface).
+
+    ``None`` records that a deletion of the declaration arrived (the absence is an arrival
+    too, so it is never read as this install's own deletion).
 
     Call it before the arriving bytes can reach the working tree. Raises
     :class:`ArrivalError` when the record cannot be made: the caller must then not apply
     the arrival, because an unrecorded arrival would read as this install's own edit.
     """
-    row = {"scope": scope, "digest": _digest_of(data)}
+    row = {"scope": scope, "digest": ABSENT if data is None else _digest_of(data)}
     try:
         with local.lock(_LOCK, cache_dir=cache_dir):
             if any(
@@ -723,10 +737,11 @@ def trusted_declaration(
 ) -> bytes | None:
     """The declaration bytes this install trusts for *scope*, given the working-tree *current*.
 
-    * *current* is not a version that arrived by sync (or is absent): it is this install's
-      own, and it becomes the pin and is returned.
-    * *current* is an arrived version: the earlier pin is returned, or ``None`` when there
-      is none (no trusted declaration).
+    * *current* is not a version that arrived by sync: it is this install's own, and it
+      becomes the pin and is returned. An absent file (``None``) that no arrived deletion
+      accounts for is this install's own deletion: the pin is dropped.
+    * *current* is an arrived version, or the absence of an arrived deletion: the earlier
+      pin is returned, or ``None`` when there is none (no trusted declaration).
     * The arrivals ledger cannot be read: *current* is treated as arrived.
 
     A version identical to an arrived one is treated as arrived, so a local edit must
@@ -758,7 +773,7 @@ def _trusted_locked(
         known_ledger = True
     except ArrivalError:
         arrived, known_ledger = set(), False
-    is_arrival = (not known_ledger) or (current is not None and _digest_of(current) in arrived)
+    is_arrival = (not known_ledger) or _is_arrived(current, arrived)
     state = local.state(_PINS, cache_dir=cache_dir)
     expect: Any = local.ANY
     try:

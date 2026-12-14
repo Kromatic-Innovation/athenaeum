@@ -869,6 +869,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("is_ancestor", ("a", "b")),
         ("merge_base", ("a", "b")),
         ("merges_between", ("a", "b")),
+        ("commits_touching", ("a", "b", "x")),
         ("changed_paths", ("a", "b")),
         ("list_paths_at", ("HEAD",)),
         ("read_path_at", ("x", "HEAD")),

@@ -336,7 +336,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A store's `_store/access.yaml` that arrived by sync is no longer the declaration this install
   reads, for every store, held or not, and with or without an `access:` block (athenaeum#3300). It
   reads a machine-local pin instead: a working-tree file that is not a recorded arrival becomes
-  the pin. Arrivals are recorded by `sync.mode: integrate` and by the plain `git pull --ff-only`
+  the pin. An arriving deletion of the file is recorded as an arrival and keeps the pin, and every
+  version in a pulled range is recorded, not only the last. A declaration both sides changed is
+  never text-merged: the remote's file is taken whole and stays an arrival. Arrivals are recorded
+  by `sync.mode: integrate` and by the plain `git pull --ff-only`
   before a run, which now fetches first and does not pull when the fetch fails, when an incoming
   declaration cannot be recorded, or when an incoming declaration has uncommitted local changes.
   Upgrading: a declaration already in the working tree is pinned as this install's own on first

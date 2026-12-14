@@ -1055,6 +1055,125 @@ def test_a_dirty_declaration_with_no_incoming_change_still_pulls(tmp_path: Path)
     assert (w.second.root / "notes.md").exists()
 
 
+# -- a deletion, every version in the range, and a merge (athenaeum#3300) --------------------
+
+
+def _delete_declaration(install: Any) -> None:
+    git(install.root, "rm", "-q", "_store/access.yaml")
+    git(install.root, "commit", "-q", "-m", "remove the declaration")
+
+
+def test_an_arriving_deletion_of_the_declaration_keeps_the_pin(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"} and w.plan().decision.mode == "integrate"
+    _delete_declaration(w.h.first)
+    assert w.h.first.push().ok
+    assert w.pull().status == "fast-forward"
+    assert not (w.second.root / "_store/access.yaml").exists()  # the deletion landed
+    assert w.rights() == {"read"}  # the pin survives it
+    assert w.plan().decision.mode == "integrate"  # not fast_forward
+    assert sync_integrate._load_trusted_declaration(w.second.root) is not None
+
+
+def test_an_arriving_deletion_through_a_plain_pull_keeps_the_pin(tmp_path: Path) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    _delete_declaration(w.h.first)
+    assert w.h.first.push().ok
+    assert librarian.git_pull(w.second.root, "origin", "main")
+    assert not (w.second.root / "_store/access.yaml").exists()
+    assert w.rights() == {"read"} and w.plan().decision.mode == "integrate"
+
+
+def test_an_arriving_deletion_through_a_merge_keeps_the_pin(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    _delete_declaration(w.h.first)
+    assert w.h.first.push().ok
+    w.second.commit("sam.md", "sam\n")
+    assert w.pull().status == "merged"
+    assert not (w.second.root / "_store/access.yaml").exists()
+    assert w.rights() == {"read"} and w.plan().decision.mode == "integrate"
+
+
+def test_a_local_deletion_is_still_a_local_edit(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    _delete_declaration(w.second)  # nothing arrived: the operator removed it
+    assert sync_integrate._load_trusted_declaration(w.second.root) is None
+    assert w.plan().decision.mode == "fast_forward"
+
+
+def test_a_file_made_after_an_arrived_deletion_is_a_local_edit(tmp_path: Path) -> None:
+    scope = str(tmp_path / "root")
+    assert arrival.trusted_declaration(scope, b"v: 1\n") == b"v: 1\n"
+    arrival.record_declaration_arrival(scope, None)
+    assert arrival.trusted_declaration(scope, None) == b"v: 1\n"
+    assert arrival.trusted_declaration(scope, b"v: 2\n") == b"v: 2\n"
+
+
+def _push_edit_then_revert(w: Wired) -> bytes:
+    """Push a declaration that grants rights, then put the original back; return the grant."""
+    original = (w.second.root / "_store/access.yaml").read_bytes()
+    granting = _declaration(rights="read,answer,compile")
+    w.h.first.commit("_store/access.yaml", granting)
+    w.h.first.commit("_store/access.yaml", original.decode())
+    assert w.h.first.push().ok
+    return granting.encode()
+
+
+def test_every_version_in_a_pulled_range_is_recorded_by_integrate(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    granting = _push_edit_then_revert(w)
+    assert w.pull().status == "fast-forward"
+    assert w.rights() == {"read"}
+    # the file the range passed through, checked out here later, is not this install's own
+    (w.second.root / "_store/access.yaml").write_bytes(granting)
+    assert w.rights() == {"read"}
+
+
+def test_every_version_in_a_pulled_range_is_recorded_by_a_plain_pull(tmp_path: Path) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    granting = _push_edit_then_revert(w)
+    assert librarian.git_pull(w.second.root, "origin", "main")
+    (w.second.root / "_store/access.yaml").write_bytes(granting)
+    assert w.rights() == {"read"}
+
+
+def test_every_version_in_a_merged_range_is_recorded(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    granting = _push_edit_then_revert(w)
+    w.second.commit("sam.md", "sam\n")
+    assert w.pull().status == "merged"
+    (w.second.root / "_store/access.yaml").write_bytes(granting)
+    assert w.rights() == {"read"}
+
+
+def test_a_declaration_changed_on_both_sides_is_never_text_merged_nor_pinned(
+    tmp_path: Path,
+) -> None:
+    w = Wired(tmp_path)
+    w.second.commit("_store/access.yaml", _declaration(rights="read,compile"))
+    assert w.rights() == {"read", "compile"}  # the local edit is the pin
+    theirs = _declaration(rights="read,answer", mode="fast_forward")
+    w.h.first.commit("_store/access.yaml", theirs)
+    assert w.h.first.push().ok
+    result = w.pull()
+    assert result.status == "merged"
+    # the remote file came through whole, never a text blend of the two edits ...
+    assert (w.second.root / "_store/access.yaml").read_text() == theirs
+    # ... so it matches a recorded arrival, and the local pin still decides
+    assert w.rights() == {"read", "compile"}
+    assert w.plan().decision.mode == "integrate"
+
+
 # -- the pin under a lock -----------------------------------------------------------------
 
 
