@@ -57,6 +57,17 @@ def test_sidecar_context_store_matches_path(store: Any, tmp_path: Path) -> None:
     assert sidecar_context("/projects/widgetworks", wiki_root=wiki) == from_path
 
 
+def test_remember_write_store_matches_path(store: Any, tmp_path: Path) -> None:
+    from athenaeum.mcp_server import remember_write
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    reply = remember_write(store, "A fact about widgets.", "s", sources="user:x")
+    assert reply.startswith("Saved to ")
+    (written,) = (raw / "s").glob("*.md")
+    assert "A fact about widgets." in written.read_text()
+
+
 def test_recall_search_store_matches_path(store: Any, tmp_path: Path) -> None:
     from athenaeum.mcp_server import recall_search
 

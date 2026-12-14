@@ -167,6 +167,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.declared_relationships import DeclaredRelationshipFacts, declared_relationship
@@ -1143,7 +1144,7 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
 
 
 def ledger_outcome(
-    wiki_root: Path,
+    store: storage.StoreArg,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     outcome: CompareOutcome,
@@ -1163,6 +1164,8 @@ def ledger_outcome(
     ``duplicate`` -- can ledger it without a second comparison. The newest
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     assert outcome.verdict is not None
     basis = Basis(
         content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
@@ -1188,7 +1191,7 @@ def ledger_outcome(
 
 
 def record_comparison(
-    wiki_root: Path,
+    store: storage.StoreArg,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
@@ -1249,6 +1252,8 @@ def record_comparison(
     caller can enact its storage-side effect without re-comparing (and
     therefore without a second, redundant Gate 2 call).
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     pair_key = make_pair_key(page_a.id, page_b.id)
     status = get_verdict_status(wiki_root, pair_key)
     reopened: str | None = None
