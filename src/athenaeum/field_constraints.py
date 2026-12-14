@@ -87,7 +87,6 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
@@ -203,7 +202,9 @@ def _iter_table_rows(text: str) -> list[list[str]]:
     return rows
 
 
-def load_field_constraints(wiki_root: Path) -> tuple[FieldConstraint, ...]:
+def load_field_constraints(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> tuple[FieldConstraint, ...]:
     """Load declared per-type field constraints from ``_schema/field-constraints.md``.
 
     Returns ``()`` when the file is absent, unreadable, or carries no valid
@@ -215,8 +216,11 @@ def load_field_constraints(wiki_root: Path) -> tuple[FieldConstraint, ...]:
     every check/guard function below fast-returns on an empty tuple before
     examining a single page.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
-        data = storage.dir_view(wiki_root).schema.read(FIELD_CONSTRAINTS_FILENAME)
+        data = storage.dir_view(storage.legacy_path(res, "wiki_root")).schema.read(
+            FIELD_CONSTRAINTS_FILENAME
+        )
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise
     except OSError:
@@ -389,12 +393,13 @@ def check_entity_fields(
 
 
 def guard_entity_field_constraints(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     filename: str,
     rendered: str,
     meta: dict[str, Any],
     *,
     source: str = "unknown",
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[bool, tuple[ConstraintViolation, ...]]:
     """Admit or refuse one entity write by its declared per-type field constraints.
 
@@ -417,7 +422,9 @@ def guard_entity_field_constraints(
     a refused MERGE, the pre-existing page on disk is left byte-for-byte
     untouched, since the caller never reaches its own write call.
     """
-    constraints = load_field_constraints(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    constraints = load_field_constraints(wiki_path)
     if not constraints:
         return True, ()
     # Re-parse *rendered* for its body rather than trusting a caller-supplied
@@ -432,7 +439,7 @@ def guard_entity_field_constraints(
     if not violations:
         return True, ()
 
-    files = storage.dir_view(wiki_root).files
+    files = storage.dir_view(wiki_path).files
     files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     for v in violations:
