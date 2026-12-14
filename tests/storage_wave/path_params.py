@@ -14,6 +14,16 @@ shrinks as the families convert their signatures to a store.
 Regenerate the baseline (after a conversion, or after sibling pull requests merge)::
 
     python -m tests.storage_wave.path_params --write
+
+A parameter annotated with a ``Legacy*Root`` alias (``storage.LegacyWikiRoot`` and its
+siblings, athenaeum#3940) is the transitional keyword a converted function keeps for
+callers that have not converted yet. It is not a store-path parameter, so the census
+above ignores it; a second census, *the legacy census*, counts those parameters and the
+``legacy_path(...)`` calls (the reverse-path escape) outside ``storage/``, per module.
+``tests/storage_wave/legacy_seam_baseline.csv`` is its snapshot (it starts empty), so the
+retirement issue has a measured target::
+
+    python -m tests.storage_wave.path_params --write-legacy
 """
 
 from __future__ import annotations
@@ -29,7 +39,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src" / "athenaeum"
 BASELINE = Path(__file__).resolve().parent / "path_params_baseline.csv"
+LEGACY_BASELINE = Path(__file__).resolve().parent / "legacy_seam_baseline.csv"
 HEADER = ("module", "function", "parameter")
+LEGACY_HEADER = ("module", "function", "item", "count")
 
 #: Parameter names that are store paths by name alone.
 PATH_PARAM_NAMES = frozenset({"knowledge_root", "wiki_root", "raw_root"})
@@ -38,7 +50,13 @@ SEAM_CALLS = frozenset(
     {"ref_for_path", "dir_view", "wiki_view", "facade_for", "content_reader_for"}
 )
 
+#: The annotation aliases that mark a transitional legacy keyword, and the call that
+#: is the reverse-path escape (athenaeum#3940).
+LEGACY_ALIASES = frozenset({"LegacyKnowledgeRoot", "LegacyWikiRoot", "LegacyRawRoot"})
+LEGACY_CALL = "legacy_path"
+
 Entry = tuple[str, str, str]
+LegacyEntry = tuple[str, str, str, int]
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -58,6 +76,30 @@ def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> li
     names = [x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)]
     names += [x.arg for x in (a.vararg, a.kwarg) if x is not None]
     return names
+
+
+def _is_legacy_annotation(annotation: ast.expr | None) -> bool:
+    """Whether *annotation* names a ``Legacy*Root`` alias (quoted or not)."""
+    if annotation is None:
+        return False
+    for node in ast.walk(annotation):
+        if isinstance(node, ast.Name) and node.id in LEGACY_ALIASES:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in LEGACY_ALIASES:
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if any(alias in node.value for alias in LEGACY_ALIASES):
+                return True
+    return False
+
+
+def _legacy_parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    a = node.args
+    return [
+        x.arg
+        for x in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+        if x is not None and _is_legacy_annotation(x.annotation)
+    ]
 
 
 def _local_names(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
@@ -142,7 +184,8 @@ def scan_source(source: str, module: str) -> set[Entry]:
                 visit(child, f"{prefix}{child.name}.")
             elif isinstance(child, _FUNCTIONS):
                 qualified = f"{prefix}{child.name}"
-                params = _parameters(child)
+                legacy = set(_legacy_parameters(child))
+                params = [p for p in _parameters(child) if p not in legacy]
                 hit = {p for p in params if p in PATH_PARAM_NAMES}
                 hit |= _seam_hits(child, set(params))
                 entries.update((module, qualified, p) for p in hit)
@@ -152,6 +195,71 @@ def scan_source(source: str, module: str) -> set[Entry]:
 
     visit(ast.parse(source), "")
     return entries
+
+
+def scan_legacy_source(source: str, module: str) -> dict[tuple[str, str, str], int]:
+    """The legacy-census counts of one module's source: ``(module, function, item) -> n``.
+
+    ``item`` is ``param:<name>`` for a legacy-marker parameter, or ``legacy_path`` for
+    the calls of the reverse-path escape made directly in that function (a call outside
+    any function is counted under ``<module>``).
+    """
+    counts: dict[tuple[str, str, str], int] = {}
+
+    def add(function: str, item: str) -> None:
+        key = (module, function, item)
+        counts[key] = counts.get(key, 0) + 1
+
+    def visit(body: ast.AST, prefix: str, function: str) -> None:
+        for child in ast.iter_child_nodes(body):
+            if isinstance(child, ast.ClassDef):
+                visit(child, f"{prefix}{child.name}.", function)
+            elif isinstance(child, _FUNCTIONS):
+                qualified = f"{prefix}{child.name}"
+                for name in _legacy_parameters(child):
+                    add(qualified, f"param:{name}")
+                visit(child, f"{qualified}.", qualified)
+            else:
+                if isinstance(child, ast.Call) and _call_name(child) == LEGACY_CALL:
+                    add(function, LEGACY_CALL)
+                visit(child, prefix, function)
+
+    visit(ast.parse(source), "", "<module>")
+    return counts
+
+
+def legacy_census(src: Path = SRC) -> list[LegacyEntry]:
+    """Every legacy-marker parameter and ``legacy_path`` call in *src* outside ``storage/``."""
+    found: dict[tuple[str, str, str], int] = {}
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src).parts[0] == "storage":
+            continue
+        found.update(scan_legacy_source(path.read_text(encoding="utf-8"), _module_name(path, src)))
+    return sorted((*key, n) for key, n in found.items())
+
+
+def legacy_per_module(entries: list[LegacyEntry]) -> dict[str, int]:
+    """The legacy census totalled per module: what the retirement issue has left to remove."""
+    totals: dict[str, int] = {}
+    for module, _function, _item, n in entries:
+        totals[module] = totals.get(module, 0) + n
+    return dict(sorted(totals.items()))
+
+
+def render_legacy(entries: list[LegacyEntry]) -> str:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(LEGACY_HEADER)
+    writer.writerows(sorted(entries))
+    return buffer.getvalue()
+
+
+def read_legacy_baseline(path: Path = LEGACY_BASELINE) -> list[LegacyEntry]:
+    """The legacy baseline's rows, in file order."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert tuple(rows[0]) == LEGACY_HEADER, f"{path} must start with {','.join(LEGACY_HEADER)}"
+    return [(r[0], r[1], r[2], int(r[3])) for r in rows[1:]]
 
 
 def census(src: Path = SRC) -> set[Entry]:
@@ -183,7 +291,15 @@ def read_baseline(path: Path = BASELINE) -> list[Entry]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--write", action="store_true", help="regenerate the baseline CSV")
+    parser.add_argument(
+        "--write-legacy", action="store_true", help="regenerate the legacy census baseline CSV"
+    )
     args = parser.parse_args(argv)
+    if args.write_legacy:
+        legacy = legacy_census()
+        LEGACY_BASELINE.write_text(render_legacy(legacy), encoding="utf-8")
+        print(f"wrote {LEGACY_BASELINE.relative_to(REPO)}: {len(legacy)} entries")
+        return 0
     entries = census()
     if args.write:
         BASELINE.write_text(render(entries), encoding="utf-8")

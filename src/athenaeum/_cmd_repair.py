@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
     from athenaeum.repair import RepairReport
@@ -257,9 +257,11 @@ def cmd_repair(args: argparse.Namespace) -> int:
     if args.apply:
         from athenaeum.storage import load_config
 
-        lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
+        cfg = load_config(wiki_root.parent)
+        lock = _acquire_or_exit(wiki_root.parent, args, cfg)
         if isinstance(lock, int):
             return lock
+        facade_for(wiki_root.parent, cfg)  # the writes below run under an open store
     try:
         # The legacy-source-slugs pass uses a different report shape, so it
         # runs through a dedicated branch instead of the RepairReport pipeline.
@@ -386,6 +388,16 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(knowledge_root, args, cfg)
         if isinstance(lock, int):
             return lock
+        # With a store open, a transcript read from a ``projects_root`` inside the
+        # knowledge root is refused and reported ``transcript-unavailable``
+        # (``repair.backfill_sources``). Open the store only when the transcripts
+        # live outside it (resolved paths, so a symlink is followed; no
+        # ``--projects-root`` means the default ``~/.claude/projects``, which is
+        # outside), and otherwise run exactly as before. KNOWN RESIDUE: the in-root
+        # layout keeps writing through an unbound view; athenaeum#3646's refusal
+        # step must settle it.
+        if projects_root is None or not projects_root.is_relative_to(knowledge_root):
+            facade_for(knowledge_root, cfg)  # the writes below run under an open store
     try:
         report = backfill_sources(
             auto_memory_root,
@@ -470,6 +482,7 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(knowledge_root, args, cfg)
         if isinstance(lock, int):
             return lock
+        facade_for(knowledge_root, cfg)  # the writes below run under an open store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         try:
@@ -525,9 +538,11 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
     if args.apply:
         from athenaeum.storage import load_config
 
-        lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
+        cfg = load_config(wiki_root.parent)
+        lock = _acquire_or_exit(wiki_root.parent, args, cfg)
         if isinstance(lock, int):
             return lock
+        facade_for(wiki_root.parent, cfg)  # the writes below run under an open store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         report = repair_dangling_fold_targets(wiki_root, apply=args.apply)
@@ -580,9 +595,11 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
     if args.apply:
         from athenaeum.storage import load_config
 
-        lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
+        cfg = load_config(wiki_root.parent)
+        lock = _acquire_or_exit(wiki_root.parent, args, cfg)
         if isinstance(lock, int):
             return lock
+        facade_for(wiki_root.parent, cfg)  # the writes below run under an open store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         if getattr(args, "tombstone_status", False):
@@ -679,6 +696,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(knowledge_root, args, cfg)
         if isinstance(lock, int):
             return lock
+        facade_for(knowledge_root, cfg)  # the writes below run under an open store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         try:

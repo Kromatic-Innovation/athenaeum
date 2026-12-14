@@ -50,12 +50,15 @@ def cmd_schema(args: argparse.Namespace) -> int:
     # module uses. A dry-run never reaches this branch.
     lock: Any = None  # a ``RunLock`` once acquired
     if should_write:
-        from athenaeum.storage import load_config
+        from athenaeum.storage import facade_for, load_config
 
         config = load_config(knowledge_root)
         lock = _acquire_or_exit(knowledge_root, args, config)
         if isinstance(lock, int):
             return lock
+        # Open the store of the knowledge root so the page writes below are gated by it
+        # (athenaeum#3853).
+        facade_for(knowledge_root, config)
 
     try:
         changed = apply_migrations(report, knowledge_root) if should_write else 0

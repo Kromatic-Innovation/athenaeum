@@ -193,7 +193,10 @@ class TestRoundTrip:
                 encoding="utf-8",
             )
         roots = resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])
-        cache = tmp_path / "cache"
+        # Beside the knowledge root, never inside it: the compile above opened its store, which
+        # declares the root a store location, and a machine-local cache may not live in one
+        # (athenaeum#3860).
+        cache = tmp_path.parent / f"{tmp_path.name}-cache"
         get_backend("fts5").build_index(tmp_path / "wiki", cache, indexed_roots=roots, config=cfg)
         rendered = recall_search(
             tmp_path / "wiki", "quokkamarker", top_k=3, search_backend="fts5",

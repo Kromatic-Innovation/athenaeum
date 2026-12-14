@@ -652,6 +652,15 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         )
         return 2
 
+    # athenaeum#3855: every subcommand below can write a decision-queue ledger (the
+    # pending files, the migrated queue, the stored presentations, the budget and
+    # resolution ledgers) through a directory view, so open the store of the
+    # knowledge root first and those writes go through it. A read-only subcommand
+    # already opened one for its first read (``content_reader_for``); this makes
+    # that explicit. ``facade_for`` never creates the root.
+    knowledge_root = _resolve_knowledge_root(args)
+    facade_for(knowledge_root, load_config(knowledge_root))
+
     if sub == "scan-retractions":
         return _cmd_scan_retractions(args)
 

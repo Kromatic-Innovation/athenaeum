@@ -90,7 +90,6 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Mapping
 
 from athenaeum.memory_class import MEMORY_CLASSES
@@ -161,11 +160,10 @@ class LifecycleState:
     """Dimension lifecycle states (issue athenaeum#714; ``RETIRED`` added by
     issue athenaeum#2016).
 
-    ``RETIRED`` is a third typed state, not a deletion: retiring a
-    mis-registered dimension re-nulls its coordinates everywhere (see
-    :func:`retire_dimension_coordinate` /
-    :func:`retire_dimension_coordinate_across_wiki`) and flips the registry
-    entry's own ``state`` to ``RETIRED`` — the config entry itself (name,
+    ``RETIRED`` is a third typed state, not a deletion: a retired
+    mis-registered dimension has its coordinates re-nulled (see
+    :func:`retire_dimension_coordinate`) and the registry
+    entry's own ``state`` set to ``RETIRED`` — the config entry itself (name,
     kind, ``null_means``, ``applies_to``, ``origin``) is PRESERVED, never
     deleted, so a reversal (:func:`restore_dimension`) can restore the SAME
     dimension rather than re-drafting a fresh proposal from zero knowledge.
@@ -942,7 +940,7 @@ def compare_dimension(
       pairs where BOTH sides carry coordinates").
     - ``state == retired`` (issue athenaeum#2016) -> the SAME null-coordinate
       treatment as ``backfill``: a retired dimension's coordinates are nulled
-      by construction (:func:`retire_dimension_coordinate_across_wiki`), and a
+      by construction (:func:`retire_dimension_coordinate`), and a
       null coordinate on either side must read as unknown/absent, never as a
       comparator error. ``comparator.py``/``supersession.py`` already exclude
       ``RETIRED`` dimensions entirely via their own ``!= ENFORCED`` guards, so
@@ -1137,30 +1135,6 @@ def retire_dimension_coordinate(meta: dict[str, Any], key: str) -> dict[str, Any
     return out
 
 
-def retire_dimension(dimension: Dimension) -> Dimension:
-    """Flip *dimension*'s lifecycle ``state`` to ``RETIRED`` (issue athenaeum#2016).
-
-    A pure state transition on the registry entry itself — never touches any
-    page's coordinate (that is :func:`retire_dimension_coordinate_across_wiki`'s
-    job, composed separately by the caller so the two can be sequenced /
-    retried independently). No-op (returns *dimension* unchanged) if already
-    ``RETIRED``.
-
-    Refuses to retire a kernel dimension (``origin == "builtin"``): kernel
-    dimensions are built in and not deletable/retirable (same posture as
-    :func:`build_registry`'s "kernel dimensions... cannot be redeclared or
-    deleted"). Raises :class:`DimensionRegistryError`.
-    """
-    if dimension.origin == "builtin":
-        raise DimensionRegistryError(
-            f"dimension {dimension.name!r} is a kernel dimension (origin=builtin) "
-            "and cannot be retired"
-        )
-    if dimension.state == LifecycleState.RETIRED:
-        return dimension
-    return replace(dimension, state=LifecycleState.RETIRED)
-
-
 def restore_dimension(dimension: Dimension) -> Dimension:
     """Reverse a retirement: ``RETIRED`` -> ``BACKFILL`` (issue athenaeum#2016).
 
@@ -1168,7 +1142,7 @@ def restore_dimension(dimension: Dimension) -> Dimension:
     coordinates going forward exactly like a freshly-ratified one — it
     follows the existing :func:`maybe_flip_to_enforced` flip unmodified, one
     lifecycle, not a second one. Coordinates nulled by
-    :func:`retire_dimension_coordinate_across_wiki` are NEVER resurrected by
+    :func:`retire_dimension_coordinate` are NEVER resurrected by
     this function or by anything it calls — restoring the registry entry's
     state is the whole of what "un-retire" means; a page's coordinate only
     becomes non-null again through ordinary future writes. No-op if
@@ -1177,72 +1151,6 @@ def restore_dimension(dimension: Dimension) -> Dimension:
     if dimension.state != LifecycleState.RETIRED:
         return dimension
     return replace(dimension, state=LifecycleState.BACKFILL)
-
-
-#: Bounded re-read attempts per page when a concurrent writer wins the compare-and-swap.
-_RETIRE_WRITE_ATTEMPTS = 5
-
-
-def retire_dimension_coordinate_across_wiki(wiki_root: Path, dimension_name: str) -> list[Path]:
-    """Re-null *dimension_name*'s coordinate on EVERY page under *wiki_root*
-    that carries it (issue athenaeum#2016).
-
-    Composes :func:`retire_dimension_coordinate` (the per-page primitive,
-    unchanged) over the corpus — this is the "new orchestrating function,
-    not a change to the per-page primitive" the issue's own touch-site list
-    names. Only operates on a NON-kernel dimension's bare frontmatter key
-    (:func:`coordinate_value`'s "deployment-declared dimensions read their
-    own bare name" branch) — callers are expected to have already refused a
-    kernel dimension via :func:`retire_dimension` before reaching here, so
-    this function does not re-derive a kernel key mapping.
-
-    Skips sidecar files (``_pending_questions.md``, ``_dimension_proposals
-    .jsonl``, ...) by their leading-underscore filename convention, matching
-    every other whole-corpus walk in this codebase (e.g.
-    :mod:`athenaeum.decision_answers`'s ``_find_page_path_by_id``). Returns
-    the list of page paths actually rewritten (coordinate was present and
-    non-``None``); a page that never carried the key is left untouched and
-    not written at all, so retiring a dimension never touches a page it
-    never applied to.
-    """
-    from athenaeum.models import parse_frontmatter, render_frontmatter
-    from athenaeum.storage import ConflictError, dir_view
-
-    wiki_root = Path(wiki_root)
-    view = dir_view(wiki_root)
-    changed: list[Path] = []
-    for found in view.pages.list(hidden=True):
-        name = found.key.name
-        # Read, plan, then put against the version that was read. A conflicting
-        # writer sends us back to a fresh read, so its edit is re-planned
-        # against and never overwritten with a stale rendering.
-        for _attempt in range(_RETIRE_WRITE_ATTEMPTS):
-            current = view.files.meta(name)
-            if current is None:
-                break
-            raw = view.files.read(name)
-            if raw is None:
-                break
-            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-            meta, body = parse_frontmatter(text)
-            if not isinstance(meta, dict) or meta.get(dimension_name) is None:
-                break
-            new_meta = retire_dimension_coordinate(meta, dimension_name)
-            try:
-                view.files.put(
-                    name,
-                    (render_frontmatter(new_meta) + body).encode("utf-8"),
-                    expect=current.version,
-                )
-            except ConflictError:
-                continue
-            changed.append(wiki_root / name)
-            break
-        else:
-            raise RuntimeError(
-                f"could not retire {dimension_name!r} on {name}: it kept changing under us"
-            )
-    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -1337,9 +1245,7 @@ __all__ = [
     "parse_dimension_entry",
     "parsed_coordinate",
     "restore_dimension",
-    "retire_dimension",
     "retire_dimension_coordinate",
-    "retire_dimension_coordinate_across_wiki",
     "scope_relation",
     "stamp_recorded_time",
     "validate_intake_temporal",

@@ -222,6 +222,14 @@ __all__ = [
     "facade_for",
     "as_store",
     "as_ref",
+    "LegacyKnowledgeRoot",
+    "LegacyRawRoot",
+    "LegacyWikiRoot",
+    "Resolved",
+    "StoreArg",
+    "legacy_path",
+    "merge_legacy",
+    "resolve_store_arg",
     "IntakeRoot",
     "intake_root_containing",
     "intake_root_leads_to",
@@ -373,11 +381,27 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.undo", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
-    "as_store": ("athenaeum.storage.facade", "as_store"),
     "as_ref": ("athenaeum.storage.facade", "as_ref"),
+    # athenaeum#3940: the transitional store-argument seam.
+    **dict.fromkeys(
+        (
+            "Resolved",
+            "as_store",
+            "legacy_path",
+            "merge_legacy",
+            "resolve_store_arg",
+        ),
+        ("athenaeum.storage.transition", ""),
+    ),
     "StoreLease": ("athenaeum.storage.filestore", "Lease"),
     "StoreLeaseHeldError": ("athenaeum.storage.filestore", "LeaseHeldError"),
 }
+
+#: The type aliases of the transitional seam (athenaeum#3940). They are typing objects,
+#: not classes or functions, so they carry no ``__module__`` of their own and are kept
+#: out of the tables above, which pin each name to the module that defines it.
+_TRANSITION = "athenaeum.storage.transition"
+_TYPE_ALIASES = frozenset({"LegacyKnowledgeRoot", "LegacyRawRoot", "LegacyWikiRoot", "StoreArg"})
 
 _GIT = "athenaeum.storage.backends.git"
 #: Named by a variable, like every facade name above: the package itself has no import
@@ -464,6 +488,8 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.local")
     if name == "paths":
         return importlib.import_module("athenaeum.storage.paths")
+    if name in _TYPE_ALIASES:
+        return getattr(importlib.import_module(_TRANSITION), name)
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
         return getattr(importlib.import_module(module), attr or name)

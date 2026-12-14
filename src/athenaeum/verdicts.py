@@ -16,8 +16,8 @@ without invalidating everything else. That is what stops the nightly
 rebuild-and-suppress loop this ledger replaces.
 
 Contract: owns the append-only verdict ledger end to end — schema, content
-hashing, per-basis-element stale-marking, per-month partitioning +
-compaction, and the epoch registry. **A sanctioned reader/writer module is
+hashing, per-basis-element stale-marking, per-month partitioning,
+and the epoch registry. **A sanctioned reader/writer module is
 the only path to it**, mirroring the repo's rule that the pending-merges
 sidecar is only read via :func:`athenaeum.pending_merges.parse_pending_merges`
 — hand-parsing ``wiki/_verdicts/*.jsonl`` is not a supported access pattern.
@@ -30,7 +30,8 @@ Store layout, under ``<wiki_root>/_verdicts/``:
   :mod:`athenaeum.provenance`'s merge-provenance ledger — a crash can at
   worst leave a torn trailing line, which every reader here skips.
 - ``_verdicts_history.jsonl`` — verdicts superseded by a newer decision for
-  the same pair, moved out of the live partitions by :func:`compact`.
+  the same pair, moved out of the live partitions (this module no longer
+  writes it; :func:`read_history_entries` still reads one a past compaction left).
   Invalidation waves (:func:`mark_pairs_stale`) scan the live partitions
   ONLY — a superseded verdict is already dead and needs no stale flag.
 - ``_verdicts_epochs.json`` — the per-branch comparator-epoch registry
@@ -49,7 +50,7 @@ on the literal filename), recorded here per the dispatch's ambiguity policy.
 
 **Single-appender (issue athenaeum#712 AC), reusing** :mod:`athenaeum.storage.runlock`
 **rather than inventing a second lock:** every mutating function in this
-module (:func:`append_verdict`, :func:`compact`, :func:`mark_pairs_stale`,
+module (:func:`append_verdict`, :func:`mark_pairs_stale`,
 :func:`open_epoch`, :func:`close_wave`, :func:`note_run_night`) takes a
 required ``lock: RunLock`` keyword argument and raises :class:`RuntimeError`
 unless ``lock.acquired`` is True — it does not acquire the lock itself. This
@@ -113,7 +114,7 @@ VERDICT_VALUES: tuple[str, ...] = (
 #: history file, and the epoch registry.
 LEDGER_DIRNAME = "_verdicts"
 
-#: History file — superseded-by-compaction entries, one directory level
+#: History file — entries a past compaction moved out of the live partitions, one directory level
 #: below ``wiki_root`` alongside the live partitions.
 HISTORY_FILENAME = "_verdicts_history.jsonl"
 
@@ -678,9 +679,8 @@ def read_history_entries(wiki_root: Path) -> list[VerdictEntry]:
 def lookup_pair(wiki_root: Path, pair_key: str) -> VerdictEntry | None:
     """The current LIVE verdict for *pair_key*, or ``None`` if never decided.
 
-    If more than one live entry exists for the pair (compaction has not run
-    yet), the most recently decided (``at``) wins — the same "keep the
-    latest verdict per pair live" rule :func:`compact` enforces durably.
+    If more than one live entry exists for the pair (nothing compacts the
+    live partitions), the most recently decided (``at``) wins.
     """
     candidates = [e for _, e in iter_live_entries(wiki_root) if e.pair == pair_key]
     if not candidates:
@@ -726,115 +726,11 @@ def can_authorize_auto_operation(entry: VerdictEntry) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Compaction — keep the latest verdict per pair live; supersede the rest
+# Bounded retries for read-modify-write
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class CompactionResult:
-    moved_to_history: int
-    kept_live: int
-    partitions_rewritten: list[str]
-
 
 #: Bounded retries for every read-modify-write of the ledger and the epoch registry.
 _EDIT_ATTEMPTS = 5
-
-
-def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
-    """Keep the latest verdict per pair live; move superseded entries to history.
-
-    Issue athenaeum#712 AC (Operational properties): "compaction on a schedule
-    keeps the latest verdict per pair live and moves superseded entries to a
-    history partition." Rewrites only the partitions whose contents actually
-    changed; a corpus already compacted is a no-op (no files touched).
-
-    Raises :class:`athenaeum.storage.ConflictError` (a ``RuntimeError``, not an
-    ``OSError``) when the ledger kept changing under every bounded re-plan; a later
-    run finishes the job and never appends a history line the history already holds.
-    """
-    _require_lock(lock)
-    files = _files(wiki_root)
-    appended = 0
-    rewritten: set[str] = set()
-    for _attempt in range(_EDIT_ATTEMPTS):
-        # Every attempt plans from a fresh read of every partition, remembering
-        # the version each was read at; a partition that changed since is a
-        # ConflictError at the put and the plan is rebuilt, never replayed.
-        snapshot: dict[str, tuple[str | None, str]] = {}
-        all_entries: list[tuple[str, VerdictEntry]] = []
-        for month in _partition_months(wiki_root):
-            name = _name(f"{month}.jsonl")
-            found = files.meta(name)
-            raw = files.read(name) if found is not None else None
-            if found is None or raw is None:
-                continue
-            snapshot[month] = (found.version, raw.decode("utf-8"))
-            for record in _parse_jsonl_tolerant(raw):
-                all_entries.append((month, VerdictEntry.from_dict(record)))
-        if not all_entries:
-            return CompactionResult(
-                moved_to_history=appended,
-                kept_live=0,
-                partitions_rewritten=sorted(rewritten),
-            )
-
-        by_pair: dict[str, list[tuple[str, VerdictEntry]]] = {}
-        for month, entry in all_entries:
-            by_pair.setdefault(entry.pair, []).append((month, entry))
-
-        keep: dict[str, tuple[str, VerdictEntry]] = {}
-        superseded: list[VerdictEntry] = []
-        for pair_key, versions in by_pair.items():
-            versions_sorted = sorted(versions, key=lambda mv: mv[1].at)
-            winner_month, winner = versions_sorted[-1]
-            keep[pair_key] = (winner_month, winner)
-            for _, loser in versions_sorted[:-1]:
-                superseded.append(loser)
-
-        # History first, and only lines the history does not already hold: a
-        # conflict below re-plans, and an exhausted run is retried by the next
-        # one, so the same superseded entry must never be appended twice.
-        try:
-            held = files.read(_name(HISTORY_FILENAME))
-        except _READ_ERRORS:
-            held = None
-        in_history = set(held.decode("utf-8").splitlines()) if held else set()
-        fresh_lines = []
-        for e in superseded:
-            text_line = json.dumps(e.to_dict(), separators=(",", ":"))
-            if text_line not in in_history:
-                in_history.add(text_line)
-                fresh_lines.append(text_line + "\n")
-        if fresh_lines:
-            _append_jsonl_line(wiki_root, _name(HISTORY_FILENAME), "".join(fresh_lines))
-            appended += len(fresh_lines)
-
-        # Rewrite each partition to hold only its kept winners.
-        by_month: dict[str, list[VerdictEntry]] = {}
-        for month, winner in keep.values():
-            by_month.setdefault(month, []).append(winner)
-
-        conflicted = False
-        for month in sorted(set(snapshot) | set(by_month)):
-            entries = sorted(by_month.get(month, []), key=lambda e: e.pair)
-            text = "".join(json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in entries)
-            version, current = snapshot.get(month, (None, ""))
-            if text == current:
-                continue
-            try:
-                files.put(_name(f"{month}.jsonl"), text.encode("utf-8"), expect=version)
-            except storage.ConflictError:
-                conflicted = True
-                break
-            rewritten.add(month)
-        if not conflicted:
-            return CompactionResult(
-                moved_to_history=appended,
-                kept_live=len(keep),
-                partitions_rewritten=sorted(rewritten),
-            )
-    raise storage.ConflictError("verdict ledger kept changing; compaction not completed")
 
 
 # ---------------------------------------------------------------------------
@@ -1043,7 +939,7 @@ def challenge_coordinate_answer(
     not itself decide a new verdict or re-queue anything.
 
     **Only each pair's CURRENT verdict can ever match (PR athenaeum#2010
-    review finding).** Before compaction runs, :func:`iter_live_entries`
+    review finding).** Because the live partitions are never compacted, :func:`iter_live_entries`
     can return MULTIPLE entries for one pair — an earlier, now-superseded
     entry (stale-marked when the pair was re-decided) alongside the fresh
     one that superseded it. :func:`select_stale_for_coordinate_challenged`
@@ -1060,7 +956,7 @@ def challenge_coordinate_answer(
     DATE-only (see ``tests/test_coordinate_answer_loop.py``'s own comment
     on this), so two same-day entries for a pair tie under it and
     ``max`` silently keeps the FIRST (oldest) one — append order is the
-    only unambiguous "latest" signal before compaction.
+    only unambiguous "latest" signal.
 
     Returns ``{"ok": True, "answer_id": answer_id, "marked_stale": int,
     "pairs": list[str]}``. ``pairs`` is every pair whose CURRENT verdict
@@ -1156,13 +1052,6 @@ def load_epoch_registry(wiki_root: Path) -> dict[str, BranchEpochState]:
     except _READ_ERRORS:
         return {}
     return _parse_epoch_registry(raw)
-
-
-def save_epoch_registry(
-    wiki_root: Path, registry: dict[str, BranchEpochState], *, lock: RunLock
-) -> None:
-    _require_lock(lock)
-    _files(wiki_root).put(_name(EPOCH_REGISTRY_FILENAME), _registry_bytes(registry))
 
 
 _R = TypeVar("_R")
@@ -1567,8 +1456,6 @@ __all__ = [
     "lookup_pair",
     "get_verdict_status",
     "can_authorize_auto_operation",
-    "CompactionResult",
-    "compact",
     "select_stale_for_changed_page",
     "select_stale_for_dimension_change",
     "select_stale_for_coordinate_challenged",
@@ -1580,7 +1467,6 @@ __all__ = [
     "BranchEpochState",
     "duty_cycle",
     "load_epoch_registry",
-    "save_epoch_registry",
     "open_epoch",
     "close_wave",
     "note_run_night",
