@@ -1479,9 +1479,10 @@ def _render_reingest_note(
 
 def _apply_reingest_answer(
     pq: PendingQuestion,
-    raw_root: Path,
+    store: storage.StoreArg | None,
     roots: list[Path],
     *,
+    raw_root: storage.LegacyRawRoot = None,
     resolved_at: str,
     filename_ts: str,
 ) -> tuple[str, str]:
@@ -1504,6 +1505,8 @@ def _apply_reingest_answer(
       to. Reported, never held: holding it would wait forever on a file
       that was consumed by design.
     """
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_root = storage.legacy_path(res, "raw_root")
     answer_body = _answer_body(pq)
     if not answer_body:
         return "dismissed", "empty answer — nothing re-submitted"
@@ -1953,8 +1956,9 @@ def _writeback_compiled_page_once(
 def _apply_field_correction(
     pq: PendingQuestion,
     *,
-    wiki_root: Path,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: "dict | None",
 ) -> tuple[str, str]:
     """Ratify or reject one answered field-correction block.
@@ -1974,8 +1978,16 @@ def _apply_field_correction(
     further validation: nothing is written either way.
     """
     from athenaeum import corrections
-    from athenaeum.storage import content_reader_for, load_entity_index
+    from athenaeum.storage import load_entity_index
 
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_root = storage.legacy_path(res, "knowledge_root")
+    wiki_res = (
+        storage.resolve_store_arg(res.store, "wiki_root")
+        if wiki_root is None
+        else storage.resolve_store_arg(wiki_root, "wiki_root")
+    )
+    wiki_root = storage.legacy_path(wiki_res, "wiki_root")
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
         return "held", "answer is not a recognized ratify/reject token"
@@ -2005,7 +2017,7 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
+    index = load_entity_index(wiki_root, reader=res.store.content_reader())
     registry_entities = corrections.load_registry(knowledge_root)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
@@ -2151,9 +2163,15 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
     return False
 
 
-def _free_answer_name(answers_dir: Path, filename_ts: str, slug: str) -> str:
-    """The first ``<ts>-<slug>[-N].md`` that is not yet in *answers_dir*."""
-    files = storage.dir_view(answers_dir).files
+def _answers_dir_of(store: storage.StoreArg) -> Path:
+    """The ``answers/`` directory of the raw side of *store*."""
+    res = storage.merge_legacy(store, kind="raw_root")
+    return storage.legacy_path(res, "raw_root") / "answers"
+
+
+def _free_answer_name(store: storage.StoreArg, filename_ts: str, slug: str) -> str:
+    """The first ``<ts>-<slug>[-N].md`` that is not yet in ``answers/``."""
+    files = storage.dir_view(_answers_dir_of(store)).files
     name = f"{filename_ts}-{slug}.md"
     counter = 1
     while files.meta(name) is not None:
@@ -2162,12 +2180,13 @@ def _free_answer_name(answers_dir: Path, filename_ts: str, slug: str) -> str:
     return name
 
 
-def _write_new_answer_note(answers_dir: Path, filename_ts: str, slug: str, text: str) -> str:
+def _write_new_answer_note(store: storage.StoreArg, filename_ts: str, slug: str, text: str) -> str:
     """Create the raw answer note under the first free name and return that name.
 
     Create-only: two answers resolved in the same second race for one name, and
     the loser takes the next counter rather than replacing the winner's note.
     """
+    answers_dir = _answers_dir_of(store)
     files = storage.dir_view(answers_dir).files
     name = f"{filename_ts}-{slug}.md"
     for counter in range(1, _MAX_ANSWER_NAME_ATTEMPTS + 1):
@@ -2211,8 +2230,9 @@ def _rewrite_primary_after_conflict(
 
 def ingest_answers(
     pending_path: Path,
-    raw_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    raw_root: storage.LegacyRawRoot = None,
     client: "LLMBackend | None" = None,
     config: "dict | None" = None,
     quiet: bool = False,
@@ -2245,7 +2265,9 @@ def ingest_answers(
 
     Args:
         pending_path: Path to ``_pending_questions.md``.
-        raw_root: Raw intake root (answers land in ``raw_root/answers/``).
+        store: The store whose raw intake receives the answers (they land in
+            ``raw/answers/``). A raw directory path is still accepted, and
+            ``raw_root=`` is the old keyword for it.
         client: Optional live Anthropic client. When provided, free-text
             answers invoke the LLM-backed proposer to generate source-file
             edits instead of falling back to annotation-only. Keyword-only;
@@ -2297,6 +2319,8 @@ def ingest_answers(
         Count of answers moved to the archive on this run (a held block is
         NOT counted — it stays in ``pending_path``).
     """
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_root = storage.legacy_path(res, "raw_root")
     text, pending_version = _read_versioned(pending_path)
     if text is None:
         return 0
@@ -2304,7 +2328,6 @@ def ingest_answers(
     if not blocks:
         return 0
 
-    answers_dir = raw_root / "answers"
     # Issue athenaeum#1116: bound unconditionally (not only inside the
     # best-effort try block below) so the AC2 off-corpus routing check
     # further down always has a knowledge_root even if config loading fails.
@@ -2469,7 +2492,7 @@ def ingest_answers(
         if writeback_class == "reingest" and existing_state != "waived":
             reingest_outcome = _apply_reingest_answer(
                 pq,
-                raw_root,
+                res.store,
                 source_roots,
                 resolved_at=iso_ts,
                 filename_ts=filename_ts,
@@ -2570,7 +2593,7 @@ def ingest_answers(
                 if off_root is not None:
                     # The name is chosen against the ordinary answers/ directory, as
                     # it always was; the note itself is written to the surface.
-                    answer_filename = _free_answer_name(answers_dir, filename_ts, slug)
+                    answer_filename = _free_answer_name(res.store, filename_ts, slug)
                     relpath = f"answers/{answer_filename}"
                     storage.dir_view(off_root).files.put(relpath, raw_text.encode("utf-8"))
                     log.info(
@@ -2588,10 +2611,10 @@ def ingest_answers(
                         pq.entity,
                         pq.source,
                     )
-                    _write_new_answer_note(answers_dir, filename_ts, slug, raw_text)
+                    _write_new_answer_note(res.store, filename_ts, slug, raw_text)
             else:
                 _write_new_answer_note(
-                    answers_dir, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
+                    res.store, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
                 )
 
         # Issue athenaeum#1804/#1850: schema-amendment blocks never call
@@ -2957,7 +2980,8 @@ def list_unanswered(
     pending_path: Path,
     *,
     caller_audience: set[str] | None = None,
-    knowledge_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     offset: int = 0,
     limit: int | None = None,
 ) -> list[dict]:
@@ -2991,9 +3015,19 @@ def list_unanswered(
     from athenaeum.models import ContentReader
     from athenaeum.storage import content_reader_for, is_page_authorized_at
 
+    res = (
+        None
+        if store is None and knowledge_root is None
+        else storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    )
+    knowledge_path = None if res is None else storage.legacy_path(res, "knowledge_root")
     # The owner is authorized without a read, so no store is opened for one.
     reader = (
-        content_reader_for(knowledge_root if knowledge_root is not None else pending_path.parent)
+        (
+            res.store.content_reader()
+            if res is not None
+            else content_reader_for(pending_path.parent)
+        )
         if caller_audience is not None
         else cast(ContentReader, None)
     )
@@ -3014,7 +3048,7 @@ def list_unanswered(
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered
-        and is_page_authorized_at(reader, pq.source, caller_audience, base=knowledge_root)
+        and is_page_authorized_at(reader, pq.source, caller_audience, base=knowledge_path)
     ]
 
     return paginate(items, offset=offset, limit=limit)["items"]
