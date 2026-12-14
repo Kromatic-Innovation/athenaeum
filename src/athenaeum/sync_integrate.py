@@ -99,6 +99,7 @@ from athenaeum.storage import (
     surface_visibility,
 )
 from athenaeum.storage import local as storage_local
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
@@ -1757,6 +1758,7 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
         if not writable or not store.capabilities_for(writable[0]).has_remote:
             continue
         roots: list[PageRoot] = []
+        raw_roots: list[tuple[str, str]] = []  # where a surface's raw items land (not pages)
         declaration: StoreDeclaration | StoreDeclarationInvalid | None = None
         local_modes: set[str] = set()
         for name in writable:
@@ -1769,6 +1771,19 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
             except ValueError:
                 continue
             roots.append(PageRoot("" if rel == "." else rel, name))
+            if name == DEFAULT_ADAPTER_NAME:
+                # The default location keeps its raw items in ``raw/`` beside its ``wiki/``
+                # page root, not under it (athenaeum#3300).
+                try:
+                    raw_rel = (
+                        storage_local.probe(knowledge_root / "raw").resolved.relative_to(
+                            storage_local.probe(repo).resolved
+                        )
+                    ).as_posix()
+                except ValueError:
+                    pass
+                else:
+                    raw_roots.append(("" if raw_rel == "." else raw_rel, name))
             if declaration is None:
                 declaration = _load_trusted_declaration(root)
             if adapter.sync_mode:
@@ -1794,7 +1809,9 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
                     config=config,
                     remote=remote,
                     arrival=access.arrival.arrival_checker(
-                        config, knowledge_root, [(r.rel, r.surface) for r in roots]
+                        config,
+                        knowledge_root,
+                        [(r.rel, r.surface) for r in roots] + raw_roots,
                     ),
                 ),
             )

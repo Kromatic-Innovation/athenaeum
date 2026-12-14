@@ -263,6 +263,20 @@ def test_a_new_blob_of_the_same_item_keeps_the_first_seen_time() -> None:
     assert {r["first_seen"] for r in arrival.rows(STORE)} == {"2026-01-01T00:00:00Z"}
 
 
+def test_an_old_version_seen_again_is_held_again() -> None:
+    """A quarantined, then B accepted at the same path, then A again: held() says quarantined."""
+    unsigned = "plain text, no label\n"
+    assert check(unsigned, blob="b1").verdict is arrival.Verdict.QUARANTINED
+    assert check(stamp(), blob="b2").accepted
+    assert arrival.held(STORE, "raw/a.md") is None
+    assert check(unsigned, blob="b1").verdict is arrival.Verdict.QUARANTINED
+    assert arrival.held(STORE, "raw/a.md") == ("quarantined", "no-label")
+    # seen once more with nothing in between: no new row
+    n = len(arrival.rows(STORE))
+    check(unsigned, blob="b1")
+    assert len(arrival.rows(STORE)) == n
+
+
 def test_an_unsigned_item_cannot_burn_a_genuine_request_id() -> None:
     text = stamp(request_id="req_victim")
     forged = "---\nathenaeum_source:\n  request_id: req_victim\n---\n\nbody\n"
@@ -578,6 +592,46 @@ def test_plan_repo_syncs_wires_the_checker_only_for_a_held_surface(tmp_path: Pat
     assert plan.settings.arrival is None
     (plan,) = sync_integrate.plan_repo_syncs(kr, {**config, **POLICY})
     assert plan.settings.arrival is not None
+
+
+def test_end_to_end_a_raw_item_written_through_the_facade_is_checked_by_the_planned_settings(
+    tmp_path: Path,
+) -> None:
+    """A held default-location store: raw items land in ``raw/``, beside the ``wiki/`` page root."""
+    from athenaeum.request_context import acting_as
+    from athenaeum.storage.facade import open_store
+
+    (tmp_path / "h").mkdir()
+    seed = {"wiki/seed.md": "seed\n", "raw/seed.md": "s\n"}
+    h = make_two_clone_harness(tmp_path / "h", seed=seed)
+    config: dict[str, Any] = {
+        "access": {
+            "version": 2,
+            "operator": "person:ada",
+            "stores": {STORE: {"location": "wiki-markdown-embedded", "held": True}},
+            "grants": [{"to": "owner", "rights": ["read", "write", "compile"], "on": STORE}],
+        },
+        "storage": {"history": "git"},
+    }
+    with acting_as(access.context.cli()), access.authorizing():
+        store = open_store(config, h.first.root, cache_dir=tmp_path / "c")
+        store.raw.put("people/note.md", b"- met on Tuesday\n")
+    written = (h.first.root / "raw/people/note.md").read_text()
+    assert source.read_label(written) is not None  # the facade stamped and signed it
+    git(h.first.root, "add", "-A")
+    git(h.first.root, "commit", "-q", "-m", "facade write")
+    h.first.commit("raw/people/unsigned.md", "- no label\n")
+    assert h.first.push().ok
+    (plan,) = sync_integrate.plan_repo_syncs(h.second.root, config)
+    assert plan.settings.arrival is not None
+    result = integrate_remote(h.second.root, h.second.branch, plan.settings)
+    assert result.status == "fast-forward"
+    assert [(i.kind, i.path, i.reasons) for i in result.held] == [
+        ("arrival", "raw/people/unsigned.md", ("quarantined", "no-label"))
+    ]
+    # the facade-written item was checked too: it has a ledger row and is not held
+    assert arrival.held(STORE, "raw/people/note.md") is None
+    assert any(r["path"] == "raw/people/note.md" for r in arrival.rows(STORE))
 
 
 # -- AC4: _store/access.yaml is not authority --------------------------------------------
