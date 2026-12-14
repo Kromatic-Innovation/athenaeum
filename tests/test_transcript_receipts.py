@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1515,29 +1514,6 @@ class TestGateFrontmatterForgeryPinExtended:
 # ---------------------------------------------------------------------------
 
 
-
-@pytest.fixture
-def knowledge_store(tmp_path: Path) -> Iterator[Any]:
-    """A files-backed store over ``tmp_path / "knowledge"``, open for the whole test.
-
-    The wiki these tests write receipts into is ``knowledge/wiki`` of this store, so the
-    store-reference seam resolves the wiki path to the store's own wiki directory
-    (athenaeum#3905).
-    """
-    from athenaeum import storage
-    from athenaeum.request_context import RequestContext
-
-    root = tmp_path / "knowledge"
-    with storage.acting_as(RequestContext.system("cli")):
-        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
-        try:
-            yield facade
-        finally:
-            close = getattr(facade, "close", None)
-            if callable(close):
-                close()
-
-
 def _write_config(knowledge_root: Path) -> None:
     knowledge_root.mkdir(parents=True, exist_ok=True)
     (knowledge_root / "athenaeum.yaml").write_text(
@@ -1573,7 +1549,7 @@ class TestWriteReceiptsForFiles:
         assert not (wiki / "_transcript_receipts").exists()
 
     def test_flag_on_writes_one_receipt_per_resolvable_file_idempotently(
-        self, tmp_path: Path, content_reader, knowledge_store
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
@@ -1688,7 +1664,7 @@ class TestReceiptsRunStats:
         assert int(stats) == len(iter_receipts(wiki))
 
     def test_flag_off_is_distinguishable_from_nothing_resolvable(
-        self, tmp_path: Path, content_reader, store
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The counter-example the pre-athenaeum#2129 bare ``int`` could not express.
 
@@ -1703,10 +1679,10 @@ class TestReceiptsRunStats:
         lock = RunLock(tmp_path)
         with lock:
             off = write_receipts_for_files(
-                store, [member], config={}, projects_root=pr, lock=lock
+                tmp_path / "wiki_off", [member], config={}, projects_root=pr, lock=lock
             )
             on = write_receipts_for_files(
-                store,
+                tmp_path / "wiki_on",
                 [member],
                 config={"librarian": {"transcript_receipts_enabled": True}},
                 projects_root=pr,
@@ -1790,11 +1766,7 @@ def _phases(ctx: Any) -> dict[str, Any]:
 
 class TestLibrarianReceiptsInstrumentation:
     def test_zero_receipts_still_logs_one_line_and_one_summary_entry(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-        content_reader,
-        knowledge_store,
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         from athenaeum.librarian import _write_transcript_receipts
 
@@ -2035,7 +2007,7 @@ class TestRunReadBudget:
 
 class TestRecoveredSessionIntegration:
     def test_recovered_session_receipt_reaches_the_gate(
-        self, tmp_path: Path, content_reader, knowledge_store
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
         from athenaeum.resolutions import _transcript_authorizes_correct
