@@ -59,6 +59,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _positive_int
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
@@ -106,17 +107,27 @@ def _read_report_rows(path: Path) -> list["PageDecision"]:
     return read_decision_report(path)
 
 
-def _has_history(knowledge_root: Path) -> bool:
+def _has_history(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> bool:
     """Whether the knowledge root's wiki location keeps a git history."""
     from athenaeum.storage import facade_for
 
-    facade = facade_for(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    facade = facade_for(storage.legacy_path(res, "knowledge_root"))
     return facade.has_history(facade.location_for(None))
 
 
-def _git_uncommitted_targets(knowledge_root: Path, paths: list[Path]) -> list[Path]:
+def _git_uncommitted_targets(
+    store: storage.StoreArg | None,
+    paths: list[Path],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> list[Path]:
     """Return the subset of *paths* with any local git change under
-    *knowledge_root*.
+    the store's knowledge root.
 
     Asks the repository handle (:func:`athenaeum.storage.repository`) rather than
     shelling out to ``git`` here: storage owns every git call. A path that does not
@@ -128,7 +139,8 @@ def _git_uncommitted_targets(knowledge_root: Path, paths: list[Path]) -> list[Pa
     existing = [p for p in paths if local.probe(p).exists]
     if not existing:
         return []
-    repo = repository(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    repo = repository(storage.legacy_path(res, "knowledge_root"))
     if repo is None:
         return list(existing)
     try:

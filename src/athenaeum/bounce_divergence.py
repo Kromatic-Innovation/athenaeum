@@ -50,6 +50,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.bounce_join import (
     UID_FIELD,
     read_page_meta,
@@ -215,14 +216,28 @@ def _read_probe(path: Path) -> str:
     return data.decode("utf-8")
 
 
-def _scan_wiki(wiki_root: Path) -> tuple[SurfaceScan, dict[str, Path], int]:
+def _scan_wiki(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> tuple[SurfaceScan, dict[str, Path], int]:
     """Scan the wiki surface for pages carrying ``bounced:``.
 
     Returns the scan, ``{uid: page}`` for the pages that carry the field AND a
     ``uid``, and the count of those that carry the field but no ``uid`` (so
     cannot be joined).
     """
-    root = Path(wiki_root)
+    try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError as exc:  # the store argument cannot stand for a wiki directory
+        return (
+            SurfaceScan(
+                status=SurfaceStatus.UNREADABLE, detail=f"wiki surface is not a wiki root: {exc}"
+            ),
+            {},
+            0,
+        )
+    root = storage.legacy_path(res, "wiki_root")
     if not local.probe(root).is_dir:
         return (
             SurfaceScan(
@@ -346,10 +361,11 @@ def _scan_contacts(
 
 
 def compute_divergence(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     contacts_root: Path,
     *,
     as_of: date | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DivergenceReport:
     """Compare both bounce surfaces for one store. Read-only; never raises on a bad store.
 
@@ -357,7 +373,7 @@ def compute_divergence(
     zero — the whole point of athenaeum#853. A store where both surfaces are
     readable and hold nothing yields a clean zero report, not an error.
     """
-    wiki_scan, wiki_by_uid, unjoinable_pages = _scan_wiki(wiki_root)
+    wiki_scan, wiki_by_uid, unjoinable_pages = _scan_wiki(store, wiki_root=wiki_root)
     contacts_scan, marks, unjoinable_marks = _scan_contacts(contacts_root, as_of)
 
     marked_uids = {uid for _, uid in marks if uid}

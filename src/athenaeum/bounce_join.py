@@ -71,6 +71,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import (
     identifiers_on_record,
@@ -151,7 +152,12 @@ def wiki_bounced_value(meta: dict[str, Any] | None) -> str | None:
     return text or None
 
 
-def wiki_page_for_uid(wiki_root: Path, uid: str) -> Path | None:
+def wiki_page_for_uid(
+    store: storage.StoreArg | None,
+    uid: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
     """The entity page carrying *uid*, or ``None``.
 
     Scans the same flat ``wiki/*.md`` entity-page set the rest of the codebase
@@ -162,10 +168,11 @@ def wiki_page_for_uid(wiki_root: Path, uid: str) -> Path | None:
     corpus-integrity problem the dedupe path owns, not something to guess at
     here.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wanted = (uid or "").strip()
     if not wanted:
         return None
-    for path in iter_entity_pages(wiki_root):
+    for path in iter_entity_pages(storage.legacy_path(res, "wiki_root")):
         if _uid_of(read_page_meta(path)) == wanted:
             return path
     return None
@@ -216,10 +223,11 @@ class BounceJoin:
 
 def join_identifier(
     contacts_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     identifier: str,
     *,
     as_of: date | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> BounceJoin:
     """Walk the chain from an email identifier to the wiki page consumers hold.
 
@@ -261,7 +269,7 @@ def join_identifier(
             identifier=identifier, person_record=person, pii_marked=marked
         )
 
-    page = wiki_page_for_uid(wiki_root, uid)
+    page = wiki_page_for_uid(store, uid, wiki_root=wiki_root)
     if page is None:
         return BounceJoin(
             identifier=identifier, person_record=person, uid=uid, pii_marked=marked

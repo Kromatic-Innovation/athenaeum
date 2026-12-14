@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.bounce_divergence import DivergenceEntry, SurfaceScan, SurfaceStatus
 from athenaeum.bounce_join import read_page_meta
 from athenaeum.pii import do_not_email_state, iter_contact_records, read_bounce_record
@@ -77,7 +78,11 @@ def _read_probe(path: Path) -> str:
     return data.decode("utf-8")
 
 
-def _scan_wiki_for_do_not_email(wiki_root: Path) -> tuple[SurfaceScan, set[str]]:
+def _scan_wiki_for_do_not_email(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> tuple[SurfaceScan, set[str]]:
     """Scan the wiki surface for pages carrying a ``do_not_email`` mark.
 
     Returns the scan and the set of marked pages' ``uid``s. A page with the
@@ -88,7 +93,16 @@ def _scan_wiki_for_do_not_email(wiki_root: Path) -> tuple[SurfaceScan, set[str]]
     on what "marked" means. A marked page with no ``uid`` cannot be joined
     and is reported separately rather than silently dropped.
     """
-    root = Path(wiki_root)
+    try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError as exc:  # the store argument cannot stand for a wiki directory
+        return (
+            SurfaceScan(
+                status=SurfaceStatus.UNREADABLE, detail=f"wiki surface is not a wiki root: {exc}"
+            ),
+            set(),
+        )
+    root = storage.legacy_path(res, "wiki_root")
     if not local.probe(root).is_dir:
         return (
             SurfaceScan(
@@ -263,7 +277,10 @@ class DoNotEmailDivergenceReport:
 
 
 def compute_do_not_email_divergence(
-    wiki_root: Path, contacts_root: Path
+    store: storage.StoreArg | None,
+    contacts_root: Path,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DoNotEmailDivergenceReport:
     """Compare both ``do_not_email`` surfaces for one store. Read-only; never raises.
 
@@ -271,7 +288,7 @@ def compute_do_not_email_divergence(
     a zero. A store where both surfaces are readable and hold nothing yields
     a clean zero report, not an error.
     """
-    wiki_scan, wiki_uids = _scan_wiki_for_do_not_email(wiki_root)
+    wiki_scan, wiki_uids = _scan_wiki_for_do_not_email(store, wiki_root=wiki_root)
     excluded_scan, excluded_uids = _scan_excluded_for_do_not_email(contacts_root)
 
     return DoNotEmailDivergenceReport(

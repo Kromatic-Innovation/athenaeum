@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
@@ -25,14 +26,22 @@ if TYPE_CHECKING:
     from athenaeum.storage import RunLock
 
 
-def apply_owner_set(knowledge_root: Path, name: str, aliases: list[str] | None) -> int:
+def apply_owner_set(
+    store: storage.StoreArg | None,
+    name: str,
+    aliases: list[str] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> int:
     """Run :func:`athenaeum.owner_page.set_owner` and print the outcome."""
     from athenaeum.owner_page import set_owner
     from athenaeum.storage import facade_for
 
-    facade_for(knowledge_root)  # the page and config writes run under an open store
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    facade_for(root)  # the page and config writes run under an open store
     try:
-        result = set_owner(knowledge_root, name, aliases)
+        result = set_owner(root, name, aliases)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -46,7 +55,7 @@ def apply_owner_set(knowledge_root: Path, name: str, aliases: list[str] | None) 
     for alias in result.page_aliases_added:
         print(f"Added alias to owner page: {alias}")
     if result.config_changed:
-        print(f"Recorded owner.uid and aliases in {knowledge_root / 'athenaeum.yaml'}")
+        print(f"Recorded owner.uid and aliases in {root / 'athenaeum.yaml'}")
     return 0
 
 

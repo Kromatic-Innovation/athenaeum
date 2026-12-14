@@ -487,8 +487,10 @@ def test_retract_consults_the_shared_helper(
 ) -> None:
     seen: list[Any] = []
 
-    def fake(knowledge_root: Path, candidates: list[Any], config: Any = None) -> list[Any]:
-        seen.append((knowledge_root, [c.uid for c in candidates]))
+    def fake(
+        store: Any, candidates: list[Any], config: Any = None, *, knowledge_root: Any = None
+    ) -> list[Any]:
+        seen.append((store, [c.uid for c in candidates]))
         return []
 
     monkeypatch.setattr(rr, "find_policy_protected", fake)
