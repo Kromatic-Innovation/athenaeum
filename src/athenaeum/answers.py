@@ -1978,16 +1978,33 @@ def _apply_field_correction(
     further validation: nothing is written either way.
     """
     from athenaeum import corrections
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_root = storage.legacy_path(res, "knowledge_root")
-    wiki_res = (
-        storage.resolve_store_arg(res.store, "wiki_root")
-        if wiki_root is None
-        else storage.resolve_store_arg(wiki_root, "wiki_root")
-    )
-    wiki_root = storage.legacy_path(wiki_res, "wiki_root")
+    # The two old keywords named two directories; each resolves on its own, so a wiki
+    # that is not the knowledge root's own ``wiki/`` still works as it did.
+    if store is not None or knowledge_root is not None:
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        knowledge_dir = storage.legacy_path(res, "knowledge_root")
+        wiki_dir = storage.legacy_path(
+            storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
+            if wiki_root is not None
+            else res,
+            "wiki_root",
+        )
+    else:
+        # Only the wiki side was given. A directory no store owns has no knowledge
+        # root to derive, and the wiki's parent would be a guess.
+        res = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
+        if res.store._detached is not None:
+            raise TypeError(
+                "wiki_root names a directory no store owns, so the knowledge root "
+                "cannot be derived from it: pass the store or knowledge_root= "
+                "(athenaeum#3903)"
+            )
+        knowledge_dir = storage.legacy_path(res, "knowledge_root")
+        wiki_dir = storage.legacy_path(res, "wiki_root")
+    knowledge_root = knowledge_dir
+    wiki_root = wiki_dir
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
         return "held", "answer is not a recognized ratify/reject token"
@@ -2017,7 +2034,7 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = load_entity_index(wiki_root, reader=res.store.content_reader())
+    index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
     registry_entities = corrections.load_registry(knowledge_root)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
@@ -3023,11 +3040,7 @@ def list_unanswered(
     knowledge_path = None if res is None else storage.legacy_path(res, "knowledge_root")
     # The owner is authorized without a read, so no store is opened for one.
     reader = (
-        (
-            res.store.content_reader()
-            if res is not None
-            else content_reader_for(pending_path.parent)
-        )
+        content_reader_for(knowledge_path if knowledge_path is not None else pending_path.parent)
         if caller_audience is not None
         else cast(ContentReader, None)
     )

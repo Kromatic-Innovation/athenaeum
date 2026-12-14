@@ -2869,3 +2869,56 @@ class TestStoreAboveTheKnowledgeRoot:
         assert ingest_answers(pending, kr / "raw") == 0
         listed = list_unanswered(pending, caller_audience={"public"}, knowledge_root=kr)
         assert len(listed) == 1
+
+
+class TestFieldCorrectionOneSide:
+    """``_apply_field_correction`` given one side of its two old roots (athenaeum#3903).
+
+    A live store has both a ``wiki/`` and the knowledge root, so one side names the
+    other. A directory no store owns does not: the knowledge root is not derivable
+    from a bare wiki directory, and a guess would read the wrong tree.
+    """
+
+    @staticmethod
+    def _pq() -> PendingQuestion:
+        return PendingQuestion(
+            id="aaaaaaaaaaaa",
+            entity="x",
+            source="",
+            question="q",
+            conflict_type="field-correction",
+            description="d",
+            created_at="2026-01-01T00:00:00Z",
+            answered=True,
+            answer_lines=["maybe"],
+            raw_block="",
+        )
+
+    def test_a_wiki_directory_no_store_owns_cannot_name_a_knowledge_root(
+        self, tmp_path: Path
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        with pytest.raises(TypeError, match="knowledge root"):
+            answers_mod._apply_field_correction(self._pq(), wiki_root=wiki, config=None)
+
+    def test_a_live_stores_wiki_names_its_knowledge_root(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        outcome, _detail = answers_mod._apply_field_correction(
+            self._pq(), wiki_root=tmp_path / "wiki", config=None
+        )
+        assert outcome == "held"
+
+    def test_a_knowledge_root_names_its_wiki(self, tmp_path: Path) -> None:
+        import athenaeum.answers as answers_mod
+
+        outcome, _detail = answers_mod._apply_field_correction(
+            self._pq(), knowledge_root=tmp_path, config=None
+        )
+        assert outcome == "held"

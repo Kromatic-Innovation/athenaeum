@@ -81,7 +81,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml
 
@@ -129,6 +129,29 @@ def _answers_dir_of(store: storage.StoreArg) -> Path:
     return storage.legacy_path(res, "raw_root") / "answers"
 
 
+def _other_side(
+    res: storage.Resolved,
+    kind: Literal["wiki_root", "raw_root"],
+    other: Literal["wiki_root", "raw_root"],
+) -> storage.Resolved:
+    """The *other* side of the store that *res* (given for *kind*) names.
+
+    A live store has both a ``wiki/`` and a ``raw/``. So has a detached store over a
+    whole knowledge root. A detached store over one ``wiki/`` or ``raw/`` directory
+    has no sibling to derive: the other directory is unknown, and a guess would read
+    or write the wrong one, so the caller must name both sides.
+    """
+    detached = res.store._detached is not None
+    if detached and res.store._locations[storage.DEFAULT_ADAPTER_NAME].layout is not (
+        storage.KNOWLEDGE_ROOT_LAYOUT
+    ):
+        raise TypeError(
+            f"{kind} names a directory no store owns, so the {other} side cannot be "
+            f"derived from it: pass both sides (athenaeum#3903)"
+        )
+    return storage.resolve_store_arg(res.store, other)
+
+
 def _raw_and_wiki(
     store: storage.StoreArg | None,
     wiki_store: storage.StoreArg | None,
@@ -141,16 +164,16 @@ def _raw_and_wiki(
     The two positional parameters of the old signature stay positional: *store* is
     the raw root (or a store) and *wiki_store* the wiki root (or a store), whichever
     order the old signature had. A caller that gives one side gets the other side of
-    the same store.
+    the same store, when the store has one (:func:`_other_side`).
     """
     no_raw = store is None and raw_root is None
     no_wiki = wiki_store is None and wiki_root is None
     if no_wiki and not no_raw:
         raw = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-        return raw, storage.resolve_store_arg(raw.store, "wiki_root")
+        return raw, _other_side(raw, "raw_root", "wiki_root")
     wiki = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
     if no_raw:
-        return storage.resolve_store_arg(wiki.store, "raw_root"), wiki
+        return _other_side(wiki, "wiki_root", "raw_root"), wiki
     return storage.merge_legacy(store, kind="raw_root", raw_root=raw_root), wiki
 
 
@@ -691,7 +714,7 @@ def render_decision_answer(
 
 
 def write_decision_answer(
-    raw_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     decision_id: str,
     decision_type: str,
@@ -706,9 +729,15 @@ def write_decision_answer(
     evidence: Mapping[str, Any] | None = None,
     acted_by: Mapping[str, str] | None = None,
     config: dict | None = None,
-    wiki_root: Path | None = None,
+    wiki_store: storage.StoreArg | None = None,
+    raw_root: storage.LegacyRawRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path:
-    """Render + write one decision-answer file under ``raw_root/answers/``.
+    """Render + write one decision-answer file under ``raw/answers/`` of *store*.
+
+    *store* is the raw side: a store, or the raw directory the old ``raw_root``
+    parameter named (``raw_root=`` still works). *wiki_store* is the wiki side (the
+    old ``wiki_root=``), used only by the coordinate check below.
 
     Filename: ``{ISO-TS}-{decision_type}-{decision_id}.md``, retried with a
     numeric suffix on collision (two answers written in the same second) —
@@ -740,13 +769,13 @@ def write_decision_answer(
     MCP mutator that writes a coordinate answer must call too to get this
     for free — so the "shape-only, fails hours later" gap this closes stays
     closed without relying on every caller re-implementing it.
-    ``wiki_root`` is the directory holding ``_pending_questions.md`` /
+    ``wiki_store`` is the wiki holding ``_pending_questions.md`` /
     ``_pending_merges.md`` — every real caller already has it in scope (the
     standard ``knowledge_root/{wiki,raw}`` layout). Required to run the
-    coordinate check below; when omitted, falls back to
-    ``raw_root.parent / "wiki"``, which is correct for that standard
+    coordinate check below; when omitted, falls back to the ``wiki`` directory
+    beside the raw directory, which is correct for that standard
     layout but WRONG for any caller (e.g. a test fixture) that puts
-    ``raw_root`` somewhere else — such a caller should pass *wiki_root*
+    raw directory somewhere else — such a caller should pass *wiki_store*
     explicitly rather than rely on the guess. *config* is forwarded to
     resolve the dimension registry (``resolve_dimensions(None)`` — kernel
     dimensions only — when omitted, which can falsely refuse a
@@ -766,8 +795,18 @@ def write_decision_answer(
         channel=channel,
         evidence=evidence,
     )
+    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_dir = storage.legacy_path(raw_res, "raw_root")
     if decision_type == "coordinate":
-        effective_wiki_root = wiki_root if wiki_root is not None else raw_root.parent / "wiki"
+        wiki_given = wiki_store is not None or wiki_root is not None
+        effective_wiki_root = (
+            storage.legacy_path(
+                storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root),
+                "wiki_root",
+            )
+            if wiki_given
+            else raw_dir.parent / "wiki"
+        )
         pending_path = effective_wiki_root / "_pending_questions.md"
         error_code, message, _plan = validate_coordinate_answer(
             effective_wiki_root,
@@ -779,7 +818,7 @@ def write_decision_answer(
         if error_code is not None:
             raise CoordinateAnswerRefused(error_code, message)
 
-    answers_dir = raw_root / "answers"
+    answers_dir = raw_dir / "answers"
 
     now = datetime.now(timezone.utc)
     iso_ts = now_iso(now)
@@ -1224,6 +1263,9 @@ def scan_unapplied_answers(
     no ``decision_id`` is skipped, same posture as
     :func:`apply_decision_answers`. Results are oldest-first (filename-sort
     order, same as that function).
+
+    *store* is the raw side and *wiki_store* the wiki side; each is a store, or the
+    directory the old keyword named.
     """
     if (decision_id is None) == (page_id is None):
         raise ValueError("scan_unapplied_answers requires exactly one of decision_id, page_id")
@@ -1310,6 +1352,9 @@ def scan_overlapping_merge_proposals(
     sources overlap *sources* (issue athenaeum#2544 AC3) — e.g. two fold
     proposals that both name the same source page, where approving one
     changes what the other would actually be folding.
+
+    *store* is the raw side and *wiki_store* the wiki side; each is a store, or the
+    directory the old keyword named.
     """
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
@@ -1367,6 +1412,9 @@ def check_pending_conflicts(
     answer file already on disk for the same id, plus — for ``merge`` —
     every unapplied answer for another proposal whose sources overlap.
     Never mutates; callers decide warn vs. refuse.
+
+    *store* is the raw side and *wiki_store* the wiki side; each is a store, or the
+    directory the old keyword named.
     """
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
@@ -2713,6 +2761,9 @@ def _apply_dimension_proposal_answer(
     detects an already-written ``origin: proposed:<decision_id>`` entry in
     the operator's config and skips straight to the ledger write rather than
     re-appending a second, name-colliding copy.
+
+    *store* is the knowledge root and *wiki_store* the wiki side; each is a store, or the
+    directory the old keyword named.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_root = storage.legacy_path(res, "knowledge_root")
@@ -2861,8 +2912,13 @@ def _apply_dimension_proposal_answer(
     )
 
 
-def _find_page_path_by_id(wiki_root: Path, page_id: str) -> Path | None:
-    """Reverse-lookup a comparator page id to its file under *wiki_root*.
+def _find_page_path_by_id(
+    store: storage.StoreArg | None,
+    page_id: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
+    """Reverse-lookup a comparator page id to its file under the wiki of *store*.
 
     Issue athenaeum#1993: :class:`athenaeum.comparator.ComparatorPage` and
     :func:`athenaeum.verdict_effects.build_coordinate_request` carry only a
@@ -2877,10 +2933,14 @@ def _find_page_path_by_id(wiki_root: Path, page_id: str) -> Path | None:
     :func:`~athenaeum.verdicts.page_id_for_path` matches, using the SAME
     bare-stem derivation the comparator used when it built this id in the
     first place. Returns ``None`` (never raises) when nothing matches — a
-    resolution miss is a refusal for the caller to report, not a crash.
+    resolution miss is a refusal for the caller to report, not a crash. (A
+    *store* argument the transitional seam refuses is a caller bug and raises
+    :class:`TypeError`; the one caller passes a store, which it never refuses.)
     """
     from athenaeum.verdicts import page_id_for_path
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = storage.legacy_path(res, "wiki_root")
     listed = storage.dir_view(wiki_root).pages.list(hidden=True)
     for candidate in sorted(wiki_root / m.key.name for m in listed):
         if candidate.name.startswith("_"):
@@ -3155,12 +3215,13 @@ def is_coordinate_dismissal(verdict: str) -> bool:
 
 
 def validate_coordinate_answer(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     pending_path: Path,
     *,
     decision_id: str,
     verdict: str,
     config: dict | None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[str | None, str, list[tuple[str, Path, Path, str, str, dict[str, dict[str, Any]]]]]:
     """Pure validation half of a ``coordinate`` decision answer (issue athenaeum#2544).
 
@@ -3200,6 +3261,8 @@ def validate_coordinate_answer(
     from athenaeum.decision_framing import validate_coordinate_payload
     from athenaeum.verdict_effects import parse_coordinate_batch_members
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = storage.legacy_path(res, "wiki_root")
     if is_coordinate_dismissal(verdict):
         # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
         # no pair/dimension checks, only an open item. An empty plan is how
@@ -3267,8 +3330,8 @@ def validate_coordinate_answer(
             errors.append(f"pair {pair_key!r} is not a valid '<id>+<id>' pair key")
             continue
         id_a, id_b = ids
-        path_a = _find_page_path_by_id(wiki_root, id_a)
-        path_b = _find_page_path_by_id(wiki_root, id_b)
+        path_a = _find_page_path_by_id(res.store, id_a)
+        path_b = _find_page_path_by_id(res.store, id_b)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             errors.append(
@@ -3415,7 +3478,7 @@ def _apply_coordinate_answer(
         )
 
     error_code, message, plan = validate_coordinate_answer(
-        wiki_root,
+        res.store,
         pending_path,
         decision_id=answer.decision_id,
         verdict=answer.verdict,
@@ -4307,6 +4370,9 @@ def write_and_apply_decision_answer(
     optional LLM client lazily, only for an answer that needs the lock (the
     coordinate scope-sameness judge). Remaining keyword arguments go to
     :func:`write_decision_answer`.
+
+    *store* is the raw side and *wiki_store* the wiki side; each is a store, or the
+    directory the old keyword named.
     """
     if apply not in VALID_APPLY_MODES:
         raise ValueError(f"apply must be one of {VALID_APPLY_MODES}, got {apply!r}")
@@ -4314,7 +4380,7 @@ def write_and_apply_decision_answer(
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
     path = write_decision_answer(
-        storage.legacy_path(raw_res, "raw_root"), config=config, wiki_root=wiki_root, **write_kwargs
+        raw_res.store, config=config, wiki_store=wiki_res.store, **write_kwargs
     )
     if apply == APPLY_DEFERRED:
         return AnswerWriteResult(
@@ -4498,6 +4564,9 @@ def apply_decision_answers(
 
     Returns:
         An :class:`ApplyReport` with per-file outcomes.
+
+    *store* is the wiki side and *raw_store* the raw side; each is a store, or the
+    directory the old keyword named.
     """
     report = ApplyReport()
     raw_res, wiki_res = _raw_and_wiki(raw_store, store, raw_root=raw_root, wiki_root=wiki_root)

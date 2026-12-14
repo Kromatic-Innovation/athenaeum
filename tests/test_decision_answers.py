@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -3031,3 +3032,36 @@ class TestStorageConflicts:
         meta_a, body_a = parse_frontmatter(path_a.read_text(encoding="utf-8"))
         assert "Added meanwhile." in body_a  # the concurrent edit survived
         assert meta_a.get("subject") == "alice"  # and the coordinate landed on the fresh text
+
+
+class TestOneSideOfTwoRoots:
+    """A caller that names only the raw side or only the wiki side (athenaeum#3903).
+
+    A live store has both directories, so one names the other. A bare directory no
+    store owns has no sibling to derive; reading or writing a guessed one would be
+    silent, so the function refuses.
+    """
+
+    def test_a_bare_raw_directory_cannot_name_the_wiki(self, raw_root: Path) -> None:
+        from athenaeum.decision_answers import scan_unapplied_answers
+
+        with pytest.raises(TypeError, match="pass both sides"):
+            scan_unapplied_answers(raw_root=raw_root, decision_id="x")
+
+    def test_a_bare_wiki_directory_cannot_name_the_raw_side(self, wiki_root: Path) -> None:
+        with pytest.raises(TypeError, match="pass both sides"):
+            apply_decision_answers(wiki_root=wiki_root)
+
+    def test_a_live_stores_raw_directory_names_its_wiki(
+        self, tmp_path: Path, raw_root: Path, store: Any
+    ) -> None:
+        from athenaeum.decision_answers import scan_unapplied_answers
+
+        assert scan_unapplied_answers(raw_root=raw_root, decision_id="x") == []
+        assert scan_unapplied_answers(store, decision_id="x") == []
+
+    def test_a_live_stores_wiki_directory_names_its_raw_side(
+        self, tmp_path: Path, wiki_root: Path, store: Any
+    ) -> None:
+        report = apply_decision_answers(wiki_root=wiki_root)
+        assert report.outcomes == []

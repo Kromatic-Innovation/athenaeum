@@ -60,6 +60,7 @@ access.migrate,plan_migration,knowledge_root
 access.predicate,can,knowledge_root
 access.principals,load_configured_principals,knowledge_root
 access.source,stamper,knowledge_root
+answers,_apply_field_correction,config
 audit,_apply_verdict,wiki_root
 audit,_collect_eligible_pages,wiki_root
 audit,_find_duplicate_reasons,wiki_root
@@ -180,10 +181,6 @@ decay_bucket,stamp_decay_bucket,wiki_root
 decay_sweep,build_sweep_report,knowledge_root
 decay_sweep,build_sweep_report,wiki_root
 decay_sweep,discover_daily_bucket_pages,wiki_root
-decision_answers,_find_page_path_by_id,wiki_root
-decision_answers,validate_coordinate_answer,wiki_root
-decision_answers,write_decision_answer,raw_root
-decision_answers,write_decision_answer,wiki_root
 decision_budget,budget_report,wiki_root
 decision_budget,default_events_path,wiki_root
 decision_budget,default_shapes_path,wiki_root
