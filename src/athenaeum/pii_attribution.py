@@ -102,7 +102,7 @@ from typing import TYPE_CHECKING, Any, cast
 import yaml
 
 from athenaeum import config as config_module
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum._retry import with_retry
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
@@ -136,7 +136,6 @@ from athenaeum.storage import (
     ConflictError,
     StorageConfigError,
     append_file,
-    content_reader_for,
     dir_view,
     load_entity_index,
     local,
@@ -623,9 +622,10 @@ def value_key_for(context: AttributionContext, value: str) -> str:
 
 
 def build_attribution_context(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     excluded_index: "pii.ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
     contacts_root: Path | None = None,
@@ -651,11 +651,12 @@ def build_attribution_context(
     ``librarian.attribution.*`` extras (``None`` there yields the built-ins
     only, same as every other caller).
     """
-    root = Path(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
     resolved_contacts_root = (
         Path(contacts_root)
         if contacts_root is not None
-        else pii.contacts_surface_root(root, config)
+        else pii.contacts_surface_root(res.store, config)
     )
     idx = (
         excluded_index
@@ -667,7 +668,7 @@ def build_attribution_context(
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
             ent_idx = load_entity_index(
-                resolved_wiki_root, reader=content_reader_for(knowledge_root, config)
+                resolved_wiki_root, reader=res.store.content_reader()
             )
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
@@ -2645,7 +2646,8 @@ def threshold_for_class(
     question_class: str,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     as_of: str | None = None,
 ) -> float | None:
     """The calibrated-probability threshold for *question_class* (design §8.2).
@@ -2668,7 +2670,7 @@ def threshold_for_class(
     config") — a human APPROVING a drafted proposal is a real act too, just
     a lower-precedence one than hand-editing ``athenaeum.yaml``.
 
-    *wiki_root* (default ``None``, meaning "consult no ledger override" —
+    *store* / *wiki_root* (default ``None``, meaning "consult no ledger override" —
     every pre-existing caller that omits it keeps today's two-layer
     behavior byte-for-byte) and *as_of* are threaded straight through to
     :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`,
@@ -2697,10 +2699,11 @@ def threshold_for_class(
     override = overrides.get(question_class)
     if override is not None:
         return float(override)
-    if wiki_root is not None:
+    if store is not None or wiki_root is not None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         ledger_override = auto_apply_threshold_ledger_override_for(
             attribution_threshold_action_id(question_class),
-            wiki_root=wiki_root,
+            wiki_root=storage.legacy_path(res, "wiki_root"),
             config=config,
             as_of=as_of,
         )
@@ -3827,7 +3830,7 @@ def _escalate_suspect_inner(
             )
 
     calibrated_p = calibrated_probability_for_class(question_class, judgement.score)
-    threshold = threshold_for_class(question_class, config, wiki_root=context.wiki_root)
+    threshold = threshold_for_class(question_class, config, store=context.wiki_root)
     above_threshold = threshold is not None and calibrated_p >= threshold
 
     record_suspect_judgement(

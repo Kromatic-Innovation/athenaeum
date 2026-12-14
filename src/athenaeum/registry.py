@@ -33,9 +33,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 from typing import Any, Iterable
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import BackendKeyError, dir_view, local
 
@@ -185,13 +185,16 @@ def assert_handles_placed(
         )
 
 
-def _top_level_pages(wiki_root: Path) -> list[tuple[str, str]]:
+def _top_level_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[tuple[str, str]]:
     """``(file name, text)`` of each readable top-level ``*.md`` page, sorted by name.
 
     A leading-underscore file is not a page and is left out; an unreadable or
-    non-UTF-8 file is skipped. A missing *wiki_root* yields nothing.
+    non-UTF-8 file is skipped. A missing wiki directory yields nothing.
     """
-    files = dir_view(wiki_root).files
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    files = dir_view(storage.legacy_path(res, "wiki_root")).files
     found: list[tuple[str, str]] = []
     for listed in files.list(recursive=False, pattern="*.md"):
         name = listed.key.name
@@ -207,10 +210,12 @@ def _top_level_pages(wiki_root: Path) -> list[tuple[str, str]]:
     return found
 
 
-def build_registry(wiki_root: Path) -> dict[str, Any]:
+def build_registry(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> dict[str, Any]:
     """Compile the source-handle registry from a wiki tree.
 
-    Walks ``wiki_root/*.md`` (skipping ``_``-prefixed non-entity pages),
+    Walks the wiki's ``*.md`` pages (skipping ``_``-prefixed non-entity pages),
     parses each page's frontmatter, and records every entity that carries at
     least one populated source handle as ``entities[uid]``. Type-agnostic: any
     page with a non-empty ``uid`` and a populated handle is indexed (the keys
@@ -224,8 +229,9 @@ def build_registry(wiki_root: Path) -> dict[str, Any]:
     result is still well-formed: ``entities`` is an empty object and
     ``entity_count`` is ``0``.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     entities: dict[str, dict[str, Any]] = {}
-    for _name, text in _top_level_pages(wiki_root):
+    for _name, text in _top_level_pages(storage.legacy_path(res, "wiki_root")):
         meta, _ = parse_frontmatter(text)
         if not meta:
             continue
@@ -293,18 +299,21 @@ def _is_person_page(meta: dict[str, Any] | None) -> bool:
     return bool(meta) and _clean_scalar(meta.get("type") if meta else "") == "person"
 
 
-def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
+def build_body_email_index(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> dict[str, Any]:
     """Compile ``address digest -> [[uid, filename], ...]`` from page BODIES.
 
-    One pass over ``wiki_root/*.md`` at build time (athenaeum#2714), so a
+    One pass over the wiki's ``*.md`` pages at build time (athenaeum#2714), so a
     recall query never scans page bodies. Only pages with a non-empty ``uid``
     are indexed; frontmatter addresses are not (they belong to the registry
     handle set / excluded store). Only ``type: person`` pages are indexed, so
     an address a non-person page merely mentions never resolves to that page.
     Deterministic: sorted keys and entries.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     index: dict[str, set[tuple[str, str]]] = {}
-    for name, text in _top_level_pages(wiki_root):
+    for name, text in _top_level_pages(storage.legacy_path(res, "wiki_root")):
         meta, body = parse_frontmatter(text)
         uid = _clean_scalar(meta.get("uid")) if meta else ""
         if not uid or not _is_person_page(meta):
@@ -318,7 +327,11 @@ def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
 
 
 def lookup_body_email(
-    knowledge_root: Path, address: str, *, sidecar_cache: dict[str, Any] | None = None
+    store: storage.StoreArg | None,
+    address: str,
+    *,
+    sidecar_cache: dict[str, Any] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[str]:
     """Sorted uids of pages whose body carried *address* at the last build.
 
@@ -334,6 +347,10 @@ def lookup_body_email(
     stores what it loaded (or that nothing loaded) there; later calls reuse
     it. ``None`` loads the sidecar on every call.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    # A knowledge root's wiki directory (a detached knowledge-root store has no
+    # wiki location of its own, so ``legacy_path(res, "wiki_root")`` would be wrong).
+    wiki_path = storage.legacy_path(res, "knowledge_root") / "wiki"
     if sidecar_cache is not None and "addresses" in sidecar_cache:
         addresses = sidecar_cache["addresses"]
     else:
@@ -359,7 +376,7 @@ def lookup_body_email(
         if not (isinstance(uid, str) and isinstance(filename, str)) or "/" in filename:
             continue
         try:
-            raw_page = dir_view(knowledge_root / "wiki").files.read(filename)
+            raw_page = dir_view(wiki_path).files.read(filename)
             if raw_page is None:
                 continue
             text = raw_page.decode("utf-8")
