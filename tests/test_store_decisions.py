@@ -247,3 +247,14 @@ def test_filing_appends_and_never_rewrites_earlier_lines(kr: Path) -> None:
     assert json.loads(lines[0])["id"] == first["id"]
     assert lines[1] == '{"torn": '
     assert [r["id"] for r in sd.load_queue(kr, ALPHA)] == [first["id"], second["id"]]
+
+
+def test_listing_shows_the_other_store_page_readable_under_a_store_opened_above_kr(
+    kr: Path, store: object
+) -> None:
+    """A store open at the root above ``kr`` must not drop other stores' decisions."""
+    _page(kr / "bravo", "b1", "Bravo Page", "what bravo says")
+    file_decision(kr, store_id=ALPHA, question="q", pages=[PageQuote(BRAVO, "b1")])
+    items = [i for i in list_pending_decisions(kr / "wiki") if i["type"] == "store-decision"]
+    assert [i["summary"] for i in items] == ["q"]
+    assert items[0]["payload"]["other_pages"][0]["readable"] is True

@@ -281,7 +281,6 @@ decision_presentations,save_presentations,wiki_root
 decisions,SubjectResolver.__init__,wiki_root
 decisions,_list_pending_decisions_unresolved,wiki_root
 decisions,_resolve_value_refs,wiki_root
-decisions,_store_decisions,knowledge_root
 decisions,collect_unframed_decisions,wiki_root
 decisions,list_pending_decisions,wiki_root
 decisions,list_pending_decisions_page,wiki_root
@@ -892,14 +891,7 @@ store_boundary,locator_for,config
 store_boundary,locator_for,wiki_root
 store_decisions,_fill,root
 store_decisions,_find_page,root
-store_decisions,collect_store_decisions,knowledge_root
-store_decisions,file_decision,knowledge_root
-store_decisions,load_queue,knowledge_root
 store_decisions,open_store_scope,knowledge_root
-store_decisions,queue_path,knowledge_root
-store_decisions,resolve_decision,knowledge_root
-store_decisions,resolve_mounts,knowledge_root
-store_decisions,stores_with_queue,knowledge_root
 store_intake_dispatch,_store_files,raw_root
 store_intake_dispatch,dispatch_store_intake,knowledge_root
 store_links,_page_present,root
@@ -990,8 +982,6 @@ transcript_receipts,write_receipts_for_files,wiki_root
 triage,TriageResearcher.__call__,wiki_root
 triage,coordinate_request_researcher,config
 triage,coordinate_request_researcher,wiki_root
-triage,run_triage,knowledge_root
-triage,submit_answer,knowledge_root
 type_guidance,_has_any_type_fragment,wiki_root
 type_guidance,resolve_type_guidance,wiki_root
 type_guidance,type_guidance_state,wiki_root
