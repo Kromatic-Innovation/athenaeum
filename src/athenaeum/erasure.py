@@ -110,6 +110,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Protocol
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     ErasureKeySourceSpec,
@@ -483,7 +484,11 @@ KEY_SOURCE_TYPES: dict[
 
 
 def key_source_from_config(
-    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    cache_dir: Path | None = None,
 ) -> ErasureKeySource:
     """The configured key source: ``erasure.key_source`` of *config*, validated.
 
@@ -493,14 +498,19 @@ def key_source_from_config(
     local file. Without an ``erasure.key_source`` block the source is the local file in
     the cache directory, exactly as before the setting existed, so purge still shreds.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     spec = resolve_erasure_key_source(config)
     if spec.type == "local-file":
-        _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
+        _refuse_key_beside_the_ledger(config, spec, res.store, cache_dir)
     return KEY_SOURCE_TYPES[spec.type](spec, cache_dir, config)
 
 
 def refuse_local_key_inside_a_store(
-    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    cache_dir: Path | None = None,
 ) -> None:
     """Raise :class:`StorageConfigError` when the configured local-file key lies in a store.
 
@@ -508,15 +518,16 @@ def refuse_local_key_inside_a_store(
     ``athenaeum storage migrate`` can run it before it moves redaction rows into the
     store (athenaeum#3662). A key source of any other type is never in a store location.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     spec = resolve_erasure_key_source(config)
     if spec.type == "local-file":
-        _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
+        _refuse_key_beside_the_ledger(config, spec, res.store, cache_dir)
 
 
 def _refuse_key_beside_the_ledger(
     config: dict[str, Any] | None,
     spec: ErasureKeySourceSpec,
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     cache_dir: Path | None,
 ) -> None:
     """Refuse a ``local-file`` key inside a store location: the ledger is in the store.
@@ -531,6 +542,8 @@ def _refuse_key_beside_the_ledger(
     says: since athenaeum#3662 ``machine`` writes the store too.
     """
     _ledger_location(config)
+    res = storage.merge_legacy(store, kind="knowledge_root")
+    knowledge_root = storage.legacy_path(res, "knowledge_root")
     key_path = spec.path if spec.path is not None else resolve_erasure_key_path(cache_dir)
     roots = [knowledge_root]
     for name, adapter in available_adapters(config).items():
@@ -553,7 +566,11 @@ def _refuse_key_beside_the_ledger(
 
 
 def purge_configured_erasure_key(
-    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Purge the key of the CONFIGURED source (:func:`key_source_from_config`).
 
@@ -562,9 +579,8 @@ def purge_configured_erasure_key(
     and leave every fingerprint linkable; a caller that holds a config purges through this.
     A refused configuration raises and purges nothing.
     """
-    return key_source_from_config(
-        config, knowledge_root=knowledge_root, cache_dir=cache_dir
-    ).purge()
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    return key_source_from_config(config, res.store, cache_dir=cache_dir).purge()
 
 
 def resolve_erasure_key_path(cache_dir: Path | None = None) -> Path:

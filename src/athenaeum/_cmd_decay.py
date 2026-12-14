@@ -83,7 +83,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         2 - dry-run found pages that WOULD be archived (CI / sign-off signal).
     """
     from athenaeum.decay_sweep import apply_sweep, build_sweep_report
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -135,7 +135,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        report = apply_sweep(knowledge_root, report, config=cfg)
+        report = apply_sweep(facade_for(knowledge_root, cfg), report, config=cfg)
         for err in report.errors:
             print(f"  ERR {err}", file=sys.stderr)
         if report.errors:

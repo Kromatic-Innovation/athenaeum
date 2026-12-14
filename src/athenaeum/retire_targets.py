@@ -72,7 +72,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.contact_index_cache import invalidate_with_key_source
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
@@ -229,14 +229,14 @@ class RetireRunReport:
 
 
 def _surface_of(
-    path: Path, config: dict[str, Any] | None, knowledge_root: Path
+    path: Path, config: dict[str, Any] | None, kdir: Path
 ) -> tuple[StorageAdapter, Path] | None:
     """The configured surface whose root most closely contains *path*."""
     resolved = local.probe(path).resolved
     best: tuple[StorageAdapter, Path] | None = None
     for adapter in available_adapters(config).values():
         try:
-            root = local.probe(adapter.resolve_root(knowledge_root)).resolved
+            root = local.probe(adapter.resolve_root(kdir)).resolved
         except Exception:  # noqa: BLE001 - an unresolvable surface holds nothing
             continue
         if resolved == root or root in resolved.parents:
@@ -263,7 +263,11 @@ def _surface_rights(root: Path, config: dict[str, Any] | None) -> frozenset[str]
 
 
 def target_access(
-    path: Path, knowledge_root: Path, config: dict[str, Any] | None
+    path: Path,
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[str, str | None]:
     """``(verdict, reason)`` for retiring *path*.
 
@@ -271,7 +275,9 @@ def target_access(
     read the store, so the target must read as not found) or
     :data:`ACCESS_REFUSED` (readable but not writable; *reason* names why).
     """
-    surface = _surface_of(path, config, knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    surface = _surface_of(path, config, kdir)
     if surface is None:
         return ACCESS_OK, None
     adapter, root = surface
@@ -323,21 +329,20 @@ def wiki_uid_map(wiki_root: Path) -> dict[str, list[Path]]:
     return out
 
 
-def _off_corpus_uid_map(root: Path | None) -> dict[str, list[Path]]:
+def _off_corpus_uid_map(view: storage.DirView | None) -> dict[str, list[Path]]:
     """``{uid: [record, ...]}`` over the off-corpus root's ``*.md`` files.
 
     Any path with an underscore-prefixed component (the ledger shard, the
     store declaration) is operational, not a record.
     """
     out: dict[str, list[Path]] = {}
-    if root is None:
+    if view is None:
         return out
-    view = dir_view(root)
     if not view.present():
         return out
     for found in view.files.list("", pattern="*.md"):
         rel = Path(found.key.name)
-        path = root / rel
+        path = view.root / rel
         if any(part.startswith("_") for part in rel.parts):
             continue
         uid = _frontmatter_uid(path)
@@ -349,15 +354,15 @@ def _off_corpus_uid_map(root: Path | None) -> dict[str, list[Path]]:
 class _Stores:
     """The three stores, scanned once per plan, with hidden matches removed."""
 
-    def __init__(self, knowledge_root: Path, config: dict[str, Any] | None) -> None:
-        self.knowledge_root = knowledge_root
+    def __init__(self, kdir: Path, config: dict[str, Any] | None) -> None:
+        self.knowledge_root = kdir
         self.config = config
         self.errors: list[str] = []
         self._access: dict[Path, tuple[str, str | None]] = {}
 
-        self.wiki = self._visible(wiki_uid_map(knowledge_root / "wiki"))
+        self.wiki = self._visible(wiki_uid_map(kdir / "wiki"))
 
-        self.contacts_root = resolve_contacts_root(knowledge_root, config)
+        self.contacts_root = resolve_contacts_root(kdir, config)
         self.contact_index: pii.ExcludedRecordIndex | None = None
         self.contacts_hidden = False
         if self.contacts_root is not None:
@@ -367,10 +372,14 @@ class _Stores:
 
         self.off_corpus_root: Path | None = None
         try:
-            self.off_corpus_root = off_corpus_root(config, knowledge_root)
+            self.off_corpus_root = off_corpus_root(config, kdir)
         except OffCorpusConfigError as exc:
             self.errors.append(f"off-corpus store misconfigured: {exc}")
-        self.off_corpus = self._visible(_off_corpus_uid_map(self.off_corpus_root))
+        self.off_corpus = self._visible(
+            _off_corpus_uid_map(
+                dir_view(self.off_corpus_root) if self.off_corpus_root is not None else None
+            )
+        )
 
     def access(self, path: Path) -> tuple[str, str | None]:
         key = local.probe(path).resolved
@@ -482,9 +491,9 @@ def _refusals(
     return out
 
 
-def _not_git_tracked(paths: list[Path], knowledge_root: Path) -> str | None:
+def _not_git_tracked(paths: list[Path], kdir: Path) -> str | None:
     """Why *paths* cannot get a git provenance snapshot, else ``None``."""
-    kr = local.probe(knowledge_root).resolved
+    kr = local.probe(kdir).resolved
     repo = _repository_at(kr)
     if repo is None:
         return "the knowledge root is not a git repository, and recovery is git-only"
@@ -505,10 +514,11 @@ def _not_git_tracked(paths: list[Path], knowledge_root: Path) -> str | None:
 
 
 def plan_retirement(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     tokens: list[str],
     config: dict[str, Any] | None,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     force: bool = False,
 ) -> RetirePlan:
     """Resolve *tokens* across every store and check each against the caller's rights.
@@ -516,7 +526,9 @@ def plan_retirement(
     Read-only. Every token is checked even after an earlier one fails, so a
     caller can report every problem in one pass. Duplicate tokens collapse.
     """
-    stores = _Stores(knowledge_root, config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    stores = _Stores(kdir, config)
     plan = RetirePlan(errors=list(stores.errors))
     seen: set[tuple[str, str]] = set()
     for token in tokens:
@@ -539,12 +551,12 @@ def plan_retirement(
     ]
     for target in plan.targets:
         plan.refused.extend(_refusals(target, stores, force=force))
-    _check_policy_protection(knowledge_root, plan, config, force=force)
+    _check_policy_protection(res.store, plan, config, force=force)
     return plan
 
 
 def _check_policy_protection(
-    knowledge_root: Path, plan: RetirePlan, config: dict[str, Any] | None, *, force: bool
+    store: storage.StoreArg, plan: RetirePlan, config: dict[str, Any] | None, *, force: bool
 ) -> None:
     """Refuse (or, under *force*, record) each page an ``always`` rule protects.
 
@@ -561,7 +573,7 @@ def _check_policy_protection(
     if not pages:
         return
     try:
-        protected = find_policy_protected(knowledge_root, pages, config)
+        protected = find_policy_protected(store, pages, config)
     except RelevancePolicyError as exc:
         plan.errors.append(f"relevance policy is invalid, so protection cannot be checked: {exc}")
         return
@@ -590,8 +602,8 @@ def _record_values(meta: dict[str, Any]) -> list[str]:
     return []
 
 
-def _origin_commit(path: Path, knowledge_root: Path) -> str | None:
-    kr = local.probe(knowledge_root).resolved
+def _origin_commit(path: Path, kdir: Path) -> str | None:
+    kr = local.probe(kdir).resolved
     try:
         rel = str(local.probe(path).resolved.relative_to(kr))
     except ValueError:
@@ -607,7 +619,10 @@ def _origin_commit(path: Path, knowledge_root: Path) -> str | None:
 
 
 def plan_pageless_retirement(
-    knowledge_root: Path, config: dict[str, Any] | None
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RetirePlan:
     """Select every page-less contact record ``contact-surface-lint`` reports.
 
@@ -617,7 +632,9 @@ def plan_pageless_retirement(
     apply as for a named uid: records the caller cannot read are left out, a
     store the caller cannot write refuses the run.
     """
-    stores = _Stores(knowledge_root, config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
+    stores = _Stores(kdir, config)
     plan = RetirePlan(errors=list(stores.errors))
     if stores.contacts_root is None or stores.contact_index is None:
         plan.errors.append(
@@ -626,7 +643,7 @@ def plan_pageless_retirement(
         return plan
     if stores.contacts_hidden:
         return plan
-    repair = plan_contact_record_repair(knowledge_root, stores.contacts_root)
+    repair = plan_contact_record_repair(kdir, stores.contacts_root)
     index = stores.contact_index
     for uid, paths in repair.pageless_records:
         live_paths = [p for p in paths if local.probe(p).exists]
@@ -643,7 +660,7 @@ def plan_pageless_retirement(
                     _on_live_record(value, uid, index, stores)
                 )
             if summary.origin_commit is None:
-                summary.origin_commit = _origin_commit(path, knowledge_root)
+                summary.origin_commit = _origin_commit(path, kdir)
         plan.pageless.append(summary)
     return plan
 
@@ -658,9 +675,15 @@ def _on_live_record(
     return False
 
 
-def preview_pages(knowledge_root: Path, plan: RetirePlan) -> RetireReport:
+def preview_pages(
+    store: storage.StoreArg | None,
+    plan: RetirePlan,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> RetireReport:
     """The page half of a dry run: pending merges to withdraw, index lines to drop."""
-    return build_retire_report(knowledge_root, _page_candidates(plan))
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    return build_retire_report(res.store, _page_candidates(plan))
 
 
 def _page_candidates(plan: RetirePlan) -> list[RetireCandidate]:
@@ -676,9 +699,10 @@ def _page_candidates(plan: RetirePlan) -> list[RetireCandidate]:
 
 
 def apply_plan(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     plan: RetirePlan,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     cache_dir: Path,
     config: dict[str, Any] | None = None,
@@ -690,13 +714,15 @@ def apply_plan(
     store that reports an error, so a failed page retirement never carries on
     into an irreversible off-corpus erasure.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    kdir = storage.legacy_path(res, "knowledge_root")
     report = RetireRunReport()
     if plan.blocked:
         report.errors.append("plan is blocked - nothing retired")
         return report
     # Later targets of a multi-target rule: one refusal refuses the run before
     # any target, primary included, is written (athenaeum#3169).
-    refusals = _secondary_refusals(knowledge_root, config)
+    refusals = _secondary_refusals(kdir, config)
     if refusals:
         report.errors.extend(f"{r}; nothing retired" for r in refusals)
         return report
@@ -706,7 +732,7 @@ def apply_plan(
         rules = dict(plan.forced_protected)
         forced = [(c, rules[c.uid]) for c in pages if c.uid in rules]
         page_report = apply_retirement(
-            knowledge_root, pages, reason=reason, config=config,
+            res.store, pages, reason=reason, config=config,
             forced_protected=forced or None,
             cache_dir=cache_dir,
         )
@@ -718,14 +744,14 @@ def apply_plan(
 
     contacts = plan.of_store(STORE_CONTACT)
     if contacts:
-        _apply_contacts(knowledge_root, contacts, reason, cache_dir, config, force, report)
+        _apply_contacts(kdir, contacts, reason, cache_dir, config, force, report)
         if report.errors:
             return report
 
     off = plan.of_store(STORE_OFF_CORPUS)
     if off:
-        _apply_off_corpus(knowledge_root, off, reason, cache_dir, config, report)
-    _erase_secondary_targets(knowledge_root, {t.uid for t in plan.targets}, config, report)
+        _apply_off_corpus(kdir, off, reason, cache_dir, config, report)
+    _erase_secondary_targets(kdir, {t.uid for t in plan.targets}, config, report)
     return report
 
 
@@ -736,7 +762,7 @@ def _secondary_target_names(config: dict[str, Any] | None) -> list[str]:
 
 
 def _secondary_refusals(
-    knowledge_root: Path, config: dict[str, Any] | None
+    kdir: Path, config: dict[str, Any] | None
 ) -> list[str]:
     """Reasons a later target of a multi-target rule may not be erased from.
 
@@ -752,10 +778,10 @@ def _secondary_refusals(
     out: list[str] = []
     for name in names:
         try:
-            root = target_root(name, config, knowledge_root)
+            root = target_root(name, config, kdir)
         except (OSError, StorageConfigError):
             continue
-        verdict, reason = target_access(root, knowledge_root, config)
+        verdict, reason = target_access(root, kdir, config)
         if verdict == ACCESS_REFUSED and reason:
             out.append(f"target {name!r}: {reason}")
         elif verdict == ACCESS_HIDDEN:
@@ -764,7 +790,7 @@ def _secondary_refusals(
 
 
 def _erase_secondary_targets(
-    knowledge_root: Path,
+    kdir: Path,
     uids: set[str],
     config: dict[str, Any] | None,
     report: RetireRunReport,
@@ -785,13 +811,13 @@ def _erase_secondary_targets(
     except StorageConfigError as exc:
         report.errors.append(f"storage.routes is invalid; later targets not erased: {exc}")
         return
-    refusals = _secondary_refusals(knowledge_root, config)
+    refusals = _secondary_refusals(kdir, config)
     if refusals:
         report.errors.extend(f"{r}; nothing erased" for r in refusals)
         return
     for name in names:
         try:
-            root = target_root(name, config, knowledge_root)
+            root = target_root(name, config, kdir)
             held = local.probe(root)
             if not held.exists:
                 continue
@@ -814,7 +840,7 @@ def _erase_secondary_targets(
 
 
 def _apply_contacts(
-    knowledge_root: Path,
+    kdir: Path,
     targets: list[RetireTarget],
     reason: str,
     cache_dir: Path,
@@ -826,15 +852,15 @@ def _apply_contacts(
         # athenaeum#3477: the configured erasure key source, resolved before anything is
         # retired so a refused configuration retires nothing.
         key_source = key_source_from_config(
-            config, knowledge_root=knowledge_root, cache_dir=cache_dir
+            config, knowledge_root=kdir, cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         report.errors.append(
             f"contact records: erasure key source refused, nothing retired: {exc}"
         )
         return
-    kr = local.probe(knowledge_root).resolved
-    contacts_root = resolve_contacts_root(knowledge_root, config)
+    kr = local.probe(kdir).resolved
+    contacts_root = resolve_contacts_root(kdir, config)
     paths = [p for t in targets for p in t.paths]
     rel_paths = [str(local.probe(p).resolved.relative_to(kr)) for p in paths]
     uids = ", ".join(t.uid for t in targets)
@@ -875,23 +901,23 @@ def _apply_contacts(
 
 
 def _apply_off_corpus(
-    knowledge_root: Path,
+    kdir: Path,
     targets: list[RetireTarget],
     reason: str,
     cache_dir: Path,
     config: dict[str, Any] | None,
     report: RetireRunReport,
 ) -> None:
-    root = off_corpus_root(config, knowledge_root)
+    root = off_corpus_root(config, kdir)
     adapter = off_corpus_adapter(config)
-    store = off_corpus_store(config, knowledge_root)
+    store = off_corpus_store(config, kdir)
     if root is None or adapter is None or store is None:
         report.errors.append("off-corpus store is not enabled - nothing erased")
         return
     for target in targets:
         rel = str(local.probe(target.paths[0]).resolved.relative_to(local.probe(root).resolved))
         try:
-            erase_off_corpus_record(config, knowledge_root, cache_dir, rel)
+            erase_off_corpus_record(config, kdir, cache_dir, rel)
         except (OSError, OffCorpusConfigError) as exc:
             report.errors.append(f"{target.uid} (off-corpus): erase failed ({type(exc).__name__})")
             return

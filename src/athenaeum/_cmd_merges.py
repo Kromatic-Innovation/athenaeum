@@ -60,6 +60,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _resolve_knowledge_root,
@@ -125,7 +126,7 @@ def _format_provenance_record(record: dict) -> str:
     return "\n".join(lines)
 
 
-def _resolve_wiki_page(wiki_root: Path, ref: str) -> Path | None:
+def _resolve_wiki_page(store: storage.StoreArg, ref: str) -> Path | None:
     """Resolve an operator-supplied page reference to an existing wiki file.
 
     Accepts a bare slug (``maria-springer``), a slugged filename
@@ -133,6 +134,8 @@ def _resolve_wiki_page(wiki_root: Path, ref: str) -> Path | None:
     root / cwd). Returns the resolved existing file, or ``None`` when no
     candidate exists (issue athenaeum#747).
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     candidates: list[Path] = []
     p = Path(ref)
     if p.is_absolute():
@@ -148,13 +151,15 @@ def _resolve_wiki_page(wiki_root: Path, ref: str) -> Path | None:
     return None
 
 
-def _resolve_page_by_uid(wiki_root: Path, ref: str) -> list[Path]:
+def _resolve_page_by_uid(store: storage.StoreArg, ref: str) -> list[Path]:
     """Live pages whose own ``uid:`` equals *ref* (issue athenaeum#2082).
 
     Looks only at ``<ref>-*.md`` files and ignores tombstones (``status:
     folded``), so a bare uid names the one live page it identifies. Returns
     every live match so the caller can refuse a genuinely ambiguous uid.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     from athenaeum.models import is_tombstone, parse_frontmatter
 
     if not ref or "/" in ref or ref.endswith(".md"):
