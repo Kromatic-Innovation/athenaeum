@@ -502,3 +502,38 @@ class TestScopeRoundTrip:
         }
         model = validate_wiki_meta(meta)
         assert model.scope == "applies to resume work"
+
+
+def test_excluded_surface_passed_as_wiki_root_reads_and_writes_only_that_surface(
+    tmp_path: Path,
+) -> None:
+    """A store is open at the root and its ``excluded/`` surface is the wiki side.
+
+    The store-reference rename resolves that path to the surface location, so the
+    ledger lives in ``excluded/`` and the main wiki never sees it, whichever
+    converted function is called (athenaeum#3916).
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "excluded").mkdir()
+    surface = tmp_path / "excluded"
+    main_wiki = tmp_path / "wiki"
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+        try:
+            record_promotion(surface, slug="s-one", reason="why", by="me")
+            record_promotion(surface, slug="s-two", reason="why", by="me")
+            assert is_axiom_promoted(surface, "s-one") is True
+            assert [r["slug"] for r in read_axiom_ledger(surface)] == ["s-one", "s-two"]
+            assert sorted(a["slug"] for a in list_axiom_audit(surface)) == ["s-one", "s-two"]
+            assert default_axiom_ledger_path(surface) == surface / "_axiom_governance.jsonl"
+            assert (surface / "_axiom_governance.jsonl").is_file()
+            assert not (main_wiki / "_axiom_governance.jsonl").exists()
+            assert read_axiom_ledger(main_wiki) == []
+            assert is_axiom_promoted(main_wiki, "s-one") is False
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()

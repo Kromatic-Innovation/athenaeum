@@ -988,3 +988,38 @@ class TestApproveCrashRetry:
             approve_rule_proposal(
                 knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
             )
+
+
+class TestSurfaceRootAsTheWikiSide:
+    """Store open at <root>, its ``excluded/`` surface passed as the wiki root (athenaeum#3911)."""
+
+    def test_ledger_paths_and_reads_stay_on_the_surface(self, store, tmp_path: Path) -> None:
+        from athenaeum.rule_proposals import (
+            RULE_PROPOSALS_LEDGER_FILENAME,
+            default_rule_proposals_ledger_path,
+        )
+        from athenaeum.rules import (
+            default_shape_rule_dispositions_path,
+            default_shape_rules_ledger_path,
+            prune_shape_rule_dispositions,
+        )
+
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        surface = tmp_path / "excluded"
+        surface.mkdir(exist_ok=True)
+        assert default_rule_proposals_ledger_path(surface) == (
+            surface / RULE_PROPOSALS_LEDGER_FILENAME
+        )
+        assert default_shape_rule_dispositions_path(surface).parent == surface
+        assert default_shape_rules_ledger_path(surface).parent == surface
+        (surface / "_shape_rule_dispositions.jsonl").write_text(
+            '{"at": "2020-01-01T00:00:00Z", "tier": null}\n'
+        )
+        (tmp_path / "wiki" / "_shape_rule_dispositions.jsonl").write_text(
+            '{"at": "2020-01-01T00:00:00Z", "tier": null}\n'
+        )
+        for expected in (1, 0):  # the second call finds nothing left to prune
+            assert prune_shape_rule_dispositions(surface, window_days=1, now=_NOW) == expected
+        assert (surface / "_shape_rule_dispositions.jsonl").read_text() == ""
+        assert (tmp_path / "wiki" / "_shape_rule_dispositions.jsonl").read_text() != ""
+        assert list_pending_rule_proposals(surface) == []

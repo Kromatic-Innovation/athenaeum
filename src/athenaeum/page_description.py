@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import BackendKeyError, dir_view, local
@@ -301,9 +302,13 @@ class DescriptionReport:
         }
 
 
-def discover_wiki_pages(wiki_root: Path) -> list[Path]:
-    """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded."""
-    return sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).pages.list(hidden=True))
+def discover_wiki_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Path]:
+    """Every ``.md`` page under the store's wiki, sorted, infra ledgers excluded."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    return sorted(wiki_path / meta.key.name for meta in dir_view(wiki_path).pages.list(hidden=True))
 
 
 def _read(path: Path) -> str | None:
@@ -377,7 +382,8 @@ def describe_pages(
     client: Any,
     config: dict[str, Any] | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[dict[Path, str], int]:
     """Describe *candidates* in batched LLM calls. Returns ``(decisions, calls)``.
 
@@ -401,6 +407,10 @@ def describe_pages(
         response_text,
     )
 
+    wiki_path: Path | None = None
+    if store is not None or wiki_root is not None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
     decisions: dict[Path, str] = {}
     calls = 0
     if not candidates:
@@ -471,7 +481,7 @@ def describe_pages(
                 provider=provider,
                 session_id=session_id,
                 config=config,
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
             )
 
         parsed = extract_json_array(response_text(response)) or []
@@ -490,7 +500,7 @@ def describe_pages(
 
 
 def build_description_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     mechanical: bool = False,
     client: Any = None,
@@ -498,8 +508,9 @@ def build_description_report(
     include_retired: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
     limit: int | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DescriptionReport:
-    """Scan *wiki_root* and decide a description for every eligible page.
+    """Scan the store's wiki and decide a description for every eligible page.
 
     *mechanical* derives every value with :func:`derive_description_from_body`
     and makes zero LLM calls. Otherwise candidates go to :func:`describe_pages`
@@ -509,11 +520,13 @@ def build_description_report(
     Nothing is written here; :func:`apply_description_backfill` is the only
     writer, so ``--dry-run`` is this function called alone.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     report = DescriptionReport()
     candidates: list[tuple[Path, dict[str, Any], str]] = []
     overflow: list[Path] = []
 
-    for path in discover_wiki_pages(wiki_root):
+    for path in discover_wiki_pages(wiki_path):
         text = _read(path)
         if text is None:
             continue
@@ -547,7 +560,7 @@ def build_description_report(
         return report
 
     decisions, calls = describe_pages(
-        candidates, client=client, config=config, batch_size=batch_size, wiki_root=wiki_root
+        candidates, client=client, config=config, batch_size=batch_size, store=wiki_path
     )
     report.llm_calls = calls
     for path, _meta, _body in candidates:
