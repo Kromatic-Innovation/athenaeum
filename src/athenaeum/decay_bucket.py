@@ -66,7 +66,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
-from athenaeum.storage import BackendKeyError, local, read_file, write_file
+from athenaeum.storage import AccessDenied, BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -139,6 +139,8 @@ def _wiki_path(store: storage.StoreArg | None, wiki_root: storage.LegacyWikiRoot
     try:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         return storage.legacy_path(res, "wiki_root")
+    except (AccessDenied, local.LocalRefusal, BackendKeyError):
+        raise
     except (TypeError, ValueError, OSError) as exc:
         log.warning("decay_bucket: observations not recorded (%s)", exc)
         return None
