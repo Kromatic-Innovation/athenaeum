@@ -469,6 +469,7 @@ wl1-wl3-librarian,tests/test_librarian_heartbeat.py
 wl1-wl3-librarian,tests/test_librarian_intake_floor.py
 wl1-wl3-librarian,tests/test_librarian_interrupt.py
 wl1-wl3-librarian,tests/test_librarian_merge.py
+wl1-wl3-librarian,tests/test_librarian_per_file_compile_open_store.py
 wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
@@ -852,6 +853,7 @@ wb17-recall-surfaces,tests/test_viewer_corpus.py
 wx-shared,tests/test_viewer_polling_js.py
 wb27-cli-ledgers,tests/test_viewer_precision_3733.py
 wx-shared,tests/test_viewer_used_legend.py
+wb05-mcp-memory,tests/test_wb05_store_arg_3902.py
 wb10-merge-dedupe,tests/test_wiki_dedupe.py
 wb10-merge-dedupe,tests/test_wiki_dedupe_t1_wiring.py
 wb14-intake,tests/test_wiki_write_guard.py
