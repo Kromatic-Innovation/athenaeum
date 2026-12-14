@@ -278,7 +278,8 @@ def file_findings(
     *counts*; the items filed are returned.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    queue = load_queue(res.store, store_id)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    queue = load_queue(knowledge_path, store_id)
     filed: list[dict] = []
     for finding in findings:
         if not finding.uid:
@@ -291,7 +292,7 @@ def file_findings(
         question = _QUESTIONS[finding.check].format(kind=finding.value_kind, unit=finding.unit)
         try:
             record = file_decision(
-                res.store,
+                knowledge_path,
                 store_id=store_id,
                 question=f"{preamble}{question}",
                 pages=pages,

@@ -128,6 +128,7 @@ erasure,_refuse_key_beside_the_ledger,legacy_path,1
 erasure,key_source_from_config,param:knowledge_root,1
 erasure,purge_configured_erasure_key,param:knowledge_root,1
 erasure,refuse_local_key_inside_a_store,param:knowledge_root,1
+filing_checks,file_findings,legacy_path,1
 filing_checks,file_findings,param:knowledge_root,1
 fingerprint,_cache_path,legacy_path,1
 fingerprint,_cache_path,param:knowledge_root,1
