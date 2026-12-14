@@ -406,13 +406,11 @@ def test_save_state_overwrites_a_malformed_state_file(wiki: Path, env: Path) -> 
     assert decision_notify._load_state(wiki) == {"last_sent": "mine"}
 
 
-def test_maybe_notify_returns_under_a_store_opened_above_the_wiki(tmp_path: Path) -> None:
+def test_maybe_notify_returns_under_a_store_opened_above_the_wiki(
+    tmp_path: Path, store: object
+) -> None:
     """A store open at the root and a wiki at ``<root>/knowledge/wiki``: never raises."""
-    from athenaeum import storage
-
-    store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
     wiki_root = tmp_path / "knowledge" / "wiki"
     wiki_root.mkdir(parents=True)
     res = maybe_notify(wiki_root, None, settings=NotifySettings(attention="off"), now=NOW)
     assert res.status
-    del store

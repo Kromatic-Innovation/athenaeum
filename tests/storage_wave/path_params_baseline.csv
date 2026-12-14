@@ -947,6 +947,8 @@ store_access_check,check_access,knowledge_root
 store_boundary,extra_surface_roots,wiki_root
 store_boundary,locator_for,config
 store_boundary,locator_for,wiki_root
+store_decisions,_fill,root
+store_decisions,_find_page,root
 store_decisions,open_store_scope,knowledge_root
 store_intake_dispatch,_store_files,raw_root
 store_intake_dispatch,dispatch_store_intake,knowledge_root

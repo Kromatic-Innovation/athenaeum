@@ -406,9 +406,8 @@ def file_decision(
 # -- display ----------------------------------------------------------------
 
 
-def _find_page(store: storage.StoreArg, uid: str) -> str | None:
+def _find_page(root: Path, uid: str) -> str | None:
     """The name (under *root*) of the page whose filename is ``<uid>.md`` or ``<uid>-<slug>.md``."""
-    root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     try:
         names = sorted(
             (m.key.name for m in storage.dir_view(root).pages.list(hidden=True)),
@@ -425,8 +424,7 @@ def _find_page(store: storage.StoreArg, uid: str) -> str | None:
     return None
 
 
-def _fill(store: storage.StoreArg, uid: str) -> dict[str, str] | None:
-    root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+def _fill(root: Path, uid: str) -> dict[str, str] | None:
     page = _find_page(root, uid)
     if page is None:
         return None

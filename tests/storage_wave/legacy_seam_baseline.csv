@@ -142,8 +142,6 @@ registry,build_registry,legacy_path,1
 registry,build_registry,param:wiki_root,1
 registry,lookup_body_email,legacy_path,1
 registry,lookup_body_email,param:knowledge_root,1
-store_decisions,_fill,legacy_path,1
-store_decisions,_find_page,legacy_path,1
 store_decisions,collect_store_decisions,legacy_path,1
 store_decisions,collect_store_decisions,param:knowledge_root,1
 store_decisions,file_decision,legacy_path,1

@@ -457,12 +457,9 @@ class TestRatchetGuard:
 
 
 def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
-    tmp_path: Path,
+    tmp_path: Path, store: object
 ) -> None:
     """A store open at the root and a wiki at ``<root>/knowledge/wiki`` still records."""
-    from athenaeum import storage
-
-    store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
     wiki_root = tmp_path / "knowledge" / "wiki"
     wiki_root.mkdir(parents=True)
     record_decision_answered(
@@ -473,4 +470,3 @@ def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
         answered_at="2026-10-01T00:30:00Z",
     )
     assert [e["decision_id"] for e in read_decision_budget_events(wiki_root)] == ["x1"]
-    del store
