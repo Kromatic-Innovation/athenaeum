@@ -78,7 +78,7 @@ behaviour change. Read for each:
 
 | Symbol | Lane | Runs from | Today | Replacement |
 |---|---|---|---|---|
-| `src/athenaeum/pending_merges_pii.py:scrub_pending_merges` | wb04-pending-merges | CLI only: `athenaeum decisions scrub-pii` and `storage migrate-pii` | Redacts contact values from `_pending_merges.md`, because a proposal's `draft_merged_body` is a verbatim, unscreened copy of page text. | Merge-proposal writes go through the facade and are screened (athenaeum#3225). The function stays as a backfill command for proposals written before the switch. Step 5. |
+| `src/athenaeum/pending_merges_pii.py:scrub_pending_merges` | wb04-pending-merges | CLI only: `athenaeum decisions scrub-pii` and `storage migrate-pii` | Redacts contact values from `_pending_merges.md`, because a proposal's `draft_merged_body` is a verbatim, unscreened copy of page text. | Merge-proposal writes go through the facade and are screened. The function stays as a backfill command for proposals written before the switch. Step 5. |
 | `src/athenaeum/pending_merges_pii.py:_scrub_one_block` | wb04-pending-merges | Inside the above | Per-proposal redaction. | Same as above. Step 5. |
 | `src/athenaeum/pending_merges_pii.py:_detect_values` | wb04-pending-merges | Inside the above | Detector pass (`find_inline_emails` / `find_inline_phones`) for the standalone sweep. | Kept for the backfill. Step 5. |
 | `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_single` and `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_bulk` | wb21-storage-ops | CLI `storage migrate-pii` | Run the migration, then `_scrub_merge_sidecar`. | Stay as backfill commands. Step 5. |
@@ -99,9 +99,9 @@ using the writer's classification as an input.
 |---|---|---|---|
 | `src/athenaeum/merge.py:_route_merged_entry_write` | wb10-merge-dedupe | Calls `classify_inference_taint`; if tainted, writes the page to `off_corpus_store` itself, else to the wiki. With off-corpus unconfigured it writes the tainted page to the corpus and logs a warning. | Taint becomes a classifier input to the page write; the seam routes the erasure class. Operator ruling (athenaeum#3526): with off-corpus unconfigured the tainted write is refused, not written to the corpus; see section 9. Step 3. |
 | `src/athenaeum/merge.py:_off_corpus_erasure_class_slugs` | wb10-merge-dedupe | Lists off-corpus slugs to feed the taint check. | Supplies the classifier's input set. Step 3. |
-| `src/athenaeum/answers.py:ingest_answers` | wb06-answers | Classifies a re-ingested answer by provenance (`classify_by_provenance`) and writes it under `off_corpus_root(...)/answers/` itself, or to raw intake with a warning. | Provenance class becomes a classifier input to the raw write; the seam routes it. Step 3. |
+| `src/athenaeum/answers.py:ingest_answers` | wb06-answers | Classifies a re-ingested answer by provenance (`classify_by_provenance`) and writes it under `off_corpus_root(...)/answers/` itself, or to raw intake with a warning. | Provenance class becomes a classifier input to the raw write; the seam routes it. Operator ruling: with off-corpus unconfigured the write is refused. Step 3. |
 | `src/athenaeum/decay_sweep.py:build_sweep_report` | wb09-retire-erasure | Decides per page that the retention pack makes it erasure-class and queues it for off-corpus routing. | Stays the classifier (what is erasure-class). Step 3. |
-| `src/athenaeum/decay_sweep.py:_apply_off_corpus_routing` | wb09-retire-erasure | Writes each queued page to `off_corpus_store` and `git rm`s the corpus copy. | Re-classifies through the seam (a page move the seam routes). Step 3. |
+| `src/athenaeum/decay_sweep.py:_apply_off_corpus_routing` | wb09-retire-erasure | Writes each queued page to `off_corpus_store` and `git rm`s the corpus copy. | Re-classifies through the seam (a page move the seam routes). Today, with off-corpus unconfigured, it logs an error and leaves the page in the corpus; operator ruling: refused. Step 3. |
 | `src/athenaeum/pii_verdicts.py:record_is_pii` | wb03-pii-attribution | Writes an is-PII verdict to the off-corpus ledger shard itself when off-corpus is configured. | Verdict write through the facade, routed by class. Step 3. |
 | `src/athenaeum/verdicts.py:record_pair_decision` | wb07-decisions-verdicts | Routes an erasure-class pair verdict to `append_verdict_off_corpus` instead of the in-git ledger. | As above. Step 3. |
 | `src/athenaeum/off_corpus.py:append_verdict_off_corpus` | wb16-search-index | Writes the off-corpus verdict shard. | Becomes the target of a declared route, not a function callers choose. Step 3. |
@@ -189,6 +189,7 @@ disk.
 | `src/athenaeum/pii_attribution.py:_escalate_suspect_inner` | wb03-pii-attribution | Places an escalated value with `place_contact_value`. | As above. Step 4. |
 | `src/athenaeum/pii_attribution.py:record_attribution_audit_review` | wb03-pii-attribution | Places a reviewed value with `place_contact_value`. | As above. Step 4. |
 | `src/athenaeum/_cmd_attribution.py:_cmd_place` | wb27-cli-ledgers | CLI that places a value with `place_contact_value`. | As above. Step 4. |
+| `src/athenaeum/retire_targets.py:_apply_contacts` | wb09-retire-erasure | Retires and erases the contact records of the retire targets, resolving the erasure key source itself. | Erasure through the facade on the routed location. Step 4. |
 | `src/athenaeum/contact_index_cache.py:erase_contact_record` | wb17-recall-surfaces | Erases a contact record and its index entry. | Erasure through the facade on the routed location. Step 4. |
 | `src/athenaeum/librarian.py:_record_correspondent_contact` | wl1-wl3-librarian | Records a correspondent's address on a page the compile created. | As above. Step 4. |
 | `src/athenaeum/librarian.py:tier0_bounce_mark` | wl1-wl3-librarian | Writes bounce marks during tier 0. | As above. Step 4. |
@@ -258,19 +259,29 @@ system. The calls in `src/athenaeum/tiers.py:parse_merge_ops_response`,
 and `src/athenaeum/provider.py:ClaudeCliClient` (`_parse_envelope`, `run_tool_loop`)
 redact model output only for log lines and error messages, and
 `src/athenaeum/resolutions.py:_propose_via_jev` redacts the prompt it sends to
-an external decision model. Nothing any of them produces is stored. Moving anything on disk is
-athenaeum#3227.
+an external decision model. Nothing any of them produces is stored. Moving
+anything on disk is athenaeum#3227.
 
 ## 8. Considered and excluded (name matches with no private value)
 
-`quiesce.py:_marker`, `live_session_guard.py:marker_path`,
-`index_rebuild_marker.py:marker_path`, `schedule.py:_no_prior_crontab_marker_path`,
-`footnote_markers.py` (citation footnotes), `ephemeral.py:_marker_hits`,
-`drops.py:restore_drop`, `fold_bodies.py:restore_page`,
-`retire_tombstone.py:restore_text`, `fold_migrate.py:restore_migration`,
-`dimensions.py:restore_dimension`, `access/install_key.py:_private_from_seed`
-and `receipt_sealers.py:_load_private_key` (key material, not corpus values),
-and the `claude_code_adapter.py` host-environment marker checks. None reads,
+`src/athenaeum/quiesce.py:_marker`, `src/athenaeum/live_session_guard.py:marker_path`,
+`src/athenaeum/index_rebuild_marker.py:marker_path`,
+`src/athenaeum/schedule.py:_no_prior_crontab_marker_path`, the citation
+footnotes `src/athenaeum/footnote_markers.py:attach_markers`,
+`src/athenaeum/footnote_markers.py:marker_label`,
+`src/athenaeum/footnote_markers.py:render_marker` and
+`src/athenaeum/footnote_markers.py:resolve_markers`,
+`src/athenaeum/ephemeral.py:_marker_hits`, `src/athenaeum/drops.py:restore_drop`,
+`src/athenaeum/fold_bodies.py:restore_page`,
+`src/athenaeum/retire_tombstone.py:restore_text`,
+`src/athenaeum/fold_migrate.py:restore_migration`,
+`src/athenaeum/dimensions.py:restore_dimension`,
+`src/athenaeum/access/install_key.py:_private_from_seed` and
+`src/athenaeum/receipt_sealers.py:_load_private_key` (key material, not corpus
+values), and the host-environment marker checks
+`src/athenaeum/claude_code_adapter.py:_cursor_env_marker_present`,
+`src/athenaeum/claude_code_adapter.py:_foreign_host_env_marker_present` and
+`src/athenaeum/claude_code_adapter.py:_grok_env_marker_present`. None reads,
 writes or routes a private corpus value.
 
 Also read and left out, because they already sit on the seam or route no
@@ -295,15 +306,23 @@ requires an open store).
    `park_suspect`; fully enforced, it also files passing tokens with
    `pii.record_contact_value` and `_mirror_contact_value`. Demoting it to a
    backfill changes behaviour unless the seam's page screen removes the same
-   email and phone tokens. **Operator ruling (athenaeum#3526):** step 5 must first
-   prove, by test, that the store's screen removes the same tokens from a
-   compiled page; only then is it demoted.
-4. **Two writers keep a "reversible default".** `merge._route_merged_entry_write`
-   and `answers.ingest_answers` write tainted content into the ordinary corpus,
-   with a warning, when off-corpus is not configured. **Operator ruling
-   (athenaeum#3526):** refuse the tainted write when off-corpus is not
-   configured. Step 3 removes the fallback; this is a deliberate behaviour
-   change for deployments without off-corpus.
+   email and phone tokens, and today it does not: the storage package has no
+   email or phone recognizer, and its screen does nothing unless value routing
+   or a `storage.routes` entry is configured (`src/athenaeum/storage/screen.py:rules_configured`,
+   `src/athenaeum/storage/screen.py:routing_enabled`). **Operator ruling
+   (athenaeum#3526):** prove, by test, that the store's screen removes the same
+   tokens from a compiled page, extending the screen until it does, and only
+   then demote the scrubber.
+4. **Three writers keep a warn-and-keep fallback.** When off-corpus is not
+   configured, `merge._route_merged_entry_write` writes the tainted page into
+   the ordinary corpus with an `erasure-taint-not-routed` warning,
+   `answers.ingest_answers` writes the tainted answer into ordinary raw intake
+   with the same warning, and `decay_sweep._apply_off_corpus_routing` logs an
+   error and leaves the erasure-class page in the corpus. **Operator ruling
+   (athenaeum#3526): refuse.** A tainted or erasure-class write with off-corpus
+   unconfigured is refused, in all three places. Step 3 removes the fallback;
+   this is a deliberate, user-visible behaviour change for deployments without
+   off-corpus, and step 3 carries a release-notes line for it.
 5. **Two of the four named scrubbers are CLI-only.** `scrub_pending_merges` and
    `_scrub_merge_sidecar` run only from commands; the compile pair in finding 3
    runs on every compile.
@@ -325,25 +344,39 @@ is by dependency.
    `screen_raw_for_compile` calls). Removes the direct vault writes. Lanes wb21,
    wb05, wb28, wl1-wl3, wb23. After 1.
 3. **Privacy seam (3b/5): erasure taint and provenance as classifier inputs.**
-   Scope: `merge.py`, `answers.py`, `decay_sweep.py`, `retire_targets.py`,
-   `verdicts.py`, `pii_verdicts.py`, `off_corpus.py`. Tests:
+   Scope: `storage/screen.py` (the refusal lives in the seam), `merge.py`,
+   `answers.py`, `decay_sweep.py`, `retire_targets.py`, `verdicts.py`,
+   `pii_verdicts.py`, `off_corpus.py`. Builds the finding 4 ruling, refuse: a
+   tainted or erasure-class write with off-corpus unconfigured is refused at
+   all three fallbacks (`merge._route_merged_entry_write`,
+   `answers.ingest_answers`, `decay_sweep._apply_off_corpus_routing`), never
+   written to the ordinary corpus. Tests:
    `tests/test_no_caller_side_routing.py`, `tests/test_erasure.py`,
-   `tests/test_erasure_wiring.py`. Builds the finding 4 ruling: a tainted
-   write with off-corpus unconfigured is refused. After 2.
+   `tests/test_erasure_wiring.py`, and a refusal test that writes tainted
+   content with off-corpus unconfigured and asserts the write is refused and
+   nothing lands in the corpus. Adds a CHANGELOG `[Unreleased]` line for the
+   behaviour change. After 2.
 4. **Privacy seam (4a/5): contact-field writes through declared routes.** Scope:
    `pii.py` write functions, `corrections.py`, `librarian.py` contact writers,
    `contact_record_fold.py`, `contact_record_repair.py`, `pii_attribution.py`
    (`_mirror_contact_value`, `park_suspect` and the two `place_contact_value`
    callers), `_cmd_attribution.py`, `contact_index_cache.erase_contact_record`,
-   `storage_migrate.py` record write. Lanes wb02, wb08, wl1-wl3, wb11, wb03,
-   wb27, wb17, wb21. Probably needs
+   `retire_targets._apply_contacts`, `storage_migrate.py` record write. Lanes
+   wb02, wb08, wl1-wl3, wb11, wb03, wb27, wb17, wb09, wb21. Probably needs
    a further split by caller family (more than fifteen `contacts_surface_root`
    callers). After 3.
 5. **Privacy seam (4b/5): contact-field read join through the facade.** Scope:
    `pii.py` read functions, `mcp_server.py` sensitive reads. After 4.
-6. **Privacy seam (5/5): scrubbers to backfills.** Scope: `pending_merges_pii.py`,
-   `_cmd_storage.py` (`_scrub_merge_sidecar`), `_cmd_merges.py`, and, per the
-   finding 3 ruling, `pii_attribution.py` and `tiers.py` only after a test
-   proves the store's screen removes the same tokens from a compiled page. Tests:
-   `tests/test_scrubbers_are_backfills.py`. Needs every merge-proposal write on
-   the facade (athenaeum#3225). Last.
+6. **Privacy seam (5/5): scrubbers to backfills.** Last. Two sub-steps, in order:
+   - **6a, prove then extend (first).** Per the finding 3 ruling, write the test
+     that a compiled page carrying an email and a phone number, put through the
+     store, comes out without them. It fails today: the storage package has no
+     email or phone recognizer, and the screen does nothing without routes
+     configured. Extend the seam (a contact-value recognizer in `storage/`, and
+     the route or default that makes the screen run on compiled pages) until it
+     passes. Scope: `storage/screen.py` and the storage routing it needs.
+   - **6b, demote.** Only after 6a is green: `pending_merges_pii.py`,
+     `_cmd_storage.py` (`_scrub_merge_sidecar`), `_cmd_merges.py`,
+     `pii_attribution.py` (`scrub_compiled_contact_tokens`; its attribution
+     parking stays) and `tiers.py` (`_scrub_prose_compile_body`). Tests:
+     `tests/test_scrubbers_are_backfills.py`.

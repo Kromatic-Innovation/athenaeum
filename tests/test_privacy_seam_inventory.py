@@ -24,6 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC = REPO_ROOT / "src" / "athenaeum"
 DOC = REPO_ROOT / "docs" / "design" / "privacy-seam-inventory.md"
 
+#: The number of distinct citations in the inventory when it was written. A drop
+#: below it means rows were lost; adding rows does not need this raised.
+CITATION_FLOOR = 185
+
 _CITATION = re.compile(r"src/athenaeum/([\w/]+)\.py:(\w+)")
 
 #: Symbols the issue body names; the inventory must cite each one.
@@ -86,7 +90,7 @@ def test_every_cited_symbol_exists() -> None:
 
 def test_the_doc_cites_a_real_inventory() -> None:
     """Guard against the regex silently matching nothing."""
-    assert len(cited_symbols(DOC.read_text(encoding="utf-8"))) >= 80
+    assert len(cited_symbols(DOC.read_text(encoding="utf-8"))) >= CITATION_FLOOR
 
 
 def test_the_symbols_the_issue_names_are_inventoried() -> None:
