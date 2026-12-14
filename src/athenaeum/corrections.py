@@ -3930,8 +3930,17 @@ def _retire_batch(
     kpath = storage.legacy_path(res, "knowledge_root")
     if store is None:
         store = open_store(config if config is not None else load_config(kpath), kpath)
+    # Adoption and the undo copy go through the configured facade of this root, as before
+    # the rename: a detached store from the seam carries no screening or hold, so a caller
+    # that passed a path (no store open) must not be left with one.
+    run_config = config if config is not None else load_config(kpath)
+    knowledge = (
+        res.store
+        if isinstance(knowledge_store, StorageFacade)
+        else storage.facade_for(kpath, run_config)
+    )
     try:
-        _put_batch_undo_copy(res.store, batch_path, store, config, cache_dir)
+        _put_batch_undo_copy(knowledge, batch_path, store, config, cache_dir)
     except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
         log.warning(
             "corrections: could not write the undo copy of batch %s (%s: %s) — "
@@ -3949,7 +3958,7 @@ def _retire_batch(
         except ValueError:
             rel = str(batch_path)
         repo = repository(kpath)
-        if repo is not None and _adopt_held_batch(res.store, rel, config):
+        if repo is not None and _adopt_held_batch(knowledge, rel, config):
             try:
                 repo.commit_paths(
                     [batch_path], f"librarian: field-correction batch provenance snapshot ({rel})"
