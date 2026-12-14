@@ -428,7 +428,7 @@ def merge_commits_between(repo: Path, rev_a: str, rev_b: str) -> list[str]:
 def commits_touching_between(
     repo: Path, rev_a: str, rev_b: str, pathspec: str
 ) -> list[tuple[str, str]]:
-    """``(commit, path)`` for each commit in ``rev_a..rev_b`` that changes a path matching *pathspec*.
+    """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching *pathspec*.
 
     *pathspec* is a git glob (``**/_store/access.yaml``). The history is not simplified
     (``--full-history``) and a merge is compared with each parent (``-m``), so every side
