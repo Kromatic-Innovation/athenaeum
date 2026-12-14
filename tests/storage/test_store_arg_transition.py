@@ -372,3 +372,26 @@ def test_a_tilde_path_is_expanded_before_it_is_made_absolute(
     got = storage.legacy_path(resolved, "knowledge_root")
 
     assert got.resolve() == (home / "knowledge").resolve()
+
+
+def test_one_knowledge_root_named_three_ways_expands_the_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/k``, ``~/k/wiki`` and ``~/k/raw`` are one store under ``$HOME/k`` (athenaeum#3915)."""
+    home = tmp_path / "home"
+    (home / "k" / "wiki").mkdir(parents=True)
+    (home / "k" / "raw").mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(elsewhere)
+
+    resolved = storage.merge_legacy(
+        None,
+        knowledge_root=Path("~/k"),
+        wiki_root=Path("~/k/wiki"),
+        raw_root=Path("~/k/raw"),
+    )
+
+    assert storage.legacy_path(resolved, "knowledge_root").resolve() == (home / "k").resolve()
+    assert storage.legacy_path(resolved, "wiki_root").resolve() == (home / "k" / "wiki").resolve()
