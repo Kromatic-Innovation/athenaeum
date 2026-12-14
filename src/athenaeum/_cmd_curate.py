@@ -73,7 +73,7 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         dest="knowledge_root",
-        help="Knowledge root the wiki must live inside (athenaeum#3646). "
+        help="Knowledge root the wiki must live inside. "
         "Optional: without it the store is the wiki's parent directory.",
     )
     dedupe_persons.add_argument(

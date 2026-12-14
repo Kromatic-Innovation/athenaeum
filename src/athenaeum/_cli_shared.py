@@ -91,8 +91,8 @@ def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Pat
 
 def _refuse_external_wiki_root(
     command: str,
-    wiki_root: Path | None,
-    knowledge_root: Path | None,
+    wiki_arg: Path | None,
+    store_arg: Path | None,
 ) -> int | None:
     """Exit code 1 (after printing why) when an explicit ``--wiki-root`` is outside the store.
 
@@ -106,10 +106,10 @@ def _refuse_external_wiki_root(
     Call it right after the paths are resolved, before any lock, config read or
     write.
     """
-    if wiki_root is None or knowledge_root is None:
+    if wiki_arg is None or store_arg is None:
         return None
-    wiki = Path(wiki_root).expanduser()
-    root = Path(knowledge_root).expanduser()
+    wiki = Path(wiki_arg).expanduser()
+    root = Path(store_arg).expanduser()
     try:
         wiki = local.probe(wiki).resolved
         root = local.probe(root).resolved
