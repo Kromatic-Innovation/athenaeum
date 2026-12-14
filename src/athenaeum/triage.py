@@ -251,7 +251,7 @@ from athenaeum.decision_framing import (
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dimensions import coordinate_value
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import content_reader_for, load_entity_index
 
 log = logging.getLogger(__name__)
 
@@ -323,21 +323,12 @@ class TriageResearcher(Protocol):
     """
 
     def __call__(
-        self,
-        item: dict[str, Any],
-        store: storage.StoreArg | None = None,
-        *,
-        config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
+        self, item: dict[str, Any], wiki_root: Path, *, config: dict[str, Any] | None = None
     ) -> TriageResolution | None: ...
 
 
 def coordinate_request_researcher(
-    item: dict[str, Any],
-    store: storage.StoreArg | None = None,
-    *,
-    config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    item: dict[str, Any], wiki_root: Path, *, config: dict[str, Any] | None = None
 ) -> TriageResolution | None:
     """Default researcher: resupply a ``coordinate`` item's named dimensions
     from both sides' CURRENT frontmatter, if every one is already present.
@@ -353,8 +344,6 @@ def coordinate_request_researcher(
     on either side. Never partially answers a batch — see the module
     docstring's "never a partial answer" note.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
     if item.get("type") != "coordinate":
         return None
     payload = item.get("payload")
@@ -365,7 +354,7 @@ def coordinate_request_researcher(
         return None
 
     registry = resolve_dimensions(config)
-    index = load_entity_index(wiki_dir, reader=res.store.content_reader())
+    index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
     answers: list[dict[str, Any]] = []
 
     for member in members:

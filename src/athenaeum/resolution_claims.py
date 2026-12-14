@@ -92,14 +92,9 @@ RESOLUTION_CLAIM_DECISION_TYPES: frozenset[str] = frozenset(
 )
 
 
-def default_resolution_claims_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
+def default_resolution_claims_path(wiki_root: Path) -> Path:
     """Default ledger path: ``<wiki_root>/_resolution_claims.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / RESOLUTION_CLAIMS_FILENAME
+    return Path(wiki_root) / RESOLUTION_CLAIMS_FILENAME
 
 
 def claim_id(decision_id: str, decision_type: str) -> str:
@@ -118,17 +113,11 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_resolution_claims(
-    store: storage.StoreArg | None = None,
-    *,
-    claims_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path, *, claims_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Read every well-formed record (claim or revocation), tolerating a torn
     trailing line. ``[]`` when the ledger does not exist."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_dir)
+    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
     try:
         raw = storage.read_file(target)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
@@ -151,7 +140,7 @@ def read_resolution_claims(
 
 
 def ingest_resolution_claim(
-    store: storage.StoreArg | None = None,
+    wiki_root: Path,
     *,
     decision_id: str,
     decision_type: str,
@@ -161,7 +150,6 @@ def ingest_resolution_claim(
     resolved_at: str | None = None,
     note: str = "",
     claims_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any] | None:
     """Ingest one human resolution as a claim (AC1).
 
@@ -176,17 +164,14 @@ def ingest_resolution_claim(
     best-effort side channel, same discipline as
     :func:`athenaeum.decision_budget.record_decision_answered`.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
     if decision_type not in RESOLUTION_CLAIM_DECISION_TYPES:
         return None
     try:
         target = (
-            claims_path if claims_path is not None else default_resolution_claims_path(wiki_dir)
+            claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
         )
         cid = claim_id(decision_id, decision_type)
-        existing = read_resolution_claims(wiki_dir, claims_path=claims_path)
+        existing = read_resolution_claims(wiki_root, claims_path=claims_path)
         if any(r.get("kind") == CLAIM_KIND and r.get("id") == cid for r in existing):
             return None
         record = {
@@ -216,20 +201,14 @@ def is_revoked(decision_id: str, records: list[dict[str, Any]]) -> bool:
 
 
 def list_active_resolution_claims(
-    store: storage.StoreArg | None = None,
-    *,
-    claims_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_root: Path, *, claims_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Every claim record whose ``decision_id`` has NOT been revoked.
 
     Claims are never deleted (see module docstring); this is the "live
     view" filter a reader uses instead of hand-filtering revocations.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    records = read_resolution_claims(wiki_dir, claims_path=claims_path)
+    records = read_resolution_claims(wiki_root, claims_path=claims_path)
     revoked_ids = {r.get("decision_id") for r in records if r.get("kind") == REVOCATION_KIND}
     return [
         r
@@ -239,13 +218,12 @@ def list_active_resolution_claims(
 
 
 def revoke_resolution_claim(
-    store: storage.StoreArg,
+    wiki_root: Path,
     decision_id: str,
     *,
     reason: str,
     lock: "RunLock",
     claims_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Revoke a previously-ingested resolution claim (AC5).
 
@@ -273,16 +251,13 @@ def revoke_resolution_claim(
 
     Returns ``{"ok": True, "decision_id": ..., "marked_verdicts": int}``.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
     from athenaeum.verdicts import (
         iter_live_entries,
         mark_pairs_stale,
         select_stale_for_coordinate_challenged,
     )
 
-    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_dir)
+    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
     record = {
         "v": RESOLUTION_CLAIMS_VERSION,
         "kind": REVOCATION_KIND,
@@ -292,9 +267,9 @@ def revoke_resolution_claim(
     }
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
 
-    entries = [e for _, e in iter_live_entries(wiki_dir)]
+    entries = [e for _, e in iter_live_entries(wiki_root)]
     reasons = select_stale_for_coordinate_challenged(entries, decision_id)
-    marked_verdicts = mark_pairs_stale(wiki_dir, reasons, lock=lock) if reasons else 0
+    marked_verdicts = mark_pairs_stale(wiki_root, reasons, lock=lock) if reasons else 0
 
     return {
         "ok": True,

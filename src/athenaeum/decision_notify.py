@@ -48,7 +48,6 @@ from typing import Any
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
 from athenaeum.decision_digest import queue_digest
@@ -231,18 +230,13 @@ def _state() -> local.State:
     return local.state("decision_notify_state", cache_dir=resolve_cache_dir())
 
 
-def _load_state(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> dict[str, Any]:
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+def _load_state(wiki_root: Path) -> dict[str, Any]:
     try:
         stored = _state().get()
     except (OSError, ValueError, local.LocalRefusal):
         return {}
     data = stored.value if stored is not None else None
-    entry = data.get(str(wiki_dir)) if isinstance(data, dict) else None
+    entry = data.get(str(wiki_root)) if isinstance(data, dict) else None
     return entry if isinstance(entry, dict) else {}
 
 
@@ -250,12 +244,7 @@ def _load_state(
 _SAVE_ATTEMPTS = 5
 
 
-def _save_state(
-    store: storage.StoreArg, entry: dict[str, Any], *, wiki_root: storage.LegacyWikiRoot = None
-) -> None:
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
     state = _state()
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt: another repo's notifier may have written its own
@@ -270,7 +259,7 @@ def _save_state(
             stored, data, read_failed = None, None, True
         if not isinstance(data, dict):
             data = {}
-        data[str(wiki_dir)] = entry
+        data[str(wiki_root)] = entry
         try:
             state.put(
                 data,
@@ -317,21 +306,17 @@ def run_command(argv: list[str], payload: dict[str, Any]) -> bool:
 
 
 def maybe_notify(
-    store: storage.StoreArg | None = None,
+    wiki_root: Path,
     config: dict[str, Any] | None = None,
     *,
     settings: NotifySettings | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> NotifyResult:
     """Push the digest if the user's settings and the dedupe/throttle rules allow.
 
     ``settings`` defaults to :func:`load_settings`; ``now`` is injectable.
     Never raises.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
     try:
         refuse_corpus_notify_block(config)
         cfg = settings if settings is not None else load_settings()
@@ -342,7 +327,7 @@ def maybe_notify(
         if in_quiet_hours(cfg.quiet_hours, local):
             return NotifyResult("quiet-hours")
 
-        state = _load_state(wiki_dir)
+        state = _load_state(wiki_root)
         last_attempt = _parse_ts(state.get("last_attempt_at"))
         wait = cfg.min_interval_minutes
         if state.get("last_status") == "failed":
@@ -350,7 +335,7 @@ def maybe_notify(
         if last_attempt is not None and when - last_attempt < timedelta(minutes=wait):
             return NotifyResult("throttled")
 
-        digest = queue_digest(wiki_dir, config=config, now=when)
+        digest = queue_digest(wiki_root, config=config, now=when)
         if not digest.get("actionable_now"):
             return NotifyResult("nothing-to-send")
 
@@ -374,10 +359,10 @@ def maybe_notify(
             entry["last_sent_at"] = when.isoformat()
             if fire_daily:
                 entry["last_daily_date"] = local.date().isoformat()
-            _save_state(wiki_dir, entry)
+            _save_state(wiki_root, entry)
             return NotifyResult("sent")
         entry["last_status"] = "failed"
-        _save_state(wiki_dir, entry)
+        _save_state(wiki_root, entry)
         return NotifyResult("failed")
     except Exception as exc:  # noqa: BLE001 - a notifier must never break the tick
         log.warning("decision notify: skipped after unexpected error: %s", exc)

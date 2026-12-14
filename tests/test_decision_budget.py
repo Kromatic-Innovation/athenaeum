@@ -454,3 +454,23 @@ class TestRatchetGuard:
             t for t in _TYPE_FRAMING if "auto-apply" in t or "policy-pack" in t
         }
         assert guard_worthy <= RATCHET_GUARDED_DECISION_TYPES
+
+
+def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
+    tmp_path: Path,
+) -> None:
+    """A store open at the root and a wiki at ``<root>/knowledge/wiki`` still records."""
+    from athenaeum import storage
+
+    store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+    wiki_root = tmp_path / "knowledge" / "wiki"
+    wiki_root.mkdir(parents=True)
+    record_decision_answered(
+        wiki_root,
+        decision_id="x1",
+        decision_type="question",
+        raised_at="2026-10-01T00:00:00Z",
+        answered_at="2026-10-01T00:30:00Z",
+    )
+    assert [e["decision_id"] for e in read_decision_budget_events(wiki_root)] == ["x1"]
+    del store
