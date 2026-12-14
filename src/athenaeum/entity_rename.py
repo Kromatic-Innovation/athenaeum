@@ -58,6 +58,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.entity_index_cache import locate_entity_page
 from athenaeum.models import parse_frontmatter, render_frontmatter, slugify
@@ -135,7 +136,7 @@ class RenameApplyResult:
 
 
 def resolve_rename_target(
-    wiki_root: Path, uid: str, *, cache_dir: Path | None = None
+    store: storage.StoreArg, uid: str, *, cache_dir: Path | None = None
 ) -> Path | None:
     """Resolve *uid* to its entity page, or ``None`` (unknown uid).
 
@@ -144,6 +145,8 @@ def resolve_rename_target(
     ``pii.read_entity``, the MCP ``entity_read`` tool) already uses, rather
     than a second uid->path lookup.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     from athenaeum.storage import content_reader_for
 
     return locate_entity_page(
@@ -151,13 +154,19 @@ def resolve_rename_target(
     )
 
 
-def default_rename_provenance_path(wiki_root: Path) -> Path:
+def default_rename_provenance_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default provenance ledger path: ``<wiki_root>/_rename_provenance.jsonl``."""
-    return Path(wiki_root) / RENAME_PROVENANCE_FILENAME
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    return Path(wiki_path) / RENAME_PROVENANCE_FILENAME
 
 
 def build_rename_preview(
-    wiki_root: Path,
+    store: storage.StoreArg,
     uid: str,
     new_name: str,
     *,
@@ -172,6 +181,8 @@ def build_rename_preview(
     call is always a clean no-op, whether or not the first call actually
     applied.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     new_name = (new_name or "").strip()
     page_path = resolve_rename_target(wiki_root, uid, cache_dir=cache_dir)
     if page_path is None:
@@ -362,7 +373,7 @@ def _write_renamed_page(preview: RenamePreview, new_page_path: Path) -> None:
 
 
 def apply_rename(
-    wiki_root: Path,
+    store: storage.StoreArg,
     preview: RenamePreview,
     *,
     by: str,
@@ -386,6 +397,8 @@ def apply_rename(
     reslugging) happens last, after the renamed page itself is stable and
     can be used as the rewrite's ``skip`` target.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     if preview.error is not None:
         raise ValueError(f"cannot apply a rename preview with an error: {preview.error}")
     if preview.noop:
@@ -438,7 +451,7 @@ def apply_rename(
 
 
 def record_rename_provenance(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     uid: str,
     old_name: str,
@@ -450,6 +463,7 @@ def record_rename_provenance(
     links_rewritten: list[dict[str, str]] | None = None,
     provenance_path: Path | None = None,
     ts: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Append one rename-provenance record (who, when, reason, old -> new). Best-effort.
 
@@ -459,6 +473,8 @@ def record_rename_provenance(
     this runs. Failures are logged and swallowed; a storage refusal propagates. Returns
     ``True`` when a record was written.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     try:
         record: dict[str, Any] = {
             "uid": uid,
@@ -477,7 +493,7 @@ def record_rename_provenance(
         target = (
             provenance_path
             if provenance_path is not None
-            else default_rename_provenance_path(wiki_root)
+            else default_rename_provenance_path(wiki_path)
         )
         line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
         append_file(target, line)
@@ -491,13 +507,16 @@ def record_rename_provenance(
 
 
 def read_rename_provenance(
-    wiki_root: Path, *, provenance_path: Path | None = None
+    store: storage.StoreArg | None = None, *, provenance_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every rename-provenance record, oldest first. ``[]`` if none exist."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     target = (
         provenance_path
         if provenance_path is not None
-        else default_rename_provenance_path(wiki_root)
+        else default_rename_provenance_path(wiki_path)
     )
     raw = read_file(target)
     if raw is None:
