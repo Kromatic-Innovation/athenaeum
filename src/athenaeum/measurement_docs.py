@@ -35,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from athenaeum import storage
-from athenaeum.storage import ConflictError
+from athenaeum.storage import ConflictError, local
 
 #: Re-plan attempts for a read-modify-write that loses a race (re-read, re-apply, retry).
 REWRITE_ATTEMPTS = 5
@@ -84,6 +84,8 @@ def rewrite_text(path: Path, plan: Callable[[str | None], str]) -> None:
     path = Path(path)
     name = path.name
     files = storage.dir_view(path.parent).files
+    target = local.export(path)
+    in_store = local.in_store_location(path.parent)
     for _ in range(REWRITE_ATTEMPTS):
         meta = files.meta(name)
         raw = None if meta is None else files.read(name)
@@ -92,8 +94,15 @@ def rewrite_text(path: Path, plan: Callable[[str | None], str]) -> None:
         existing = None if raw is None else raw.decode("utf-8")
         data = plan(existing).encode("utf-8")
         try:
-            files.put(name, data, expect=None if meta is None else meta.version)
-        except ConflictError:
+            if in_store:
+                files.put(name, data, expect=None if meta is None else meta.version)
+            elif raw is None:
+                # Outside every store: the storage layer's off-store writer, at the
+                # version of the bytes just read.
+                target.create_only(data, private=True)
+            else:
+                target.swap(data, expect=target.version_of(raw))
+        except (local.VersionConflict, ConflictError):
             continue
         return
     raise ConflictError(f"{path}: still changing after {REWRITE_ATTEMPTS} attempts")
