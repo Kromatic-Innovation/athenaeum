@@ -64,6 +64,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_cache_dir,
     resolve_person_registry_root,
@@ -125,6 +126,7 @@ from athenaeum.storage import (
     BackendKeyError,
     IndexedRoot,
     PageLocator,
+    StorageFacade,
     as_indexed_surface,
     content_reader_for,
     dir_view,
@@ -876,10 +878,11 @@ def active_tool_use_id() -> str | None:
 
 
 def recall_search(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     query: str,
     top_k: int = 5,
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
@@ -898,7 +901,7 @@ def recall_search(
     """Search the knowledge wiki for pages relevant to *query*.
 
     Args:
-        wiki_root: Path to the wiki directory.
+        store: The store, or the path of its wiki directory.
         query: Search query string.
         top_k: Maximum results to return.
         search_backend: ``"keyword"`` (in-memory), ``"fts5"``, or ``"vector"``.
@@ -1019,10 +1022,12 @@ def recall_search(
     Returns a formatted string of matching wiki pages with relevance scores
     and content snippets.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     top_k = min(top_k, _MAX_TOP_K)
 
-    if not local.probe(wiki_root).is_dir:
-        return f"Wiki directory not found at {wiki_root}."
+    if not local.probe(wiki_path).is_dir:
+        return f"Wiki directory not found at {wiki_path}."
 
     # Issue athenaeum#907: a handle-shaped query (an address, or a registry
     # handle framed as a question) answers by exact reverse lookup rather than
@@ -1032,8 +1037,8 @@ def recall_search(
     from athenaeum import identity_resolution, pii
 
     handle_resolution = identity_resolution.resolve_handle_query(
-        wiki_root.parent,
-        wiki_root,
+        wiki_path.parent,
+        wiki_path,
         query,
         caller_audience=caller_audience,
         config=config,
@@ -1058,7 +1063,7 @@ def recall_search(
         return "Query too short \u2014 provide at least one keyword (2+ characters)."
 
     return _recall_via_backend(
-        wiki_root,
+        wiki_path,
         query,
         top_k,
         search_backend,
@@ -1079,9 +1084,10 @@ def recall_search(
 
 
 def entity_read(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     uid: str,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     page_class: str,
     include_excluded: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -1106,7 +1112,7 @@ def entity_read(
     whichever one it calls.
 
     Args:
-        knowledge_root: Root of the knowledge base (parent of ``wiki/``).
+        store: The knowledge store, or the path of its root (the parent of ``wiki/``).
         uid: The entity's durable uid.
         page_class: The wiki page ``type:`` (``person``, ``vendor``, …). It is
             mapped to the SURFACE class holding that entity's excluded record
@@ -1162,6 +1168,9 @@ def entity_read(
         pointer in the page body is replaced by its value when the caller may
         read it (``store.vault.resolve``, the one place a pointer becomes a value).
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    store_config = config  # the config the store at this root is opened with
     from athenaeum import pii
 
     if not sensitive_reads:
@@ -1175,7 +1184,7 @@ def entity_read(
         include_excluded = False
         usage_classes = None
 
-    wiki_root = knowledge_root / "wiki"
+    wiki_root = knowledge_path / "wiki"
     # athenaeum#2617: the page may live on any indexed surface, not only wiki/.
     # The same uid on two surfaces is refused by name rather than first-matched.
     try:
@@ -1183,8 +1192,8 @@ def entity_read(
             wiki_root,
             uid,
             cache_dir=cache_dir,
-            surfaces=resolve_locator_surfaces(knowledge_root, config),
-            reader=content_reader_for(knowledge_root, config),
+            surfaces=resolve_locator_surfaces(knowledge_path, config),
+            reader=content_reader_for(knowledge_path, store_config),
         )
     except AmbiguousPageUidError as exc:
         return json.dumps({"ok": False, "error": str(exc)}, indent=2)
@@ -1200,7 +1209,7 @@ def entity_read(
         # a hit directly on the index already built above so the SAME
         # instance, passed to `pii.read_entity` below, resolves it too —
         # rather than building a second index only this function would see.
-        registry_root = resolve_person_registry_root(knowledge_root, config)
+        registry_root = resolve_person_registry_root(knowledge_path, config)
         entry = PersonRegistry(registry_root).get_by_uid(uid)
         if entry is not None:
             page_path = entry.path
@@ -1209,7 +1218,7 @@ def entity_read(
     # pii.read_entity finds it by uid in the vault itself.
     # Keyed on the vault page's own type, not on *page_class*'s surface class,
     # which can differ from the type (``person`` is on ``pii``).
-    _vault_page = pii.vault_page_path(knowledge_root, config, uid) if page_path is None else None
+    _vault_page = pii.vault_page_path(knowledge_path, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         return json.dumps(
@@ -1241,7 +1250,7 @@ def entity_read(
         # refusal is exactly the serve-time pin: the same read, the same
         # markers and the same withheld key.
         if _vault_page is not None:
-            vault = vault_for_path(_vault_page, config, knowledge_root)
+            vault = vault_for_path(_vault_page, config, knowledge_path)
             permitted = vault is None or vault_read_allowed(vault)
         else:
             permitted = surface_read_permitted(vault_read_allowed, surface_class, config)
@@ -1251,10 +1260,10 @@ def entity_read(
             usage_classes = None
 
     result = pii.read_entity(
-        knowledge_root,
+        knowledge_path,
         config,
         uid,
-        reader=content_reader_for(knowledge_root, config),
+        reader=content_reader_for(knowledge_path, store_config),
         surface_class=surface_class,
         include_excluded=include_excluded,
         usage_classes=usage_classes,
@@ -1284,7 +1293,7 @@ def entity_read(
         from athenaeum.sensitivity_routing import class_read_authorized
 
         pinned = caller_audience
-        payload["body"] = facade_for(knowledge_root, config).vault.resolve(
+        payload["body"] = facade_for(knowledge_path, store_config).vault.resolve(
             payload["body"],
             authorized=(
                 None
@@ -1305,9 +1314,10 @@ _OFF_CORPUS_HIT_PREFIX = "off-corpus/"
 
 def _resolve_hit_path(
     filename: str,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     indexed_roots: Sequence[IndexedRoot],
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     off_corpus_root: Path | None = None,
 ) -> tuple[Path | None, str]:
     """Resolve an indexed filename back to an on-disk path + display label.
@@ -1333,13 +1343,15 @@ def _resolve_hit_path(
     off-corpus hit resolved with no *off_corpus_root* supplied); callers
     should render the hit with an empty body rather than crash.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     if off_corpus_root is not None and filename.startswith(_OFF_CORPUS_HIT_PREFIX):
         rel = filename[len(_OFF_CORPUS_HIT_PREFIX) :]
         return off_corpus_root / rel, filename
 
     if "/" not in filename:
         # Wiki entry: flat, shallow.
-        return wiki_root / filename, f"wiki/{filename}"
+        return wiki_path / filename, f"wiki/{filename}"
 
     root_name, _, rel = filename.partition("/")
     for item in indexed_roots:
@@ -1355,9 +1367,10 @@ def _resolve_hit_path(
 
 def _drop_vanished_hits(
     hits: list[tuple[str, str, float]],
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     indexed_roots: Sequence[IndexedRoot],
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
     """Drop hits whose indexed file no longer exists on disk (athenaeum#3090).
@@ -1368,10 +1381,12 @@ def _drop_vanished_hits(
     whose filename cannot be resolved to a path at all (unknown root) is kept,
     exactly as before. Shared by the MCP ``recall`` tool and ``athenaeum recall``.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     kept: list[tuple[str, str, float]] = []
     for hit in hits:
         path, _ = _resolve_hit_path(
-            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_path, indexed_roots, off_corpus_root=off_corpus_root
         )
         if path is not None and not local.probe(path).is_file:
             continue
@@ -1451,8 +1466,16 @@ class _LinkNameIndex:
     as it did before this existed. Never an empty dash, never a dropped link.
     """
 
-    def __init__(self, wiki_root: Path, surfaces: Sequence[Any] = ()) -> None:
-        self._wiki_root = wiki_root
+    def __init__(
+        self,
+        store: storage.StoreArg | None,
+        surfaces: Sequence[Any] = (),
+        *,
+        wiki_root: storage.LegacyWikiRoot = None,
+    ) -> None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
+        self._wiki_root = wiki_path
         self._surfaces = tuple(surfaces)
         self._stems: dict[str, Path] | None = None
         self._names: dict[str, str | None] = {}
@@ -1786,7 +1809,8 @@ def _is_deprioritized_for_currency(
 def _reorder_hits_by_currency(
     hits: list[tuple[str, str, float]],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
@@ -1811,12 +1835,14 @@ def _reorder_hits_by_currency(
     the corpus at all, every hit is "not deprioritized" and this is a no-op,
     preserving today's order exactly.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     primary: list[tuple[str, str, float]] = []
     deprioritized: list[tuple[str, str, float]] = []
     for hit in hits:
         filename = hit[0]
         page_path, _ = _resolve_hit_path(
-            filename, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+            filename, wiki_path, indexed_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
         if page_path is not None and local.probe(page_path).is_file:
@@ -1853,7 +1879,8 @@ def _is_superseded(fm: dict[str, object]) -> bool:
 def _reorder_hits_by_supersession(
     hits: list[tuple[str, str, float]],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
@@ -1890,12 +1917,14 @@ def _reorder_hits_by_supersession(
     demotion of any kind, matching the reasoning ``history`` already applies
     to the daily-bucket case).
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     current: list[tuple[str, str, float]] = []
     superseded: list[tuple[str, str, float]] = []
     for hit in hits:
         filename = hit[0]
         page_path, _ = _resolve_hit_path(
-            filename, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+            filename, wiki_path, indexed_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
         if page_path is not None and local.probe(page_path).is_file:
@@ -1942,7 +1971,8 @@ def _is_uncompiled_display_prefix(
 def _reorder_hits_uncompiled_last(
     hits: list[tuple[str, str, float]],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
@@ -1965,11 +1995,13 @@ def _reorder_hits_uncompiled_last(
     librarian at all), not a staleness judgment that an explicit historical
     query would want left unapplied.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     compiled: list[tuple[str, str, float]] = []
     uncompiled: list[tuple[str, str, float]] = []
     for hit in hits:
         _, display_prefix = _resolve_hit_path(
-            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_path, indexed_roots, off_corpus_root=off_corpus_root
         )
         if _is_uncompiled_display_prefix(display_prefix, indexed_roots):
             uncompiled.append(hit)
@@ -1982,7 +2014,8 @@ def _excluded_block_for_hit(
     page_path: Path | None,
     fm: dict[str, object],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     config: dict[str, object] | None,
     indexes: dict[str, ExcludedRecordIndex],
     usage_classes: Collection[str] | None,
@@ -2004,6 +2037,8 @@ def _excluded_block_for_hit(
     nothing to say: no readable page, no ``uid`` on the hit, a page class whose
     mapped surface class is not actually excluded, or no matching record.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum import pii
 
     if page_path is None:
@@ -2036,7 +2071,7 @@ def _excluded_block_for_hit(
     if not surface_read_permitted(vault_read_allowed, surface_class, config):
         return ""
 
-    knowledge_root = wiki_root.parent
+    knowledge_root = wiki_path.parent
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
@@ -2168,7 +2203,7 @@ class _RecallRow:
 
 
 def _recall_via_backend(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     query: str,
     top_k: int,
     backend_name: str,
@@ -2177,6 +2212,7 @@ def _recall_via_backend(
     caller_audience: set[str] | None = None,
     config: dict[str, object] | None = None,
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
     history: bool = False,
@@ -2229,6 +2265,8 @@ def _recall_via_backend(
     former ``**Tier:**`` half went with the retrieval-cost vocabulary
     (issue athenaeum#1514).
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.dimensions import scope_relation
     from athenaeum.push_metrics import estimate_tokens
     from athenaeum.search import (
@@ -2265,7 +2303,7 @@ def _recall_via_backend(
             query,
             effective_cache,
             n=window,
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             caller_audience=caller_audience,
             type_filter=type_filter,
         )
@@ -2293,7 +2331,7 @@ def _recall_via_backend(
     from athenaeum import off_corpus
 
     try:
-        knowledge_root = wiki_root.parent
+        knowledge_root = wiki_path.parent
         off_corpus_result = off_corpus.query_off_corpus(
             config,
             knowledge_root,
@@ -2334,7 +2372,7 @@ def _recall_via_backend(
         known_names = {
             c.name
             for c in resolve_entity_classes_cached(
-                wiki_root, caller_audience=caller_audience
+                wiki_path, caller_audience=caller_audience
             )
         }
         unrecognized = [t for t in normalized_types if t not in known_names]
@@ -2426,7 +2464,7 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_path,
                     caller_audience=caller_audience,
                     type_filter=type_filter,
                 )
@@ -2446,7 +2484,7 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_path,
                     caller_audience=caller_audience,
                     type_filter=type_filter,
                     metadata_only=True,
@@ -2497,7 +2535,7 @@ def _recall_via_backend(
     # rescue when an explicit `type=` filter would be violated keeps this
     # from surprising a caller who deliberately narrowed by type.
     if caller_audience is None:
-        personal_rescue = find_personal_page_by_exact_name(query, effective_cache, wiki_root)
+        personal_rescue = find_personal_page_by_exact_name(query, effective_cache, wiki_path)
         if personal_rescue is not None:
             rescue_filename, rescue_name, rescue_type = personal_rescue
             type_ok = normalized_types is None or (
@@ -2523,7 +2561,7 @@ def _recall_via_backend(
                 hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
     hits = _drop_vanished_hits(
-        hits, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+        hits, wiki_path, indexed_roots, off_corpus_root=off_corpus_root
     )
 
     if not hits:
@@ -2566,13 +2604,13 @@ def _recall_via_backend(
     if not history:
         _reorder_head = _reorder_hits_by_currency(
             _reorder_head,
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             indexed_roots=indexed_roots,
             off_corpus_root=off_corpus_root,
         )
         _reorder_head = _reorder_hits_by_supersession(
             _reorder_head,
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             indexed_roots=indexed_roots,
             off_corpus_root=off_corpus_root,
         )
@@ -2581,7 +2619,7 @@ def _recall_via_backend(
     # `history` does not gate it.
     _reorder_head = _reorder_hits_uncompiled_last(
         _reorder_head,
-        wiki_root=wiki_root,
+        wiki_root=wiki_path,
         indexed_roots=indexed_roots,
         off_corpus_root=off_corpus_root,
     )
@@ -2609,7 +2647,7 @@ def _recall_via_backend(
         # type in the render loop below exactly as it always has, never
         # here, so this never duplicates that read for the common case.
         page_path, _ = _resolve_hit_path(
-            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_path, indexed_roots, off_corpus_root=off_corpus_root
         )
         if page_path is None or not local.probe(page_path).is_file:
             return None
@@ -2667,11 +2705,11 @@ def _recall_via_backend(
     # ``**Links:**`` line's uid -> name lookup. Constructed here, used only
     # from inside the loop, and inert (no filesystem access at all) for a
     # call whose hits carry no outbound links.
-    link_names = _LinkNameIndex(wiki_root, resolve_locator_surfaces(wiki_root.parent, config))
+    link_names = _LinkNameIndex(wiki_path, resolve_locator_surfaces(wiki_path.parent, config))
     for filename, name, score in hits:
         page_path, display_prefix = _resolve_hit_path(
             filename,
-            wiki_root,
+            wiki_path,
             indexed_roots,
             off_corpus_root=off_corpus_root,
         )
@@ -2722,7 +2760,7 @@ def _recall_via_backend(
             excluded_block = _excluded_block_for_hit(
                 page_path,
                 fm,
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
                 config=config,
                 indexes=excluded_indexes,
                 usage_classes=usage_classes,
@@ -2959,7 +2997,7 @@ def _recall_via_backend(
                 session_attribution=attribution.attribution,
             )
             push_metrics.record_push(
-                record, cache_dir=cache_dir, config=config, wiki_root=wiki_root
+                record, cache_dir=cache_dir, config=config, wiki_root=wiki_path
             )
     except Exception:  # recall must never fail over telemetry
         log.debug("push-metrics: push-record instrumentation failed", exc_info=True)
@@ -3006,7 +3044,8 @@ _INDEX_REFRESH_LOCK = threading.Lock()
 def _refresh_extra_root_index(
     search_backend: str,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     cache_dir: Path,
     config: dict[str, object] | None,
 ) -> None:
@@ -3083,6 +3122,8 @@ def _refresh_extra_root_index(
     uncontended — acquired and released around the same work, no waiting, no
     behaviour change.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     if search_backend not in ("fts5", "vector"):
         return
     # A `vector` backend without chromadb answers queries from the fts5 index
@@ -3108,9 +3149,9 @@ def _refresh_extra_root_index(
             # `raw/<subdir>` could run AFTER that sibling's build and, seeing
             # a narrower corpus than the manifest records, diff the sibling's
             # freshly-indexed entries as REMOVED.
-            indexed_roots = resolve_indexed_surfaces(wiki_root.parent, config)
+            indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
             get_backend(search_backend).build_index(
-                wiki_root,
+                wiki_path,
                 cache_dir,
                 indexed_roots=indexed_roots,
                 incremental=True,
@@ -3122,11 +3163,12 @@ def _refresh_extra_root_index(
 
 
 def remember_write(
-    raw_root: Path,
+    store: storage.StoreArg | None,
     content: str,
     source: str = "claude-session",
     *,
-    wiki_root: Path | None = None,
+    raw_root: storage.LegacyRawRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     sources: str | dict | None = None,
     screening: dict | None = None,
     bucket: str | None = None,
@@ -3137,12 +3179,12 @@ def remember_write(
     audit_transport: str = "stdio",
     pinned_audience: set[str] | None = None,
     config: dict | None = None,
-    knowledge_root: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Save a piece of knowledge to the raw intake directory.
 
     Args:
-        raw_root: Root of the raw intake tree.
+        store: The store, or the path of its raw intake tree.
         content: Markdown body. May already contain a YAML frontmatter
             block — in that case provenance keys merge into it. If no
             frontmatter is present, one is prepended.
@@ -3284,6 +3326,21 @@ def remember_write(
     Returns:
         Confirmation message with the file path, or an error string.
     """
+    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_path = storage.legacy_path(raw_res, "raw_root")
+    wiki_path: Path | None = None
+    if wiki_root is not None:
+        wiki_path = storage.legacy_path(
+            storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        )
+    elif isinstance(store, StorageFacade):
+        wiki_path = storage.legacy_path(store, "wiki_root")
+    knowledge_path: Path | None = None
+    if knowledge_root is not None:
+        knowledge_path = storage.legacy_path(
+            storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
+            "knowledge_root",
+        )
     if len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES:
         return f"Error: content exceeds {_MAX_CONTENT_BYTES // (1024 * 1024)} MB limit."
 
@@ -3347,8 +3404,8 @@ def remember_write(
     if not safe_source:
         return "Error: source must contain at least one alphanumeric character."
 
-    target_dir = local.probe(raw_root / safe_source).resolved
-    raw_root_resolved = local.probe(raw_root).resolved
+    target_dir = local.probe(raw_path / safe_source).resolved
+    raw_root_resolved = local.probe(raw_path).resolved
 
     # Guard: must stay inside raw_root, never touch wiki. Use Path.is_relative_to
     # rather than string-prefix compare — str.startswith("/a/raw") matches
@@ -3358,8 +3415,8 @@ def remember_write(
         target_dir == raw_root_resolved or target_dir.is_relative_to(raw_root_resolved)
     ):
         return "Error: path traversal detected \u2014 writes are restricted to raw/."
-    if wiki_root:
-        wiki_root_resolved = local.probe(wiki_root).resolved
+    if wiki_path:
+        wiki_root_resolved = local.probe(wiki_path).resolved
         if target_dir == wiki_root_resolved or target_dir.is_relative_to(
             wiki_root_resolved
         ):
@@ -3379,13 +3436,19 @@ def remember_write(
     # athenaeum#3175: route / discard BEFORE the raw note exists. The label above
     # was resolved on the original text (so a routed value still raises the
     # note's access label); the vault write happens here, the raw write below.
-    store_root = knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent)
+    if knowledge_path is not None:
+        store_root = knowledge_path
+    elif isinstance(store, StorageFacade):
+        store_root = storage.legacy_path(store, "knowledge_root")
+    else:
+        store_root = wiki_path.parent if wiki_path is not None else raw_path.parent
     # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
     # and the raw write, so both writers find the store that owns their directory and a
     # memory-configured location (a vault, or the raw store) is written in memory
     # instead of on disk. Opened on demand from the config and root the screening uses;
     # ``facade_for`` returns a live one when a caller holds it.
-    store = facade_for(store_root, config)
+    store_config = config
+    held = store if isinstance(store, StorageFacade) else facade_for(store_root, store_config)
     # athenaeum#3878: the import sits OUTSIDE the ``try`` whose handler names
     # ``SensitivityRoutingError``. Inside it, a failing import left the name unbound and
     # the handler's own lookup raised ``UnboundLocalError``, masking the real failure.
@@ -3428,34 +3491,44 @@ def remember_write(
         pinned_audience=pinned_audience,
         replaced=replaced_notes,
     )
-    if wiki_root is not None:
-        override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
+    if wiki_path is not None:
+        override_error = _audit_relevance_override(wiki_path, final_content, audit_transport)
         if override_error:
             return override_error
     filepath = write_raw_intake(target_dir, final_content)
-    del store
+    del held
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
     # any frontmatter the server replaced rides on following ``Note:`` lines.
     return "\n".join([f"Saved to {filepath}", *(f"Note: {n}" for n in replaced_notes)])
 
 
-def _corpus_relative_saved_reply(result: str, raw_root: Path) -> str:
+def _corpus_relative_saved_reply(
+    result: str, store: storage.StoreArg | None, *, raw_root: storage.LegacyRawRoot = None
+) -> str:
     """Rewrite ``Saved to <abs path>`` to a corpus-root-relative path (athenaeum#2781).
 
-    Used under ``--transport http`` only. *raw_root* is ``<corpus>/raw``, so
+    Used under ``--transport http`` only. The raw root is ``<corpus>/raw``, so
     the result reads ``Saved to raw/<session>/<file>.md``. A path that is not
     under the corpus root falls back to the file name alone, never absolute.
     """
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_path = storage.legacy_path(res, "raw_root")
     first, sep, rest = result.partition("\n")
     written = Path(first[len("Saved to ") :])
     try:
-        shown = written.relative_to(local.probe(raw_root).resolved.parent)
+        shown = written.relative_to(local.probe(raw_path).resolved.parent)
     except ValueError:
         shown = Path(written.name)
     return f"Saved to {shown.as_posix()}{sep}{rest}"
 
 
-def _audit_relevance_override(wiki_root: Path, final_content: str, transport: str) -> str | None:
+def _audit_relevance_override(
+    store: storage.StoreArg | None,
+    final_content: str,
+    transport: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str | None:
     """Audit an explicit-remember fact that a ``never`` rule matches (athenaeum#2646).
 
     Evaluated here, at remember time, because the transport is only known
@@ -3464,6 +3537,8 @@ def _audit_relevance_override(wiki_root: Path, final_content: str, transport: st
     audit record cannot be written (fail closed: no unaudited override), else
     ``None``. An absent or invalid policy file means nothing can match.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.relevance_policy import (
         RelevancePolicyError,
         gate_raw_content,
@@ -3472,7 +3547,7 @@ def _audit_relevance_override(wiki_root: Path, final_content: str, transport: st
     from athenaeum.relevance_policy_edit import record_override
 
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(wiki_path)
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -3481,7 +3556,7 @@ def _audit_relevance_override(wiki_root: Path, final_content: str, transport: st
     if not overrides:
         return None
     try:
-        record_override(wiki_root, overrides, transport=transport)
+        record_override(wiki_path, overrides, transport=transport)
     except OSError as exc:
         log.error("remember: cannot append relevance override audit record: %s", exc)
         return "Error: relevance override could not be audited; nothing was saved."
@@ -4016,9 +4091,11 @@ def _remember_session_dir(source: str | None, default_subdir: str) -> str:
 
 
 def create_server(
-    raw_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_store: storage.StoreArg | None = None,
     *,
+    raw_root: storage.LegacyRawRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
@@ -4034,8 +4111,9 @@ def create_server(
     """Create and return a configured FastMCP server instance.
 
     Args:
-        raw_root: Path to the raw intake directory.
-        wiki_root: Path to the compiled wiki directory.
+        store: The store (or the path of its raw intake directory). A store alone
+            stands for both the raw tree and the wiki.
+        wiki_store: The compiled wiki directory's path, when ``store`` is a raw path.
         search_backend: Search backend: ``"keyword"``, ``"fts5"``, or ``"vector"``.
         cache_dir: Directory for search index files (fts5/vector backends).
         indexed_roots: Additional intake roots that were indexed alongside
@@ -4169,6 +4247,14 @@ def create_server(
 
     Requires ``fastmcp`` to be installed (``pip install athenaeum[mcp]``).
     """
+    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_path = storage.legacy_path(raw_res, "raw_root")
+    if wiki_store is None and wiki_root is None and isinstance(store, StorageFacade):
+        # One store stands for both the raw tree and the wiki.
+        wiki_res = storage.merge_legacy(store, kind="wiki_root")
+    else:
+        wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(wiki_res, "wiki_root")
     try:
         from fastmcp import FastMCP
     except ImportError as exc:
@@ -4189,7 +4275,7 @@ def create_server(
     # the one every request is read under, as the class read policy is applied.
     # ``facade_for`` / ``content_reader_for`` then return this live store. Held on
     # the server object below so it outlives this call.
-    _knowledge_root = wiki_root.parent
+    _knowledge_root = wiki_path.parent
     _store_config = config if config is not None else load_config(_knowledge_root)
     from athenaeum import access as _access
 
@@ -4242,7 +4328,7 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(declared_entity_classes(wiki_root))
+    _declared_class_names = sorted(declared_entity_classes(wiki_path))
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4254,7 +4340,7 @@ def create_server(
         per (wiki_root, caller_audience) for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        return resolve_entity_classes_cached(wiki_root, caller_audience=caller_audience)
+        return resolve_entity_classes_cached(wiki_path, caller_audience=caller_audience)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
@@ -4884,7 +4970,7 @@ def create_server(
         # *config* dict, not the YAML file again.
         from athenaeum.storage import resolve_indexed_surfaces
 
-        live_indexed_roots = resolve_indexed_surfaces(wiki_root.parent, config)
+        live_indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
         # Issue athenaeum#2383: the serve-time sensitive-reads pin, applied by
         # coercing `include_sensitive` OFF before the search runs -- deliberately
         # EARLIER than the `_excluded_block_for_hit` assembly site the issue's
@@ -4908,7 +4994,7 @@ def create_server(
             _new_vault_gate("recall") if include_sensitive_value and not withheld else None
         )
         rendered = recall_search(
-            wiki_root,
+            wiki_path,
             query,
             top_k,
             search_backend=search_backend,
@@ -5042,7 +5128,7 @@ def create_server(
         )
 
         try:
-            return load_relevance_policy(wiki_root).to_dict()
+            return load_relevance_policy(wiki_path).to_dict()
         except RelevancePolicyError as exc:
             return {"present": True, "hash": None, "rules": [], "error": str(exc)}
 
@@ -5136,7 +5222,7 @@ def create_server(
         try:
             if is_http:
                 if rule_edit_is_noop(
-                    wiki_root, verdict, type, tag, subject_uid, store
+                    wiki_path, verdict, type, tag, subject_uid, store
                 ):
                     # Nothing to approve: the policy already ends with this rule.
                     return {
@@ -5148,7 +5234,7 @@ def create_server(
                         ),
                     }
                 record, created = file_rule_edit_proposal(
-                    wiki_root,
+                    wiki_path,
                     verdict,
                     type,
                     tag,
@@ -5169,7 +5255,7 @@ def create_server(
                     ),
                 }
             result = apply_rule_edit(
-                wiki_root, verdict, type, tag, subject_uid, store, transport="stdio"
+                wiki_path, verdict, type, tag, subject_uid, store, transport="stdio"
             )
         except RelevancePolicyError as exc:
             return {"ok": False, "error_code": "invalid_rule", "message": str(exc)}
@@ -5228,7 +5314,7 @@ def create_server(
                         f"{SENSITIVE_READS_WITHHELD_REASON}."
                     )
             result = _enumerate_entities(
-                wiki_root,
+                wiki_path,
                 _enumerate_cache_dir,
                 entity_type=entity_type,
                 predicates=parsed_predicates,
@@ -5428,7 +5514,7 @@ def create_server(
         from athenaeum.storage import load_config
 
         result = remember_write(
-            raw_root,
+            raw_path,
             content,
             # An explicit `None` check, NOT `source or <default>`: under
             # stdio an empty-string `source` must keep returning
@@ -5438,7 +5524,7 @@ def create_server(
             # a successful write to the default subdirectory. Stdio stays
             # byte-identical down to the error strings.
             _remember_session_dir(source, _transport_defaults.session_subdir),
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             sources=sources,
             screening=screening,
             bucket=bucket,
@@ -5453,20 +5539,20 @@ def create_server(
             pinned_audience=(
                 caller_audience if transport == "http" and caller_audience else None
             ),
-            config=config if config is not None else load_config(wiki_root.parent),
-            knowledge_root=wiki_root.parent,
+            config=config if config is not None else load_config(wiki_path.parent),
+            knowledge_root=wiki_path.parent,
         )
         if result.startswith("Saved to") and cache_dir is not None:
             _refresh_extra_root_index(
                 search_backend,
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
                 cache_dir=cache_dir,
                 config=config,
             )
         if transport == "http" and result.startswith("Saved to "):
             # athenaeum#2781: an absolute server path is egress to the host
             # provider; name the file relative to the corpus root instead.
-            result = _corpus_relative_saved_reply(result, raw_root)
+            result = _corpus_relative_saved_reply(result, raw_path)
         if (
             result.startswith("Saved to ")
             and source
@@ -5538,14 +5624,14 @@ def create_server(
         from athenaeum.storage import load_config
 
         if limit is None or limit <= 0:
-            config = load_config(wiki_root.parent)
+            config = load_config(wiki_path.parent)
             limit = resolve_decisions_page_limit(config)
 
-        pending_path = wiki_root / "_pending_questions.md"
+        pending_path = wiki_path / "_pending_questions.md"
         all_items = list_unanswered(
             pending_path,
             caller_audience=caller_audience,
-            knowledge_root=wiki_root.parent,
+            knowledge_root=wiki_path.parent,
         )
         page = paginate(all_items, offset=offset, limit=limit)
         return {**page, "items": mark_question_items(page["items"])}
@@ -5657,7 +5743,7 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        pending_path = wiki_root / "_pending_questions.md"
+        pending_path = wiki_path / "_pending_questions.md"
         ok, error_code, message = preflight_question(pending_path, id)
         if not ok:
             return {
@@ -5671,11 +5757,11 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_root,
-                wiki_root,
+                raw_path,
+                wiki_path,
                 apply=apply,
                 wait=wait,
-                config=load_config(wiki_root.parent),
+                config=load_config(wiki_path.parent),
                 decision_id=id,
                 decision_type="question",
                 verdict=answer,
@@ -5809,7 +5895,7 @@ def create_server(
 
         from athenaeum.answers import raise_pending_question
 
-        pending_path = wiki_root / "_pending_questions.md"
+        pending_path = wiki_path / "_pending_questions.md"
         return raise_pending_question(
             pending_path,
             question,
@@ -5866,15 +5952,15 @@ def create_server(
         )
         from athenaeum.storage import load_config
 
-        merges_path = wiki_root / "_pending_merges.md"
-        config = load_config(wiki_root.parent)
+        merges_path = wiki_path / "_pending_merges.md"
+        config = load_config(wiki_path.parent)
         return mark_merge_items(
             _list_pending_merges(
                 merges_path,
                 config=config,
                 full_body=full_body,
                 caller_audience=caller_audience,
-                knowledge_root=wiki_root.parent,
+                knowledge_root=wiki_path.parent,
             )
         )
 
@@ -5986,7 +6072,7 @@ def create_server(
         from athenaeum.decisions import list_pending_decisions_page
         from athenaeum.storage import load_config
 
-        config = load_config(wiki_root.parent)
+        config = load_config(wiki_path.parent)
         max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
         max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
         if limit is None or limit <= 0:
@@ -6005,7 +6091,7 @@ def create_server(
         )
         return mark_decision_items(
             list_pending_decisions_page(
-                wiki_root,
+                wiki_path,
                 max_sources_per_merge=max_sources_per_merge,
                 max_item_context_tokens=max_item_context_tokens,
                 caller_audience=caller_audience,
@@ -6045,9 +6131,9 @@ def create_server(
 
         return mark_digest_items(
             _queue_digest(
-                wiki_root,
+                wiki_path,
                 caller_audience=caller_audience,
-                config=load_config(wiki_root.parent),
+                config=load_config(wiki_path.parent),
             )
         )
 
@@ -6070,7 +6156,7 @@ def create_server(
         # byte-identical to before (pinned by
         # ``tests/test_recall_tool_schema_parity.py``).
         return entity_read(
-            wiki_root.parent,
+            wiki_path.parent,
             uid,
             page_class=entity_class,
             include_excluded=include_sensitive_value,
@@ -6114,7 +6200,7 @@ def create_server(
         """
         from athenaeum.axiom_governance import list_axiom_audit as _list_axiom_audit
 
-        return _list_axiom_audit(wiki_root)
+        return _list_axiom_audit(wiki_path)
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
@@ -6138,10 +6224,10 @@ def create_server(
         from athenaeum.retraction_cascade import scan_retraction_cascade as _scan
         from athenaeum.storage import load_config
 
-        knowledge_root = wiki_root.parent
+        knowledge_root = wiki_path.parent
         config = load_config(knowledge_root)
         contacts_root = contacts_surface_root(knowledge_root, config)
-        newly = _scan(wiki_root, contacts_root)
+        newly = _scan(wiki_path, contacts_root)
         return {"flagged": len(newly), "items": newly}
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)
@@ -6165,7 +6251,7 @@ def create_server(
         from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
-        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_root.parent)):
+        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_path.parent)):
             return {
                 "enabled": False,
                 "error": (
@@ -6178,7 +6264,7 @@ def create_server(
 
         from athenaeum.calibration import calibration_summary as _summary
 
-        return _summary(wiki_root)
+        return _summary(wiki_path)
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def review_audit_item(
@@ -6272,7 +6358,7 @@ def create_server(
         from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
         from athenaeum.storage import load_config
 
-        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_root.parent)):
+        if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_path.parent)):
             return {
                 "ok": False,
                 "enabled": False,
@@ -6291,7 +6377,7 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        ok, error_code, message = preflight_audit(wiki_root, id)
+        ok, error_code, message = preflight_audit(wiki_path, id)
         if not ok:
             return {
                 "ok": False,
@@ -6304,11 +6390,11 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_root,
-                wiki_root,
+                raw_path,
+                wiki_path,
                 apply=apply,
                 wait=wait,
-                config=load_config(wiki_root.parent),
+                config=load_config(wiki_path.parent),
                 decision_id=id,
                 decision_type="audit",
                 verdict=human_verdict,
@@ -6449,7 +6535,7 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        merges_path = wiki_root / "_pending_merges.md"
+        merges_path = wiki_path / "_pending_merges.md"
         ok, error_code, message = preflight_merge(merges_path, id, decision)
         if not ok:
             return {
@@ -6462,11 +6548,11 @@ def create_server(
             }
 
         result = write_and_apply_decision_answer(
-            raw_root,
-            wiki_root,
+            raw_path,
+            wiki_path,
             apply=apply,
             wait=wait,
-            config=load_config(wiki_root.parent),
+            config=load_config(wiki_path.parent),
             decision_id=id,
             decision_type="merge",
             verdict=decision,

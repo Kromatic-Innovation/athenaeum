@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.memory_class import (
     MACHINE_ASSIGNABLE_MEMORY_CLASSES,
@@ -183,14 +184,18 @@ class BackfillReport:
         }
 
 
-def discover_wiki_pages(wiki_root: Path) -> list[Path]:
-    """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded.
+def discover_wiki_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Path]:
+    """Every ``.md`` page under the wiki, sorted, infra ledgers excluded.
 
     ``_``-prefixed files (``_pending_questions.md``, ``MEMORY.md`` siblings'
     ledgers, schema templates) are intake/infra surfaces, not memories, and
     carry no ``memory_class`` axis.
     """
-    return sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).pages.list(hidden=True))
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    root = storage.legacy_path(res, "wiki_root")
+    return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
 
 
 def _read_versioned(path: Path) -> tuple[str, str] | None:
@@ -314,7 +319,8 @@ def classify_residual(
     client: Any,
     config: dict[str, Any] | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[dict[Path, str], int, int]:
     """Class the residual in batched LLM calls.
 
@@ -366,6 +372,11 @@ def classify_residual(
         response_text,
     )
 
+    wiki_path = None
+    if store is not None or wiki_root is not None:
+        wiki_path = storage.legacy_path(
+            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        )
     decisions: dict[Path, str] = {}
     calls = 0
     rejected = 0
@@ -466,7 +477,7 @@ def classify_residual(
                 provider=provider,
                 session_id=session_id,
                 config=config,
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
             )
 
         parsed = extract_json_array(response_text(response)) or []
@@ -486,25 +497,27 @@ def classify_residual(
 
 
 def build_backfill_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
+    wiki_root: storage.LegacyWikiRoot = None,
     use_classifier: bool = False,
     client: Any = None,
     config: dict[str, Any] | None = None,
     include_retired: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> BackfillReport:
-    """Scan *wiki_root* and decide a ``memory_class`` for every eligible page.
+    """Scan the wiki and decide a ``memory_class`` for every eligible page.
 
     Pure with respect to the tree when *use_classifier* is ``False`` — the
     mechanical pass reads files and makes zero LLM calls. Nothing is written
     here; :func:`apply_backfill` is the only writer, so ``--dry-run`` is this
     function called alone.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     report = BackfillReport()
     residual: list[tuple[Path, dict[str, Any], str]] = []
 
-    for path in discover_wiki_pages(wiki_root):
+    for path in discover_wiki_pages(storage.legacy_path(res, "wiki_root")):
         text = _read(path)
         if text is None:
             continue
@@ -528,7 +541,8 @@ def build_backfill_report(
         return report
 
     decisions, calls, rejected = classify_residual(
-        residual, client=client, config=config, batch_size=batch_size, wiki_root=wiki_root
+        residual, client=client, config=config, batch_size=batch_size,
+        wiki_root=storage.legacy_path(res, "wiki_root"),
     )
     report.classifier_calls = calls
     report.classifier_rejected = rejected
