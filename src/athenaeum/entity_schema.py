@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 from athenaeum import storage
 from athenaeum.models import (
@@ -43,6 +42,7 @@ from athenaeum.models import (
 )
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.pii import CONTACT_FRONTMATTER_FIELDS
+from athenaeum.schema_text import _wiki_path
 from athenaeum.schemas import KNOWN_TYPES
 
 #: The set of frontmatter field NAMES this module will never report in an
@@ -74,7 +74,11 @@ class EntityClassInfo:
     fields: tuple[str, ...]
 
 
-def declared_entity_classes(wiki_root: Path) -> frozenset[str]:
+def declared_entity_classes(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> frozenset[str]:
     """Return the declared entity classes from ``<wiki_root>/_schema/types.md``.
 
     Public because it is the CHEAP half of :func:`resolve_entity_classes`
@@ -92,16 +96,18 @@ def declared_entity_classes(wiki_root: Path) -> frozenset[str]:
     """
     from athenaeum.storage import content_reader_for, load_schema_list
 
-    schema_dir = wiki_root / "_schema"
-    declared = load_schema_list(content_reader_for(wiki_root.parent), schema_dir, "types.md")
+    root = _wiki_path(store, wiki_root)
+    schema_dir = root / "_schema"
+    declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
 
 
 def resolve_entity_classes(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     caller_audience: set[str] | None = None,
     include_split: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Return every entity class this deployment declares and/or observes.
 
@@ -134,11 +140,12 @@ def resolve_entity_classes(
     shape (this backs both the ``recall`` tool schema and the schema-query
     tool — both want a stable order).
     """
-    declared = declared_entity_classes(wiki_root)
+    root = _wiki_path(store, wiki_root)
+    declared = declared_entity_classes(root)
     counts: dict[str, int] = {}
     fields: dict[str, set[str]] = {}
 
-    view = storage.wiki_view(wiki_root)
+    view = storage.wiki_view(root)
     # Top-level pages only (the shallow scan, athenaeum#1194); ``list`` is
     # recursive, so nested pages are filtered out by name.
     for item in view.pages.list():
@@ -201,10 +208,11 @@ _RESOLVED_CACHE: dict[
 
 
 def resolve_entity_classes_cached(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     caller_audience: set[str] | None = None,
     include_split: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Memoized :func:`resolve_entity_classes`, for long-lived processes.
 
@@ -225,15 +233,16 @@ def resolve_entity_classes_cached(
     the pre-athenaeum#1194 compute-once-at-construction behavior: a ``types.md``
     or corpus edit takes effect on the NEXT server start.
     """
+    root = _wiki_path(store, wiki_root)
     key = (
-        os.path.normpath(wiki_root) if wiki_root.is_absolute() else str(wiki_root),
+        os.path.normpath(root) if root.is_absolute() else str(root),
         frozenset(caller_audience) if caller_audience is not None else None,
         include_split,
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
         cached = resolve_entity_classes(
-            wiki_root, caller_audience=caller_audience, include_split=include_split
+            root, caller_audience=caller_audience, include_split=include_split
         )
         _RESOLVED_CACHE[key] = cached
     return cached

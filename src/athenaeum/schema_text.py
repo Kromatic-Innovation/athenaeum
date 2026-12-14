@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Literal, overload
 
 from athenaeum import storage
 from athenaeum.prompt_safety import defang_tag
@@ -26,7 +27,12 @@ log = logging.getLogger(__name__)
 _SCHEMA_FRAGMENT_MAX_CHARS = 8192
 
 
-def _load_schema_text(wiki_root: Path, filename: str) -> str:
+def _load_schema_text(
+    store: storage.StoreArg | None,
+    filename: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str:
     """Load an operator-tunable schema fragment from the live wiki.
 
     This is the designed operator tuning knob (issue athenaeum#17): the package ships
@@ -46,8 +52,9 @@ def _load_schema_text(wiki_root: Path, filename: str) -> str:
     A fragment with no fence markers that is under the cap (both shipped
     defaults) renders byte-identically to before.
     """
+    wiki = _wiki_path(store, wiki_root)
     try:
-        data = storage.wiki_view(wiki_root).schema.read(filename)
+        data = storage.wiki_view(wiki).schema.read(filename)
     except OSError:
         return ""
     if data is None:
@@ -63,3 +70,29 @@ def _load_schema_text(wiki_root: Path, filename: str) -> str:
         )
         text = text[:_SCHEMA_FRAGMENT_MAX_CHARS]
     return defang_tag(text, "user_document")
+
+
+@overload
+def _wiki_path(
+    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: Literal[True]
+) -> Path | None: ...
+
+
+@overload
+def _wiki_path(
+    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: bool = False
+) -> Path: ...
+
+
+def _wiki_path(
+    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: bool = False
+) -> Path | None:
+    """The compiled-wiki directory that a converted function's store argument stands for.
+
+    *store* is the converted parameter, *legacy* its old keyword. With neither given the
+    result is ``None`` for an *optional* parameter, else the seam's ``TypeError``.
+    """
+    if store is None and legacy is None and optional:
+        return None
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=legacy)
+    return storage.legacy_path(res, "wiki_root")
