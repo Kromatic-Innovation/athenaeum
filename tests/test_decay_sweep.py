@@ -752,3 +752,44 @@ def test_archive_with_a_held_untracked_page_completes_and_never_commits_it(
     ).stdout
     assert "raw/held.md" not in log
     assert list((tmp_path / "cache" / "undo").glob("*.undo"))
+
+
+class TestStoreReferenceArguments:
+    """``build_sweep_report`` and ``discover_daily_bucket_pages`` take a store or a directory."""
+
+    def test_the_wiki_may_be_given_as_store_or_old_keyword(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "old.md").write_text(
+            _page(name="old", bucket="daily", valid_until="2020-01-01", body="b"),
+            encoding="utf-8",
+        )
+        assert [p.name for p in discover_daily_bucket_pages(wiki_root=wiki)] == ["old.md"]
+        assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
+        for report in (
+            build_sweep_report(wiki),
+            build_sweep_report(wiki_root=wiki),
+            build_sweep_report(wiki, knowledge_root=tmp_path),
+        ):
+            assert [c.path.name for c in report.kill] == ["old.md"]
+
+    def test_a_wiki_nested_in_a_store_opened_higher_up(self, tmp_path: Path) -> None:
+        from athenaeum import storage
+
+        wiki = tmp_path / "knowledge" / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "old.md").write_text(
+            _page(name="old", bucket="daily", valid_until="2020-01-01", body="b"),
+            encoding="utf-8",
+        )
+        with acting_as(Caller.system("cli")):
+            store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+            try:
+                assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
+                report = build_sweep_report(wiki, knowledge_root=tmp_path / "knowledge")
+                assert [c.path.name for c in report.kill] == ["old.md"]
+                assert report.errors == []
+            finally:
+                close = getattr(store, "close", None)
+                if callable(close):
+                    close()
