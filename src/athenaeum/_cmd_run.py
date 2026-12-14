@@ -16,6 +16,7 @@ import logging
 import sys
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     DOCS_URL,
     _acquire_or_exit,
@@ -221,7 +222,9 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
     run_parser.set_defaults(func=cmd_run)
 
 
-def _warn_removed_config_keys(knowledge_root: Path) -> None:
+def _warn_removed_config_keys(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> None:
     """Print one stderr line per removed config key still set (athenaeum#2686).
 
     ``load_config`` logs the same keys, but a log line is easy to miss in a
@@ -234,13 +237,16 @@ def _warn_removed_config_keys(knowledge_root: Path) -> None:
         removed_config_keys_in_file,
     )
 
-    for key, reason in removed_config_keys_in_file(knowledge_root):
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    for key, reason in removed_config_keys_in_file(storage.legacy_path(res, "knowledge_root")):
         print(f"WARNING: {format_removed_key_notice(key, reason)}", file=sys.stderr)
     for name, reason in find_removed_env_vars():
         print(f"WARNING: {format_removed_env_notice(name, reason)}", file=sys.stderr)
 
 
-def _record_intake_roots(knowledge_root: Path) -> None:
+def _record_intake_roots(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> None:
     """Record the linked ``raw/`` folders into ``storage.intake_roots``, once (athenaeum#3506).
 
     Only the first real run after upgrade writes anything. A configuration that
@@ -250,8 +256,9 @@ def _record_intake_roots(knowledge_root: Path) -> None:
     from athenaeum.config import StorageConfigError
     from athenaeum.storage import AccessDenied, BackendKeyError, local, record_intake_roots
 
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     try:
-        record_intake_roots(knowledge_root)
+        record_intake_roots(storage.legacy_path(res, "knowledge_root"))
     except (AccessDenied, local.LocalRefusal, BackendKeyError):
         raise
     except (StorageConfigError, OSError) as exc:
@@ -260,7 +267,12 @@ def _record_intake_roots(knowledge_root: Path) -> None:
         )
 
 
-def _purge_undo_area(knowledge_root: Path, cache_dir: Path | None) -> None:
+def _purge_undo_area(
+    store: storage.StoreArg | None = None,
+    cache_dir: Path | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> None:
     """Purge undo entries older than the one undo window (athenaeum#3617).
 
     Runs once per real (non-dry-run) ``athenaeum run``, under the run lock, after the
@@ -272,7 +284,10 @@ def _purge_undo_area(knowledge_root: Path, cache_dir: Path | None) -> None:
     from athenaeum.storage import load_config, purge_undo
 
     try:
-        purged = purge_undo(load_config(knowledge_root), cache_dir=cache_dir)
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        purged = purge_undo(
+            load_config(storage.legacy_path(res, "knowledge_root")), cache_dir=cache_dir
+        )
     except Exception as exc:  # noqa: BLE001 - a purge failure must not fail the run
         logging.getLogger(__name__).warning("undo-area purge failed (non-fatal): %s", exc)
         return

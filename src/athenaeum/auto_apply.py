@@ -110,6 +110,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
@@ -156,7 +157,7 @@ def enact_verdict_effect(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -167,6 +168,7 @@ def enact_verdict_effect(
     coordinate_sink: list[dict[str, Any]] | None = None,
     effort_budget_breach: bool = False,
     earlier_ruling: str = "",
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EffectResult:
     """Enact *outcome* exactly like
     :func:`athenaeum.verdict_effects.apply_verdict_effect`, additionally
@@ -226,7 +228,8 @@ def enact_verdict_effect(
     ``_pending_questions.md`` item description instead, via
     :func:`athenaeum.verdict_effects.apply_verdict_effect`.
     """
-    wiki_root = Path(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -235,7 +238,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -246,7 +249,7 @@ def enact_verdict_effect(
 
     pair_key = make_pair_key(page_a.id, page_b.id)
     authorized, reason = _duplicate_auto_apply_authorization(
-        wiki_root=wiki_root,
+        wiki_root=wiki_path,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -257,7 +260,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -293,7 +296,7 @@ def enact_verdict_effect(
         details["auto_apply_blocked_reason"] = "source_already_tombstoned"
         return EffectResult(verdict=VERDICT_DUPLICATE, action="noop", details=details)
 
-    merges_path = wiki_root / "_pending_merges.md"
+    merges_path = wiki_path / "_pending_merges.md"
     sources = [str(path_a), str(path_b)]
     target_name = canonical_path.stem
 
@@ -331,7 +334,7 @@ def enact_verdict_effect(
         merge_id,
         "approve",
         note="athenaeum#716 reversible-verdict auto-apply (fold-on-duplicate)",
-        wiki_root=wiki_root,
+        wiki_root=wiki_path,
         cache_dir=cache_dir,
         search_backend=search_backend,
         embedding_model=embedding_model,
@@ -348,7 +351,7 @@ def enact_verdict_effect(
         # _apply_fold_into_existing's docstring for the import-cycle
         # reason.
         rejection_cooldown_lapsed=not rejection_still_binds(
-            wiki_root, path_a.name, path_b.name, config=config
+            wiki_path, path_a.name, path_b.name, config=config
         ),
     )
     if not result.get("ok"):

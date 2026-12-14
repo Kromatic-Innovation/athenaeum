@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import ROLE_LOCAL_PARTS, _person_name_forms
 from athenaeum.store_decisions import (
@@ -259,7 +259,7 @@ def _already_open(queue: Iterable[Mapping[str, Any]], finding: FilingFinding) ->
 
 
 def file_findings(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     store_id: str,
     findings: Iterable[FilingFinding],
     counts: FiledCounts,
@@ -268,6 +268,7 @@ def file_findings(
     asserter: Mapping[str, object] | None = None,
     preamble: str = "",
     detail: Mapping[str, Any] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict]:
     """Open one item in *store_id*'s queue per finding; an identical open one is not repeated.
 
@@ -276,7 +277,8 @@ def file_findings(
     question and *detail* is added to the item's own detail. Counts land on
     *counts*; the items filed are returned.
     """
-    queue = load_queue(knowledge_root, store_id)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    queue = load_queue(res.store, store_id)
     filed: list[dict] = []
     for finding in findings:
         if not finding.uid:
@@ -289,7 +291,7 @@ def file_findings(
         question = _QUESTIONS[finding.check].format(kind=finding.value_kind, unit=finding.unit)
         try:
             record = file_decision(
-                knowledge_root,
+                res.store,
                 store_id=store_id,
                 question=f"{preamble}{question}",
                 pages=pages,
