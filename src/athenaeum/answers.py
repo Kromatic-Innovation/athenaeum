@@ -2509,7 +2509,7 @@ def ingest_answers(
         if writeback_class == "reingest" and existing_state != "waived":
             reingest_outcome = _apply_reingest_answer(
                 pq,
-                res.store,
+                raw_root,
                 source_roots,
                 resolved_at=iso_ts,
                 filename_ts=filename_ts,
@@ -2610,7 +2610,7 @@ def ingest_answers(
                 if off_root is not None:
                     # The name is chosen against the ordinary answers/ directory, as
                     # it always was; the note itself is written to the surface.
-                    answer_filename = _free_answer_name(res.store, filename_ts, slug)
+                    answer_filename = _free_answer_name(raw_root, filename_ts, slug)
                     relpath = f"answers/{answer_filename}"
                     storage.dir_view(off_root).files.put(relpath, raw_text.encode("utf-8"))
                     log.info(
@@ -2628,10 +2628,10 @@ def ingest_answers(
                         pq.entity,
                         pq.source,
                     )
-                    _write_new_answer_note(res.store, filename_ts, slug, raw_text)
+                    _write_new_answer_note(raw_root, filename_ts, slug, raw_text)
             else:
                 _write_new_answer_note(
-                    res.store, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
+                    raw_root, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
                 )
 
         # Issue athenaeum#1804/#1850: schema-amendment blocks never call

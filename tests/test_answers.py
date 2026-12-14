@@ -2904,21 +2904,50 @@ class TestFieldCorrectionOneSide:
         with pytest.raises(TypeError, match="knowledge root"):
             answers_mod._apply_field_correction(self._pq(), wiki_root=wiki, config=None)
 
+    @staticmethod
+    def _wiki_seen(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[Path, Path]:
+        """Run a ratify far enough to see the wiki and knowledge root it was given."""
+        import types
+
+        import athenaeum.answers as answers_mod
+        import athenaeum.corrections as corrections_mod
+        import athenaeum.storage as storage_mod
+
+        class _Stop(Exception):
+            pass
+
+        seen: dict[str, Path] = {}
+
+        def fake_index(wiki: Path, reader: object = None) -> None:
+            seen["wiki"] = Path(wiki)
+            raise _Stop
+
+        monkeypatch.setattr(
+            corrections_mod,
+            "parse_escalated_correction",
+            lambda _d: types.SimpleNamespace(value_ref=None),
+        )
+        monkeypatch.setattr(storage_mod, "load_entity_index", fake_index)
+        monkeypatch.setattr(
+            storage_mod,
+            "content_reader_for",
+            lambda root, config=None: seen.setdefault("root", Path(root)),
+        )
+        pq = TestFieldCorrectionOneSide._pq()
+        pq.answer_lines = ["ratify"]
+        with pytest.raises(_Stop):
+            answers_mod._apply_field_correction(pq, config=None, **kw)
+        return seen["wiki"], seen["root"]
+
     def test_a_live_stores_wiki_names_its_knowledge_root(
-        self, tmp_path: Path, store: Any
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import athenaeum.answers as answers_mod
-
         (tmp_path / "wiki").mkdir(exist_ok=True)
-        outcome, _detail = answers_mod._apply_field_correction(
-            self._pq(), wiki_root=tmp_path / "wiki", config=None
-        )
-        assert outcome == "held"
+        wiki, root = self._wiki_seen(monkeypatch, wiki_root=tmp_path / "wiki")
+        assert (wiki, root) == (tmp_path / "wiki", tmp_path)
 
-    def test_a_knowledge_root_names_its_wiki(self, tmp_path: Path) -> None:
-        import athenaeum.answers as answers_mod
-
-        outcome, _detail = answers_mod._apply_field_correction(
-            self._pq(), knowledge_root=tmp_path, config=None
-        )
-        assert outcome == "held"
+    def test_a_knowledge_root_names_its_wiki(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki, root = self._wiki_seen(monkeypatch, knowledge_root=tmp_path)
+        assert (wiki, root) == (tmp_path / "wiki", tmp_path)
