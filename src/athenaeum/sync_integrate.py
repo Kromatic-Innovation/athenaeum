@@ -82,6 +82,7 @@ from athenaeum.models import generate_uid, parse_frontmatter
 from athenaeum.page_merge import merge_page
 from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_records
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     LEASE_HELD,
     LEASE_TAKEN,
     AccessDenied,
@@ -99,7 +100,6 @@ from athenaeum.storage import (
     surface_visibility,
 )
 from athenaeum.storage import local as storage_local
-from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
