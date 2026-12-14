@@ -28,6 +28,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import local
 
@@ -39,7 +40,12 @@ if TYPE_CHECKING:
     from athenaeum.storage import RunLock
 
 
-def _no_history_declared(knowledge_root: Path, command: str) -> bool:
+def _no_history_declared(
+    store: storage.StoreArg,
+    command: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> bool:
     """True (after printing "no history") when ``storage.history`` is ``none`` (athenaeum#3164).
 
     A command that reads history to restore a snapshot has nothing to read under
@@ -48,8 +54,12 @@ def _no_history_declared(knowledge_root: Path, command: str) -> bool:
     from athenaeum.config import StorageConfigError, resolve_storage_history
     from athenaeum.storage import load_config
 
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     try:
-        declared = resolve_storage_history(load_config(knowledge_root))
+        declared = resolve_storage_history(load_config(knowledge_dir))
     except StorageConfigError:
         return False
     if declared != "none":
@@ -278,11 +288,12 @@ def lock_held_exit(exc: Exception) -> int:
 
 
 def _acquire_or_exit(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     args: argparse.Namespace,
     config: dict[str, Any] | None = None,
     *,
     default_wait: float = 0.0,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> "RunLock | int":
     """Acquire the run lock or return :data:`EXIT_LOCK_HELD` (issue athenaeum#309).
 
@@ -301,11 +312,15 @@ def _acquire_or_exit(
     )
     from athenaeum.storage import LockHeld, RunLock
 
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     wait = getattr(args, "wait", None)
     if wait is None:
         wait = resolve_lock_timeout(config, default=default_wait)
     lock = RunLock(
-        knowledge_root,
+        knowledge_dir,
         wait=wait,
         force=getattr(args, "force", False),
         break_stale_after=resolve_lock_break_stale_after(config),
@@ -322,9 +337,11 @@ def _acquire_or_exit(
 
 
 def rebuild_recall_index(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     cfg: dict[str, Any],
     args: argparse.Namespace,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Rebuild the recall index after a mutating command applies.
 
@@ -340,7 +357,11 @@ def rebuild_recall_index(
     from athenaeum.config import resolve_search_backend
     from athenaeum.search import build_fts5_index, build_vector_index
 
-    wiki_root = knowledge_root / "wiki"
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    wiki_root = knowledge_dir / "wiki"
     # Issue athenaeum#2458: ONE resolution rule for `search_backend` —
     # `resolve_search_backend` (yaml > shipped default), never an inline
     # `.get(..., "fts5")` whose fallback fired on any config dict that did
@@ -349,7 +370,7 @@ def rebuild_recall_index(
     cache_dir = local.probe(resolve_cache_dir(getattr(args, "cache_dir", None))).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
-    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_dir, cfg)
     local.ensure_cache_root(cache_dir)
     try:
         if backend == "vector":
@@ -369,7 +390,11 @@ def rebuild_recall_index(
 
 
 def refresh_index_after_run(
-    knowledge_root: Path, wiki_root: Path, cache_dir: Path | None
+    store: storage.StoreArg,
+    wiki_root: storage.LegacyWikiRoot,
+    cache_dir: Path | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Bring the search index up to date with what ``run`` just changed.
 
@@ -388,14 +413,23 @@ def refresh_index_after_run(
     from athenaeum.storage import load_config
 
     try:
-        config = load_config(knowledge_root)
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        knowledge_dir = storage.legacy_path(res, "knowledge_root")
+        # The second positional stays a path the caller named: it is handed on as it was
+        # given, so a surface wiki directory is not resolved against a store here.
+        wiki_dir = (
+            Path(wiki_root)
+            if isinstance(wiki_root, (str, Path))
+            else storage.legacy_path(res, "wiki_root")
+        )
+        config = load_config(knowledge_dir)
         if not _reindex_would_change(
-            knowledge_root, wiki_root, cache_dir=cache_dir, config=config, backend=None
+            knowledge_dir, wiki_dir, cache_dir=cache_dir, config=config, backend=None
         ):
             return
         reindex(
-            knowledge_root=knowledge_root,
-            wiki_root=wiki_root,
+            knowledge_root=knowledge_dir,
+            wiki_root=wiki_dir,
             cache_dir=cache_dir,
             config=config,
             incremental=True,

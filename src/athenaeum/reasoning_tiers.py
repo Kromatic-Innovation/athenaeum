@@ -487,9 +487,16 @@ REASONING_TIER_LOG_VERSION = 1
 REASONING_TIER_LOG_FILENAME = "_reasoning_tier_decisions.jsonl"
 
 
-def default_reasoning_tier_log_path(wiki_root: Path) -> Path:
+def default_reasoning_tier_log_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default decision-log path: ``<wiki_root>/_reasoning_tier_decisions.jsonl``."""
-    return Path(wiki_root) / REASONING_TIER_LOG_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / REASONING_TIER_LOG_FILENAME
 
 
 def _build_log_record_fields(
@@ -538,6 +545,18 @@ def _build_log_record(
     )
 
 
+#: How many decision-log writes this process refused because no open store owned them
+#: (athenaeum#3646).
+_UNBOUND_LEDGER_WRITES = 0
+
+
+def _note_unbound_ledger_write(what: str, exc: Exception) -> None:
+    """Count and log at WARNING a decision-log write refused as unbound store content."""
+    global _UNBOUND_LEDGER_WRITES
+    _UNBOUND_LEDGER_WRITES += 1
+    log.warning("%s log write refused: no open store owns it (%s)", what, exc)
+
+
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.filestore.append_line_durable` — the single shared
@@ -547,11 +566,12 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def record_reasoning_tier_decision(
-    wiki_root: Path,
+    store: storage.StoreArg,
     decision: ReasoningTierDecision,
     *,
     log_path: Path | None = None,
     ts: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Append one tier-decision record to the decision log. Best-effort.
 
@@ -564,10 +584,16 @@ def record_reasoning_tier_decision(
     try:
         record = _build_log_record(decision, ts=ts)
         target = (
-            log_path if log_path is not None else default_reasoning_tier_log_path(wiki_root)
+            log_path if log_path is not None
+            else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
+    except _local_storage.UnboundStoreWrite as exc:
+        # Still never raises, but a writer outside its store is not a routine skip
+        # (athenaeum#3646): it is logged where an operator sees it and counted.
+        _note_unbound_ledger_write("reasoning tier decision", exc)
+        return False
     except Exception as exc:  # noqa: BLE001 — ledger write must never break the pipeline
         log.debug(
             "reasoning tier decision log write skipped (%s): %s",
@@ -578,11 +604,12 @@ def record_reasoning_tier_decision(
 
 
 def read_reasoning_tier_decisions(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     log_path: Path | None = None,
     proposal_id: str | None = None,
     tier: str | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read tier-decision records, tolerating a torn/partial trailing line.
 
@@ -592,7 +619,8 @@ def read_reasoning_tier_decisions(
     :func:`athenaeum.provenance.read_merge_provenance`.
     """
     target = (
-        log_path if log_path is not None else default_reasoning_tier_log_path(wiki_root)
+        log_path if log_path is not None
+        else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -1472,11 +1500,12 @@ def _t2_decision_from_model_verdict(
 
 
 def record_reasoning_tier_t2_decision(
-    wiki_root: Path,
+    store: storage.StoreArg,
     decision: ReasoningTierT2Decision,
     *,
     log_path: Path | None = None,
     ts: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Append one T2 decision to the SAME decision log T1 writes to.
 
@@ -1498,10 +1527,14 @@ def record_reasoning_tier_t2_decision(
             ts=ts,
         )
         target = (
-            log_path if log_path is not None else default_reasoning_tier_log_path(wiki_root)
+            log_path if log_path is not None
+            else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
+    except _local_storage.UnboundStoreWrite as exc:
+        _note_unbound_ledger_write("T2 reasoning tier decision", exc)
+        return False
     except Exception as exc:  # noqa: BLE001 — ledger write must never break the pipeline
         log.debug(
             "T2 reasoning tier decision log write skipped (%s): %s",
@@ -1631,8 +1664,9 @@ def run_reasoning_pipeline(
     proposal: ReasoningProposal,
     *,
     tier_chain: Sequence[TierHandler] = DEFAULT_TIER_CHAIN,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     log_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ReasoningPipelineResult:
     """Run *proposal* through an ORDERED list of tier handlers.
 
@@ -1663,15 +1697,15 @@ def run_reasoning_pipeline(
     for handler in tier_chain:
         decision = handler(proposal)
         decisions.append(decision)
-        if wiki_root is not None or log_path is not None:
-            # ``wiki_root`` is a required positional param on
-            # record_reasoning_tier_decision, but when an explicit
-            # ``log_path`` is supplied it takes precedence there and this
-            # placeholder is never actually consulted.
+        if store is not None or wiki_root is not None or log_path is not None:
+            # An explicit ``log_path`` takes precedence in
+            # record_reasoning_tier_decision, which resolves the store only when it
+            # has to build the default path.
             record_reasoning_tier_decision(
-                wiki_root if wiki_root is not None else Path(),
+                store,
                 decision,
                 log_path=log_path,
+                wiki_root=wiki_root,
             )
         if decision.verdict == "reject":
             return ReasoningPipelineResult(
@@ -1689,7 +1723,10 @@ def run_reasoning_pipeline(
 
 
 def load_authority_manifest_for_pipeline(
-    knowledge_root: Path, manifest_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    manifest_path: Path | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> AuthorityManifest:
     """Convenience loader so a caller doesn't have to import :mod:`athenaeum.authority`.
 
@@ -1698,8 +1735,13 @@ def load_authority_manifest_for_pipeline(
     knowledge base with no manifest configured never rejects on the
     live-source-duplicate check, matching that module's own contract.
     """
-    path = manifest_path or (knowledge_root / "authority-manifest.yaml")
-    return load_authority_manifest(path)
+    if manifest_path:
+        return load_authority_manifest(manifest_path)
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    return load_authority_manifest(knowledge_dir / "authority-manifest.yaml")
 
 
 __all__ = [

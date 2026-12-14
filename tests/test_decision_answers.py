@@ -31,9 +31,11 @@ from __future__ import annotations
 import logging
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.decision_answers import (
     VALID_DECISION_TYPES,
     MalformedDecisionAnswer,
@@ -3031,3 +3033,83 @@ class TestStorageConflicts:
         meta_a, body_a = parse_frontmatter(path_a.read_text(encoding="utf-8"))
         assert "Added meanwhile." in body_a  # the concurrent edit survived
         assert meta_a.get("subject") == "alice"  # and the coordinate landed on the fresh text
+
+
+class TestOneSideOfTwoRoots:
+    """A caller that names only the raw side or only the wiki side (athenaeum#3903).
+
+    A live store has both directories, so one names the other. A bare directory no
+    store owns has no sibling to derive; reading or writing a guessed one would be
+    silent, so the function refuses.
+    """
+
+    def test_a_bare_raw_directory_cannot_name_the_wiki(self, raw_root: Path) -> None:
+        from athenaeum.decision_answers import scan_unapplied_answers
+
+        with pytest.raises(TypeError, match="pass both sides"):
+            scan_unapplied_answers(raw_root=raw_root, decision_id="x")
+
+    def test_a_bare_wiki_directory_cannot_name_the_raw_side(self, wiki_root: Path) -> None:
+        with pytest.raises(TypeError, match="pass both sides"):
+            apply_decision_answers(wiki_root=wiki_root)
+
+    def test_a_live_stores_raw_directory_names_its_wiki(
+        self, tmp_path: Path, raw_root: Path, wiki_root: Path, store: Any
+    ) -> None:
+        from athenaeum.decision_answers import _raw_and_wiki
+
+        raw_res, wiki_res = _raw_and_wiki(None, None, raw_root=raw_root, wiki_root=None)
+        assert storage.legacy_path(raw_res, "raw_root") == raw_root
+        assert storage.legacy_path(wiki_res, "wiki_root") == wiki_root
+
+    def test_a_live_stores_wiki_directory_names_its_raw_side(
+        self, tmp_path: Path, raw_root: Path, wiki_root: Path, store: Any
+    ) -> None:
+        from athenaeum.decision_answers import _raw_and_wiki
+
+        raw_res, wiki_res = _raw_and_wiki(None, None, raw_root=None, wiki_root=wiki_root)
+        assert storage.legacy_path(raw_res, "raw_root") == raw_root
+        assert storage.legacy_path(wiki_res, "wiki_root") == wiki_root
+
+
+class TestSurfaceAsTheWikiSide:
+    """A store's surface directory given as the wiki side stays that surface (athenaeum#3903).
+
+    Handing only a store to the next converted function would resolve the main
+    ``wiki/`` instead.
+    """
+
+    def test_fingerprints_apply_and_scan_read_the_surface(self, tmp_path: Path) -> None:
+        from athenaeum import storage as st
+        from athenaeum.answers import parse_pending_questions
+        from athenaeum.decision_answers import current_fingerprints, scan_unapplied_answers
+
+        for d in ("wiki", "raw", "excluded"):
+            (tmp_path / d).mkdir()
+        (tmp_path / "wiki" / "a.md").write_bytes(b"a")
+        surf = tmp_path / "excluded"
+        pending = surf / "_pending_questions.md"
+        pending.write_text(
+            "# Pending Questions\n\n"
+            '## [2026-04-20] Entity: "Acme Corp" (from sessions/x.md)\n'
+            "- [ ] Is Acme still Series A?\n**Conflict type**: principled\n"
+            "**Description**: d\n",
+            encoding="utf-8",
+        )
+        qid = parse_pending_questions(pending)[0].id
+        with st.acting_as(st.Caller.system("cli")):
+            st.open_facade({"storage": {"history": "none"}}, tmp_path)
+            fps = current_fingerprints(surf, "question", qid)
+            assert fps
+            write_decision_answer(
+                tmp_path / "raw",
+                decision_id=qid,
+                decision_type="question",
+                verdict="yes",
+                shown_fingerprint=min(fps),
+                wiki_root=surf,
+            )
+            assert len(scan_unapplied_answers(tmp_path / "raw", surf, decision_id=qid)) == 1
+            report = apply_decision_answers(surf, tmp_path / "raw")
+        assert [(o.applied, o.error_code) for o in report.outcomes] == [(True, None)]
+        assert "- [x]" in pending.read_text()
