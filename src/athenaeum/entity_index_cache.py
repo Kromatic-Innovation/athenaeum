@@ -71,6 +71,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
 from athenaeum.storage import PageLocator, dir_view, local
 from athenaeum.storage import load_entity_index as _scan_entity_index
@@ -98,9 +99,14 @@ class LoadStats:
     wrote: bool
 
 
-def cache_path(wiki_root: Path, cache_dir: Path) -> Path:
+def cache_path(
+    store: storage.StoreArg, cache_dir: Path, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
     """The cache file for *wiki_root*: one file per resolved wiki directory."""
-    return _area(cache_dir).locate(_cache_name(wiki_root))
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return _area(cache_dir).locate(_cache_name(wiki_dir))
 
 
 def _resolved(path: Path | str) -> Path:
@@ -112,8 +118,13 @@ def _area(cache_dir: Path) -> local.Area:
     return local.area("entity_index", cache_dir=cache_dir)
 
 
-def _cache_name(wiki_root: Path) -> str:
-    digest = hashlib.sha256(str(_resolved(wiki_root)).encode("utf-8")).hexdigest()[:16]
+def _cache_name(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> str:
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    digest = hashlib.sha256(str(_resolved(wiki_dir)).encode("utf-8")).hexdigest()[:16]
     return f"{digest}.json"
 
 
@@ -128,19 +139,25 @@ def _stamp(path: Path) -> _Stamp | None:
 
 
 def _read_cache(
-    cache_dir: Path, wiki_root: Path
+    cache_dir: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, tuple[_Stamp, PageIndexRecord | None]] | None:
     """Parse the cache file, or ``None`` when it is missing or malformed in any way."""
-    path = cache_path(wiki_root, cache_dir)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    path = cache_path(wiki_dir, cache_dir)
     try:
-        raw = json.loads(_area(cache_dir).read(_cache_name(wiki_root)).decode("utf-8"))
+        raw = json.loads(_area(cache_dir).read(_cache_name(wiki_dir)).decode("utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         log.warning("entity index cache %s unreadable (%s); rebuilding", path, exc)
         return None
     try:
-        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(_resolved(wiki_root)):
+        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(_resolved(wiki_dir)):
             return None
         pages: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
         for name, entry in raw["pages"].items():
@@ -166,11 +183,18 @@ def _read_cache(
 
 
 def _write_cache(
-    cache_dir: Path, wiki_root: Path, pages: dict[str, tuple[_Stamp, PageIndexRecord | None]]
+    cache_dir: Path,
+    store: storage.StoreArg,
+    pages: dict[str, tuple[_Stamp, PageIndexRecord | None]],
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     payload: dict[str, Any] = {
         "format": CACHE_FORMAT,
-        "wiki_root": str(_resolved(wiki_root)),
+        "wiki_root": str(_resolved(wiki_dir)),
         "pages": {
             name: [
                 list(stamp),
@@ -179,11 +203,11 @@ def _write_cache(
             for name, (stamp, rec) in pages.items()
         },
     }
-    path = cache_path(wiki_root, cache_dir)
+    path = cache_path(wiki_dir, cache_dir)
     try:
         # A private area narrows its directory (0o700) and writes the file 0o600 on every call.
         _area(cache_dir).put(
-            _cache_name(wiki_root), json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            _cache_name(wiki_dir), json.dumps(payload, separators=(",", ":")).encode("utf-8")
         )
         return True
     except OSError as exc:
@@ -192,11 +216,12 @@ def _write_cache(
 
 
 def load_with_stats(
-    wiki_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[EntityIndex, LoadStats]:
     """Build an :class:`EntityIndex` for *wiki_root*, re-parsing only changed pages.
 
@@ -205,9 +230,12 @@ def load_with_stats(
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
     Re-parsed pages are read through *reader* (athenaeum#3486).
     """
-    wiki_root = Path(wiki_root)
-    locator = PageLocator(wiki_root, surfaces, reader=reader)
-    cached = _read_cache(cache_dir, wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    wiki_dir = Path(wiki_dir)
+    locator = PageLocator(wiki_dir, surfaces, reader=reader)
+    cached = _read_cache(cache_dir, wiki_dir)
     cache_was_valid = cached is not None
     old = cached or {}
 
@@ -241,9 +269,9 @@ def load_with_stats(
     removed = len(set(old) - set(fresh))
     wrote = False
     if not cache_was_valid or reparsed or removed:
-        wrote = _write_cache(cache_dir, wiki_root, fresh)
+        wrote = _write_cache(cache_dir, wiki_dir, fresh)
 
-    index = EntityIndex.from_page_records(wiki_root, ordered, locator)
+    index = EntityIndex.from_page_records(wiki_dir, ordered, locator)
     return index, LoadStats(
         pages=len(fresh),
         reparsed=reparsed,
@@ -254,14 +282,18 @@ def load_with_stats(
 
 
 def load_entity_index(
-    wiki_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EntityIndex:
     """:func:`load_with_stats` without the stats."""
-    return load_with_stats(wiki_root, cache_dir, surfaces, reader=reader)[0]
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return load_with_stats(wiki_dir, cache_dir, surfaces, reader=reader)[0]
 
 
 #: A uid safe to splice into a filename glob: no path separator, no glob
@@ -269,7 +301,13 @@ def load_entity_index(
 _FILENAME_SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) -> Path | None:
+def page_by_uid_filename(
+    store: storage.StoreArg,
+    uid: str,
+    *,
+    reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
     """The one page named ``<uid>-*.md`` / ``<uid>.md`` whose frontmatter carries *uid*.
 
     Returns a path only when EXACTLY one such page exists and it indexes as an
@@ -279,16 +317,19 @@ def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) ->
     ``None`` so the caller falls back to a full index. Reads only the
     candidate pages.
     """
-    wiki_root = Path(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    wiki_dir = Path(wiki_dir)
     if not _FILENAME_SAFE_UID.fullmatch(uid):
         return None
-    view = dir_view(wiki_root).files
+    view = dir_view(wiki_dir).files
     candidates = [
-        wiki_root / meta.key.name
+        wiki_dir / meta.key.name
         for meta in view.list(f"{uid}-", recursive=False, pattern=f"{uid}-*.md")
     ]
     if view.meta(f"{uid}.md") is not None:
-        candidates.append(wiki_root / f"{uid}.md")
+        candidates.append(wiki_dir / f"{uid}.md")
     verified: list[Path] = []
     for fpath in candidates:
         parsed = EntityIndex.read_page_record(fpath, reader=reader)
@@ -298,13 +339,14 @@ def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) ->
 
 
 def locate_entity_page(
-    wiki_root: Path,
+    store: storage.StoreArg,
     uid: str,
     *,
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
     reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path | None:
     """Resolve a known *uid* to its entity page, or ``None`` (orphan).
 
@@ -319,16 +361,19 @@ def locate_entity_page(
       fast path is not conclusive.
     - neither: a fresh full :class:`EntityIndex`, the pre-cache behaviour.
     """
-    wiki_root = Path(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    wiki_dir = Path(wiki_dir)
     if entity_index is None and cache_dir is not None:
-        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
+        fast = page_by_uid_filename(wiki_dir, uid, reader=reader) if not surfaces else None
         if fast is not None:
             return fast
-        entity_index = load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
+        entity_index = load_entity_index(wiki_dir, cache_dir, surfaces, reader=reader)
     index = (
         entity_index
         if entity_index is not None
-        else _scan_entity_index(wiki_root, surfaces, reader=reader)
+        else _scan_entity_index(wiki_dir, surfaces, reader=reader)
     )
     page_path = index.get_by_uid(uid)
     if (
@@ -341,12 +386,13 @@ def locate_entity_page(
 
 
 def entity_index_for_uid(
-    wiki_root: Path,
+    store: storage.StoreArg,
     uid: str,
     *,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
     reader: ContentReader,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EntityIndex:
     """An :class:`EntityIndex` whose ``get_by_uid(uid)`` answers correctly,
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
@@ -367,16 +413,19 @@ def entity_index_for_uid(
     - *cache_dir* ``None``: a fresh full :class:`EntityIndex`, the pre-cache
       behaviour, byte-identical to callers that have not opted in.
     """
-    wiki_root = Path(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    wiki_dir = Path(wiki_dir)
     if cache_dir is not None:
         # With extra surfaces the fast path is skipped: it cannot see a second
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
-        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
+        fast = page_by_uid_filename(wiki_dir, uid, reader=reader) if not surfaces else None
         if fast is not None:
             parsed = EntityIndex.read_page_record(fast, reader=reader)
             if parsed is not None:
                 return EntityIndex.from_page_records(
-                    wiki_root, [(fast, parsed[0])], PageLocator(wiki_root, reader=reader)
+                    wiki_dir, [(fast, parsed[0])], PageLocator(wiki_dir, reader=reader)
                 )
-        return load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
-    return _scan_entity_index(wiki_root, surfaces, reader=reader)
+        return load_entity_index(wiki_dir, cache_dir, surfaces, reader=reader)
+    return _scan_entity_index(wiki_dir, surfaces, reader=reader)
