@@ -1091,6 +1091,7 @@ def apply_name_email_rename(
 def bulk_rename_name_email_pages(
     store: storage.StoreArg | None,
     config: dict[str, Any] | None,
+    knowledge_store: storage.StoreArg | None = None,
     *,
     apply: bool = False,
     pages: Iterable[Path] | None = None,
@@ -1117,17 +1118,21 @@ def bulk_rename_name_email_pages(
     accepting every body migration ``--all`` would perform.
     """
     report = NameEmailRenameReport()
-    res = storage.merge_legacy(
-        store, kind="wiki_root", wiki_root=wiki_root, knowledge_root=knowledge_root
-    )
+    # The walk and the apply target come from the wiki argument alone; the knowledge
+    # root is its own argument (a surface wiki has a different root than its store).
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    if knowledge_store is None and knowledge_root is None:
+        knowledge = res.store
+    else:
+        knowledge = storage.merge_legacy(knowledge_store, knowledge_root=knowledge_root).store
     for page_path in iter_entity_pages(wiki_path) if pages is None else pages:
         report.scanned += 1
         try:
             plan = plan_name_email_rename(
                 page_path,
                 config,
-                res.store,
+                knowledge,
                 display_name_override=display_name_override,
             )
         except (OSError, UnicodeDecodeError):
