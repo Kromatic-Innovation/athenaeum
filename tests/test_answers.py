@@ -2635,12 +2635,14 @@ class TestStorageConflicts:
         text = archive.read_text()
         assert "raced-in entry" in text and "older entry" in text and "Acme Corp" in text
 
-    def test_answer_note_name_collision_takes_the_next_counter(self, tmp_path: Path) -> None:
+    def test_answer_note_name_collision_takes_the_next_counter(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         import athenaeum.answers as answers_mod
 
         answers_dir = tmp_path / "raw" / "answers"
-        first = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "one")
-        second = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "two")
+        first = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "one")
+        second = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "two")
         assert (first, second) == (
             "20260101T000000Z-acme.md",
             "20260101T000000Z-acme-1.md",
