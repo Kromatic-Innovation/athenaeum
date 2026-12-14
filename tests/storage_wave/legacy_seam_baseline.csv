@@ -5,8 +5,6 @@ person_hints,build_person_hints,legacy_path,1
 person_hints,build_person_hints,param:wiki_root,1
 pii,_UidPageLocator.__init__,legacy_path,1
 pii,_UidPageLocator.__init__,param:wiki_root,1
-pii,_append_jsonl_line,legacy_path,1
-pii,_append_jsonl_line,param:wiki_root,1
 pii,_apply_retention_action,legacy_path,1
 pii,_apply_retention_action,param:knowledge_root,1
 pii,_entity_page_type,legacy_path,1
