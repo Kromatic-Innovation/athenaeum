@@ -462,9 +462,9 @@ MERGE_PROVENANCE_VERSION = 2
 MERGE_PROVENANCE_FILENAME = "_merge_provenance.jsonl"
 
 
-def default_merge_provenance_path(wiki_root: Path) -> Path:
-    """Default provenance ledger path: ``<wiki_root>/_merge_provenance.jsonl``."""
-    return Path(wiki_root) / MERGE_PROVENANCE_FILENAME
+def default_merge_provenance_path(wiki_dir: Path) -> Path:
+    """Default provenance ledger path: ``<wiki_dir>/_merge_provenance.jsonl``."""
+    return Path(wiki_dir) / MERGE_PROVENANCE_FILENAME
 
 
 def build_merge_provenance_record(
@@ -598,7 +598,7 @@ def _is_refusal(exc: BaseException) -> bool:
 
 
 def record_merge_provenance(
-    wiki_root: Path,
+    wiki_dir: Path,
     *,
     merge_id: str,
     write_kind: str,
@@ -662,7 +662,7 @@ def record_merge_provenance(
         target = (
             provenance_path
             if provenance_path is not None
-            else default_merge_provenance_path(wiki_root)
+            else default_merge_provenance_path(wiki_dir)
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
@@ -679,7 +679,7 @@ def record_merge_provenance(
 
 
 def read_merge_provenance(
-    wiki_root: Path,
+    wiki_dir: Path,
     *,
     provenance_path: Path | None = None,
     canonical_slug: str | None = None,
@@ -694,7 +694,7 @@ def read_merge_provenance(
     target = (
         provenance_path
         if provenance_path is not None
-        else default_merge_provenance_path(wiki_root)
+        else default_merge_provenance_path(wiki_dir)
     )
     try:
         raw = read_file(target)
