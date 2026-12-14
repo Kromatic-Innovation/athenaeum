@@ -491,17 +491,26 @@ and only grows. Each round, the honoured set is the seeds plus the closure, take
 to its fixed point, over the `accept` introductions not cancelled: under
 `any-member` the signer is already in the set, under `self-only` the signer is
 this installation, under `{quorum: k}` k distinct signers in the set named the
-same fingerprint and person. Then every `remove` whose signer counts (in the set,
-or this installation under `self-only`) cancels every `accept` of that
-fingerprint ordered before it by `(at, id)`. Rounds repeat until nothing new is
-cancelled, which ends because there are finitely many introductions. An `accept`
-ordered after a `remove` admits the fingerprint again; one that was cancelled
-stays cancelled even if the remover is later out. `at` only orders and is never
-compared with the current time. `_store/members.yaml` is rewritten after each
+same fingerprint and person. Then the valid `remove` introductions whose signer
+counts (in the set, or this installation under `self-only`) and has not been
+removed are applied, each cancelling every `accept` of its fingerprint ordered
+before it by `(at, id)`. A remove whose signer another remove in the same round
+targets waits for the next round, when that signer is out and the remove is
+ignored; writers who remove each other are all removed. Rounds repeat until no
+remove is left to apply, which ends because each round applies at least one.
+**Once a writer is removed, every `remove` it signed is ignored, whatever its
+`at`.** `at` is set by the signer, so comparing it with the date of the removal
+cannot be trusted. A removal made earlier by a writer who was later removed has
+to be signed again by a current member. An `accept` ordered after a `remove`
+admits the fingerprint again, but a writer who was removed once stays unable to
+remove others. `at` only orders and is never compared with the current time;
+dates outside 2000 to 2999 are not accepted, so an extreme date cannot stop a
+member from dating a later introduction. `_store/members.yaml` is rewritten after each
 accept or remove from the honoured set, for people to read; nothing reads it
 back. A new introduction is dated strictly after every existing one for the same
-fingerprint (microsecond resolution; one microsecond after the latest when the
-clock is not later), and after writing, the store is re-evaluated: a result that
+fingerprint whose signer is honoured (microsecond resolution; one microsecond after
+the latest when the clock is not later; a date that cannot be produced is a
+refusal), and after writing, the store is re-evaluated: a result that
 is not the intended one is reported as a refusal, not as success. An
 `access:` policy must describe the store in `stores:` with a `location`, and
 that one location is used both to authorize the act and to find the store's

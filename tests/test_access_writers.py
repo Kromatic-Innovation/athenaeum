@@ -697,18 +697,73 @@ def test_a_later_accept_readmits_after_a_remove(install: Any, shared: Path) -> N
     assert _members(shared, fp_a)[fp_c] == "carol"
 
 
-def test_a_cancelled_accept_stays_cancelled_when_the_remover_is_later_removed(
-    install: Any, shared: Path
-) -> None:
+def test_a_removal_by_a_writer_who_was_later_removed_is_ignored(install: Any, shared: Path) -> None:
     cache_a, fp_a = install("a")
     cache_c, fp_c = install("c")
     cache_d, fp_d = install("d")
     _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
     _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
     _remove(cache_d, shared, fp_c, "2026-01-02T00:00:00Z")  # dan removes carol
+    assert fp_c not in _members(shared, fp_a)
     _remove(cache_a, shared, fp_d, "2026-01-03T00:00:00Z")  # then ada removes dan
     members = _members(shared, fp_a)
-    assert fp_c not in members and fp_d not in members
+    assert fp_d not in members and members[fp_c] == "carol"
+    _remove(cache_a, shared, fp_c, "2026-01-04T00:00:00Z")  # re-signed by a current member
+    assert fp_c not in _members(shared, fp_a)
+
+
+def test_a_remove_signed_after_the_signers_own_removal_is_ignored_even_backdated(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _, fp_d = install("d")
+    _, fp_e = install("e")
+    for fp, person in ((fp_c, "carol"), (fp_d, "dan"), (fp_e, "erin")):
+        _accept(cache_a, shared, fp, person, at="2026-01-01T00:00:00Z")
+    _remove(cache_a, shared, fp_c, "2026-01-05T00:00:00Z")  # ada removes carol
+    assert fp_c not in _members(shared, fp_a)
+    _accept(cache_a, shared, fp_c, "carol", at="2026-01-06T00:00:00Z")  # admitted again
+    # carol, removed once, signs a later removal and a backdated one
+    _write_remove_by(cache_c, shared, fp_d, "2026-01-09T00:00:00Z")
+    _write_remove_by(cache_c, shared, fp_e, "2026-01-03T00:00:00Z")
+    members = _members(shared, fp_a)
+    assert fp_d in members and fp_e in members and members[fp_c] == "carol"
+
+
+def test_a_planted_extreme_date_cannot_stop_a_member_acting(install: Any, shared: Path) -> None:
+    cache_a, fp_a = install("a")
+    cache_x, fp_x = install("x")
+    _, fp_c = install("c")
+    _write_remove_by(cache_x, shared, fp_c, "9999-12-31T23:59:59.999999Z")  # a stranger's
+    _accept(cache_a, shared, fp_c, "carol")
+    assert fp_c in _members(shared, fp_a)
+    removal = writers.remove(
+        fp_c,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_a,
+    )
+    assert removal.effective and fp_c not in _members(shared, fp_a)
+
+
+def test_a_date_that_cannot_be_ordered_after_is_a_refusal_not_a_traceback(
+    install: Any, shared: Path
+) -> None:
+    cache_a, _ = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol", at="2999-12-31T23:59:59.999999Z")
+    with pytest.raises(writers.WritersRefused, match="dated too late"):
+        writers.remove(
+            fp_c,
+            store_id=STORE,
+            store_root=shared,
+            context=access.context.cli(),
+            config={},
+            cache_dir=cache_a,
+        )
 
 
 def test_the_result_does_not_depend_on_listing_order(

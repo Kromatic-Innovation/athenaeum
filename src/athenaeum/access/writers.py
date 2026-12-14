@@ -47,7 +47,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -123,6 +123,8 @@ _FINGERPRINT_BODY = re.compile(r"[A-Za-z0-9+/]{43}")
 _PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
 _RECORD_ID = re.compile(r"[0-9a-f]{32}")
 _AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z")
+_AT_FIRST = datetime(2000, 1, 1, tzinfo=UTC)
+_AT_LAST = datetime(2999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
 _OWN_PERSON = "self"
 _LABEL_LIMIT = 120
 
@@ -148,9 +150,16 @@ def _utcnow() -> datetime:
 
 
 def _parse_at(text: str) -> datetime:
-    """The instant of a record's ``at`` (whole seconds, or microseconds after a point)."""
+    """The instant of a record's ``at`` (whole seconds, or microseconds after a point).
+
+    Raises :class:`ValueError` for a date outside ``_AT_FIRST``..``_AT_LAST``: ``at`` is set
+    by the signer, and an extreme one must not break dating a later introduction.
+    """
     fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in text else "%Y-%m-%dT%H:%M:%SZ"
-    return datetime.strptime(text, fmt).replace(tzinfo=UTC)
+    when = datetime.strptime(text, fmt).replace(tzinfo=UTC)
+    if not _AT_FIRST <= when <= _AT_LAST:
+        raise ValueError(f"at {text} is outside the accepted dates")
+    return when
 
 
 def _order(item: Introduction) -> tuple[datetime, str]:
@@ -572,17 +581,38 @@ def _introduction_payload(
     }
 
 
-def _next_at(store_root: Path | str, store_id: str, fingerprint: str, now: datetime) -> str:
-    """A date strictly after every introduction already in the store for *fingerprint*.
+def _next_at(
+    store_root: Path | str,
+    store_id: str,
+    fingerprint: str,
+    now: datetime,
+    honoured: Collection[str],
+) -> str:
+    """A date strictly after every honoured introduction already in the store for *fingerprint*.
 
     *now* with microseconds, or one microsecond after the latest existing introduction of
     that fingerprint when *now* is not later (the same second, or a skewed peer's clock),
-    so an ``accept`` and a ``remove`` order as they were made.
+    so an ``accept`` and a ``remove`` order as they were made. Only introductions whose
+    signer is in *honoured* count: anyone who can write to the store can plant a signed
+    record, and it must not decide how a member's act is dated. A date that cannot be
+    produced is a :class:`WritersRefused`, never a traceback.
     """
     existing, _ = _read_introductions(store_root, store_id)
-    latest = max((_parse_at(i.at) for i in existing if i.fingerprint == fingerprint), default=None)
+    latest = max(
+        (
+            _parse_at(i.at)
+            for i in existing
+            if i.fingerprint == fingerprint and i.introducer in honoured
+        ),
+        default=None,
+    )
     if latest is not None and now <= latest:
         now = latest + timedelta(microseconds=1)
+    if now > _AT_LAST:
+        raise WritersRefused(
+            f"refused: an honoured introduction of {fingerprint} is dated too late to order "
+            "a new one after it; nothing was written"
+        )
     return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
@@ -621,7 +651,18 @@ def _write_introduction(
             f"refused: {fingerprint} is {who} and cannot be removed here by an introduction; "
             "nothing was written"
         )
-    when = at or _next_at(store_root, store_id, fingerprint, _utcnow())
+    acceptance = acceptance_from_config(config)
+    if at:
+        when = at
+    else:
+        honoured_now = accepted_writers(
+            store_root,
+            store_id=store_id,
+            own_fingerprint=own,
+            acceptance=acceptance,
+            local_members=seeds,
+        )
+        when = _next_at(store_root, store_id, fingerprint, _utcnow(), honoured_now)
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
     canonical = _canonical(payload)
     pub, sig = _sign(INTRODUCTION_DOMAIN, canonical, cache_dir)
@@ -631,7 +672,6 @@ def _write_introduction(
         f"{_INTRODUCTIONS_DIR}/{rid}.json",
         {"payload": payload, "public_key": _b64(pub), "sig": _b64(sig)},
     )
-    acceptance = acceptance_from_config(config)
     members = accepted_writers(
         store_root,
         store_id=store_id,
@@ -794,22 +834,31 @@ def evaluate_introductions(
     that is not the hash of the payload or another store's id are ignored and listed. The
     rest are evaluated by this rule, whose result does not depend on listing order:
 
-    * ``cancelled`` is a set of ``accept`` introduction ids. It starts empty and only grows.
-    * Repeat until ``cancelled`` stops growing (it is bounded by the number of
-      introductions, so this ends):
+    * ``cancelled`` is a set of ``accept`` introduction ids and ``applied`` a set of
+      ``remove`` ids; both start empty and only grow, and so do ``dead`` fingerprints.
+    * Repeat until no ``remove`` is left to apply (each round applies at least one, so
+      this ends):
 
       1. ``members`` is the seeds plus the closure, iterated to its fixed point (it only
          grows), over the ``accept`` introductions not in ``cancelled`` under the
          acceptance rule. ``any-member``: the signer is in ``members``. ``self-only``: the
          signer is this installation. ``{quorum: k}``: ``k`` distinct signers that are in
          ``members`` have signed introductions naming the same fingerprint and person.
-      2. Every valid ``remove`` whose signer counts (in ``members`` under ``any-member`` and
-         quorum; this installation under ``self-only``) adds to ``cancelled`` every
-         ``accept`` introduction for its fingerprint ordered before it by ``(at, id)``.
+      2. The candidates are the valid ``remove`` introductions not yet applied whose signer
+         counts (in ``members`` under ``any-member`` and quorum; this installation under
+         ``self-only``) and is not ``dead``. A candidate whose signer another candidate
+         removes waits, so a removal by a writer who is being removed is never applied.
+         The rest are applied: each adds to ``cancelled`` every ``accept`` for its
+         fingerprint ordered before it by ``(at, id)``, and a remove that cancelled
+         something makes its fingerprint ``dead``. When every candidate waits (writers
+         removing each other), all are applied: fail closed.
 
-    An ``accept`` ordered after a ``remove`` admits the fingerprint again. Once cancelled,
-    an ``accept`` stays cancelled even if the signer of the ``remove`` is later out
-    (fail closed). ``at`` only orders; it is never compared with the current time.
+    A removed writer's removals are ignored whatever their ``at``: ``at`` is set by the
+    signer, so comparing it with the removal's date cannot be trusted. A removal made
+    earlier by a writer who was later removed must be signed again by a current member.
+    An ``accept`` ordered after a ``remove`` admits the fingerprint again; a fingerprint
+    once removed stays ``dead``. ``at`` only orders; it is never compared with the current
+    time.
     """
     mode = _parse_acceptance(acceptance)
     k = mode["quorum"] if isinstance(mode, dict) else 1
@@ -843,19 +892,30 @@ def evaluate_introductions(
             members = grown
 
     cancelled: set[str] = set()
-    for _ in range(len(accepts) + 2):
+    applied: set[str] = set()
+    dead: set[str] = set()
+    while True:
         members = closure(cancelled)
-        before = len(cancelled)
-        for r in removes:
-            if counts(r.introducer, members):
-                cancelled.update(
-                    a.id
-                    for a in accepts
-                    if a.fingerprint == r.fingerprint and _order(a) < _order(r)
-                )
-        if len(cancelled) == before:
+        candidates = [
+            r
+            for r in removes
+            if r.id not in applied and r.introducer not in dead and counts(r.introducer, members)
+        ]
+        if not candidates:
             return Honoured(members, tuple(ignored))
-    raise AssertionError("cancelled grows by at least one accept per round")  # pragma: no cover
+        ready = [
+            r
+            for r in candidates
+            if not any(o is not r and o.fingerprint == r.introducer for o in candidates)
+        ]
+        for r in ready or candidates:
+            applied.add(r.id)
+            hit = {
+                a.id for a in accepts if a.fingerprint == r.fingerprint and _order(a) < _order(r)
+            } - cancelled
+            if hit:
+                cancelled |= hit
+                dead.add(r.fingerprint)
 
 
 def accepted_writers(
