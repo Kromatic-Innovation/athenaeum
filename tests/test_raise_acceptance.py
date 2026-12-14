@@ -30,7 +30,6 @@ from athenaeum.raise_projection import (
     render,
 )
 from athenaeum.store_decisions import collect_store_decisions, load_queue
-from tests.raise_accept_helper import accept_raise
 
 ISS = "https://git.example.net"
 PROPOSER = {"iss": ISS, "sub": "1203"}
@@ -122,16 +121,6 @@ class Env:
             target_root=self.root,
             store=self.store,
             location=location,
-        )
-
-    def accept(self, decision_id: str, **kw: Any) -> ra.Outcome:
-        return accept_raise(
-            self.kr,
-            target_store_id=TARGET,
-            target_root=self.root,
-            store=self.store,
-            decision_id=decision_id,
-            **kw,
         )
 
     def copy_path(self) -> Path:

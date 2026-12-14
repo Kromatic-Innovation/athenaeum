@@ -1768,10 +1768,16 @@ def compile_as_of(
             "compile_as_of: out_dir must not be the live wiki directory "
             f"({live_wiki}); point --out at a scratch path"
         )
-    dir_view(out_dir).ensure_dir()
-    return merge_clusters_to_wiki(
-        knowledge_root,
-        config=resolved_config,
-        as_of=as_of,
-        out_wiki_root=out_dir,
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The scratch directory and the recompiled pages are gated by the open store when
+    # the directory lies inside its locations; one outside them is a plain export
+    # (athenaeum#3861).
+    with open_store_scope(knowledge_root, resolved_config):
+        dir_view(out_dir).ensure_dir()
+        return merge_clusters_to_wiki(
+            knowledge_root,
+            config=resolved_config,
+            as_of=as_of,
+            out_wiki_root=out_dir,
+        )
