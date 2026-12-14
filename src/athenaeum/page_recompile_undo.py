@@ -367,7 +367,7 @@ def read_pre_image(
             data = None
         if data is not None and (not pre_blob or _git_blob_id(data) == pre_blob):
             return data
-    return read_git_blob(res.store, pre_blob)
+    return read_git_blob(storage.legacy_path(res, "knowledge_root"), pre_blob)
 
 
 def read_git_blob(

@@ -253,6 +253,7 @@ page_recompile_undo,last_action_for_plan,legacy_path,1
 page_recompile_undo,last_action_for_plan,param:wiki_root,1
 page_recompile_undo,read_git_blob,legacy_path,1
 page_recompile_undo,read_git_blob,param:knowledge_root,1
+page_recompile_undo,read_pre_image,legacy_path,1
 page_recompile_undo,read_pre_image,param:knowledge_root,1
 page_recompile_undo,write_undo,legacy_path,1
 page_recompile_undo,write_undo,param:wiki_root,1
