@@ -517,7 +517,12 @@ def cmd_registry(args: argparse.Namespace) -> int:
     # file beside ``registry.json``, and is rebuilt on each machine.
     # The old copy is removed before the new write, so it goes even if the write fails.
     for stale_dir in dict.fromkeys((out_path.parent, knowledge_root)):
-        if dir_view(stale_dir).files.delete(BODY_EMAIL_INDEX_NAME):
+        if stale_dir.is_relative_to(knowledge_root):
+            removed = dir_view(stale_dir).files.delete(BODY_EMAIL_INDEX_NAME)
+        else:
+            # An operator-named directory outside the knowledge root: no store owns it.
+            removed = local.export(stale_dir / BODY_EMAIL_INDEX_NAME).delete()
+        if removed:
             print(
                 f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
                 "the body-address index now lives in the cache"

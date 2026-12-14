@@ -1423,8 +1423,6 @@ def write_report(
     is returned unchanged when there is no collision.
     """
     out_dir = Path(out_dir)
-    view = dir_view(out_dir)
-    view.ensure_dir()
     if filename is None:
         filename = f"shadow-parity-{report.generated[:10]}.md"
     name_path = Path(filename)
@@ -1432,12 +1430,20 @@ def write_report(
     data = render_report(report).encode("utf-8")
     name = filename
     n = 2
+    in_store = local.in_store_location(out_dir)
+    if in_store:
+        view = dir_view(out_dir)
+        view.ensure_dir()
     while True:
         try:
-            # Create-only, so two runs can never write the same name: the loser of a
-            # race takes the next suffix. ``mode`` is what ``write_text`` created.
-            view.files.put(name, data, expect=None, mode=0o666)
+            if in_store:
+                # Inside a store: its view, create-only; ``mode`` is what ``write_text`` made.
+                view.files.put(name, data, expect=None, mode=0o666)
+            else:
+                # Atomic create-only on the operator-named path (no store owns it); the
+                # directory is created and the file takes the umask, as ``write_text`` did.
+                local.export(out_dir / name).create_only(data)
             return out_dir / name
-        except ConflictError:
+        except (local.VersionConflict, ConflictError):
             name = f"{stem}-{n}{suffix}"
             n += 1
