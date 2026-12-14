@@ -64,12 +64,12 @@ confers a right. Precedence, highest first:
 
 - ``ATHENAEUM_PRINCIPALS`` env -- explicit path.
 - ``access.principals`` yaml -- relative values resolve against
- ``knowledge_root``; absolute values pass through.
+ ``knowledge_dir``; absolute values pass through.
 - the legacy writer-registry location (``ATHENAEUM_WRITER_REGISTRY`` env, or
  ``librarian.writer_registry_path`` yaml), when set: the old key is read as a
  fallback, and the loader upgrades a version-1 file in memory.
-- default: ``<knowledge_root>/principals.yaml``, or the legacy
- ``<knowledge_root>/writer-registry.yaml`` when only that file exists.
+- default: ``<knowledge_dir>/principals.yaml``, or the legacy
+ ``<knowledge_dir>/writer-registry.yaml`` when only that file exists.
 
 Does not check the explicit forms for existence: a missing file is an empty
 registry. No seed in ``_DEFAULTS``.
@@ -984,8 +984,8 @@ the module's standard precedence (env > yaml > default), matching
 
 - ``ATHENAEUM_AUTHORITY_MANIFEST`` env — explicit path (highest).
 - ``librarian.authority_manifest_path`` yaml — relative values are
- resolved against ``knowledge_root``; absolute values pass through.
-- default: ``<knowledge_root>/authority-manifest.yaml`` — a sibling of
+ resolved against ``knowledge_dir``; absolute values pass through.
+- default: ``<knowledge_dir>/authority-manifest.yaml`` — a sibling of
  ``athenaeum.yaml`` at the knowledge root, following the same "config
  lives at the root of the knowledge tree" convention.
 
@@ -4472,8 +4472,8 @@ writers; it does not verify them and never confers authority. Mirrors
 
 - ``ATHENAEUM_WRITER_REGISTRY`` env -- explicit path (highest).
 - ``librarian.writer_registry_path`` yaml -- relative values resolve
- against ``knowledge_root``; absolute values pass through.
-- default: ``<knowledge_root>/writer-registry.yaml``.
+ against ``knowledge_dir``; absolute values pass through.
+- default: ``<knowledge_dir>/writer-registry.yaml``.
 
 Does not check for existence: a missing file is an empty registry. No
 seed in ``_DEFAULTS``.
@@ -4659,7 +4659,7 @@ value that is not a list, falls back to the default.
 Resolve the on-disk root `athenaeum.person_registry.PersonRegistry`
 scans for ``type: person`` pages.
 
-Default: ``<knowledge_root>/wiki`` — the SAME directory
+Default: ``<knowledge_dir>/wiki`` — the SAME directory
 `athenaeum.models.EntityIndex` already scans. This is deliberate
 backward compatibility: demotes ``type: person`` pages out of
 the general entity-index NAME keys (see
@@ -4670,7 +4670,7 @@ pointing there for `athenaeum.person_registry.PersonRegistry`
 to find anything. An operator who relocates person pages out of
 ``wiki/`` (a corpus-layout change this module does not perform itself)
 sets ``person_registry.root`` (relative paths resolve against
-*knowledge_root*; an absolute path is used as-is) to repoint this
+*knowledge_dir*; an absolute path is used as-is) to repoint this
 WITHOUT a code change.
 
 No env override: unlike a run-level budget knob, this is a structural
@@ -4951,7 +4951,7 @@ are legitimate name-recall targets and must stay indexed by default.
 Resolve configured extra intake roots to absolute `Path` values.
 
 Values under ``recall.extra_intake_roots`` that are relative are
-resolved against ``knowledge_root``; absolute paths are passed through.
+resolved against ``knowledge_dir``; absolute paths are passed through.
 Missing relative directories are dropped (with a warning) — a half-initialized
 knowledge base (no ``raw/auto-memory`` yet) should not break index
 rebuild. An absolute entry that is missing or is not a directory is an error

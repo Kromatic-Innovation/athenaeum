@@ -444,7 +444,7 @@ def _candidate_nestings(yaml_keys: list[str], sentinel_tag: str) -> list[dict]:
 # them positionally). Discovered generically from the signature itself.
 def _invoke(fn: Any, config: Any, knowledge_root: Path) -> Any:
     params = list(inspect.signature(fn).parameters.keys())
-    if params and params[0] == "knowledge_root":
+    if params and params[0] == "knowledge_dir":
         return fn(knowledge_root, config)
     # default: config-first (possibly with trailing optional args, which we
     # omit — every resolver in this shape accepts a lone `config` call).
