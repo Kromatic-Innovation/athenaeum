@@ -70,6 +70,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.config import (
     STRUCTURED_UPSERT_PROTECTED_KEYS,
     STRUCTURED_UPSERT_PROVENANCE_KEYS,
@@ -448,10 +449,12 @@ def _merge_frontmatter(
 def tier0_structured_upsert(
     raw: RawFile,
     index: EntityIndex,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     valid_types: list[str],
     config: dict[str, object] | None = None,
     dry_run: bool = False,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> StructuredUpsertOutcome | None:
     """Merge a configured-type raw onto the existing page its ``uid`` names.
 
@@ -462,7 +465,7 @@ def tier0_structured_upsert(
     ``updated`` untouched), or ``refused`` (logged at WARNING; the caller must
     record it as skipped, leave the raw on disk, and stop).
 
-    *wiki_root* is accepted for signature parity with the sibling tier-0 steps;
+    *store* is accepted for signature parity with the sibling tier-0 steps;
     the target path comes from *index*.
     """
     specs = resolve_structured_upsert(config)
@@ -503,9 +506,11 @@ def tier0_structured_upsert(
     page_path = index.get_by_uid(uid)
     if page_path is None or not local.probe(page_path).exists:
         return refuse(REASON_UNRESOLVED_UID, "uid does not resolve to an existing page")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
     try:
-        require_writable_path(page_path, wiki_root.parent, config, op="structured upsert")
+        require_writable_path(page_path, wiki_path.parent, config, op="structured upsert")
     except ReadOnlySurfaceError as exc:
         return refuse(REASON_READ_ONLY_SURFACE, f"{type(exc).__name__}: {exc}")
     existing_meta, existing_body = parse_frontmatter(_read_text(page_path))
@@ -597,7 +602,7 @@ def tier0_structured_upsert(
     if not dry_run:
         # athenaeum#2619: a refusal leaves the raw on disk like every other refusal here.
         if not admit_page_write(
-            wiki_root, page_path, merged_text, index=index, config=config,
+            wiki_path, page_path, merged_text, index=index, config=config,
             source="structured-upsert",
         ):
             return refuse(
