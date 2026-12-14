@@ -80,6 +80,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_receipt_sealer,
     resolve_receipt_signing_key_provider,
@@ -526,12 +527,16 @@ def seal_payload(partition_name: str, start_line: int, end_line: int, lines: lis
 # ---------------------------------------------------------------------------
 
 
-def seals_dir(wiki_root: Path) -> Path:
-    return ledger_dir(wiki_root) / SEALS_DIRNAME
+def seals_dir(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    return ledger_dir(store, wiki_root=wiki_root) / SEALS_DIRNAME
 
 
-def seals_partition_path(wiki_root: Path, month: str) -> Path:
-    return seals_dir(wiki_root) / f"{month}.jsonl"
+def seals_partition_path(
+    store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    return seals_dir(store, wiki_root=wiki_root) / f"{month}.jsonl"
 
 
 def _seals_dirname() -> str:
@@ -590,14 +595,16 @@ class StoredSeal:
         return SealRecord(sealer=SIGNING_SEALER_NAME, detail=self.to_dict())
 
 
-def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+def _read_jsonl_tolerant(
+    store: storage.StoreArg | None, name: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[dict[str, Any]]:
     """Every parseable JSON object in *path*; a torn trailing line is skipped.
 
     Same tolerance rule as every other append-only reader in this codebase
     (see :func:`athenaeum.storage.filestore.append_line_durable`'s docstring for why a
     torn TRAILING line is the only corruption shape possible).
     """
-    data = read_ledger_bytes(wiki_root, name)
+    data = read_ledger_bytes(store, name, wiki_root=wiki_root)
     if data is None:
         return []
     raw = data.decode("utf-8")
@@ -615,21 +622,30 @@ def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
     return out
 
 
-def iter_stored_seals(wiki_root: Path, month: str | None = None) -> list[StoredSeal]:
+def iter_stored_seals(
+    store: storage.StoreArg | None,
+    month: str | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[StoredSeal]:
     """Persisted seals, for one *month* or across every month."""
-    names = (
-        [_seals_name(month)] if month else list_ledger_names(wiki_root, _seals_dirname())
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    names = [_seals_name(month)] if month else list_ledger_names(wiki, _seals_dirname())
     out: list[StoredSeal] = []
     for name in names:
-        out.extend(StoredSeal.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, name))
+        out.extend(StoredSeal.from_dict(r) for r in _read_jsonl_tolerant(wiki, name))
     return out
 
 
-def append_stored_seal(wiki_root: Path, seal: StoredSeal) -> Path:
-    path = seals_partition_path(wiki_root, seal.month)
+def append_stored_seal(
+    store: storage.StoreArg | None, seal: StoredSeal, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    path = seals_partition_path(wiki, seal.month)
     line = json.dumps(seal.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki_root, _seals_name(seal.month), line.encode("utf-8"))
+    append_ledger_bytes(wiki, _seals_name(seal.month), line.encode("utf-8"))
     return path
 
 
@@ -879,14 +895,19 @@ class VerifyReport:
         }
 
 
-def _months(wiki_root: Path) -> list[str]:
+def _months(
+    store: storage.StoreArg | None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[str]:
     return sorted(
-        Path(name).stem for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME)
+        Path(name).stem
+        for name in list_ledger_names(store, RECEIPTS_DIRNAME, wiki_root=wiki_root)
     )
 
 
-def _physical_line_count(wiki_root: Path, month: str) -> int:
-    data = read_ledger_bytes(wiki_root, f"{RECEIPTS_DIRNAME}/{month}.jsonl")
+def _physical_line_count(
+    store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> int:
+    data = read_ledger_bytes(store, f"{RECEIPTS_DIRNAME}/{month}.jsonl", wiki_root=wiki_root)
     if data is None:
         return 0
     return len(data.decode("utf-8").splitlines())
@@ -899,10 +920,12 @@ def _sealed_line_numbers(seals: list[StoredSeal]) -> set[int]:
     return covered
 
 
-def unsealed_ranges(wiki_root: Path, month: str) -> list[RangeRef]:
+def unsealed_ranges(
+    store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[RangeRef]:
     """Contiguous runs of *month*'s lines no stored seal covers."""
-    total = _physical_line_count(wiki_root, month)
-    covered = _sealed_line_numbers(iter_stored_seals(wiki_root, month))
+    total = _physical_line_count(store, month, wiki_root=wiki_root)
+    covered = _sealed_line_numbers(iter_stored_seals(store, month, wiki_root=wiki_root))
     out: list[RangeRef] = []
     start: int | None = None
     for line_no in range(1, total + 1):
@@ -918,7 +941,12 @@ def unsealed_ranges(wiki_root: Path, month: str) -> list[RangeRef]:
     return out
 
 
-def seal_all_unsealed(wiki_root: Path, sealer: SigningSealer) -> SealAllReport:
+def seal_all_unsealed(
+    store: storage.StoreArg | None,
+    sealer: SigningSealer,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> SealAllReport:
     """Seal every unsealed range in every partition. Needs a reachable key.
 
     No :class:`~athenaeum.storage.runlock.RunLock` is required: this appends only to
@@ -927,12 +955,14 @@ def seal_all_unsealed(wiki_root: Path, sealer: SigningSealer) -> SealAllReport:
     already on disk, so a concurrent intake appending NEW lines simply
     leaves them for the next run.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     sealed: list[RangeRef] = []
     already = 0
-    for month in _months(wiki_root):
-        already += len(iter_stored_seals(wiki_root, month))
-        partition = partition_path(wiki_root, month)
-        for ref in unsealed_ranges(wiki_root, month):
+    for month in _months(wiki):
+        already += len(iter_stored_seals(wiki, month))
+        partition = partition_path(wiki, month)
+        for ref in unsealed_ranges(wiki, month):
             lines = read_range(partition, ref.start_line, ref.end_line)
             if lines is None:
                 continue
@@ -950,7 +980,12 @@ def seal_all_unsealed(wiki_root: Path, sealer: SigningSealer) -> SealAllReport:
     return SealAllReport(sealed=sealed, already_sealed=already)
 
 
-def verify_all(wiki_root: Path, sealer: SigningSealer) -> VerifyReport:
+def verify_all(
+    store: storage.StoreArg | None,
+    sealer: SigningSealer,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> VerifyReport:
     """Check every stored seal, and report every range that has none.
 
     Reports partitions and LINE RANGES only — never receipt content. Needs
@@ -959,21 +994,25 @@ def verify_all(wiki_root: Path, sealer: SigningSealer) -> VerifyReport:
     verified: list[RangeRef] = []
     failed: list[RangeRef] = []
     unsealed: list[RangeRef] = []
-    for month in _months(wiki_root):
-        partition = partition_path(wiki_root, month)
-        for seal in iter_stored_seals(wiki_root, month):
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    for month in _months(wiki):
+        partition = partition_path(wiki, month)
+        for seal in iter_stored_seals(wiki, month):
             ref = RangeRef(month, seal.start_line, seal.end_line)
             if sealer.verify(partition, seal.start_line, seal.end_line, seal.as_seal_record()):
                 verified.append(ref)
             else:
                 failed.append(ref)
-        unsealed.extend(unsealed_ranges(wiki_root, month))
+        unsealed.extend(unsealed_ranges(wiki, month))
     return VerifyReport(verified=verified, failed=failed, unsealed=unsealed)
 
 
-def iter_months(wiki_root: Path) -> Iterator[str]:
-    """Every receipt partition month present under *wiki_root*."""
-    yield from _months(wiki_root)
+def iter_months(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Iterator[str]:
+    """Every receipt partition month present under the wiki."""
+    yield from _months(store, wiki_root=wiki_root)
 
 
 # ---------------------------------------------------------------------------
@@ -996,12 +1035,16 @@ ANCHOR_SEALER_NAME = "anchor"
 ANCHORS_DIRNAME = "anchors"
 
 
-def anchors_dir(wiki_root: Path) -> Path:
-    return seals_dir(wiki_root) / ANCHORS_DIRNAME
+def anchors_dir(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    return seals_dir(store, wiki_root=wiki_root) / ANCHORS_DIRNAME
 
 
-def anchors_partition_path(wiki_root: Path, month: str) -> Path:
-    return anchors_dir(wiki_root) / f"{month}.jsonl"
+def anchors_partition_path(
+    store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    return anchors_dir(store, wiki_root=wiki_root) / f"{month}.jsonl"
 
 
 def require_lock(lock: Any) -> None:
@@ -1076,23 +1119,36 @@ class StoredAnchor:
         return SealRecord(sealer=ANCHOR_SEALER_NAME, detail=self.to_dict())
 
 
-def iter_stored_anchors(wiki_root: Path, month: str | None = None) -> list[StoredAnchor]:
+def iter_stored_anchors(
+    store: storage.StoreArg | None,
+    month: str | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[StoredAnchor]:
     """Persisted anchor records, for one *month* or across every month."""
-    names = (
-        [_anchors_name(month)] if month else list_ledger_names(wiki_root, _anchors_dirname())
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    names = [_anchors_name(month)] if month else list_ledger_names(wiki, _anchors_dirname())
     out: list[StoredAnchor] = []
     for name in names:
-        out.extend(StoredAnchor.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, name))
+        out.extend(StoredAnchor.from_dict(r) for r in _read_jsonl_tolerant(wiki, name))
     return out
 
 
-def append_stored_anchor(wiki_root: Path, record: StoredAnchor, *, lock: Any) -> Path:
+def append_stored_anchor(
+    store: storage.StoreArg | None,
+    record: StoredAnchor,
+    *,
+    lock: Any,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Append *record* under ``_seals/anchors/``. Requires an acquired *lock*."""
     require_lock(lock)
-    path = anchors_partition_path(wiki_root, record.month)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    path = anchors_partition_path(wiki, record.month)
     line = json.dumps(record.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki_root, _anchors_name(record.month), line.encode("utf-8"))
+    append_ledger_bytes(wiki, _anchors_name(record.month), line.encode("utf-8"))
     return path
 
 
