@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from athenaeum import rules as rules_mod
+from athenaeum.compiled_exempt import COMPILED_EXEMPT_FILENAME
 from athenaeum.corrections import load_parked_corrections
 from athenaeum.librarian import RunContext, _run_correction_phase, _run_shape_rule_phase
 from athenaeum.models import TokenUsage
@@ -358,7 +359,8 @@ def _shape_retain(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
     def run_() -> None:
         _run_shape_rule_phase(ctx)
         assert ctx.shape_rules_summary["dispositions"] == {"retain": 1}
-        assert (tmp_path / "_compiled_exempt.json").exists() or list(tmp_path.glob("*exempt*"))
+        manifest = json.loads((tmp_path / COMPILED_EXEMPT_FILENAME).read_text(encoding="utf-8"))
+        assert manifest["exempt"] == ["journal/20260806T140211Z-9f3ac1d2.jsonl"]
 
     return tmp_path, run_
 
