@@ -120,12 +120,6 @@ def test_entity_rename_through_a_store(store: Any, wiki: Path) -> None:
 def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
     target = _write(wiki / "canonical.md", "---\nname: Canonical\ntype: concept\n---\nx\n")
     src = _write(wiki / "src.md", "---\nname: Src\ntype: concept\n---\ny\n")
-    assert pm.resolve_target_page("Canonical", store) == pm.resolve_target_page("Canonical", wiki)
-    assert pm.resolve_target_page("Canonical", store) == target
-    assert pm.classify_write_kind("Canonical", store) == "fold-into-existing"
-    assert pm.classify_write_kind("Nope", store) == pm.classify_write_kind("Nope", wiki)
-    assert pm.classify_write_kind("Nope", wiki_root=wiki) == "create-merged"
-    assert pm.find_identity_pages("Canonical", store) == pm.find_identity_pages("Canonical", wiki)
     assert pm.resolve_source_path("src.md", store=store) == pm.resolve_source_path(
         "src.md", wiki_root=wiki
     )

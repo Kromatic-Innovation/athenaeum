@@ -731,12 +731,7 @@ def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) ->
     return found
 
 
-def find_identity_pages(
-    merge_target_name: str,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> list[Path]:
+def find_identity_pages(merge_target_name: str, wiki_root: Path) -> list[Path]:
     """Every live page under *wiki_root* that owns ``merge_target_name``'s slug.
 
     Ordered: the bare-slug page (``<slug>.md``) first when it exists, then any
@@ -758,15 +753,13 @@ def find_identity_pages(
     Cost: one ``exists()`` plus a ``glob("*-<slug>.md")`` whose matches are the
     only files whose frontmatter is read — never a full-corpus scan.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     target_slug = slugify(merge_target_name)
     if not target_slug:
         return []
-    found = _identity_pages_in_root(target_slug, wiki_path, recursive=False)
+    found = _identity_pages_in_root(target_slug, wiki_root, recursive=False)
     # athenaeum#2619: the extra surfaces are part of the same lookup space, so a
     # target that lives on one resolves to its real page (wiki pages first).
-    for extra in extra_surface_roots(wiki_path):
+    for extra in extra_surface_roots(wiki_root):
         found.extend(_identity_pages_in_root(target_slug, extra, recursive=True))
     return found
 
@@ -857,12 +850,7 @@ def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None
     return paths[i], paths[j]
 
 
-def resolve_target_page(
-    merge_target_name: str,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> Path | None:
+def resolve_target_page(merge_target_name: str, wiki_root: Path) -> Path | None:
     """The single page a merge into *merge_target_name* folds INTO, or ``None``.
 
     The one target-resolution entry point shared by :func:`classify_write_kind`
@@ -876,9 +864,7 @@ def resolve_target_page(
     which is what preserves the invariant; ``merges propose-fold`` refuses to
     queue an ambiguous fold in the first place.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    pages = find_identity_pages(merge_target_name, wiki_path)
+    pages = find_identity_pages(merge_target_name, wiki_root)
     if pages:
         return pages[0]
     # Issue athenaeum#2082: live pages win over tombstones. With NO live page,
@@ -886,18 +872,13 @@ def resolve_target_page(
     # fold's ``fold_target_is_tombstone`` guard keeps refusing it rather than
     # the slug silently reading as "create a new page".
     slug = slugify(merge_target_name)
-    bare = wiki_path / f"{slug}.md" if slug else None
+    bare = wiki_root / f"{slug}.md" if slug else None
     if bare is not None and _is_file(bare) and _is_tombstone_file(bare):
         return bare
     return None
 
 
-def classify_write_kind(
-    merge_target_name: str,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> str:
+def classify_write_kind(merge_target_name: str, wiki_root: Path) -> str:
     """Classify a merge proposal by whether its target already exists.
 
     Returns ``"fold-into-existing"`` when a wiki page already owns the derived
@@ -925,9 +906,7 @@ def classify_write_kind(
     it without reintroducing the ``pending_merges`` -> ``merge`` back-edge that
     issue athenaeum#640 dissolved.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    if resolve_target_page(merge_target_name, wiki_path) is not None:
+    if resolve_target_page(merge_target_name, wiki_root) is not None:
         return "fold-into-existing"
     return "create-merged"
 

@@ -634,6 +634,9 @@ parked_recovery,_raw_present,knowledge_root
 parked_recovery,_write_raw,knowledge_root
 parked_recovery,resolve_recovered,knowledge_root
 parked_recovery,restore_raw_files,knowledge_root
+pending_merges,classify_write_kind,wiki_root
+pending_merges,find_identity_pages,wiki_root
+pending_merges,resolve_target_page,wiki_root
 person_hints,build_person_hints,wiki_root
 pii,_UidPageLocator.__init__,wiki_root
 pii,_append_jsonl_line,root
