@@ -34,6 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.models import (
     is_retired,
     is_tombstone,
@@ -77,7 +78,9 @@ class FoldGraphReport:
         return not self.violations
 
 
-def _scan_pages(wiki_root: Path) -> tuple[int, dict[str, Path], dict[str, bool], dict[str, str]]:
+def _scan_pages(
+    store: storage.StoreArg,
+) -> tuple[int, dict[str, Path], dict[str, bool], dict[str, str]]:
     """Walk every top-level ``*.md`` page once.
 
     Returns ``(pages_scanned, slug_to_path, slug_is_tombstone, edges)`` where
@@ -87,6 +90,7 @@ def _scan_pages(wiki_root: Path) -> tuple[int, dict[str, Path], dict[str, bool],
     is never treated as a tombstone (fail open: a page this scan cannot even
     parse is not evidence of a fold-graph violation).
     """
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     slug_to_path: dict[str, Path] = {}
     slug_is_tombstone: dict[str, bool] = {}
     edges: dict[str, str] = {}
@@ -237,11 +241,15 @@ def _find_canonical_violations(
     return violations
 
 
-def scan_fold_graph(wiki_root: Path) -> FoldGraphReport:
-    """Scan the live store under *wiki_root* for both fold-graph invariant
+def scan_fold_graph(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> FoldGraphReport:
+    """Scan the live store (its wiki) for both fold-graph invariant
     violations. Read-only — see the module docstring."""
-    wiki_root = Path(wiki_root)
-    pages_scanned, slug_to_path, slug_is_tombstone, edges = _scan_pages(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    pages_scanned, slug_to_path, slug_is_tombstone, edges = _scan_pages(
+        storage.legacy_path(res, "wiki_root")
+    )
     violations = _find_cycles(edges) + _find_canonical_violations(
         edges, slug_to_path, slug_is_tombstone
     )

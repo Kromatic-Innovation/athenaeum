@@ -35,6 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.storage import facade_for, local
 
@@ -321,7 +322,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
             lock.release()
 
 
-def _cmd_repair_board_retellings(wiki_root: Path, args: argparse.Namespace) -> int:
+def _cmd_repair_board_retellings(store: storage.StoreArg, args: argparse.Namespace) -> int:
     """Run the athenaeum#3539 board-retelling detector.
 
     Exit codes: 0 clean (or ``--flag-recompile --apply`` succeeded); 1 errors;
@@ -330,7 +331,7 @@ def _cmd_repair_board_retellings(wiki_root: Path, args: argparse.Namespace) -> i
     from athenaeum.repair import find_board_retellings
 
     report = find_board_retellings(
-        wiki_root,
+        store,
         min_sources=args.min_board_sources,
         marker=args.board_marker,
         flag_for_recompile=args.flag_recompile,
@@ -743,7 +744,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
 
 
 def _cmd_repair_legacy_slugs(
-    wiki_root: Path,
+    store: storage.StoreArg,
     *,
     apply: bool,
     runner: Callable[..., Any],
@@ -758,7 +759,7 @@ def _cmd_repair_legacy_slugs(
             design-lock §5.2).
         2 — dry-run found candidates that WOULD be migrated.
     """
-    report = runner(wiki_root, apply=apply)
+    report = runner(store, apply=apply)
     mode = "APPLY" if apply else "DRY RUN"
     print(f"=== repair legacy-source-slugs ({mode}) ===")
     print(f"  files_scanned: {report.files_scanned}")

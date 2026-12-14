@@ -93,6 +93,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_page_recompile_rejoin_fraction,
     resolve_page_size_threshold_chars,
@@ -311,7 +312,7 @@ class _CandidatePage:
 
 
 def _load_candidates(
-    wiki_root: Path, *, config: dict[str, Any] | None = None
+    store: storage.StoreArg, *, config: dict[str, Any] | None = None
 ) -> list[_CandidatePage]:
     """Every ``wiki/<slug>.md`` page eligible for this scan.
 
@@ -349,6 +350,7 @@ def _load_candidates(
     from athenaeum.pii import is_pii_flagged
     from athenaeum.storage import is_merge_eligible
 
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     pages: list[_CandidatePage] = []
     names = sorted(
         m.key.name
@@ -438,9 +440,12 @@ def exceeds_split_rejoin_bound(
 
 
 def scan_qualified_name_splits(
-    wiki_root: Path, *, config: dict[str, Any] | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    config: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[QualifiedNameSplit]:
-    """Every ``bare`` / ``bare (qualifier)`` same-type pair under *wiki_root*.
+    """Every ``bare`` / ``bare (qualifier)`` same-type pair under the store's wiki.
 
     Both sides must share a ``type``. That requirement is what keeps the
     negative control in issue athenaeum#1570's Cluster B out: the
@@ -468,10 +473,12 @@ def scan_qualified_name_splits(
     Deterministic ordering (by qualified path, then bare path) so a re-run
     over an unchanged corpus proposes in the same order.
     """
-    if not local.probe(wiki_root).is_dir:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    if not local.probe(wiki_path).is_dir:
         return []
 
-    pages = _load_candidates(wiki_root, config=config)
+    pages = _load_candidates(wiki_path, config=config)
     by_key: dict[tuple[str, str], list[_CandidatePage]] = {}
     for page in pages:
         by_key.setdefault((normalize_name(page.name), page.page_type), []).append(page)
@@ -530,14 +537,19 @@ def build_draft_body(bare_text: str, qualified_name: str, qualified_body: str) -
     )
 
 
-def fold_target_resolves(wiki_root: Path, bare_path: Path) -> bool:
+def fold_target_resolves(
+    store: storage.StoreArg | None = None,
+    bare_path: Path | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> bool:
     """Would the derived fold target actually be *bare_path*'s own file?
 
     :func:`athenaeum.pending_merges.classify_write_kind` and
     :func:`~athenaeum.pending_merges.resolve_merge` both derive the fold
     target via :func:`athenaeum.pending_merges.resolve_target_page`, whose
     first and — for a bare page like this one — only candidate is
-    ``wiki_root / f"{slugify(merge_target_name)}.md"`` (issue athenaeum#1642
+    ``<wiki> / f"{slugify(merge_target_name)}.md"`` (issue athenaeum#1642
     added a ``<uid>-<slug>.md`` fallback that a bare page can never match),
     and :func:`athenaeum.models.slugify` **caps its output at 60 characters**.
     A bare page whose filename stem is longer than that — or whose stem is
@@ -561,12 +573,16 @@ def fold_target_resolves(wiki_root: Path, bare_path: Path) -> bool:
     """
     from athenaeum.models import slugify
 
+    if bare_path is None:
+        raise TypeError("fold_target_resolves() missing the required bare_path")
     try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
         return (
-            local.probe(wiki_root / f"{slugify(bare_path.stem)}.md").resolved
+            local.probe(wiki_path / f"{slugify(bare_path.stem)}.md").resolved
             == local.probe(bare_path).resolved
         )
-    except OSError:  # pragma: no cover - defensive, mirrors name_collisions
+    except (OSError, TypeError):  # pragma: no cover - defensive, mirrors name_collisions
         return False
 
 
@@ -614,14 +630,15 @@ def _prior_ruling_for_split(
 
 
 def propose_qualified_name_merges(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     dry_run: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, int]:
     """Scan for qualified-name splits and QUEUE each as a pending merge.
 
-    Every hit is appended to ``<wiki_root>/_pending_merges.md`` via
+    Every hit is appended to ``<wiki>/_pending_merges.md`` via
     :func:`athenaeum.pending_merges.write_pending_merge` — which is already
     idempotent on the ``(sources, target-name)`` id, so re-running over an
     unchanged corpus never appends a duplicate block — and left UNRESOLVED.
@@ -660,15 +677,17 @@ def propose_qualified_name_merges(
     """
     from athenaeum.pending_merges import write_pending_merge
 
-    splits = scan_qualified_name_splits(wiki_root, config=config)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    splits = scan_qualified_name_splits(wiki_path, config=config)
     if dry_run or not splits:
         return {"splits": len(splits), "queued": 0, "unfoldable": 0, "ruled_out": 0}
 
-    merges_path = wiki_root / "_pending_merges.md"
-    by_path = {page.path: page for page in _load_candidates(wiki_root, config=config)}
+    merges_path = wiki_path / "_pending_merges.md"
+    by_path = {page.path: page for page in _load_candidates(wiki_path, config=config)}
     from athenaeum.prior_rulings import load_prior_rulings
 
-    rulings = load_prior_rulings(wiki_root)
+    rulings = load_prior_rulings(wiki_path)
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
     queued = 0
     unfoldable = 0
@@ -678,7 +697,7 @@ def propose_qualified_name_merges(
         qualified = by_path.get(split.qualified_path)
         if bare is None or qualified is None:  # pragma: no cover - raced deletion
             continue
-        if not fold_target_resolves(wiki_root, split.bare_path):
+        if not fold_target_resolves(wiki_path, split.bare_path):
             unfoldable += 1
             log.warning(
                 "qualified-name scan: %s / %s is a split, but the fold target "
