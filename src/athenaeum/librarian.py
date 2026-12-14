@@ -2794,21 +2794,6 @@ def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     return wrapper
 
 
-def _store_scope_if(
-    needed: bool, root: Path, config: dict[str, Any] | None
-) -> "contextlib.AbstractContextManager[None]":
-    """An open store of the knowledge *root* for the block when *needed*, else nothing.
-
-    A step that writes only on some runs (a dry run, a run with no lock) opens a store
-    only when it will write, so the runs that write nothing open nothing (athenaeum#3861).
-    """
-    if not needed:
-        return contextlib.nullcontext()
-    from athenaeum.store_decisions import open_store_scope
-
-    return open_store_scope(root, config)
-
-
 @_under_open_store
 def _apply_tier3_results(
     result: ProcessingResult,
@@ -4592,9 +4577,11 @@ def _compile_auto_memory(
     # takes no client, usage, call-budget or heartbeat argument any more.
     # When ``only_cluster_ids`` is set (delta path), only the affected entries
     # are merged + written; every unaffected wiki page is left untouched.
-    # The merged pages and the origin-session stamps are gated by the open store
-    # (athenaeum#3861); a dry run writes nothing, so it opens nothing.
-    with _store_scope_if(not dry_run, knowledge_root, config):
+    from athenaeum.store_decisions import open_store_scope
+
+    # The merged pages are gated by the open store (athenaeum#3861); a dry run writes
+    # nothing, so it opens nothing.
+    with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
         return merge_clusters_to_wiki(
             knowledge_root,
             auto_memory_files=auto_memory_files,
@@ -8044,9 +8031,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         return
     raw_screening.emit_hold_messages(config, ctx.knowledge_root)
     try:
+        from athenaeum.store_decisions import open_store_scope
+
         # The screened rewrites and the vault records they route are gated by the open
         # store (athenaeum#3861).
-        with _store_scope_if(True, ctx.knowledge_root, config):
+        with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
                 ctx.knowledge_root, config, raw_root=ctx.raw_root
             )
@@ -9894,6 +9883,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     # run).
     assert ctx.max_api_calls is not None
     assert ctx.push_after_run is not None
+    from athenaeum.store_decisions import open_store_scope
+
     _merge_only_stats: dict = {}
     _merge_only_start = time.monotonic()
     try:
@@ -9903,7 +9894,11 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # ``ctx`` are still routed to the phases that do.
         # The merged pages are gated by the open store (athenaeum#3861); a dry run
         # writes nothing, so it opens nothing.
-        with _store_scope_if(not ctx.dry_run, ctx.knowledge_root, ctx.config):
+        with (
+            contextlib.nullcontext()
+            if ctx.dry_run
+            else open_store_scope(ctx.knowledge_root, ctx.config)
+        ):
             ctx.merged_entries = merge_clusters_to_wiki(
                 ctx.knowledge_root,
                 config=ctx.config,
@@ -12201,30 +12196,6 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
 
 
-def _enter_stamp_store(
-    scope: "contextlib.ExitStack",
-    wiki: Path | None,
-    config: dict[str, object] | None,
-    what: str,
-) -> bool:
-    """Open the store of the *wiki* directory's parent on *scope* for a stamping pass.
-
-    The stamping passes never raise, so a store that cannot be opened is logged and the
-    pass stamps nothing, rather than writing past the gate. Without a *wiki* directory
-    there is no store to name, and the pass runs as it did.
-    """
-    if wiki is None:
-        return True
-    from athenaeum.store_decisions import open_store_scope
-
-    try:
-        scope.enter_context(open_store_scope(wiki.parent, config))
-    except Exception as exc:  # noqa: BLE001 - a stamping pass never raises
-        log.warning("%s: the store could not be opened (%s); nothing stamped", what, exc)
-        return False
-    return True
-
-
 def _stamp_unclassified_claim_kinds(
     auto_memory_files: list[AutoMemoryFile],
     client: Any,
@@ -12281,20 +12252,31 @@ def _stamp_unclassified_claim_kinds(
     # particular this must NEVER be imported at athenaeum.librarian module
     # scope, since librarian is reachable (indirectly) from CLI startup.
     from athenaeum.claim_kind import stamp_claim_kind
+    from athenaeum.store_decisions import open_store_scope
 
     stamped = 0
     with contextlib.ExitStack() as scope:
-        if not _enter_stamp_store(scope, wiki_root, config, "claim_kind"):
-            return
+        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
+        # With no wiki root there is no store to name and the pass runs as it did.
+        if wiki_root is not None:
+            try:
+                scope.enter_context(open_store_scope(wiki_root.parent, config))
+            except Exception as exc:  # noqa: BLE001 - this pass never raises
+                log.warning("claim_kind: the store could not be opened (%s); nothing stamped", exc)
+                return
         for am in auto_memory_files:
             if getattr(am, "claim_kind", ""):
                 continue
             path = getattr(am, "path", None)
             if path is None:
                 continue
-            kind = stamp_claim_kind(
-                path, client, config=config, usage=usage, wiki_root=wiki_root
-            )
+            try:
+                kind = stamp_claim_kind(
+                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                )
+            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
+                log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
+                continue
             if kind:
                 am.claim_kind = kind
                 stamped += 1
@@ -12365,20 +12347,33 @@ def _stamp_unbucketed_auto_memory(
     # scope, since librarian is reachable (indirectly) from CLI startup and
     # from the ~3s recall hot path.
     from athenaeum.decay_bucket import stamp_decay_bucket
+    from athenaeum.store_decisions import open_store_scope
 
     stamped = 0
     with contextlib.ExitStack() as scope:
-        if not _enter_stamp_store(scope, wiki_root, config, "decay_bucket"):
-            return
+        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
+        # With no wiki root there is no store to name and the pass runs as it did.
+        if wiki_root is not None:
+            try:
+                scope.enter_context(open_store_scope(wiki_root.parent, config))
+            except Exception as exc:  # noqa: BLE001 - this pass never raises
+                log.warning(
+                    "decay_bucket: the store could not be opened (%s); nothing stamped", exc
+                )
+                return
         for am in auto_memory_files:
             if getattr(am, "bucket", ""):
                 continue
             path = getattr(am, "path", None)
             if path is None:
                 continue
-            bucket = stamp_decay_bucket(
-                path, client, config=config, usage=usage, wiki_root=wiki_root
-            )
+            try:
+                bucket = stamp_decay_bucket(
+                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                )
+            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
+                log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
+                continue
             if bucket:
                 am.bucket = bucket
                 stamped += 1
@@ -12403,22 +12398,19 @@ def _bridge_owner_memories(
     ) is None:
         return 0
     try:
-        # The routed stamp and the derived note are gated by the open store
-        # (athenaeum#3861).
-        with _store_scope_if(True, ctx.knowledge_root, ctx.config):
-            return bridge_owner_memories(
-                auto_memory_files,
-                config=ctx.config,
-                raw_root=ctx.raw_root,
-                index=load_entity_index(
-                    ctx.wiki_root,
-                    resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
-                    reader=ctx.content_reader(),
-                ),
-                person_registry=PersonRegistry(
-                    resolve_person_registry_root(ctx.knowledge_root, ctx.config)
-                ),
-            )
+        return bridge_owner_memories(
+            auto_memory_files,
+            config=ctx.config,
+            raw_root=ctx.raw_root,
+            index=load_entity_index(
+                ctx.wiki_root,
+                resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+                reader=ctx.content_reader(),
+            ),
+            person_registry=PersonRegistry(
+                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 — the bridge must not break the run
         log.warning("owner bridge failed (non-fatal): %s", exc)
         return 0
@@ -12500,17 +12492,14 @@ def _write_transcript_receipts(
                 )
             )
             return
-        # The witnessed-source stamp it writes back to a memory file is gated by the
-        # open store (athenaeum#3861).
-        with _store_scope_if(True, ctx.knowledge_root, ctx.config):
-            stats = write_receipts_for_files(
-                ctx.wiki_root,
-                auto_memory_files,
-                config=ctx.config,
-                projects_root=ctx.projects_root,
-                lock=ctx.lock,
-                sealer=sealer,
-            )
+        stats = write_receipts_for_files(
+            ctx.wiki_root,
+            auto_memory_files,
+            config=ctx.config,
+            projects_root=ctx.projects_root,
+            lock=ctx.lock,
+            sealer=sealer,
+        )
         if stats.flag_off:
             return
         log.info(
@@ -12551,17 +12540,14 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # merge has a fresh grouping to consume. Scope identity is preserved
     # on each record so the tier pipeline and the cluster pass both see
     # the same routing key.
-    # Under a lock the discovery writes the recovered origin session back to the memory
-    # file; that write is gated by the open store (athenaeum#3861).
-    with _store_scope_if(ctx.lock is not None, ctx.knowledge_root, ctx.config):
-        auto_memory_files = discover_auto_memory_files(
-            ctx.knowledge_root,
-            config=ctx.config,
-            projects_root=ctx.projects_root,  # issue athenaeum#1452
-            lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
-            staged_import=ctx.staged_import,  # issue athenaeum#2736
-            reader=ctx.content_reader(),
-        )
+    auto_memory_files = discover_auto_memory_files(
+        ctx.knowledge_root,
+        config=ctx.config,
+        projects_root=ctx.projects_root,  # issue athenaeum#1452
+        lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
+        staged_import=ctx.staged_import,  # issue athenaeum#2736
+        reader=ctx.content_reader(),
+    )
     if not auto_memory_files:
         return None
 

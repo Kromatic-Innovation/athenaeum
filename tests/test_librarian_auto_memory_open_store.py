@@ -13,12 +13,15 @@ unbound, so the assertions can fail.
 A row is a ``(module, function)`` write site, not a whole module: ``librarian.py`` and
 ``merge.py`` also hold other groups' writers, which this group does not own.
 
-``remember_write`` (the MCP entry point of the two ``atomic_write_text`` rows) holds the
-store's facade across its vault and raw writes; its scenario here pins that.
+Rows already bound on develop (a store another step holds, see the PR body): the owner-note
+bridge's ``_stamp_routed`` (``bridge_owner_memories`` holds the raw root's store), the
+origin-session ``_stamp_in_place`` under the run's lock, and ``remember_write``'s vault
+write (it holds the store's facade across its writes). Their scenarios stay as guards.
 """
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator
@@ -29,7 +32,9 @@ from typing import Any
 
 import pytest
 
+from athenaeum._cmd_index import cmd_compile_as_of
 from athenaeum.librarian import (
+    _bridge_owner_memories,
     _compile_auto_memory,
     _run_raw_screen_phase,
     _stamp_unbucketed_auto_memory,
@@ -37,10 +42,11 @@ from athenaeum.librarian import (
     discover_auto_memory_files,
     run,
 )
+from athenaeum.mcp_server import remember_write
 from athenaeum.merge import compile_as_of
 from athenaeum.models import TokenUsage
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import facade_for, wiki_dir
+from athenaeum.storage import facade_for, load_config, wiki_dir
 from athenaeum.storage.runlock import RunLock
 from tests.reader_support import facade_over
 from tests.test_3178_raw_screen_hold import (  # noqa: F401  (the autouse fixture is imported)
@@ -65,7 +71,6 @@ from tests.test_native_memory_source_recovery import (  # noqa: F401  (fixture)
     native_corpus,
 )
 from tests.test_owner_memory_bridge_2690 import (  # noqa: F401  (fixture)
-    _git_commit,
     _write_memory,
     make_env,
 )
@@ -219,13 +224,24 @@ def _bridge_scenario(
 ) -> tuple[Path, Callable[[], None]]:
     env = request.getfixturevalue("make_env")()
     note = _write_memory(env.knowledge, "oat-milk", "I prefer oat milk in coffee.\n")
-    _git_commit(env.knowledge)
-    _detach_readers(env.knowledge, mp)
+    detached = facade_over(env.knowledge)
+    facade_mod._OPEN_FACADES.discard(detached)
+    reader = detached.content_reader()
+    files = discover_auto_memory_files(env.knowledge, reader=reader)
+    ctx = SimpleNamespace(
+        config=load_config(env.knowledge),
+        raw_root=env.knowledge / "raw",
+        wiki_root=env.knowledge / "wiki",
+        knowledge_root=env.knowledge,
+        content_reader=lambda: reader,
+    )
 
     def run_() -> None:
-        code = env.run()  # owner_memory_bridge._stamp_routed: put
-        assert code == 0
-        assert "athenaeum_bridge_routed" in note.read_text(encoding="utf-8") or env.bridge_notes()
+        bridged = _bridge_owner_memories(ctx, files)  # owner_memory_bridge._stamp_routed: put
+        assert bridged == 1
+        assert "athenaeum_bridge_routed" in note.read_text(encoding="utf-8") or list(
+            (env.knowledge / "raw").glob("owner-memory-bridge/*.md")
+        )
 
     return env.knowledge, run_
 
@@ -323,6 +339,43 @@ def _raw_screen_scenario(
     return kb, run_
 
 
+def _cmd_compile_as_of_scenario(
+    tmp_path: Path, mp: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> tuple[Path, Callable[[], None]]:
+    root = request.getfixturevalue("temporal_root")
+    out = root / "scratch" / "asof-2024"
+
+    def run_() -> None:
+        args = argparse.Namespace(path=root, as_of=date(2024, 6, 1), out=out)
+        assert cmd_compile_as_of(args) == 0  # the CLI entry point of the compile_as_of rows
+        assert list(out.glob("auto-*.md"))
+
+    return root, run_
+
+
+def _remember_write_scenario(
+    tmp_path: Path, mp: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> tuple[Path, Callable[[], None]]:
+    vault = tmp_path / "vault"
+    cfg = _cfg(vault)
+    kb = _kb(tmp_path, cfg)
+
+    def run_() -> None:
+        result = remember_write(  # sensitivity_routing.atomic_write_text: put (the vault record)
+            kb / "raw",
+            f"Mail {ROUTED} today.",
+            "sessions",
+            wiki_root=kb / "wiki",
+            sources="user-stated:test",
+            config=cfg,
+            knowledge_root=kb,
+        )
+        assert result.startswith("Saved to ")
+        assert len(_vault_records(vault)) == 1
+
+    return kb, run_
+
+
 _SCENARIOS: dict[str, Scenario] = {
     "_stamp_unclassified_claim_kinds": _stamp_claim_kind_scenario,
     "_stamp_unbucketed_auto_memory": _stamp_bucket_scenario,
@@ -332,6 +385,8 @@ _SCENARIOS: dict[str, Scenario] = {
     "_run_merge_only_phase": _merge_only_scenario,
     "compile_as_of": _compile_as_of_scenario,
     "_run_raw_screen_phase": _raw_screen_scenario,
+    "cmd_compile_as_of": _cmd_compile_as_of_scenario,
+    "remember_write": _remember_write_scenario,
 }
 
 #: What each scenario must show on the unbound branch once the store is hidden: the
@@ -354,6 +409,8 @@ _EXPECTED_ROWS = {
         ("raw_screening.py", "atomic_write_text"),
         ("sensitivity_routing.py", "atomic_write_text"),
     },
+    "cmd_compile_as_of": {("merge.py", "compile_as_of"), ("merge.py", "_route_merged_entry_write")},
+    "remember_write": {("sensitivity_routing.py", "atomic_write_text")},
 }
 
 
@@ -394,7 +451,6 @@ def test_negative_control_unowned_views_are_seen_unbound(
 _WRITING_CALLS = [
     ("_compile_auto_memory", "athenaeum.librarian.merge_clusters_to_wiki"),
     ("_run_merge_only_phase", "athenaeum.librarian.merge_clusters_to_wiki"),
-    ("_bridge_owner_memories", "athenaeum.librarian.bridge_owner_memories"),
 ]
 
 
@@ -505,3 +561,42 @@ def test_entry_point_under_a_store_open_above_the_knowledge_root(
         run_()  # the scenario asserts the pages written
     finally:
         del held
+
+
+def test_the_stamps_reach_a_symlinked_memory_directory(tmp_path: Path) -> None:
+    """The auto-memory scope directories are symlinks into other trees: the stamps still land."""
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    path = elsewhere / "feedback_probe.md"
+    path.write_text("The onboarding flow feels clunky.\n", encoding="utf-8")
+    scope = root / "raw" / "auto-memory"
+    scope.mkdir(parents=True)
+    (scope / "linked").symlink_to(elsewhere, target_is_directory=True)
+    am = SimpleNamespace(claim_kind="", bucket="", path=scope / "linked" / path.name)
+    client = _client('{"claim_kind": "opinion", "bucket": "weekly"}')
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    text = path.read_text(encoding="utf-8")
+    assert "claim_kind: opinion" in text and "bucket: weekly" in text
+
+
+def test_a_store_refusal_on_a_stamp_leaves_the_file_unstamped_and_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stamping passes never raise: a refusal on one file is logged and the pass goes on."""
+    from athenaeum.storage import local
+
+    def _refuse(*_a: Any, **_k: Any) -> str:
+        raise local.LocalRefusal("refused")
+
+    monkeypatch.setattr("athenaeum.claim_kind.stamp_claim_kind", _refuse)
+    monkeypatch.setattr("athenaeum.decay_bucket.stamp_decay_bucket", _refuse)
+    root = tmp_path / "knowledge"
+    path = _memory_file(root)
+    am = SimpleNamespace(claim_kind="", bucket="", path=path)
+    client = _client("{}")
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    assert am.claim_kind == "" and am.bucket == ""
