@@ -377,7 +377,7 @@ def test_match_route_has_one_production_caller():
 
 
 def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_path) -> None:
-    """A store open at <root> and a wiki at <root>/knowledge/wiki (athenaeum#3911, #3956)."""
+    """A store open at <root> and a wiki at <root>/knowledge/wiki (athenaeum#3911, athenaeum#3956)."""
     from athenaeum.relevance_policy import load_relevance_policy, policy_hash_token
 
     wiki = tmp_path / "knowledge" / "wiki"
