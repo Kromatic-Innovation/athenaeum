@@ -97,7 +97,7 @@ using the writer's classification as an input.
 
 | Symbol | Lane | Today | Replacement |
 |---|---|---|---|
-| `src/athenaeum/merge.py:_route_merged_entry_write` | wb10-merge-dedupe | Calls `classify_inference_taint`; if tainted, writes the page to `off_corpus_store` itself, else to the wiki. With off-corpus unconfigured it writes the tainted page to the corpus and logs a warning. | Taint becomes a classifier input to the page write; the seam routes the erasure class. The unconfigured fallback is a ruling to preserve or change; see section 9. Step 3. |
+| `src/athenaeum/merge.py:_route_merged_entry_write` | wb10-merge-dedupe | Calls `classify_inference_taint`; if tainted, writes the page to `off_corpus_store` itself, else to the wiki. With off-corpus unconfigured it writes the tainted page to the corpus and logs a warning. | Taint becomes a classifier input to the page write; the seam routes the erasure class. Operator ruling (athenaeum#3526): with off-corpus unconfigured the tainted write is refused, not written to the corpus; see section 9. Step 3. |
 | `src/athenaeum/merge.py:_off_corpus_erasure_class_slugs` | wb10-merge-dedupe | Lists off-corpus slugs to feed the taint check. | Supplies the classifier's input set. Step 3. |
 | `src/athenaeum/answers.py:ingest_answers` | wb06-answers | Classifies a re-ingested answer by provenance (`classify_by_provenance`) and writes it under `off_corpus_root(...)/answers/` itself, or to raw intake with a warning. | Provenance class becomes a classifier input to the raw write; the seam routes it. Step 3. |
 | `src/athenaeum/decay_sweep.py:build_sweep_report` | wb09-retire-erasure | Decides per page that the retention pack makes it erasure-class and queues it for off-corpus routing. | Stays the classifier (what is erasure-class). Step 3. |
@@ -293,14 +293,17 @@ requires an open store).
    on every tier-3 compile before the body is written. In the default (not fully
    enforced) mode it parks every removed token on the contacts surface through
    `park_suspect`; fully enforced, it also files passing tokens with
-   `pii.record_contact_value` and `_mirror_contact_value`. Demoting it to a backfill changes behaviour
-   unless the seam's page screen removes the same email and phone tokens. Step
-   5 needs that shown first, or an operator ruling.
+   `pii.record_contact_value` and `_mirror_contact_value`. Demoting it to a
+   backfill changes behaviour unless the seam's page screen removes the same
+   email and phone tokens. **Operator ruling (athenaeum#3526):** step 5 must first
+   prove, by test, that the store's screen removes the same tokens from a
+   compiled page; only then is it demoted.
 4. **Two writers keep a "reversible default".** `merge._route_merged_entry_write`
    and `answers.ingest_answers` write tainted content into the ordinary corpus,
-   with a warning, when off-corpus is not configured. Moving the route into the
-   seam has to either keep that fallback or refuse; that is an operator ruling
-   for step 3.
+   with a warning, when off-corpus is not configured. **Operator ruling
+   (athenaeum#3526):** refuse the tainted write when off-corpus is not
+   configured. Step 3 removes the fallback; this is a deliberate behaviour
+   change for deployments without off-corpus.
 5. **Two of the four named scrubbers are CLI-only.** `scrub_pending_merges` and
    `_scrub_merge_sidecar` run only from commands; the compile pair in finding 3
    runs on every compile.
@@ -325,8 +328,8 @@ is by dependency.
    Scope: `merge.py`, `answers.py`, `decay_sweep.py`, `retire_targets.py`,
    `verdicts.py`, `pii_verdicts.py`, `off_corpus.py`. Tests:
    `tests/test_no_caller_side_routing.py`, `tests/test_erasure.py`,
-   `tests/test_erasure_wiring.py`. Needs the operator ruling in finding 4
-   before it is built. After 2.
+   `tests/test_erasure_wiring.py`. Builds the finding 4 ruling: a tainted
+   write with off-corpus unconfigured is refused. After 2.
 4. **Privacy seam (4a/5): contact-field writes through declared routes.** Scope:
    `pii.py` write functions, `corrections.py`, `librarian.py` contact writers,
    `contact_record_fold.py`, `contact_record_repair.py`, `pii_attribution.py`
@@ -339,7 +342,8 @@ is by dependency.
 5. **Privacy seam (4b/5): contact-field read join through the facade.** Scope:
    `pii.py` read functions, `mcp_server.py` sensitive reads. After 4.
 6. **Privacy seam (5/5): scrubbers to backfills.** Scope: `pending_merges_pii.py`,
-   `_cmd_storage.py` (`_scrub_merge_sidecar`), `_cmd_merges.py`, and, only with
-   the finding 3 evidence or ruling, `pii_attribution.py` and `tiers.py`. Tests:
+   `_cmd_storage.py` (`_scrub_merge_sidecar`), `_cmd_merges.py`, and, per the
+   finding 3 ruling, `pii_attribution.py` and `tiers.py` only after a test
+   proves the store's screen removes the same tokens from a compiled page. Tests:
    `tests/test_scrubbers_are_backfills.py`. Needs every merge-proposal write on
    the facade (athenaeum#3225). Last.
