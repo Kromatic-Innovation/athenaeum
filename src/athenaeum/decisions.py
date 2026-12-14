@@ -1632,19 +1632,25 @@ def collect_unframed_decisions(
     return decisions
 
 
-def _store_decisions(knowledge_root: Path) -> list[dict]:
+def _store_decisions(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> list[dict]:
     """Items of every other store the owner may answer for (fail-soft read)."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import resolve_owner_asserter
     from athenaeum.storage import load_config
 
     try:
-        config = load_config(knowledge_root)
+        config = load_config(knowledge_dir)
         # athenaeum#3486 disposition: the per-store queue listing runs as the owner (the
         # call is already owner-only by ``answer`` rights); a restricted caller never
         # reaches it, and the tool's per-vault gate decides which values leave.
         with internal_listing():
             return collect_store_decisions(
-                knowledge_root, config, resolve_owner_asserter(config)
+                knowledge_dir, config, resolve_owner_asserter(config)
             )
     except Exception as exc:  # noqa: BLE001 - the personal listing must still come back
         log.warning("store decisions: skipped (%s)", type(exc).__name__)
