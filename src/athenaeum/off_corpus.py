@@ -316,7 +316,7 @@ def query_off_corpus(
             query,
             oc_cache,
             n=top_k,
-            wiki_root=root,
+            wiki_store=root,
             caller_audience=caller_audience,
             type_filter=type_filter,
         )

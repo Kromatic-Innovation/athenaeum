@@ -643,7 +643,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             args.query,
             query_cache,
             n=args.top_k,
-            wiki_root=wiki_root,
+            wiki_store=wiki_root,
             caller_audience=caller_audience,
             as_of=as_of,
             type_filter=type_filter,
@@ -778,7 +778,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             excluded_suffix = _excluded_suffix_for_hit(
                 page_path,
                 fm,
-                knowledge_root=knowledge_root,
+                store=knowledge_root,
                 config=cfg,
                 indexes=excluded_indexes,
                 usage_classes=getattr(args, "usage_class", None) or None,
