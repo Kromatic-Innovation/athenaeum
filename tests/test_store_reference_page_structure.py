@@ -46,7 +46,24 @@ def test_refuses_no_store_at_all() -> None:
         default_page_recompile_ledger_path()
 
 
-def test_a_never_raising_lookup_degrades_to_none_on_a_seam_refusal(store: Any, tmp_path: Path) -> None:
+def test_a_never_raising_lookup_degrades_to_none_on_a_seam_refusal(
+    store: Any, tmp_path: Path
+) -> None:
     assert resolve_page_meta_by_uid(store, "abc12345") is None
     assert resolve_page_meta_by_uid(store, "abc12345", wiki_root=tmp_path / "wiki") is None
     assert resolve_page_meta_by_uid(None, "abc12345") is None
+
+
+def test_an_explicit_ledger_path_never_reaches_the_seam(store: Any, tmp_path: Path) -> None:
+    """A ``ledger_path`` inside a store location is read as given, with no store resolved."""
+    from athenaeum.page_recompile_plan import find_plan_record
+
+    inside = tmp_path / "wiki" / "kb" / "ledger.jsonl"
+    inside.parent.mkdir(parents=True)
+    inside.write_text('{"kind": "plan", "id": "p1"}\n', encoding="utf-8")
+    odd_root = tmp_path / "wiki" / "kb"  # inside the store's wiki, but not its root
+
+    assert read_page_recompile_ledger(odd_root, ledger_path=inside) == [
+        {"kind": "plan", "id": "p1"}
+    ]
+    assert find_plan_record("p1", odd_root, ledger_path=inside) == {"kind": "plan", "id": "p1"}

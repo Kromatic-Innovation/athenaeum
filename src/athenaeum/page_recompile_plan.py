@@ -1219,11 +1219,11 @@ def read_page_recompile_ledger(
     Same tolerant-reader contract as
     :func:`athenaeum.auto_apply_proposals.read_auto_apply_proposals_ledger`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     try:
         raw_bytes = read_file(target)
     except AccessDenied:
@@ -1264,11 +1264,11 @@ def append_plan_record(
     Writes exactly one line to the ledger and touches nothing else -- in
     particular, no page.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     plan_id = plan.plan_id()
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
@@ -1293,10 +1293,10 @@ def find_plan_record(
     Last, not first: the ledger is append-only, so a re-planned page's newer
     record is the current one.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") == PLAN_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
@@ -1332,11 +1332,11 @@ def record_apply_refusal(
     record back, pinned to *content_hash*, exactly as it already reads an
     invalid :data:`PLAN_KIND` record.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
         "kind": APPLY_REFUSAL_KIND,
@@ -1382,11 +1382,11 @@ def undone_page_skip_reason(
     :func:`find_plan_record` applies: a page that was undone, re-planned,
     re-applied and undone again is governed by its most recent undo.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") != UNDO_KIND:
             continue
         restored = record.get("restored")
@@ -1459,11 +1459,11 @@ def invalid_plan_skip_reason(
     skip: the ledger is append-only, so the newest word on a given hash is
     the one that governs.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         kind = record.get("kind")
         if kind == PLAN_KIND:
             plan_dict = record.get("plan")
@@ -1502,10 +1502,10 @@ def read_label_cache(
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, dict[str, Any]]:
     """Unit hash -> the last label recorded for it (AC1's memo)."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     cache: dict[str, dict[str, Any]] = {}
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") != LABEL_KIND:
             continue
         label = record.get("label")
