@@ -76,10 +76,14 @@ memory_class_backfill,discover_wiki_pages,legacy_path,1
 memory_class_backfill,discover_wiki_pages,param:wiki_root,1
 owner_memory_bridge,bridge_owner_memories,legacy_path,1
 owner_memory_bridge,bridge_owner_memories,param:raw_root,1
+pending_merges,classify_write_kind,legacy_path,1
+pending_merges,find_identity_pages,legacy_path,1
+pending_merges,resolve_target_page,legacy_path,1
 person_hints,build_person_hints,legacy_path,1
 person_hints,build_person_hints,param:wiki_root,1
 pii,_UidPageLocator.__init__,legacy_path,1
 pii,_UidPageLocator.__init__,param:wiki_root,1
+pii,_append_jsonl_line,legacy_path,1
 pii,_apply_retention_action,legacy_path,1
 pii,_apply_retention_action,param:knowledge_root,1
 pii,_entity_page_type,legacy_path,1
@@ -146,3 +150,4 @@ registry,build_registry,legacy_path,1
 registry,build_registry,param:wiki_root,1
 registry,lookup_body_email,legacy_path,1
 registry,lookup_body_email,param:knowledge_root,1
+wiki_dedupe,discover_wiki_dedupe_candidates,legacy_path,1
