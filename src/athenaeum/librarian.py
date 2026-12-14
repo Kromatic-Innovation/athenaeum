@@ -8282,16 +8282,22 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
         ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
     )
     _shape_rules_calls_before = ctx.usage.api_calls
-    summary = run_shape_rule_phase(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        config=ctx.config,
-        deadline_check=_deadline_check,
-        dry_run=ctx.dry_run,
-        unclaimed_candidates=unclaimed_candidates,
-        cache_dir=_resolve_cache_dir(ctx.cache_dir),
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The correction batch write, the disposition prune, the raw-file retirement and
+    # the exempt-manifest and ledger appends are gated by the open store
+    # (athenaeum#3862).
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        summary = run_shape_rule_phase(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            config=ctx.config,
+            deadline_check=_deadline_check,
+            dry_run=ctx.dry_run,
+            unclaimed_candidates=unclaimed_candidates,
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
+        )
     assert ctx.usage.api_calls == _shape_rules_calls_before, (
         "shape-rule phase must make zero LLM calls (issue athenaeum#901) -- "
         f"api_calls moved from {_shape_rules_calls_before} to {ctx.usage.api_calls}"
@@ -9511,17 +9517,23 @@ def _run_correction_phase(ctx: RunContext) -> None:
 
     index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
     _corrections_calls_before = ctx.usage.api_calls
-    summary = run_correction_phase(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        index=index,
-        config=ctx.config,
-        escalate_one=_escalate_one,
-        deadline_check=_deadline_check,
-        dry_run=ctx.dry_run,
-        cache_dir=_resolve_cache_dir(ctx.cache_dir),
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The handoff, the parked-corrections update, the batch retirement, the exempt
+    # manifest, the ledger appends and the escalation callback's writes are gated by the
+    # open store (athenaeum#3862).
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        summary = run_correction_phase(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            index=index,
+            config=ctx.config,
+            escalate_one=_escalate_one,
+            deadline_check=_deadline_check,
+            dry_run=ctx.dry_run,
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
+        )
     assert ctx.usage.api_calls == _corrections_calls_before, (
         "field-correction phase must make zero LLM calls (issue athenaeum#797) — "
         f"api_calls moved from {_corrections_calls_before} to {ctx.usage.api_calls}"
