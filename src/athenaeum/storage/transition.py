@@ -170,7 +170,7 @@ def _live_root(path: str) -> StorageFacade | None:
 
 
 def _mounted(relative: list[str]) -> bool:
-    """Whether the path *relative* to a default location's root lies in a directory a namespace mounts.
+    """Whether *relative*, a path under a default location's root, is in a mounted directory.
 
     ``KNOWLEDGE_ROOT_LAYOUT`` mounts ``wiki/`` and ``raw/`` and, at the root itself, only
     the named ledger and config directories and the named state and config files. Any
@@ -294,8 +294,10 @@ def merge_legacy(
     *store* is the converted parameter (a path there stands for *kind*); the three
     keywords are the old ones, passed on as the function received them. Raises
     :class:`TypeError` when *store* and a legacy keyword are both given, when the
-    legacy keywords name different stores, and when none is given. A function whose
-    old parameter was optional tests for ``None`` before calling this.
+    legacy keywords name different stores, and when none is given. With no store open,
+    a ``knowledge_root`` and its own ``wiki`` and ``raw`` directories (or those two
+    alone) are not different stores: they resolve to one detached store over the root.
+    A function whose old parameter was optional tests for ``None`` before calling this.
     """
     legacy: list[tuple[Kind, StoreArg]] = []
     if knowledge_root is not None:
@@ -314,8 +316,39 @@ def merge_legacy(
     first = resolved[0][1]
     for name, other in resolved[1:]:
         if other.store is not first.store:
+            one = _one_knowledge_root(legacy, resolved)
+            if one is not None:
+                return one
             raise TypeError(f"{resolved[0][0]}= and {name}= name different stores (athenaeum#3940)")
     return first
+
+
+def _one_knowledge_root(
+    legacy: list[tuple[Kind, StoreArg]], resolved: list[tuple[Kind, Resolved]]
+) -> Resolved | None:
+    """The detached store over the one knowledge root that *legacy* paths all describe.
+
+    With no store open, ``raw_root=<k>/raw``, ``wiki_root=<k>/wiki`` and
+    ``knowledge_root=<k>`` each resolve to a store of their own, though they name one
+    directory tree (athenaeum#3956). They are one store when every value is a path, every
+    one resolved to a detached store, and each ``wiki``/``raw`` directory sits directly
+    under the ``knowledge_root``, or under the same directory when none is given. The
+    result is a detached store over that root, with the knowledge-root layout.
+    """
+    roots: list[str] = []
+    for (name, value), (_, got) in zip(legacy, resolved):
+        if isinstance(value, StorageFacade) or got.store._detached is None:
+            return None
+        path = os.path.abspath(os.fspath(value))
+        if name != "knowledge_root":
+            if os.path.basename(path) != _SUBDIR[name]:
+                return None
+            path = os.path.dirname(path)
+        roots.append(path)
+    if not all(_names(root, roots[0]) == [] for root in roots[1:]):
+        return None
+    store = _detached_facade(Path(roots[0]), KNOWLEDGE_ROOT_LAYOUT)
+    return Resolved(store, None if resolved[0][0] == "knowledge_root" else DEFAULT_ADAPTER_NAME)
 
 
 def legacy_path(store_or_resolved: StorageFacade | Resolved, kind: Kind) -> Path:
@@ -333,7 +366,13 @@ def legacy_path(store_or_resolved: StorageFacade | Resolved, kind: Kind) -> Path
     else:
         store, location = store_or_resolved, None
     root = store._knowledge_root
-    if kind == "knowledge_root" or store._detached is not None:
+    if kind == "knowledge_root":
+        return Path(root)
+    if store._detached is not None:
+        # A detached store over a whole knowledge root (merge_legacy's one-root case)
+        # keeps wiki/ and raw/ under it; any other detached store is the directory itself.
+        if store._locations[DEFAULT_ADAPTER_NAME].layout is KNOWLEDGE_ROOT_LAYOUT:
+            return Path(root) / _SUBDIR[kind]
         return Path(root)
     if location is not None and location != DEFAULT_ADAPTER_NAME:
         loc = store._locations[location]
