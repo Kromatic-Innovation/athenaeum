@@ -829,13 +829,14 @@ def _warn_wiki_fallback_engaged_once(n_candidates: int) -> None:
 
 
 def find_wiki_page_clusters(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     threshold: float,
     embedding_provider: EmbeddingProvider | None = None,
     config: dict[str, Any] | None = None,
     out_embeddings: dict[str, list[float]] | None = None,
     cache_dir: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
 
@@ -855,8 +856,10 @@ def find_wiki_page_clusters(
     the storage-adapter merge-eligibility policy (athenaeum#429) is honored; ``None``
     keeps behavior byte-identical.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     files = discover_wiki_dedupe_candidates(
-        wiki_root, config=config, reader=content_reader_for(wiki_root.parent, config)
+        wiki_path, config=config, reader=content_reader_for(wiki_path.parent, config)
     )
     if len(files) < 2:
         return []
@@ -876,7 +879,7 @@ def find_wiki_page_clusters(
         reuse = _load_pair_reuse(cache_dir, scope, page_keys, threshold)
     clusters = cluster_auto_memory_files(
         files,
-        indexed_roots=[wiki_root],
+        indexed_roots=[wiki_path],
         threshold=threshold,
         embeddings=embeddings,
         embedder_sources=embedder_sources,
@@ -884,16 +887,17 @@ def find_wiki_page_clusters(
     )
     if reuse is not None and cache_dir is not None:
         _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
-    clusters = _split_rejected_pairs(clusters, files, wiki_root, config=config)
+    clusters = _split_rejected_pairs(clusters, files, wiki_path, config=config)
     return [c for c in clusters if len(c.member_paths) >= 2]
 
 
 def _split_rejected_pairs(
     clusters: list[Cluster],
     files: Sequence[AutoMemoryFile],
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[Cluster]:
     """Drop a cluster member whenever it and another member of the SAME
     cluster are linked by a still-in-force ``merge_rejected_with:`` (issue
@@ -929,15 +933,17 @@ def _split_rejected_pairs(
     function's caller, which already drops every size-1 cluster for the
     same "no signal" reason).
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.prior_rulings import rejection_still_binds
 
     def _still_binding(name_i: str, name_j: str) -> bool:
-        return rejection_still_binds(wiki_root, name_i, name_j, config=config)
+        return rejection_still_binds(wiki_path, name_i, name_j, config=config)
 
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
         try:
-            wiki_resolved = local.probe(wiki_root).resolved
+            wiki_resolved = local.probe(wiki_path).resolved
             relpath = local.probe(am.path).resolved.relative_to(wiki_resolved).as_posix()
         except ValueError:
             relpath = am.path.name
@@ -1133,7 +1139,7 @@ def _queue_cross_store_question(
 
 
 def propose_wiki_page_merges(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     threshold: float | None = None,
@@ -1146,6 +1152,7 @@ def propose_wiki_page_merges(
     deadline: float | None = None,
     out_stop: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict[str, Any]]:
     """Compare candidate duplicate wiki pages via the five-verdict comparator.
 
@@ -1243,21 +1250,23 @@ def propose_wiki_page_merges(
         plus a ``batch_ref`` key naming the ONE queue item this pair's
         request ended up in — never a synthetic extra row.
     """
-    resolved_config = config if config is not None else load_config(knowledge_root)
-    wiki_root = knowledge_root / "wiki"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    resolved_config = config if config is not None else load_config(knowledge_path)
+    wiki_root = knowledge_path / "wiki"
     if not local.probe(wiki_root).is_dir:
         return []
 
     resolved_threshold = (
         threshold
         if threshold is not None
-        else resolve_cluster_threshold(knowledge_root, resolved_config)
+        else resolve_cluster_threshold(knowledge_path, resolved_config)
     )
 
     files = discover_wiki_dedupe_candidates(
         wiki_root,
         config=resolved_config,
-        reader=content_reader_for(knowledge_root, resolved_config),
+        reader=content_reader_for(knowledge_path, resolved_config),
     )
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
@@ -1460,12 +1469,12 @@ def propose_wiki_page_merges(
             t1_provider = ""
         t1_screen = ClusterScreenContext(
             wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            knowledge_root=knowledge_path,
             provider=t1_provider,
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(knowledge_root)
+        t1_manifest = load_authority_manifest_for_pipeline(knowledge_path)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
@@ -1496,7 +1505,7 @@ def propose_wiki_page_merges(
     begin_content_relation_unavailable_tracking()
     # athenaeum#2619: a merge never crosses a surface, so a pair whose two pages
     # live on different surfaces is never proposed.
-    surface_locator = locator_for(knowledge_root / "wiki", config)
+    surface_locator = locator_for(knowledge_path / "wiki", config)
     try:
         for cluster in clusters:
             heartbeat.tick(cluster.cluster_id)

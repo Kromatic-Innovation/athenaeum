@@ -73,6 +73,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.comparator import ComparatorPage, CompareOutcome, page_from_text, record_comparison
 from athenaeum.config import resolve_reasoning_tier_auditing_enabled
 from athenaeum.models import AutoMemoryFile, TokenUsage
@@ -327,7 +328,8 @@ def run_cluster_comparator(
     *,
     cluster_id: str = "",
     screen: ClusterScreenContext | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     lock: "RunLock | None" = None,
 ) -> ClusterComparatorResult:
     """Run the comparator over one auto-memory cluster's members.
@@ -412,6 +414,12 @@ def run_cluster_comparator(
             ran) and reached :func:`~athenaeum.comparator.record_comparison`
             while *wiki_root* or *lock* was still ``None``.
     """
+    res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
+    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
     pair_count = planned_pair_count(members)
 
     # Issue athenaeum#1257: T1's own knob, read ONCE per cluster rather than
@@ -445,8 +453,8 @@ def run_cluster_comparator(
             authority_manifest=authority_manifest,
             fallback_client=client,
         ):
-            root_a = wiki_root if wiki_root is not None else auto_memory_root(member_a)
-            root_b = wiki_root if wiki_root is not None else auto_memory_root(member_b)
+            root_a = wiki_path if wiki_path is not None else auto_memory_root(member_a)
+            root_b = wiki_path if wiki_path is not None else auto_memory_root(member_b)
             screened_out.append(
                 (
                     page_id_for_path(member_a.path, root=root_a),
@@ -455,7 +463,7 @@ def run_cluster_comparator(
             )
             continue
 
-        if wiki_root is None or lock is None:
+        if wiki_path is None or lock is None:
             raise ValueError(
                 "run_cluster_comparator: a cluster-domain pair reached "
                 "record_comparison without both wiki_root= and an "
@@ -470,10 +478,10 @@ def run_cluster_comparator(
                 "both wiki_root= and lock= through."
             )
 
-        page_a = page_from_auto_memory_file(member_a, root=wiki_root)
-        page_b = page_from_auto_memory_file(member_b, root=wiki_root)
+        page_a = page_from_auto_memory_file(member_a, root=wiki_path)
+        page_b = page_from_auto_memory_file(member_b, root=wiki_path)
         record = record_comparison(
-            wiki_root,
+            wiki_path,
             _json_safe_page(page_a),
             _json_safe_page(page_b),
             client=client,
