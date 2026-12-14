@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum import storage
+from athenaeum.schema_text import _MISSING
 
 if TYPE_CHECKING:
     from athenaeum.storage import HistoryUnavailable, Ref, StorageFacade
@@ -323,7 +324,7 @@ def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], wh
 
 def check_copy_destination(
     dest: Path,
-    store: storage.StoreArg | None = None,
+    store: storage.StoreArg = _MISSING,
     *,
     what: str = "templates",
     knowledge_root: storage.LegacyKnowledgeRoot = None,

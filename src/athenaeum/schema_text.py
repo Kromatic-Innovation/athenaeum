@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Literal, overload
+from typing import Any, Literal, overload
 
 from athenaeum import storage
 from athenaeum.prompt_safety import defang_tag
@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 # too-long or accidentally-appended fragment (truncate, do not drop) so it
 # cannot silently inflate every classify/create call.
 _SCHEMA_FRAGMENT_MAX_CHARS = 8192
+
+#: Default of a converted ``store`` parameter whose old path parameter was required, so an
+#: omitted argument is told apart from an explicit ``None`` (athenaeum#3899).
+_MISSING: Any = object()
 
 
 def _load_schema_text(
@@ -52,10 +56,9 @@ def _load_schema_text(
     A fragment with no fence markers that is under the cap (both shipped
     defaults) renders byte-identically to before.
     """
-    wiki = _wiki_path(store, wiki_root)
     try:
-        data = storage.wiki_view(wiki).schema.read(filename)
-    except OSError:
+        data = storage.wiki_view(_wiki_path(store, wiki_root)).schema.read(filename)
+    except (OSError, TypeError):
         return ""
     if data is None:
         return ""
@@ -92,6 +95,8 @@ def _wiki_path(
     *store* is the converted parameter, *legacy* its old keyword. With neither given the
     result is ``None`` for an *optional* parameter, else the seam's ``TypeError``.
     """
+    if store is _MISSING:
+        store = None
     if store is None and legacy is None and optional:
         return None
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=legacy)

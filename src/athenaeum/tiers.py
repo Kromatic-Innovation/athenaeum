@@ -190,6 +190,7 @@ from athenaeum.relevance_policy import (
     policy_category_descriptions,
 )
 from athenaeum.schema_text import (  # noqa: F401
+    _MISSING,
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
     _wiki_path,
@@ -403,7 +404,7 @@ _ATTRIBUTED_SCHEMA_FRAGMENTS = ("observation-filter.md", "_entity-template.md")
 
 
 def schema_fragment_state(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> dict[str, tuple[str, bool]]:
     """Report the live vs. shipped-default state of each attributed schema fragment.
 
@@ -3391,7 +3392,6 @@ def parse_tier2_entities(
     the placeholder/type/access/owner-routing handling ordinary create-shaped
     items go through below.
     """
-    wiki = _wiki_path(store, wiki_root, optional=True)
     text = text.strip()
 
     # athenaeum#476: a response truncated at the output-token budget dropped every
@@ -3463,9 +3463,7 @@ def parse_tier2_entities(
     # import keeps pydantic off ``import tiers`` (the recall hot-path graph).
     from athenaeum.llm_schemas import observe_tier2_classify
 
-    observe_tier2_classify(
-        items, call_site="tiers.parse_tier2_entities", wiki_root=wiki
-    )
+    observe_tier2_classify(items, call_site="tiers.parse_tier2_entities")
 
     person_candidate_by_uid: dict[str, dict[str, str]] = {
         c["uid"]: c
@@ -4566,7 +4564,7 @@ def attach_contradiction_writeback_copy(
     escalation: EscalationItem,
     *,
     existing_path: Path,
-    store: storage.StoreArg | None = None,
+    store: storage.StoreArg = _MISSING,
     observations: str,
     existing_body: str,
     wiki_root: storage.LegacyWikiRoot = None,
@@ -6296,7 +6294,6 @@ def parse_merge_ops_response(
     ``(applied_body, None, False)`` — including the dedup no-op case (an
     empty ops list leaves the body unchanged).
     """
-    wiki = _wiki_path(store, wiki_root, optional=True)
     if stop_reason == "max_tokens":
         log.warning(
             "%s page=%s source=%s cause=max_tokens — patch-mode response "
@@ -6437,9 +6434,7 @@ def parse_merge_ops_response(
             # keeps pydantic off ``import tiers`` (the recall hot-path graph).
             from athenaeum.llm_schemas import observe_tier3_merge_ops
 
-            observe_tier3_merge_ops(
-                ops, call_site="tiers.parse_merge_ops_response", wiki_root=wiki
-            )
+            observe_tier3_merge_ops(ops, call_site="tiers.parse_merge_ops_response")
             try:
                 applied = define_dangling_footnotes(
                     existing_body, apply_merge_ops(existing_body, ops), source_ref
@@ -7373,7 +7368,7 @@ def _perform_oversize_log_demote(
 
     try:
         _record_retired_name(
-            wiki,
+            store,
             RetiredNameRecord(
                 uid=uid,
                 name=name,
@@ -7381,6 +7376,7 @@ def _perform_oversize_log_demote(
                 demoted_to=str(dest),
                 demoted_on=date.today().isoformat(),
             ),
+            wiki_root=wiki_root,
         )
     except (*_STORE_IO_ERRORS, UnicodeDecodeError):
         log.error(
@@ -7480,7 +7476,7 @@ def check_page_size_gate(
     ):
         try:
             dest = _perform_oversize_log_demote(existing_path, store, config, wiki_root=wiki_root)
-        except OSError:
+        except (OSError, TypeError):
             log.warning(
                 "oversize-page-gate: log_demote of %s raised -- falling "
                 "back to review (issue athenaeum#1248)",

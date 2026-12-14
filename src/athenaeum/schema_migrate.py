@@ -44,7 +44,7 @@ from typing import Any
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import parse_frontmatter
-from athenaeum.schema_text import _wiki_path
+from athenaeum.schema_text import _MISSING, _wiki_path
 
 log = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ class MigrateReport:
 
 
 def discover_wiki_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> list[Path]:
     """Every page under *wiki_root*, sorted; ``[]`` when *wiki_root* is missing.
 
@@ -170,7 +170,7 @@ def _read(
             return None
         # ``Path.read_text`` semantics: UTF-8, universal newlines.
         return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except (OSError, UnicodeDecodeError, storage.BackendKeyError) as exc:
+    except (OSError, UnicodeDecodeError, TypeError, storage.BackendKeyError) as exc:
         log.warning("schema migrate: unreadable page %s: %s", path, exc)
         return None
 
@@ -205,7 +205,7 @@ def _plan_page(meta: dict[str, Any]) -> tuple[int | None, dict[str, Any]]:
 
 
 def build_migrate_report(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> MigrateReport:
     """Scan *wiki_root* and decide the eager-migration outcome for every page.
 

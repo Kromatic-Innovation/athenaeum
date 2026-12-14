@@ -42,7 +42,7 @@ from athenaeum.models import (
 )
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.pii import CONTACT_FRONTMATTER_FIELDS
-from athenaeum.schema_text import _wiki_path
+from athenaeum.schema_text import _MISSING, _wiki_path
 from athenaeum.schemas import KNOWN_TYPES
 
 #: The set of frontmatter field NAMES this module will never report in an
@@ -75,7 +75,7 @@ class EntityClassInfo:
 
 
 def declared_entity_classes(
-    store: storage.StoreArg | None = None,
+    store: storage.StoreArg = _MISSING,
     *,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> frozenset[str]:
@@ -103,7 +103,7 @@ def declared_entity_classes(
 
 
 def resolve_entity_classes(
-    store: storage.StoreArg | None = None,
+    store: storage.StoreArg = _MISSING,
     *,
     caller_audience: set[str] | None = None,
     include_split: bool = False,
@@ -208,7 +208,7 @@ _RESOLVED_CACHE: dict[
 
 
 def resolve_entity_classes_cached(
-    store: storage.StoreArg | None = None,
+    store: storage.StoreArg = _MISSING,
     *,
     caller_audience: set[str] | None = None,
     include_split: bool = False,
