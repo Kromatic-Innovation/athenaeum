@@ -119,9 +119,16 @@ STALE_KIND = "stale"
 BackfillAction = Literal["auto", "ask"]
 
 
-def default_dimension_proposals_ledger_path(wiki_root: Path) -> Path:
+def default_dimension_proposals_ledger_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default ledger path: ``<wiki_root>/_dimension_proposals.jsonl``."""
-    return Path(wiki_root) / DIMENSION_PROPOSALS_LEDGER_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / DIMENSION_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(dimension_name: str, key: ShapeKey) -> str:
@@ -152,7 +159,10 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_dimension_proposals_ledger(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
@@ -162,7 +172,7 @@ def read_dimension_proposals_ledger(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(wiki_root)
+        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -186,7 +196,10 @@ def read_dimension_proposals_ledger(
 
 
 def list_pending_dimension_proposals(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Drafted dimension proposals awaiting ratification.
 
@@ -211,7 +224,7 @@ def list_pending_dimension_proposals(
     :func:`athenaeum.decisions.dimension_proposal_to_decision`'s caller)
     inherits the exclusion with no change on its side.
     """
-    records = read_dimension_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     resolved = _resolved_ids(records)
     stale = stale_proposal_ids(records)
     return [
@@ -229,11 +242,12 @@ def stale_proposal_ids(records: list[dict[str, Any]]) -> set[str]:
 
 
 def mark_proposals_stale_for_decision(
-    wiki_root: Path,
+    store: storage.StoreArg,
     decision_id: str,
     *,
     reason: str,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[str]:
     """Stale-mark every PENDING proposal whose backfill plan cited *decision_id*
     (issue athenaeum#2017 AC5).
@@ -251,7 +265,7 @@ def mark_proposals_stale_for_decision(
     pending cites *decision_id*, or everything that does was already
     marked).
     """
-    records = read_dimension_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     resolved = _resolved_ids(records)
     already_stale = {
         str(r.get("id"))
@@ -261,7 +275,7 @@ def mark_proposals_stale_for_decision(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(wiki_root)
+        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     newly_marked: list[str] = []
     for r in records:
@@ -540,12 +554,13 @@ class DimensionProposalRunSummary:
 def run_dimension_proposal_drafting(
     shapes: list[MinedShape],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     coord_origins_by_pair: dict[str, dict[str, str]] | None = None,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DimensionProposalRunSummary:
     """Detect + draft (AC1/AC2): triggered shapes -> drafted, ledgered proposals.
 
@@ -569,7 +584,6 @@ def run_dimension_proposal_drafting(
     persistence call at all.
     """
     summary = DimensionProposalRunSummary()
-    wiki_root = Path(wiki_root)
     origins_by_pair = coord_origins_by_pair or {}
 
     triggered = [s for s in shapes if s.triggered]
@@ -577,7 +591,7 @@ def run_dimension_proposal_drafting(
     if not triggered:
         return summary
 
-    records = read_dimension_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     resolved_ids = _resolved_ids(records)
     pending_ids = {
         str(r.get("id"))
@@ -588,7 +602,7 @@ def run_dimension_proposal_drafting(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(wiki_root)
+        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
     )
 
     for shape in triggered:
