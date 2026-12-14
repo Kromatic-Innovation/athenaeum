@@ -1084,7 +1084,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    # The knowledge root until an apply opens its store (a dry run opens none).
+    # The knowledge root; an apply opens its store below, a dry run opens none.
     store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
@@ -1095,7 +1095,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
             return refused
         # Open the store of the knowledge root so the record, page, rename and
         # pending-merge sidecar writes below are gated by it (athenaeum#3853).
-        store = facade_for(knowledge_root, config)
+        facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: consult the adjudicated allowlist BEFORE planning
     # anything, so a value the operator has already ruled is not PII is never
@@ -1233,7 +1233,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
-    # The knowledge root until an apply opens its store (a dry run opens none).
+    # The knowledge root; an apply opens its store below, a dry run opens none.
     store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
@@ -1244,7 +1244,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             return refused
         # Open the store of the knowledge root so the record, page, rename and
         # pending-merge sidecar writes below are gated by it (athenaeum#3853).
-        store = facade_for(knowledge_root, config)
+        facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: same allowlist consultation as the single-page path —
     # see _load_migrate_pii_allowlist for the missing-vs-malformed distinction.
