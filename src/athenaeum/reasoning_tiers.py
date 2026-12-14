@@ -538,6 +538,23 @@ def _build_log_record(
     )
 
 
+#: How many ledger writes this process refused because no open store owned them
+#: (athenaeum#3646); read it with :func:`unbound_ledger_write_count`.
+_UNBOUND_LEDGER_WRITES = 0
+
+
+def _note_unbound_ledger_write(what: str, exc: Exception) -> None:
+    """Count and log at WARNING a decision-log write refused as unbound store content."""
+    global _UNBOUND_LEDGER_WRITES
+    _UNBOUND_LEDGER_WRITES += 1
+    log.warning("%s log write refused: no open store owns it (%s)", what, exc)
+
+
+def unbound_ledger_write_count() -> int:
+    """Decision-log writes refused in this process because no open store owned them."""
+    return _UNBOUND_LEDGER_WRITES
+
+
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.filestore.append_line_durable` — the single shared
@@ -568,6 +585,11 @@ def record_reasoning_tier_decision(
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
+    except _local_storage.UnboundStoreWrite as exc:
+        # Still never raises, but a writer outside its store is not a routine skip
+        # (athenaeum#3646): it is logged where an operator sees it and counted.
+        _note_unbound_ledger_write("reasoning tier decision", exc)
+        return False
     except Exception as exc:  # noqa: BLE001 — ledger write must never break the pipeline
         log.debug(
             "reasoning tier decision log write skipped (%s): %s",
@@ -1502,6 +1524,9 @@ def record_reasoning_tier_t2_decision(
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
+    except _local_storage.UnboundStoreWrite as exc:
+        _note_unbound_ledger_write("T2 reasoning tier decision", exc)
+        return False
     except Exception as exc:  # noqa: BLE001 — ledger write must never break the pipeline
         log.debug(
             "T2 reasoning tier decision log write skipped (%s): %s",

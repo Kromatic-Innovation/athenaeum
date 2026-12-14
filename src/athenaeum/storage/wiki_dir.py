@@ -501,14 +501,15 @@ def _refuse_unbound_store_write(view: DirView, access: _Access, name: str) -> No
     A view no store owns has no configuration, no authorizer and no classifier, so a write
     there could be neither gated nor screened. When :data:`_REFUSE_UNBOUND_STORE_WRITES` is
     on, such a write under a store's root (:func:`_store_root_of`) raises
-    :class:`~athenaeum.storage.local.LocalRefusal` before anything changes; a write outside
-    every store's root is not store content and is unaffected.
+    :class:`~athenaeum.storage.local.UnboundStoreWrite` (a
+    :class:`~athenaeum.storage.local.LocalRefusal`) before anything changes; a write
+    outside every store's root is not store content and is unaffected.
     """
     if not _REFUSE_UNBOUND_STORE_WRITES or access.facade is not None:
         return
     root = _store_root_of(os.path.join(os.fspath(view.root), name))
     if root is not None:
-        raise local.LocalRefusal(
+        raise local.UnboundStoreWrite(
             f"{name!r} under {os.fspath(view.root)!r} is refused: it is store content (under "
             f"the store root {root!r}) and no open store owns it, so the write could not be "
             "gated or screened; open the store first (storage.facade_for)"
