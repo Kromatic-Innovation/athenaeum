@@ -49,6 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_owner_asserter, resolve_raw_file_max_bytes
 from athenaeum.intake import discover_store_raw_dirs
 from athenaeum.raise_acceptance import DECISION_KIND_HELD, submit_raise
@@ -298,16 +299,17 @@ class DispatchReport:
 # -- the walk ----------------------------------------------------------------
 
 
-def _store_files(raw_root: Path, store_id: str) -> list[str]:
+def _store_files(store: storage.StoreArg, store_id: str) -> list[str]:
     """Names, relative to the store's directory, of the regular files under
     ``raw/_stores/<store_id>/`` (recursive, sorted, no dotfiles, no symlinks)."""
+    raw_dir = storage.legacy_path(storage.merge_legacy(store, kind="raw_root"), "raw_root")
     prefix = f"{STORE_RAW_DIRNAME}/{store_id}/"
     out: list[str] = []
-    for meta in dir_view(raw_root).files.list(prefix):
+    for meta in dir_view(raw_dir).files.list(prefix):
         rel = meta.key.name[len(prefix) :]
         if any(part.startswith(".") for part in PurePosixPath(rel).parts):
             continue
-        if local.probe(Path(raw_root) / meta.key.name).is_symlink:
+        if local.probe(raw_dir / meta.key.name).is_symlink:
             continue
         out.append(rel)
     return sorted(out, key=lambda r: PurePosixPath(r).parts)
@@ -346,11 +348,12 @@ def _raise_nonconforming(
 
 
 def dispatch_store_intake(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     *,
     cache_dir: Path,
     registry: HandlerRegistry | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> DispatchReport:
     """Hand each file under ``raw/_stores/<store_id>/`` to its per-store handler.
 
@@ -360,7 +363,9 @@ def dispatch_store_intake(
     """
     reg = registry if registry is not None else DEFAULT_REGISTRY
     report = DispatchReport()
-    raw_root = Path(knowledge_root) / "raw"
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root_path = storage.legacy_path(res, "knowledge_root")
+    raw_root = storage.legacy_path(res, "raw_root")
     stores, invalid = discover_store_raw_dirs(raw_root)
     report.invalid_dirs = invalid
     for name in invalid:
@@ -368,14 +373,14 @@ def dispatch_store_intake(
     if not stores:
         return report
 
-    mounts = resolve_mounts(Path(knowledge_root), config)
+    mounts = resolve_mounts(root_path, config)
     asserter = resolve_owner_asserter(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     final, last = _load_state(cache_dir)
 
     for store_id, store_dir in stores.items():
         ctx = MessageContext(
-            knowledge_root=Path(knowledge_root),
+            knowledge_root=root_path,
             store_id=store_id,
             target_root=mounts.get(store_id),
             cache_dir=Path(cache_dir),
@@ -383,7 +388,7 @@ def dispatch_store_intake(
             mounts=mounts,
             asserter=asserter,
         )
-        for rel in _store_files(raw_root, store_id):
+        for rel in _store_files(res.store, store_id):
             path = store_dir / rel
             try:
                 data = dir_view(raw_root).files.read(
@@ -413,7 +418,7 @@ def dispatch_store_intake(
             if isinstance(parsed, Fallthrough):
                 try:
                     _raise_nonconforming(
-                        Path(knowledge_root), store_id, rel, parsed.reason, parsed.line,
+                        root_path, store_id, rel, parsed.reason, parsed.line,
                         mounts, asserter,
                     )
                 except StoreDecisionRefused as exc:
