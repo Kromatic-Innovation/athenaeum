@@ -3,33 +3,209 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from athenaeum import raise_retract as rr
+from athenaeum import storage
 from athenaeum import store_intake_dispatch as sid
-from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.raise_acceptance import Outcome, RaiseAcceptRefused, submit_raise
-from athenaeum.raise_acceptance_ledger import disposition_of, is_rejected, iter_rows
-from athenaeum.raise_messages import KIND_RAISE, KIND_RETRACT, KIND_SUPERSEDE
-from athenaeum.raise_projection import derived_uid
-from athenaeum.raise_provenance import parse_raised_from
-from athenaeum.store_decisions import load_queue
-from tests.test_raise_supersede import (
-    ORIGIN,
-    PROPOSER,
-    RID,
-    RID2,
-    TARGET,
-    Env,
-    _git_identity,  # noqa: F401 - autouse fixture
-    _mid,
-    _reject,
+from athenaeum.models import parse_frontmatter, render_frontmatter, slugify
+from athenaeum.raise_acceptance import Outcome, submit_raise
+from athenaeum.raise_acceptance_ledger import (
+    DISPOSITION_ACCEPTED,
+    disposition_of,
+    is_rejected,
+    record_acceptance,
 )
+from athenaeum.raise_messages import (
+    KIND_RAISE,
+    KIND_RETRACT,
+    RaiseMessage,
+    parse_message,
+    render_message,
+)
+from athenaeum.raise_projection import (
+    PROJECTED_KEYS,
+    Projection,
+    derived_uid,
+    payload_hash,
+    render,
+)
+from athenaeum.raise_provenance import RAISED_FROM_VERSION, raise_source_ref
+from athenaeum.store_decisions import load_queue, resolve_decision
 from tests.test_store_intake_dispatch import Kb
+
+ISS = "https://git.example.net"
+PROPOSER = {"iss": ISS, "sub": "1203"}
+COMPILER = {"iss": ISS, "sub": "compiler"}
+ORIGIN = "st_f2n6rb5hjc3t"
+TARGET = "st_q7m2xk4vwz5d"
+RID = "rs_k3v7t2hq4m4xw7pd5n6b"
+RID2 = "rs_p4n6b2x5w7d3k3v7t2hq"
+BODY = "## Rule\n\nEvery employee files a PTO usage report by 31 December.\n\n## Notes\n\nFirst.\n"
+PAGE = {
+    "type": "principle",
+    "name": "Year-end PTO usage report",
+    "description": "Every employee files a PTO report.",
+    "aliases": [],
+    "tags": ["policy"],
+}
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.net",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.net",
+}
+
+
+def _mid(n: int) -> str:
+    return "rm_" + "abcdefghij"[n] * 20
+
+
+@pytest.fixture(autouse=True)
+def _git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+
+
+def _reject(env: Env, raise_id: str) -> None:
+    record_acceptance(
+        env.store, disposition="rejected", reason="declined", kind=KIND_RAISE,
+        raise_id=raise_id, message_id=_mid(6), seq=1, origin=ORIGIN, target=TARGET,
+        proposer=PROPOSER, location="install_raw",
+    )
+
+
+def _accept(kr: Path, root: Path, store: Any, decision_id: str) -> None:
+    """Leave the state an accepted raise leaves: the copy, its commit and its ledger row.
+
+    Nothing in the package accepts a raise (athenaeum#3866), so the test builds the copy at
+    the derived uid, committed with the ``Athenaeum-Raise`` line, for the retract to act on.
+    """
+    (rec,) = [r for r in load_queue(kr, TARGET) if r["id"] == decision_id]
+    msg = parse_message(rec["detail"]["message"])
+    assert isinstance(msg, RaiseMessage) and msg.page is not None
+    assert msg.raise_id is not None and msg.seq is not None
+    uid = derived_uid(TARGET, msg.raise_id)
+    body = msg.body or ""
+    meta: dict[str, Any] = {"uid": uid}
+    for key in PROJECTED_KEYS:
+        if key in msg.page:
+            meta[key] = msg.page[key]
+    meta["sources"] = [raise_source_ref(msg.raise_id)]
+    meta["raised_from"] = {
+        "v": RAISED_FROM_VERSION,
+        "raise_id": msg.raise_id,
+        "origin": msg.origin,
+        "proposer": {"iss": msg.proposer["iss"], "sub": msg.proposer["sub"]},
+        "via": msg.via,
+        "content_hash": payload_hash(render(Projection(meta=dict(msg.page), body=body))),
+        "raised_on": date.fromisoformat(msg.sent_at[:10]),
+        "seq": msg.seq,
+        "watch": "active",
+    }
+    path = root / f"{uid}-{slugify(str(msg.page['name']))}.md"
+    path.write_text(render_frontmatter(meta) + body, encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "commit", "-qm",
+         f"Accept a raised page ({uid})\n\nAthenaeum-Raise: {msg.raise_id} seq={msg.seq}\n"],
+        check=True,
+    )
+    blob = subprocess.run(
+        ["git", "-C", str(root), "hash-object", str(path)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    record_acceptance(
+        store, disposition=DISPOSITION_ACCEPTED, kind=KIND_RAISE, raise_id=msg.raise_id,
+        message_id=msg.message_id, seq=msg.seq, origin=msg.origin, target=TARGET,
+        proposer=msg.proposer, location=str(rec["detail"].get("location", "")),
+        payload_hash=msg.content_hash, blob_id=blob,
+    )
+    resolve_decision(kr, store_id=TARGET, decision_id=decision_id, disposition="accepted")
+
+
+class Env:
+    def __init__(self, tmp: Path) -> None:
+        self.kr = tmp / "knowledge"
+        self.root = tmp / "knowledge" / "target"
+        self.cache = tmp / "cache"
+        self.root.mkdir(parents=True)
+        self.cache.mkdir()
+        (self.root / "_store").mkdir()
+        decl = {
+            "version": 2,
+            "store_id": TARGET,
+            "roles": {
+                "writers": {"rights": ["read", "propose"], "members": [PROPOSER]},
+                "owners": {"rights": ["read", "compile", "answer"], "members": [COMPILER]},
+            },
+        }
+        (self.root / "_store" / "access.yaml").write_text(yaml.safe_dump(decl), encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "seed"], check=True)
+
+    @property
+    def store(self) -> Any:
+        """The install's store: its ledgers hold the acceptance ledger (athenaeum#3660)."""
+        return storage.facade_for(self.kr)
+
+    def msg(self, kind: str = KIND_RAISE, **over: Any) -> dict[str, Any]:
+        page = dict(over.pop("page", PAGE))
+        body = over.pop("body", BODY)
+        fields: dict[str, Any] = dict(
+            kind=kind,
+            message_id=_mid(0),
+            origin=ORIGIN,
+            target=TARGET,
+            proposer=PROPOSER,
+            sent_at="2026-11-18T09:30:00Z",
+            raise_id=RID,
+            seq=1,
+            via="proposer",
+            page=page,
+            body=body,
+            content_hash=payload_hash(render(Projection(meta=dict(page), body=body))),
+        )
+        fields.update(over)
+        return json.loads(render_message(RaiseMessage(**fields)))
+
+    def raise_and_accept(self, raise_id: str = RID, mid: str | None = None) -> None:
+        out = submit_raise(
+            self.kr, self.msg(raise_id=raise_id, message_id=mid or _mid(0)),
+            target_store_id=TARGET, target_root=self.root, store=self.store,
+            location="install_raw",
+        )
+        assert out.status == "asked", out
+        _accept(self.kr, self.root, self.store, out.decision["id"])  # type: ignore[index]
+
+    def copy_path(self, raise_id: str = RID) -> Path:
+        hits = list(self.root.glob(f"{derived_uid(TARGET, raise_id)}*.md"))
+        assert len(hits) == 1
+        return hits[0]
+
+    def copy(self, raise_id: str = RID) -> tuple[dict[str, Any], str]:
+        meta, body = parse_frontmatter(self.copy_path(raise_id).read_text(encoding="utf-8"))
+        return dict(meta), body
+
+    def edit(self, mutate: Any) -> None:
+        """Edit the copy in the target and commit it, as a person would."""
+        path = self.copy_path()
+        meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        meta, body = mutate(dict(meta), body)
+        path.write_text(render_frontmatter(meta) + body, encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "edit"], check=True)
+
+    def kinds(self) -> list[str]:
+        return [r["kind"] for r in load_queue(self.kr, TARGET) if r["disposition"] == "pending"]
 
 
 class RetractEnv(Env):
@@ -134,12 +310,6 @@ def test_ac2_a_waiting_raise_is_withdrawn_and_both_messages_are_consumed(
     assert [r["disposition"] for r in load_queue(waiting.kr, TARGET)] == ["withdrawn"]
     assert is_rejected(waiting.store, RID)  # later messages for it are dropped
     assert waiting.gone()
-
-
-def test_ac2_a_later_supersede_for_a_withdrawn_raise_stops(waiting: RetractEnv) -> None:
-    waiting.retract()
-    res = waiting.supersede(seq=3, mid=4)
-    assert res.status == rr.IGNORED and res.reason == "already_rejected"
 
 
 def test_ac2_a_rejected_raise_is_recorded_and_stops(env: RetractEnv) -> None:
@@ -269,6 +439,27 @@ def _edit_projected(env: RetractEnv) -> None:
     env.edit(lambda m, b: ({**m, "description": "Reworded here."}, b))
 
 
+def test_ac5_a_kept_copy_records_later_messages_as_ended_and_ignores_them(
+    env: RetractEnv,
+) -> None:
+    # Nothing in the package answers the decision (athenaeum#3952); a copy kept by an
+    # earlier answer leaves its watch ended and a ``copy_kept`` row, which still stops
+    # later messages.
+    _edit_projected(env)
+    env.edit(
+        lambda m, b: ({**m, "raised_from": {**m["raised_from"], "watch": "ended"}}, b)
+    )
+    record_acceptance(
+        env.store, disposition="held", reason="copy_kept", kind=KIND_RETRACT, raise_id=RID,
+        message_id=_mid(2), seq=2, origin=ORIGIN, target=TARGET, proposer=PROPOSER,
+        location="install_raw",
+    )
+    later = env.retract(seq=3, mid=4)
+    assert later.status == rr.IGNORED and later.reason == "copy_ended"
+    assert disposition_of(env.store, _mid(4)).reason == "copy_ended"  # type: ignore[union-attr]
+    assert not env.gone()
+
+
 def test_ac5_an_edited_copy_is_not_removed_and_a_decision_asks(env: RetractEnv) -> None:
     _edit_projected(env)
     out = env.retract()
@@ -276,55 +467,6 @@ def test_ac5_an_edited_copy_is_not_removed_and_a_decision_asks(env: RetractEnv) 
     assert not env.gone()
     assert env.kinds() == [rr.DECISION_KIND_RETRACT]
     assert "keep it as this store's own page" in out.decision["question"]
-
-
-def test_ac5_keeping_ends_the_watch_and_later_messages_are_recorded_and_ignored(
-    env: RetractEnv,
-) -> None:
-    _edit_projected(env)
-    out = env.retract()
-    done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
-        decision_id=out.decision["id"], keep=True,  # type: ignore[index]
-    )
-    assert done.reason == "copy_kept"
-    meta, _ = env.copy()
-    assert parse_raised_from(meta).watch == "ended"  # type: ignore[union-attr]
-    assert meta["description"] == "Reworded here."  # the page is otherwise as it was
-    assert env.kinds() == []
-    assert [
-        r["disposition"]
-        for r in load_queue(env.kr, TARGET)
-        if r["kind"] == rr.DECISION_KIND_RETRACT
-    ] == ["kept"]
-    later = env.retract(seq=3, mid=4)
-    assert later.status == rr.IGNORED and later.reason == "copy_ended"
-    assert disposition_of(env.store, _mid(4)).reason == "copy_ended"  # type: ignore[union-attr]
-    sup = env.supersede(seq=4, mid=5)
-    assert sup.status == rr.IGNORED and sup.reason == "copy_ended"
-    assert not env.gone()
-
-
-def test_ac5_removing_an_edited_copy_on_the_answer_carries_the_commit_line(
-    env: RetractEnv,
-) -> None:
-    _edit_projected(env)
-    out = env.retract()
-    done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
-        decision_id=out.decision["id"], keep=False,  # type: ignore[index]
-    )
-    assert done.status == rr.APPLIED and env.gone()
-    msg = subprocess.run(
-        ["git", "-C", str(env.root), "log", "-1", "--format=%B", done.commit],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    assert f"Athenaeum-Raise: {RID} seq=2 retract" in msg
-    assert [
-        r["disposition"]
-        for r in load_queue(env.kr, TARGET)
-        if r["kind"] == rr.DECISION_KIND_RETRACT
-    ] == ["removed"]
 
 
 # athenaeum#3152 -- a retract is a removal path: an ``always`` rule protects the copy --
@@ -377,36 +519,6 @@ def test_retract_ignores_a_rule_that_does_not_match_the_copy(env: RetractEnv) ->
     assert env.retract().status == rr.APPLIED and env.gone()
 
 
-def test_retract_answered_remove_overrides_protection_and_records_it(env: RetractEnv) -> None:
-    _protect_copies(env)
-    out = env.retract()
-    done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
-        decision_id=out.decision["id"], keep=False,  # type: ignore[index]
-    )
-    assert done.status == rr.APPLIED and env.gone()
-    msg = subprocess.run(
-        ["git", "-C", str(env.root), "log", "-1", "--format=%B", done.commit],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    assert "Forced past relevance-policy protection" in msg
-    assert "protected by rule 1" in msg
-
-
-def test_ac5_an_answer_needs_a_pending_retract_decision(env: RetractEnv) -> None:
-    _edit_projected(env)
-    out = env.retract()
-    rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
-        decision_id=out.decision["id"], keep=True,  # type: ignore[index]
-    )
-    with pytest.raises(RaiseAcceptRefused):
-        rr.answer_retract(
-            env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
-            decision_id=out.decision["id"], keep=True,  # type: ignore[index]
-        )
-
-
 # AC6 -- counter-example: a change outside the projection is still untouched ----
 
 
@@ -428,26 +540,6 @@ def test_redelivery_of_the_same_retract_is_a_duplicate(env: RetractEnv) -> None:
     env.retract()
     again = env.retract()
     assert again.status == "duplicate"
-
-
-def test_a_retract_for_a_rejected_successor_is_applied_through_apply_supersede(
-    env: RetractEnv,
-) -> None:
-    from athenaeum.raise_supersede import apply_supersede
-
-    _reject(env, RID2)
-    out = apply_supersede(
-        env.kr, env.msg(KIND_SUPERSEDE, seq=2, message_id=_mid(1), successor=RID2),
-        target_store_id=TARGET, target_root=env.root, store=env.store,
-        location="install_raw",
-        apply_retract=lambda m: rr.apply_retract(
-            env.kr, m, target_store_id=TARGET, target_root=env.root,
-            store=env.store, location="install_raw",
-        ),
-    )
-    assert out.status == rr.APPLIED
-    assert env.gone()
-    assert [r.kind for r in iter_rows(env.store)][-1] == KIND_RETRACT
 
 
 # the store raw-intake handler -----------------------------------------------------
@@ -472,7 +564,7 @@ def test_the_retract_handler_is_called_from_a_stores_raw_intake(
     first = kb.run()
     assert first.handled == 1
     [decision] = load_queue(kb.kr, TARGET)
-    kb.env.accept(decision["id"])
+    _accept(kb.kr, kb.env.root, kb.env.store, decision["id"])
     retract = {
         "record": "retract", "raise_id": RID, "seq": 2, "message_id": _mid(3),
         "origin": ORIGIN, "target": TARGET, "proposer": PROPOSER, "via": "proposer",
