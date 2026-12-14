@@ -82,6 +82,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.clock import now_iso
 from athenaeum.config import (
@@ -1198,22 +1199,31 @@ UNDO_KIND = "undo"
 APPLY_REFUSAL_KIND = "apply-refused"
 
 
-def default_page_recompile_ledger_path(wiki_root: Path) -> Path:
+def default_page_recompile_ledger_path(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
     """Default ledger path: ``<wiki_root>/_page_recompiles.jsonl``."""
-    return Path(wiki_root) / PAGE_RECOMPILE_LEDGER_FILENAME
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    return Path(wiki_path) / PAGE_RECOMPILE_LEDGER_FILENAME
 
 
 def read_page_recompile_ledger(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Every well-formed ledger record, tolerating a torn trailing line.
 
     Same tolerant-reader contract as
     :func:`athenaeum.auto_apply_proposals.read_auto_apply_proposals_ledger`.
     """
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     try:
         raw_bytes = read_file(target)
     except AccessDenied:
@@ -1243,19 +1253,22 @@ def _append_record(path: Path, record: Mapping[str, Any]) -> None:
 
 def append_plan_record(
     plan: RecompilePlan,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Append *plan* as a shadow record and return its plan id (AC11).
 
     Writes exactly one line to the ledger and touches nothing else -- in
     particular, no page.
     """
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     plan_id = plan.plan_id()
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
@@ -1269,7 +1282,11 @@ def append_plan_record(
 
 
 def find_plan_record(
-    plan_id: str, wiki_root: Path, *, ledger_path: Path | None = None
+    plan_id: str,
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any] | None:
     """The LAST ``plan`` record carrying *plan_id* (AC11's ``recompile show``).
 
@@ -1277,14 +1294,16 @@ def find_plan_record(
     record is the current one.
     """
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(wiki_root, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") == PLAN_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
 
 
 def record_apply_refusal(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     plan_id: str,
     uid: str,
@@ -1292,6 +1311,7 @@ def record_apply_refusal(
     reason: str,
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Append an :data:`APPLY_REFUSAL_KIND` record (issue athenaeum#2580, a
     Seer finding on athenaeum#2549's PR): *plan_id* passed the planner's own
@@ -1312,9 +1332,11 @@ def record_apply_refusal(
     record back, pinned to *content_hash*, exactly as it already reads an
     invalid :data:`PLAN_KIND` record.
     """
-    target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
-    )
+    if ledger_path is not None:
+        target = ledger_path  # an explicit ledger never reaches the store seam
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
         "kind": APPLY_REFUSAL_KIND,
@@ -1329,11 +1351,12 @@ def record_apply_refusal(
 
 
 def undone_page_skip_reason(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     uid: str,
     body: str,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Why *uid* must NOT be planned again yet, or ``""`` (issue
     athenaeum#2541 AC6).
@@ -1361,7 +1384,9 @@ def undone_page_skip_reason(
     """
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(wiki_root, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") != UNDO_KIND:
             continue
         restored = record.get("restored")
@@ -1386,11 +1411,12 @@ def undone_page_skip_reason(
 
 
 def invalid_plan_skip_reason(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     uid: str,
     body: str,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Why *uid* must NOT be planned again yet, or ``""`` (issue
     athenaeum#2549 AC4, widened by issue athenaeum#2580 -- a Seer finding on
@@ -1435,7 +1461,9 @@ def invalid_plan_skip_reason(
     """
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(wiki_root, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         kind = record.get("kind")
         if kind == PLAN_KIND:
             plan_dict = record.get("plan")
@@ -1468,11 +1496,16 @@ def invalid_plan_skip_reason(
 
 
 def read_label_cache(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, dict[str, Any]]:
     """Unit hash -> the last label recorded for it (AC1's memo)."""
     cache: dict[str, dict[str, Any]] = {}
-    for record in read_page_recompile_ledger(wiki_root, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    ):
         if record.get("kind") != LABEL_KIND:
             continue
         label = record.get("label")
@@ -1580,12 +1613,13 @@ def label_units(
     units: Sequence[Unit],
     client: Any,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     ledger_path: Path | None = None,
     chunk_size: int = LABEL_CHUNK_UNITS,
     record_cache: bool = True,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, UnitLabel]:
     """Label every unit, in chunks, on the ``classify`` knob, memoized (AC1).
 
@@ -1599,7 +1633,9 @@ def label_units(
     has no entry in the result; callers treat an absent label as "unknown",
     never as an assertion.
     """
-    cached = read_label_cache(wiki_root, ledger_path=ledger_path)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    cached = read_label_cache(wiki_path, ledger_path=ledger_path)
     labels: dict[str, UnitLabel] = {}
     pending: list[Unit] = []
     for unit in units:
@@ -1622,7 +1658,7 @@ def label_units(
 
     model = _get_label_model(config)
     target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
+        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
     )
     step = max(1, chunk_size)
     for start in range(0, len(pending), step):
@@ -1924,7 +1960,7 @@ class PlanRunResult:
 
 def plan_page(
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     uid: str,
     client: Any,
     config: dict[str, Any] | None = None,
@@ -1933,6 +1969,7 @@ def plan_page(
     record: bool = True,
     verify: bool = True,
     usage: TokenUsage | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> PlanRunResult:
     """Plan one page end to end and append the shadow record (AC11).
 
@@ -1971,15 +2008,22 @@ def plan_page(
     single predicate ``classify_page_text`` itself uses, not a second
     tombstone check.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_recompile import BlockedPage, classify_page_text, segment_page
     from athenaeum.page_relations import is_inactive_relation_target
 
     usage = usage if usage is not None else TokenUsage()
+    # The configured reader stays on the page directory's own parent, as before the rename
+    # (a store may not be open here, so ``res.store.content_reader()`` would not be the same).
+    resolved_config = config
     page_index = (
         index
         if index is not None
-        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
+        else load_entity_index(
+            wiki_path, reader=content_reader_for(wiki_path.parent, resolved_config)
+        )
     )
     path = page_index.get_by_uid(uid)
     if path is None:
@@ -2017,7 +2061,7 @@ def plan_page(
     # AC6 of issue athenaeum#2541: an undone apply is not re-drafted while
     # the page still holds the restored pre-image. Checked BEFORE the
     # labelling pass, so an undone page costs no model call at all.
-    undone = undone_page_skip_reason(wiki_root, uid=uid, body=body, ledger_path=ledger_path)
+    undone = undone_page_skip_reason(wiki_path, uid=uid, body=body, ledger_path=ledger_path)
     if undone:
         return PlanRunResult(plan=None, usage=usage, error=undone)
 
@@ -2028,7 +2072,7 @@ def plan_page(
     labels = label_units(
         segment.units,
         client,
-        wiki_root=wiki_root,
+        store=wiki_path,
         config=config,
         usage=usage,
         ledger_path=ledger_path,
@@ -2071,7 +2115,7 @@ def plan_page(
 
     plan_id = ""
     if record:
-        plan_id = append_plan_record(plan, wiki_root, ledger_path=ledger_path)
+        plan_id = append_plan_record(plan, wiki_path, ledger_path=ledger_path)
     else:
         plan_id = plan.plan_id()
     return PlanRunResult(
