@@ -530,7 +530,8 @@ def seal_payload(partition_name: str, start_line: int, end_line: int, lines: lis
 def seals_dir(
     store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> Path:
-    return ledger_dir(store, wiki_root=wiki_root) / SEALS_DIRNAME
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    return ledger_dir(storage.legacy_path(res, "wiki_root")) / SEALS_DIRNAME
 
 
 def seals_partition_path(
@@ -604,7 +605,8 @@ def _read_jsonl_tolerant(
     (see :func:`athenaeum.storage.filestore.append_line_durable`'s docstring for why a
     torn TRAILING line is the only corruption shape possible).
     """
-    data = read_ledger_bytes(store, name, wiki_root=wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    data = read_ledger_bytes(storage.legacy_path(res, "wiki_root"), name)
     if data is None:
         return []
     raw = data.decode("utf-8")
@@ -898,16 +900,17 @@ class VerifyReport:
 def _months(
     store: storage.StoreArg | None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> list[str]:
-    return sorted(
-        Path(name).stem
-        for name in list_ledger_names(store, RECEIPTS_DIRNAME, wiki_root=wiki_root)
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    return sorted(Path(name).stem for name in list_ledger_names(wiki, RECEIPTS_DIRNAME))
 
 
 def _physical_line_count(
     store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> int:
-    data = read_ledger_bytes(store, f"{RECEIPTS_DIRNAME}/{month}.jsonl", wiki_root=wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    data = read_ledger_bytes(wiki, f"{RECEIPTS_DIRNAME}/{month}.jsonl")
     if data is None:
         return 0
     return len(data.decode("utf-8").splitlines())

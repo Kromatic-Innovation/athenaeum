@@ -15,12 +15,7 @@ import pytest
 
 from athenaeum.corrections import load_registry
 from athenaeum.receipt_sealers import iter_months, seals_dir
-from athenaeum.transcript_receipts import (
-    RECEIPTS_DIRNAME,
-    ledger_dir,
-    list_ledger_names,
-    read_ledger_bytes,
-)
+from athenaeum.transcript_receipts import RECEIPTS_DIRNAME
 
 
 def test_wiki_family_reads_through_a_store(store: Any, tmp_path: Path) -> None:
@@ -28,26 +23,23 @@ def test_wiki_family_reads_through_a_store(store: Any, tmp_path: Path) -> None:
     ledger.mkdir(parents=True)
     (ledger / "2026-01.jsonl").write_bytes(b"{}\n")
 
-    assert ledger_dir(store) == ledger
-    assert read_ledger_bytes(store, f"{RECEIPTS_DIRNAME}/2026-01.jsonl") == b"{}\n"
-    assert list_ledger_names(store, RECEIPTS_DIRNAME) == [f"{RECEIPTS_DIRNAME}/2026-01.jsonl"]
+    assert seals_dir(store) == ledger / "_seals"
     assert list(iter_months(store)) == ["2026-01"]
 
 
 def test_wiki_family_keeps_the_old_keyword(store: Any, tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
-    assert ledger_dir(wiki_root=wiki) == ledger_dir(store)
     assert seals_dir(wiki_root=wiki) == seals_dir(store)
 
 
 def test_wiki_family_refuses_a_store_and_the_keyword_together(store: Any, tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="not both"):
-        ledger_dir(store, wiki_root=tmp_path / "wiki")
+        seals_dir(store, wiki_root=tmp_path / "wiki")
 
 
 def test_wiki_family_refuses_no_store_at_all() -> None:
     with pytest.raises(TypeError, match="a store is required"):
-        ledger_dir()
+        seals_dir()
 
 
 def test_load_registry_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:

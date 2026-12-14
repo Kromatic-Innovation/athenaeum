@@ -73,7 +73,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
-from athenaeum import storage, witness_attestation
+from athenaeum import witness_attestation
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_transcript_receipts_enabled,
@@ -380,18 +380,13 @@ class ReceiptEntry:
 # ---------------------------------------------------------------------------
 
 
-def ledger_dir(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return storage.legacy_path(res, "wiki_root") / RECEIPTS_DIRNAME
+def ledger_dir(wiki_root: Path) -> Path:
+    return Path(wiki_root) / RECEIPTS_DIRNAME
 
 
-def partition_path(
-    store: storage.StoreArg | None, month: str, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
+def partition_path(wiki_root: Path, month: str) -> Path:
     """Live partition path for ``month`` (``"YYYY-MM"``)."""
-    return ledger_dir(store, wiki_root=wiki_root) / f"{month}.jsonl"
+    return ledger_dir(wiki_root) / f"{month}.jsonl"
 
 
 #: What a degrading ledger read swallows: the old ``OSError`` plus the storage
@@ -399,52 +394,35 @@ def partition_path(
 _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 
 
-def read_ledger_bytes(
-    store: storage.StoreArg | None, name: str, *, wiki_root: storage.LegacyWikiRoot = None
-) -> bytes | None:
-    """The ledger file *name* (relative to the wiki) as bytes.
+def read_ledger_bytes(wiki_root: Path, name: str) -> bytes | None:
+    """The ledger file *name* (relative to *wiki_root*) as bytes.
 
     ``None`` when there is no such file or it cannot be read. The receipts ledger is
     sealed by PHYSICAL line range, so it is read and appended through the
     directory view's ``files`` door (byte-exact), never a screened store write.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
-        return dir_view(storage.legacy_path(res, "wiki_root")).files.read(name)
+        return dir_view(wiki_root).files.read(name)
     except _LEDGER_READ_ERRORS:
         return None
 
 
-def list_ledger_names(
-    store: storage.StoreArg | None, dirname: str, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[str]:
-    """Names (relative to the wiki) of the ``*.jsonl`` files directly in *dirname*, sorted."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+def list_ledger_names(wiki_root: Path, dirname: str) -> list[str]:
+    """Names (relative to *wiki_root*) of the ``*.jsonl`` files directly in *dirname*, sorted."""
     try:
-        metas = dir_view(storage.legacy_path(res, "wiki_root")).files.list(
-            f"{dirname}/", recursive=False, pattern="*.jsonl"
-        )
+        metas = dir_view(wiki_root).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
     except _LEDGER_READ_ERRORS:
         return []
     return sorted(meta.key.name for meta in metas)
 
 
-def append_ledger_bytes(
-    store: storage.StoreArg | None,
-    name: str,
-    data: bytes,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> None:
+def append_ledger_bytes(wiki_root: Path, name: str, data: bytes) -> None:
     """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    dir_view(storage.legacy_path(res, "wiki_root")).files.append(name, data)
+    dir_view(wiki_root).files.append(name, data)
 
 
-def _read_jsonl_tolerant(
-    store: storage.StoreArg | None, name: str, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[dict[str, Any]]:
-    raw = read_ledger_bytes(store, name, wiki_root=wiki_root)
+def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+    raw = read_ledger_bytes(wiki_root, name)
     if raw is None:
         return []
     return _parse_jsonl_text(raw.decode("utf-8"))
@@ -583,15 +561,8 @@ class ReceiptRun:
     from this one.
     """
 
-    def __init__(
-        self,
-        store: storage.StoreArg | None = None,
-        *,
-        config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
-    ) -> None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        self.wiki_root = storage.legacy_path(res, "wiki_root")
+    def __init__(self, wiki_root: Path, *, config: dict[str, Any] | None = None) -> None:
+        self.wiki_root = Path(wiki_root)
         self._by_digest: dict[tuple[str, str], list[ReceiptEntry]] = {}
         self._keys: set[tuple[Any, ...]] = set()
         self._line_counts: dict[Path, int] = {}
@@ -664,13 +635,12 @@ class ReceiptRun:
 
 
 def append_receipt(
-    store: storage.StoreArg | None,
+    wiki_root: Path,
     entry: ReceiptEntry,
     *,
     lock: RunLock,
     sealer: Sealer = DEFAULT_SEALER,
     run: ReceiptRun | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path:
     """Append *entry* to its month's partition. Returns the partition path.
 
@@ -693,18 +663,16 @@ def append_receipt(
     identical re-writes, not detect tampering.
     """
     _require_lock(lock)
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
     month = entry.recorded_at[:7] if entry.recorded_at else now_iso()[:7]
-    path = partition_path(wiki, month)
+    path = partition_path(wiki_root, month)
 
     if run is None:
-        run = ReceiptRun(wiki)
+        run = ReceiptRun(wiki_root)
     if run.has(entry):
         return path
 
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
+    append_ledger_bytes(wiki_root, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
     # The physical (newline-terminated) line count of our own just-appended
     # range, tracked in the run index so no re-read of the partition is needed
     # (athenaeum#2048). Deliberately a PHYSICAL count, not parsed records: a
@@ -725,26 +693,21 @@ def append_receipt(
 # ---------------------------------------------------------------------------
 
 
-def iter_receipts(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[ReceiptEntry]:
+def iter_receipts(wiki_root: Path) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
     out: list[ReceiptEntry] = []
-    for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
-        for record in _read_jsonl_tolerant(wiki, name):
+    for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME):
+        for record in _read_jsonl_tolerant(wiki_root, name):
             out.append(ReceiptEntry.from_dict(record))
     return out
 
 
 def lookup_receipt(
-    store: storage.StoreArg | None,
+    wiki_root: Path,
     origin_scope: str,
     digest: str,
     *,
     origin_session_id: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ReceiptEntry | None:
     """The most recently recorded receipt for ``(origin_scope, digest)``, or ``None``.
 
@@ -763,7 +726,7 @@ def lookup_receipt(
     """
     candidates = [
         r
-        for r in iter_receipts(store, wiki_root=wiki_root)
+        for r in iter_receipts(wiki_root)
         if r.origin_scope == origin_scope and r.memory_digest == digest
     ]
     if origin_session_id is not None:
@@ -881,7 +844,7 @@ def attest_user_stated_records(
 
 
 def write_receipt_for_origin(
-    store: storage.StoreArg | None = None,
+    wiki_root: Path,
     *,
     origin_scope: str,
     origin_session_id: str | None,
@@ -892,7 +855,6 @@ def write_receipt_for_origin(
     sealer: Sealer = DEFAULT_SEALER,
     now: str | None = None,
     run: ReceiptRun | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ReceiptEntry | None:
     """Classify *claim* against its origin transcript and append a receipt.
 
@@ -935,14 +897,12 @@ def write_receipt_for_origin(
     """
     if not origin_session_id:
         return None
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
     transcript_path = transcript_path_for(
         origin_scope, origin_session_id, projects_root=projects_root
     )
     digest = memory_digest(claim)
     if run is None:
-        run = ReceiptRun(wiki)
+        run = ReceiptRun(wiki_root)
 
     existing = run.lookup(origin_scope, digest, origin_session_id=origin_session_id)
     if not local.probe(transcript_path).is_file:
@@ -1023,7 +983,7 @@ def write_receipt_for_origin(
         ),
         witness_paste=witness_outcome.witness_paste if witness_outcome is not None else None,
     )
-    append_receipt(wiki, entry, lock=lock, sealer=sealer, run=run)
+    append_receipt(wiki_root, entry, lock=lock, sealer=sealer, run=run)
     return entry
 
 
@@ -1168,14 +1128,13 @@ def _persist_witnessed_source(
 
 
 def write_receipts_for_files(
-    store: storage.StoreArg | None,
+    wiki_root: Path,
     files: Sequence[AutoMemoryFile],
     *,
     config: dict[str, Any] | None,
     projects_root: Path | None,
     lock: RunLock,
     sealer: Sealer = DEFAULT_SEALER,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ReceiptsRunStats:
     """Write one receipt per *files* entry with a resolvable origin session.
 
@@ -1224,9 +1183,7 @@ def write_receipts_for_files(
     # ONE receipt-ledger read AND (when the flag is on) ONE witness-ledger
     # read for the WHOLE run (athenaeum#2048 / athenaeum#2158) — never
     # rebuilt per file below.
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
-    run = ReceiptRun(wiki, config=config)
+    run = ReceiptRun(wiki_root, config=config)
     for am in files:
         if not am.origin_session_id:
             no_origin += 1
@@ -1242,7 +1199,7 @@ def write_receipts_for_files(
             )
         ).is_file
         entry = write_receipt_for_origin(
-            wiki,
+            wiki_root,
             origin_scope=am.origin_scope,
             origin_session_id=am.origin_session_id,
             origin_turn=am.origin_turn,
@@ -1303,9 +1260,8 @@ def classify_for_correct_gate(
     claim: str,
     *,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
+    wiki_root: Path | None = None,
     receipts_enabled: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[bool, str]:
     """The receipt-aware half of ``resolutions._transcript_authorizes_correct``.
 
@@ -1335,8 +1291,7 @@ def classify_for_correct_gate(
     no receipt and no transcript still refuses, because neither this
     function nor its caller ever looks at that field).
 
-    With ``receipts_enabled=False`` (the default) or no store (``store`` and
-    ``wiki_root`` both ``None``), no
+    With ``receipts_enabled=False`` (the default) or ``wiki_root=None``, no
     receipt lookup happens at all and the return is byte-identical to
     athenaeum#752's original ``_transcript_authorizes_correct`` body.
 
@@ -1355,9 +1310,9 @@ def classify_for_correct_gate(
     """
     receipt: ReceiptEntry | None = None
     digest = memory_digest(claim)
-    if receipts_enabled and (store is not None or wiki_root is not None):
+    if receipts_enabled and wiki_root is not None:
         receipt = lookup_receipt(
-            store, origin_scope, digest, origin_session_id=origin_session_id, wiki_root=wiki_root
+            wiki_root, origin_scope, digest, origin_session_id=origin_session_id
         )
 
     effective_session = origin_session_id or (receipt.origin_session_id if receipt else None)
