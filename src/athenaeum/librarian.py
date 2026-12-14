@@ -8343,14 +8343,23 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
     deterministic phase's "compute and report counts, write and log
     nothing" dry-run contract.
     """
-    summary = run_intake_audit(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        config=ctx.config,
-        dry_run=ctx.dry_run,
-        now=ctx.now,
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The pending-decision writes are gated by the open store; a dry run writes nothing
+    # and opens nothing (athenaeum#3646).
+    with (
+        contextlib.nullcontext()
+        if ctx.dry_run
+        else open_store_scope(ctx.knowledge_root, ctx.config)
+    ):
+        summary = run_intake_audit(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            config=ctx.config,
+            dry_run=ctx.dry_run,
+            now=ctx.now,
+        )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
         log.info(
@@ -9192,36 +9201,41 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
         allowed_providers=ctx.allowed_providers,
     )
 
+    from athenaeum.store_decisions import open_store_scope
+
     try:
-        context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
-        cap = resolve_attribution_max_escalations_per_run(ctx.config)
-        summary = pii_attribution.escalate_shadow_suspects(
-            context,
-            client=client,
-            config=ctx.config,
-            usage=ctx.usage,
-            limit=cap,
-        )
-        enforce_summary = pii_attribution.escalate_enforced_suspects(
-            context,
-            client=client,
-            config=ctx.config,
-            usage=ctx.usage,
-            limit=cap,
-        )
-        if enforce_summary.queue_items:
-            # Issue athenaeum#2220 (handoff note on the issue, from
-            # athenaeum#2212's shadow-only phase): the items already exist,
-            # tested end-to-end through the real tier4_escalate
-            # (tests/test_attribution_escalation.py::
-            # TestRawValueNeverReachesPendingQuestions) -- this is the one
-            # caller on this path that hands them over.
-            tier4_escalate(
-                list(enforce_summary.queue_items),
-                ctx.wiki_root / "_pending_questions.md",
+        # The memo and log appends, the judgements, the placements and the queued
+        # questions are gated and screened by the open store (athenaeum#3646).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
+            cap = resolve_attribution_max_escalations_per_run(ctx.config)
+            summary = pii_attribution.escalate_shadow_suspects(
+                context,
+                client=client,
                 config=ctx.config,
-                projects_root=ctx.projects_root,
+                usage=ctx.usage,
+                limit=cap,
             )
+            enforce_summary = pii_attribution.escalate_enforced_suspects(
+                context,
+                client=client,
+                config=ctx.config,
+                usage=ctx.usage,
+                limit=cap,
+            )
+            if enforce_summary.queue_items:
+                # Issue athenaeum#2220 (handoff note on the issue, from
+                # athenaeum#2212's shadow-only phase): the items already exist,
+                # tested end-to-end through the real tier4_escalate
+                # (tests/test_attribution_escalation.py::
+                # TestRawValueNeverReachesPendingQuestions) -- this is the one
+                # caller on this path that hands them over.
+                tier4_escalate(
+                    list(enforce_summary.queue_items),
+                    ctx.wiki_root / "_pending_questions.md",
+                    config=ctx.config,
+                    projects_root=ctx.projects_root,
+                )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
         ctx.attribution_shadow_summary = {"skipped_failed": True}
