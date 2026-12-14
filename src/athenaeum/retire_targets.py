@@ -368,7 +368,7 @@ class _Stores:
         self.errors: list[str] = []
         self._access: dict[Path, tuple[str, str | None]] = {}
 
-        self.wiki = self._visible(_wiki_uid_map(dir_view(kdir / "wiki")))
+        self.wiki = self._visible(wiki_uid_map(kdir / "wiki"))
 
         self.contacts_root = resolve_contacts_root(kdir, config)
         self.contact_index: pii.ExcludedRecordIndex | None = None
