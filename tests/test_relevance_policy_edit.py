@@ -455,3 +455,56 @@ class TestEditConflicts:
         assert len(attempts) == 5
         assert "personal/travel" not in _policy_file(kb).read_text()
         assert read_audit(kb / "wiki") == []
+
+
+class TestSurfaceRootAsTheWikiSide:
+    """Store open at <root>, its ``excluded/`` surface passed as the wiki root (athenaeum#3911).
+
+    Each call, and a write-then-read round trip, touches only that surface: the main
+    ``wiki/`` is never read or written in its place.
+    """
+
+    @staticmethod
+    def _surface(store, tmp_path: Path) -> Path:
+        (tmp_path / "excluded").mkdir(exist_ok=True)
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        return tmp_path / "excluded"
+
+    def test_ledgers_round_trip_on_the_surface_only(self, store, tmp_path: Path) -> None:
+        from athenaeum.relevance_policy_edit import (
+            audit_path,
+            proposals_path,
+            read_proposals_ledger,
+            record_override,
+        )
+
+        surface = self._surface(store, tmp_path)
+        assert audit_path(surface) == surface / "_relevance_policy_audit.jsonl"
+        assert proposals_path(surface) == surface / "_relevance_policy_edit_proposals.jsonl"
+
+        class _Rule:
+            verdict, type, tag, subject = "never", None, "personal", None
+            number, line = 1, 3
+
+        class _Drop:
+            rule = _Rule()
+
+        for _ in range(2):
+            assert record_override(surface, [_Drop()], transport="stdio") == 1
+        assert len(read_audit(surface)) == 2
+        assert read_proposals_ledger(surface) == []
+        assert read_audit(tmp_path / "wiki") == []
+        assert not (tmp_path / "wiki" / "_relevance_policy_audit.jsonl").exists()
+
+    def test_policy_edit_round_trips_on_the_surface_only(self, store, tmp_path: Path) -> None:
+        surface = self._surface(store, tmp_path)
+        (surface / "_schema").mkdir()
+        (surface / "_schema" / "tags.md").write_text(TAGS)
+        (surface / "_schema" / "types.md").write_text(TYPES)
+        for _ in range(2):
+            apply_rule_edit(surface, "never", tag="personal", transport="stdio")
+        policy = load_relevance_policy(surface)
+        assert policy.present
+        assert len(policy.rules) == 1
+        assert not load_relevance_policy(tmp_path / "wiki").present
+        assert not (tmp_path / "wiki" / "_schema").exists()
