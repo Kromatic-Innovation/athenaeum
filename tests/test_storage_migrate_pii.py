@@ -21,7 +21,7 @@ from athenaeum.librarian import reindex
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import PiiAllowlistEntry, is_service_address
 from athenaeum.search import query_fts5_index
-from athenaeum.storage import load_config, surface_root_for_class
+from athenaeum.storage import as_store, load_config, surface_root_for_class
 from athenaeum.storage_migrate import (
     INLINE_REDACTION_MARKER,
     apply_name_email_rename,
@@ -1657,9 +1657,7 @@ class TestBulkRenameNameEmailPages:
         )
         before = (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(
-            root / "wiki", EXCLUDED_CONFIG, root, apply=False
-        )
+        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=False)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1678,9 +1676,7 @@ class TestBulkRenameNameEmailPages:
         )
         before_info = info_page.read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(
-            root / "wiki", EXCLUDED_CONFIG, root, apply=True
-        )
+        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=True)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1695,8 +1691,9 @@ class TestBulkRenameNameEmailPages:
             root / "wiki", "jane.doe-at-acme.md", uid="b5", email="jane.doe@acme.example"
         )
 
-        first = bulk_rename_name_email_pages(root / "wiki", EXCLUDED_CONFIG, root, apply=True)
-        second = bulk_rename_name_email_pages(root / "wiki", EXCLUDED_CONFIG, root, apply=True)
+        store = as_store(root)
+        first = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
+        second = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
 
         assert first.renamed == 1
         assert second.renamed == 0  # already renamed; name: no longer email-shaped
