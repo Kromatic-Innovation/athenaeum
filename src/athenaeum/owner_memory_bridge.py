@@ -35,6 +35,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
@@ -139,7 +140,8 @@ def bridge_owner_memories(
     auto_memory_files: "list[AutoMemoryFile]",
     *,
     config: dict[str, Any] | None,
-    raw_root: Path,
+    store: storage.StoreArg | None = None,
+    raw_root: storage.LegacyRawRoot = None,
     index: "EntityIndex",
     person_registry: "PersonRegistry | None",
 ) -> int:
@@ -149,6 +151,7 @@ def bridge_owner_memories(
     (returns 0, touches nothing) with no configured owner, an owner whose page
     does not resolve, or an empty ``owner.bridge_memory_types``.
     """
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
     types = resolve_owner_bridge_memory_types(config)
     if not types or not auto_memory_files:
         return 0
@@ -193,7 +196,10 @@ def bridge_owner_memories(
         if am.origin_session_id:
             note_meta["origin_session_id"] = am.origin_session_id
         try:
-            write_raw_intake(raw_root / BRIDGE_SOURCE, render_frontmatter(note_meta) + body)
+            write_raw_intake(
+                storage.legacy_path(res, "raw_root") / BRIDGE_SOURCE,
+                render_frontmatter(note_meta) + body,
+            )
         except OSError as exc:
             log.warning("owner bridge: write failed for %s (%s); will retry", path, exc)
             continue

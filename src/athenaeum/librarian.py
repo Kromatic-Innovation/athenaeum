@@ -80,6 +80,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -2768,6 +2769,32 @@ def _record_correspondent_contact(
         )
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *fn* under an open store of the knowledge root, the parent of its ``wiki_root``.
+
+    The per-file compile and its Tier-3 writer are entry points on their own, called
+    from the run and directly; the store is opened with the call's own ``config`` so a
+    config-file warning is not repeated (athenaeum#3860). Where a store is already open
+    on the root the call opens one more, as every block-scoped store does.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        from athenaeum.store_decisions import open_store_scope
+
+        given = signature.bind(*args, **kwargs).arguments
+        with open_store_scope(given["wiki_root"].parent, given.get("config")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_under_open_store
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -2783,6 +2810,11 @@ def _apply_tier3_results(
     excluded_index: ExcludedRecordIndex | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
+
+    Runs under an open store of the knowledge root, the parent of *wiki_root*
+    (:func:`_under_open_store`, athenaeum#3860): the merge and create writes and the
+    field-constraint and type guards' parked copies and ledgers are gated and screened
+    by it.
 
     Shared by :func:`process_one`'s clean-completion path and its
     over-budget partial-progress path (issue athenaeum#994) so both apply the
@@ -3174,6 +3206,7 @@ def _apply_tier3_results(
         )
 
 
+@_under_open_store
 def process_one(
     raw: RawFile,
     index: EntityIndex,
@@ -3198,6 +3231,11 @@ def process_one(
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
 ) -> ProcessingResult:
     """Process a single raw file through all tiers.
+
+    Runs under an open store of the knowledge root, the parent of *wiki_root*
+    (:func:`_under_open_store`, athenaeum#3860): the Tier 0 passthrough, upsert and
+    bounce writes, the raw move, the amendment proposals and the Tier-3 page writes are
+    gated and screened by it.
 
     ``audit_hook`` (issue athenaeum#1627): passed straight through to
     :func:`~athenaeum.tiers.tier3_derive_actions`, which calls it for an
@@ -10112,6 +10150,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         return
 
     from athenaeum.batch import collect_pending_batches
+    from athenaeum.store_decisions import open_store_scope
 
     valid_types, valid_tags, valid_access = _resolve_schema_lists(
         ctx.wiki_root, ctx.content_reader()
@@ -10122,32 +10161,35 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         reader=ctx.content_reader(),
     )
     assert ctx.max_api_calls is not None
-    outcome = collect_pending_batches(
-        index,
-        ctx.wiki_root,
-        ctx.classify_client,
-        valid_types,
-        valid_tags,
-        valid_access,
-        usage=ctx.usage,
-        config=ctx.config,
-        max_api_calls=ctx.max_api_calls,
-        provider=ctx.provider,
-        write_client=ctx.write_client,
-        batch_classify=ctx.batch_classify,
-        batch_write=ctx.batch_write,
-        # Issue athenaeum#2653: literal person-hint candidates need the registry
-        # on the collect path too, or a resumed batch drops valid hint claims.
-        person_registry=PersonRegistry(
-            resolve_person_registry_root(ctx.knowledge_root, ctx.config)
-        ),
-        # Issue athenaeum#1144: a collect that pipelines into a new tier-3 batch
-        # is bounded by the same wall-clock budget the submit path is.
-        deadline=(
-            ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
-        ),
-        cache_dir=cache_dir,
-    )
+    # The collected batches' page writes and raw moves are gated by the open store
+    # (athenaeum#3860).
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        outcome = collect_pending_batches(
+            index,
+            ctx.wiki_root,
+            ctx.classify_client,
+            valid_types,
+            valid_tags,
+            valid_access,
+            usage=ctx.usage,
+            config=ctx.config,
+            max_api_calls=ctx.max_api_calls,
+            provider=ctx.provider,
+            write_client=ctx.write_client,
+            batch_classify=ctx.batch_classify,
+            batch_write=ctx.batch_write,
+            # Issue athenaeum#2653: literal person-hint candidates need the registry
+            # on the collect path too, or a resumed batch drops valid hint claims.
+            person_registry=PersonRegistry(
+                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            ),
+            # Issue athenaeum#1144: a collect that pipelines into a new tier-3 batch
+            # is bounded by the same wall-clock budget the submit path is.
+            deadline=(
+                ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
+            ),
+            cache_dir=cache_dir,
+        )
 
     ctx.total_created += outcome.created
     ctx.total_updated += outcome.updated
@@ -10611,55 +10653,59 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # and out of scope for athenaeum#337 (batch mode is API-only and
                     # off for the nightly run).
                     from athenaeum.batch import process_batch_run
+                    from athenaeum.store_decisions import open_store_scope
 
                     log.info(
                         "Batch mode: tier-2/tier-3 calls via the Messages Batch API"
                     )
-                    outcome = process_batch_run(
-                        ctx.raw_files,
-                        index,
-                        ctx.wiki_root,
-                        classify_client,
-                        valid_types,
-                        valid_tags,
-                        valid_access,
-                        usage=ctx.usage,
-                        config=ctx.config,
-                        max_api_calls=ctx.max_api_calls,
-                        provider=ctx.provider,
-                        # Issue athenaeum#841: the tier-3 write batch routes to its own
-                        # ``write`` knob client — ``None`` falls back to
-                        # *client* (the ``classify`` client) unchanged.
-                        write_client=write_client,
-                        person_registry=person_registry,
-                        # Issue athenaeum#1175: per-knob batch selection. A knob
-                        # resolved OFF takes the synchronous path inside the
-                        # batch transport, so the two can be mixed.
-                        batch_classify=ctx.batch_classify,
-                        batch_write=ctx.batch_write,
-                        # Issue athenaeum#1144: the run's wall-clock deadline, so the
-                        # batch poll stops at the earlier of batch-end or the
-                        # remaining window instead of blocking on the module's
-                        # 24h constant. Prefer the athenaeum#440 ENTITY share when it
-                        # is armed — that is this phase's own budget and is
-                        # always <= ``run_deadline`` — else the run deadline.
-                        # ``None`` on both (deadline disabled) preserves
-                        # today's unbounded-poll behaviour exactly.
-                        deadline=(
-                            ctx.entity_deadline
-                            if ctx.entity_deadline is not None
-                            else ctx.run_deadline
-                        ),
-                        # Issue athenaeum#1627: re-audit a merge's target page
-                        # before it is rewritten — same hook, same closure,
-                        # as the synchronous transport (process_one below).
-                        audit_hook=ctx.build_audit_hook(),
-                        # Issue athenaeum#2363: same never-ingest gate the
-                        # synchronous transport's process_one call enforces
-                        # below (`never_ingest_manifest=never_ingest_manifest`).
-                        never_ingest_manifest=never_ingest_manifest,
-                        relevance_policy=relevance_policy,
-                    )
+                    # The batch run's page writes and raw moves are gated by the open
+                    # store (athenaeum#3860).
+                    with open_store_scope(ctx.knowledge_root, ctx.config):
+                        outcome = process_batch_run(
+                            ctx.raw_files,
+                            index,
+                            ctx.wiki_root,
+                            classify_client,
+                            valid_types,
+                            valid_tags,
+                            valid_access,
+                            usage=ctx.usage,
+                            config=ctx.config,
+                            max_api_calls=ctx.max_api_calls,
+                            provider=ctx.provider,
+                            # Issue athenaeum#841: the tier-3 write batch routes to its own
+                            # ``write`` knob client — ``None`` falls back to
+                            # *client* (the ``classify`` client) unchanged.
+                            write_client=write_client,
+                            person_registry=person_registry,
+                            # Issue athenaeum#1175: per-knob batch selection. A knob
+                            # resolved OFF takes the synchronous path inside the
+                            # batch transport, so the two can be mixed.
+                            batch_classify=ctx.batch_classify,
+                            batch_write=ctx.batch_write,
+                            # Issue athenaeum#1144: the run's wall-clock deadline, so the
+                            # batch poll stops at the earlier of batch-end or the
+                            # remaining window instead of blocking on the module's
+                            # 24h constant. Prefer the athenaeum#440 ENTITY share when it
+                            # is armed — that is this phase's own budget and is
+                            # always <= ``run_deadline`` — else the run deadline.
+                            # ``None`` on both (deadline disabled) preserves
+                            # today's unbounded-poll behaviour exactly.
+                            deadline=(
+                                ctx.entity_deadline
+                                if ctx.entity_deadline is not None
+                                else ctx.run_deadline
+                            ),
+                            # Issue athenaeum#1627: re-audit a merge's target page
+                            # before it is rewritten — same hook, same closure,
+                            # as the synchronous transport (process_one below).
+                            audit_hook=ctx.build_audit_hook(),
+                            # Issue athenaeum#2363: same never-ingest gate the
+                            # synchronous transport's process_one call enforces
+                            # below (`never_ingest_manifest=never_ingest_manifest`).
+                            never_ingest_manifest=never_ingest_manifest,
+                            relevance_policy=relevance_policy,
+                        )
                     ctx.total_created = outcome.created
                     ctx.total_updated = outcome.updated
                     ctx.total_escalated = outcome.escalated

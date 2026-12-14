@@ -153,7 +153,10 @@ class TestEntityCreation:
                 encoding="utf-8",
             )
         roots = resolve_indexed_surfaces(tmp_path, RECIPES_CFG, indexed_roots=[])
-        cache = tmp_path / "cache"
+        # Beside the knowledge root, never inside it: the compile above opened its store, which
+        # declares the root a store location, and a machine-local cache may not live in one
+        # (athenaeum#3860).
+        cache = tmp_path.parent / f"{tmp_path.name}-cache"
         get_backend("fts5").build_index(
             tmp_path / "wiki", cache, indexed_roots=roots, config=RECIPES_CFG
         )
