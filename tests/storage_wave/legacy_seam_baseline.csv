@@ -33,8 +33,6 @@ claude_code_lifecycle,index_freshness,param:knowledge_root,1
 claude_code_lifecycle,sidecar_context,legacy_path,1
 claude_code_lifecycle,sidecar_context,param:wiki_root,1
 claude_code_lifecycle,write_config_env,param:knowledge_root,1
-comparator,ledger_outcome,legacy_path,1
-comparator,record_comparison,legacy_path,1
 mcp_server,_LinkNameIndex.__init__,legacy_path,1
 mcp_server,_LinkNameIndex.__init__,param:wiki_root,1
 mcp_server,_audit_relevance_override,legacy_path,1

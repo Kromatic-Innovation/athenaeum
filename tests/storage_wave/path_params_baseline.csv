@@ -134,6 +134,8 @@ cluster_comparator,run_cluster_comparator,wiki_root
 clusters,resolve_cluster_output_path,knowledge_root
 clusters,resolve_cluster_threshold,knowledge_root
 clusters,resolve_rotation_retention,knowledge_root
+comparator,ledger_outcome,wiki_root
+comparator,record_comparison,wiki_root
 compile_routing,resolve_correspondent_page,knowledge_root
 compile_routing,resolved_correspondent_uid,wiki_root
 compiled_exempt,_load,knowledge_root
