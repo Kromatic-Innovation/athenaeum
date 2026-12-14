@@ -767,6 +767,7 @@ wb19-sync-federation,tests/test_store_access.py
 wb19-sync-federation,tests/test_store_access_check.py
 wb19-sync-federation,tests/test_store_access_mount.py
 wb19-sync-federation,tests/test_store_access_write_guard.py
+wb10-merge-dedupe,tests/test_store_arg_merge_family.py
 wx-shared,tests/test_store_backend_registry.py
 wb19-sync-federation,tests/test_store_boundary.py
 wx-shared,tests/test_store_conformance.py

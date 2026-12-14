@@ -137,6 +137,18 @@ def _scope_client(sameness: str) -> MagicMock:
     return client
 
 
+@pytest.fixture
+def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ``wiki/`` directory under its own knowledge root (athenaeum#3901).
+
+    The functions under test take the wiki directory and open the store at its parent, so a
+    flat ``tmp_path`` layout names a directory inside that store that is not its ``wiki/``.
+    """
+    wiki = tmp_path_factory.mktemp("kr") / "wiki"
+    wiki.mkdir()
+    return wiki
+
+
 def _raising_client() -> MagicMock:
     client = MagicMock()
     client.messages.create.side_effect = RuntimeError("boom")

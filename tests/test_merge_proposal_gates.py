@@ -221,7 +221,10 @@ class TestClassifyMergeWriteKind:
         from athenaeum.models import slugify
 
         name = "Weird   Name/With Slashes"
-        target = tmp_path / f"{slugify(name)}.md"
-        assert classify_write_kind(name, tmp_path) == "create-merged"
+        # A ``wiki/`` under its own root: the store opens at the wiki directory's parent.
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        target = wiki / f"{slugify(name)}.md"
+        assert classify_write_kind(name, wiki) == "create-merged"
         target.write_text("x", encoding="utf-8")
-        assert classify_write_kind(name, tmp_path) == "fold-into-existing"
+        assert classify_write_kind(name, wiki) == "fold-into-existing"

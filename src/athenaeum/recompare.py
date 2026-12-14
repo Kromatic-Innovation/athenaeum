@@ -62,6 +62,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     VERDICT_DISTINCT,
@@ -193,7 +194,12 @@ def can_auto_apply(proposal: ProposalRecompare) -> bool:
     return False
 
 
-def resolve_source_path(source: str, wiki_root: Path) -> Path | None:
+def resolve_source_path(
+    source: str,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
     """Resolve one ``**Sources**:`` entry to a readable path under *wiki_root*.
 
     Existing blocks store ABSOLUTE paths from the machine that wrote them
@@ -203,13 +209,15 @@ def resolve_source_path(source: str, wiki_root: Path) -> Path | None:
     ``None`` when neither exists -- the caller counts that rather than
     guessing at a rename.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     candidate = Path(source)
     if candidate.is_absolute() and _is_file(candidate):
         return candidate
-    basename = wiki_root / candidate.name
+    basename = wiki_path / candidate.name
     if _is_file(basename):
         return basename
-    relative = wiki_root / source
+    relative = wiki_path / source
     if _is_file(relative):
         return relative
     return None
@@ -358,7 +366,7 @@ def _pair_key(page_a: ComparatorPage, page_b: ComparatorPage) -> str:
 
 
 def recompare_pending_merges(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     merges_path: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -369,6 +377,7 @@ def recompare_pending_merges(
     limit: int | None = None,
     lock: "RunLock | None" = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RecompareResult:
     """Re-run the comparator over every UNRESOLVED pending merge proposal.
 
@@ -383,20 +392,22 @@ def recompare_pending_merges(
     :class:`~athenaeum.storage.runlock.RunLock`); passing ``apply=True`` without one
     raises :class:`ValueError` rather than half-running.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     if apply and lock is None:
         raise ValueError(
             "recompare_pending_merges(apply=True) requires an acquired RunLock -- "
             "every athenaeum.verdicts mutator is single-appender by contract"
         )
 
-    merges_path = merges_path or (wiki_root / "_pending_merges.md")
+    merges_path = merges_path or (wiki_path / "_pending_merges.md")
     # Loaded once per run (issue athenaeum#2006), same path resolution and reader
     # `lint-pii`/`migrate-pii` use (`athenaeum.pii.load_pii_allowlist`), so this
     # re-run can never disagree with the corpus lint about which value is
     # already operator-adjudicated as "not a way to contact a specific
     # human". A missing or malformed allowlist degrades to "nothing
     # adjudicated" (fails toward MORE hazards flagged, never fewer).
-    allowlist_entries, _allowlist_errors = load_pii_allowlist(wiki_root / PII_ALLOWLIST_FILENAME)
+    allowlist_entries, _allowlist_errors = load_pii_allowlist(wiki_path / PII_ALLOWLIST_FILENAME)
     # Issue athenaeum#2042: the full entry list is passed through unchanged --
     # exact AND `pattern` entries (issue athenaeum#2007) -- so
     # identify_pii_hazards() honours a pattern-adjudicated value too, via the
@@ -410,7 +421,7 @@ def recompare_pending_merges(
     # identify_pii_hazards() already consults -- no second hazard-exclusion
     # path. The YAML allowlist (the operator's own explicit artifact) wins
     # on any value present in both.
-    for value, reason in load_not_pii_allowlist(wiki_root).items():
+    for value, reason in load_not_pii_allowlist(wiki_path).items():
         if value not in existing_values:
             allowlist.append(PiiAllowlistEntry(value=value, reason=reason))
     all_proposals: list[PendingMerge] = parse_pending_merges(merges_path)
@@ -429,7 +440,7 @@ def recompare_pending_merges(
     cleared_tokens: frozenset[tuple[str, str]] | None = None
     if hazard_mode in SCORING_MODES:
         classifier_collector = ShadowCollector(surface="recompare")
-        is_pii_values = load_is_pii_values(knowledge_root=wiki_root.parent, config=config)
+        is_pii_values = load_is_pii_values(knowledge_root=wiki_path.parent, config=config)
     if hazard_mode == MODE_PREFILTER:
         # Issue athenaeum#2064: here the model's verdict decides the ROUTE,
         # and the route is decided inside the loop below -- so the batch has
@@ -444,7 +455,7 @@ def recompare_pending_merges(
             prepass_paths = [
                 resolved
                 for resolved in (
-                    resolve_source_path(source, wiki_root) for source in proposal.sources
+                    resolve_source_path(source, wiki_path) for source in proposal.sources
                 )
                 if resolved is not None
             ]
@@ -496,7 +507,7 @@ def recompare_pending_merges(
             notes: list[str] = []
             paths: list[Path] = []
             for source in proposal.sources:
-                resolved = resolve_source_path(source, wiki_root)
+                resolved = resolve_source_path(source, wiki_path)
                 if resolved is None:
                     skipped_missing += 1
                     notes.append(f"source not found: {source}")
@@ -534,7 +545,7 @@ def recompare_pending_merges(
                     key = _pair_key(page_a, page_b)
                     if apply and lock is not None:
                         outcome = record_comparison(
-                            wiki_root,
+                            wiki_path,
                             page_a,
                             page_b,
                             client=client,
