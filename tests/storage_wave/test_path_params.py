@@ -105,3 +105,57 @@ def test_closure_whose_own_name_shadows_the_outer_parameter_does_not_count() -> 
         ("m", "outer", "b"),
         ("m", "outer.by_param", "where"),
     }
+
+
+# -- the legacy census (athenaeum#3940) ----------------------------------------------
+
+_LEGACY_SOURCE = (
+    "from athenaeum import storage\n"
+    "def conv(store: storage.StoreArg, *, wiki_root: storage.LegacyWikiRoot = None):\n"
+    "    r = storage.merge_legacy(store, wiki_root=wiki_root)\n"
+    "    return storage.legacy_path(r, 'wiki_root'), legacy_path(r, 'raw_root')\n"
+    "def plain(wiki_root): ...\n"
+)
+
+
+def test_marker_annotated_parameter_is_in_the_legacy_census_not_the_main_one() -> None:
+    """AC10: a ``Legacy*Root`` parameter leaves the census; a plain one still counts."""
+    assert path_params.scan_source(_LEGACY_SOURCE, "m") == {("m", "plain", "wiki_root")}
+    assert path_params.scan_legacy_source(_LEGACY_SOURCE, "m") == {
+        ("m", "conv", "param:wiki_root"): 1,
+        ("m", "conv", "legacy_path"): 2,
+    }
+
+
+def test_negative_control_plain_wiki_root_still_fails_the_main_ratchet(tmp_path: Path) -> None:
+    src = _tree(tmp_path)
+    baseline = sorted(path_params.census(src))
+    (src / "fam.py").write_text(_LEGACY_SOURCE, encoding="utf-8")
+    assert _failures(path_params.census(src), baseline) == [
+        "new store-path parameter: fam,plain,wiki_root"
+    ]
+
+
+def test_legacy_census_is_totalled_per_module_and_matches_its_baseline() -> None:
+    entries = path_params.legacy_census()
+    assert entries == path_params.read_legacy_baseline(), (
+        "the legacy seam grew or shrank; regenerate with "
+        "`python -m tests.storage_wave.path_params --write-legacy`"
+    )
+    assert path_params.legacy_per_module(
+        [
+            ("a", "f", "legacy_path", 2),
+            ("a", "g", "param:wiki_root", 1),
+            ("b", "h", "legacy_path", 1),
+        ]
+    ) == {"a": 3, "b": 1}
+
+
+def test_legacy_census_reads_a_tree_outside_storage(tmp_path: Path) -> None:
+    src = _tree(tmp_path)
+    (src / "fam.py").write_text(_LEGACY_SOURCE, encoding="utf-8")
+    (src / "storage" / "inner.py").write_text(_LEGACY_SOURCE, encoding="utf-8")
+    assert path_params.legacy_census(src) == [
+        ("fam", "conv", "legacy_path", 2),
+        ("fam", "conv", "param:wiki_root", 1),
+    ]

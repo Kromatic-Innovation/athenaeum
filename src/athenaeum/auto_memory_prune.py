@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.storage import dir_view, local
 
 log = logging.getLogger(__name__)
@@ -34,9 +35,13 @@ AUTO_WIKI_PREFIX = "auto-"
 AUTO_MEMORY_TYPE = "auto-memory"
 
 
-def discover_auto_pages(wiki_root: Path) -> list[Path]:
+def discover_auto_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Path]:
     """Return sorted ``wiki/auto-*.md`` files (shallow; skips subdirs)."""
-    if not local.probe(wiki_root).is_dir:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    root = storage.legacy_path(res, "wiki_root")
+    if not local.probe(root).is_dir:
         return []
-    found = dir_view(wiki_root).files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
-    return sorted(wiki_root / meta.key.name for meta in found)
+    found = dir_view(root).files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
+    return sorted(root / meta.key.name for meta in found)

@@ -379,6 +379,7 @@ storage.routing 3 storage
 storage.runlock 3 storage
 storage.screen 3 storage
 storage.sync_lease 3 storage
+storage.transition 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
 storage.vault_records 3 storage

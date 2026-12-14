@@ -18,7 +18,6 @@ from athenaeum.verdicts import (
     build_verdict_entry,
     can_authorize_auto_operation,
     close_wave,
-    compact,
     content_hash,
     duty_cycle,
     ensure_ledger_initialized,
@@ -454,10 +453,8 @@ class TestSingleAppenderEnforced:
         finally:
             lock1.release()
 
-    def test_compact_and_mark_stale_also_require_lock(self, tmp_path: Path) -> None:
+    def test_mark_stale_also_requires_lock(self, tmp_path: Path) -> None:
         lock = RunLock(tmp_path)
-        with pytest.raises(LockNotHeld):
-            compact(tmp_path / "wiki", lock=lock)
         with pytest.raises(LockNotHeld):
             mark_pairs_stale(tmp_path / "wiki", {"a+b": "reason"}, lock=lock)
 
@@ -619,44 +616,6 @@ class TestRecordPairDecisionScopedIds:
         row_2 = lookup_pair(wiki_root, result_2["pair"])
         assert row_1 is not None and row_1.verdict == "duplicate"
         assert row_2 is not None and row_2.verdict == "distinct"
-
-
-# ---------------------------------------------------------------------------
-# Compaction — live/history split
-# ---------------------------------------------------------------------------
-
-
-class TestCompaction:
-    def test_compact_keeps_latest_moves_rest_to_history(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        lock = RunLock(tmp_path)
-        older = _entry("a", "b", verdict="underdetermined", at="2026-06-01")
-        newer = _entry("a", "b", verdict="duplicate", at="2026-08-01")
-        with lock:
-            append_verdict(wiki_root, older, lock=lock)
-            append_verdict(wiki_root, newer, lock=lock)
-            result = compact(wiki_root, lock=lock)
-        assert result.moved_to_history == 1
-        assert result.kept_live == 1
-        live = lookup_pair(wiki_root, "a+b")
-        assert live is not None
-        assert live.verdict == "duplicate"
-        from athenaeum.verdicts import read_history_entries
-
-        history = read_history_entries(wiki_root)
-        assert len(history) == 1
-        assert history[0].verdict == "underdetermined"
-
-    def test_compact_is_noop_on_already_compacted_corpus(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        lock = RunLock(tmp_path)
-        with lock:
-            append_verdict(wiki_root, _entry("a", "b"), lock=lock)
-            first = compact(wiki_root, lock=lock)
-            second = compact(wiki_root, lock=lock)
-        assert first.partitions_rewritten == []  # single entry, nothing superseded
-        assert second.moved_to_history == 0
-        assert second.partitions_rewritten == []
 
 
 # ---------------------------------------------------------------------------
@@ -1176,29 +1135,6 @@ class TestConflictInjection:
         assert lookup_pair(wiki_root, first.pair).stale is True
         assert lookup_pair(wiki_root, _entry("c1", "c2").pair) is not None  # the racer survives
 
-    def test_compact_re_plans_without_duplicating_history(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import json
-
-        wiki_root = tmp_path / "wiki"
-        lock = RunLock(tmp_path)
-        with lock:
-            old = append_verdict(wiki_root, _entry(at="2026-07-01"), lock=lock)
-            append_verdict(wiki_root, _entry(at="2026-08-01", verdict="contradiction"), lock=lock)
-
-            def interfere() -> None:
-                with open(old, "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
-
-            calls = _race_first_put(monkeypatch, interfere)
-            result = compact(wiki_root, lock=lock)
-        assert calls["n"] >= 2
-        assert result.moved_to_history == 1
-        history = (wiki_root / "_verdicts" / "_verdicts_history.jsonl").read_text()
-        assert len(history.splitlines()) == 1
-        assert lookup_pair(wiki_root, _entry("c1", "c2").pair) is not None
-
     def test_epoch_registry_edit_re_plans_against_the_newer_registry(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1206,12 +1142,16 @@ class TestConflictInjection:
         lock = RunLock(tmp_path)
         with lock:
             ensure_ledger_initialized(wiki_root, lock=lock)
-            from athenaeum.verdicts import load_epoch_registry, save_epoch_registry
+            from athenaeum import verdicts
+            from athenaeum.verdicts import load_epoch_registry
 
             def interfere() -> None:
                 registry = load_epoch_registry(wiki_root)
                 registry["other"] = BranchEpochState(version="v9", wave_open=False)
-                save_epoch_registry(wiki_root, registry, lock=lock)
+                verdicts._files(wiki_root).put(
+                    verdicts._name(verdicts.EPOCH_REGISTRY_FILENAME),
+                    verdicts._registry_bytes(registry),
+                )
 
             calls = _race_first_put(monkeypatch, interfere)
             open_epoch(wiki_root, "main", "v1", lock=lock)
@@ -1219,31 +1159,3 @@ class TestConflictInjection:
         assert calls["n"] >= 2
         assert set(registry) == {"main", "other"}
 
-
-def test_compact_gives_up_after_the_last_attempt_and_the_next_run_does_not_duplicate_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import json
-
-    from athenaeum.storage import ConflictError, wiki_dir
-
-    wiki_root = tmp_path / "wiki"
-    lock = RunLock(tmp_path)
-    with lock:
-        old = append_verdict(wiki_root, _entry(at="2026-07-01"), lock=lock)
-        append_verdict(wiki_root, _entry(at="2026-08-01", verdict="contradiction"), lock=lock)
-        real_put = wiki_dir._Files.put
-
-        def always_racing(self, name, data, **kwargs):
-            with open(old, "a", encoding="utf-8") as fh:  # a writer lands before every put
-                fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
-            return real_put(self, name, data, **kwargs)
-
-        monkeypatch.setattr(wiki_dir._Files, "put", always_racing)
-        with pytest.raises(ConflictError):
-            compact(wiki_root, lock=lock)
-        monkeypatch.setattr(wiki_dir._Files, "put", real_put)
-        compact(wiki_root, lock=lock)
-    history = (wiki_root / "_verdicts" / "_verdicts_history.jsonl").read_text().splitlines()
-    assert len(history) == len(set(history))  # no line twice
-    assert sum('"pair":"alpha+beta"' in line for line in history) == 1

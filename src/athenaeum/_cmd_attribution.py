@@ -93,6 +93,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 from athenaeum.storage import read_file as _read_file
 
@@ -284,6 +285,7 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
     if isinstance(lock, int):
         return lock
+    facade_for(knowledge_root, config)  # athenaeum#3858: the ack row runs under the store
     try:
         try:
             ack = pii_attribution.acknowledge_attribution_observe_report(
@@ -396,6 +398,8 @@ def _cmd_place(args: argparse.Namespace) -> int:
     refused = refuse_if_undeclared(config, knowledge_root)
     if refused is not None:
         return refused
+    # athenaeum#3858: the record, ledger and attribution-key writes run under the store.
+    facade_for(knowledge_root, config)
 
     try:
         verdict, owner_uid, alias_relation = _parse_as_form(args.as_)

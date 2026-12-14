@@ -39,13 +39,15 @@ from athenaeum.calibration import (
     triage_confirmed_wrong_threshold_breached,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 from athenaeum.triage import run_triage
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
+    # athenaeum#3855: the queue, answer and budget ledger writes run under the store.
+    facade_for(knowledge_root, config)
     report = run_triage(knowledge_root, config=config, dry_run=args.dry_run)
 
     if args.json:

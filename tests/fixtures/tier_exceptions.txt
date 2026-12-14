@@ -49,7 +49,6 @@ wiki_dedupe -> decisions
 [storage]
 authority -> storage
 compiled_exempt -> storage
-dimensions -> storage.wiki_dir
 measurement_docs -> storage
 merge_type_gate -> storage.authz
 merge_type_gate -> storage.wiki_dir

@@ -80,6 +80,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -841,7 +842,7 @@ FALLBACK_TAGS = [
 # ``from athenaeum.librarian import ...`` call sites all keep working.
 
 
-def rebuild_index(wiki_root: Path) -> None:
+def rebuild_index(wiki_root: Path, *, config: dict[str, Any] | None = None) -> None:
     """Rebuild _index.md from all entity pages in the wiki."""
     from datetime import date
 
@@ -889,7 +890,12 @@ def rebuild_index(wiki_root: Path) -> None:
             lines.append(f"- {label}[{name}]({filename})")
         lines.append("")
 
-    _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent, config):
+        _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
     log.info(
         "Rebuilt _index.md with %d entities", sum(len(v) for v in by_type.values())
     )
@@ -2763,6 +2769,32 @@ def _record_correspondent_contact(
         )
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *fn* under an open store of the knowledge root, the parent of its ``wiki_root``.
+
+    The per-file compile and its Tier-3 writer are entry points on their own, called
+    from the run and directly; the store is opened with the call's own ``config`` so a
+    config-file warning is not repeated (athenaeum#3860). Where a store is already open
+    on the root the call opens one more, as every block-scoped store does.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        from athenaeum.store_decisions import open_store_scope
+
+        given = signature.bind(*args, **kwargs).arguments
+        with open_store_scope(given["wiki_root"].parent, given.get("config")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_under_open_store
 def _apply_tier3_results(
     result: ProcessingResult,
     *,
@@ -2778,6 +2810,11 @@ def _apply_tier3_results(
     excluded_index: ExcludedRecordIndex | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
+
+    Runs under an open store of the knowledge root, the parent of *wiki_root*
+    (:func:`_under_open_store`, athenaeum#3860): the merge and create writes and the
+    field-constraint and type guards' parked copies and ledgers are gated and screened
+    by it.
 
     Shared by :func:`process_one`'s clean-completion path and its
     over-budget partial-progress path (issue athenaeum#994) so both apply the
@@ -3169,6 +3206,7 @@ def _apply_tier3_results(
         )
 
 
+@_under_open_store
 def process_one(
     raw: RawFile,
     index: EntityIndex,
@@ -3193,6 +3231,11 @@ def process_one(
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
 ) -> ProcessingResult:
     """Process a single raw file through all tiers.
+
+    Runs under an open store of the knowledge root, the parent of *wiki_root*
+    (:func:`_under_open_store`, athenaeum#3860): the Tier 0 passthrough, upsert and
+    bounce writes, the raw move, the amendment proposals and the Tier-3 page writes are
+    gated and screened by it.
 
     ``audit_hook`` (issue athenaeum#1627): passed straight through to
     :func:`~athenaeum.tiers.tier3_derive_actions`, which calls it for an
@@ -4571,16 +4614,20 @@ def _run_retire(
     there via config (default on).
     """
     from athenaeum.retire import run_retire_pass
+    from athenaeum.store_decisions import open_store_scope
 
     try:
-        return run_retire_pass(
-            merged_entries,
-            knowledge_root,
-            config=config,
-            dry_run=dry_run,
-            projects_root=projects_root,
-            live_session_guard=live_session_guard,
-        )
+        # The pass's deletes, index sweep and page writes are gated by the open store
+        # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
+        with open_store_scope(knowledge_root, config):
+            return run_retire_pass(
+                merged_entries,
+                knowledge_root,
+                config=config,
+                dry_run=dry_run,
+                projects_root=projects_root,
+                live_session_guard=live_session_guard,
+            )
     except Exception:
         log.exception(
             "retire pass failed; leaving raw intake in place (nothing retired)"
@@ -5159,12 +5206,22 @@ def _load_stuck_ledger(wiki_root: Path) -> dict[str, dict[str, Any]]:
     return stuck_ledger_mod.load_stuck_ledger(wiki_root)
 
 
-def _write_stuck_ledger(wiki_root: Path, ledger: dict[str, dict[str, Any]]) -> None:
+def _write_stuck_ledger(
+    wiki_root: Path,
+    ledger: dict[str, dict[str, Any]],
+    *,
+    config: dict[str, Any] | None = None,
+) -> None:
     """Persist the stuck-file ledger (athenaeum#663), or remove it when empty.
 
     Issue athenaeum#1597: delegates to
     :func:`athenaeum.stuck_ledger.write_stuck_ledger`."""
-    stuck_ledger_mod.write_stuck_ledger(wiki_root, ledger)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent, config):
+        stuck_ledger_mod.write_stuck_ledger(wiki_root, ledger)
 
 
 def _load_never_ingest_holdouts(wiki_root: Path) -> dict[str, dict[str, Any]]:
@@ -5175,11 +5232,21 @@ def _load_never_ingest_holdouts(wiki_root: Path) -> dict[str, dict[str, Any]]:
     return stuck_ledger_mod.load_never_ingest_holdouts(wiki_root)
 
 
-def _write_never_ingest_holdouts(wiki_root: Path, ledger: dict[str, dict[str, Any]]) -> None:
+def _write_never_ingest_holdouts(
+    wiki_root: Path,
+    ledger: dict[str, dict[str, Any]],
+    *,
+    config: dict[str, Any] | None = None,
+) -> None:
     """Persist the never-ingest window-holdout ledger (athenaeum#2363), or remove when empty.
 
     Delegates to :func:`athenaeum.stuck_ledger.write_never_ingest_holdouts`."""
-    stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, ledger)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent, config):
+        stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, ledger)
 
 
 def _record_stuck_failure(
@@ -5358,7 +5425,10 @@ def _load_quarantine_candidates(wiki_root: Path) -> dict[str, dict[str, Any]]:
 
 
 def _write_quarantine_candidates(
-    wiki_root: Path, ledger: dict[str, dict[str, Any]]
+    wiki_root: Path,
+    ledger: dict[str, dict[str, Any]],
+    *,
+    config: dict[str, Any] | None = None,
 ) -> None:
     """Persist the bound-violation ledger (athenaeum#898), or remove it when empty.
 
@@ -5366,12 +5436,17 @@ def _write_quarantine_candidates(
     manifests under wiki_root so it rides the run's git snapshot. An empty
     ledger removes the file so a recovered corpus leaves no stale record."""
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not ledger:
-        if _path_exists(path):
-            _remove_path(path)
-        return
-    payload = {"updated": now_iso(), "files": ledger}
-    _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent, config):
+        if not ledger:
+            if _path_exists(path):
+                _remove_path(path)
+            return
+        payload = {"updated": now_iso(), "files": ledger}
+        _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _record_bound_violation(
@@ -5725,7 +5800,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_reaped,
             "y" if n_reaped == 1 else "ies",
         )
-        _write_stuck_ledger(ctx.wiki_root, ledger)
+        _write_stuck_ledger(ctx.wiki_root, ledger, config=ctx.config)
     ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, ctx.raw_root)
     if n_ni_reaped:
         log.info(
@@ -5735,7 +5810,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_ni_reaped,
             "y" if n_ni_reaped == 1 else "ies",
         )
-        _write_never_ingest_holdouts(ctx.wiki_root, ni_ledger)
+        _write_never_ingest_holdouts(ctx.wiki_root, ni_ledger, config=ctx.config)
     if not ledger and not ni_ledger:
         return (0, 0, 0)
     threshold = librarian_stuck_file_threshold(ctx.config)
@@ -5864,6 +5939,7 @@ def _write_deferred_manifest(
     beyond_window: int = 0,
     failed_refs: list[str] | None = None,
     reason: str = "budget",
+    config: dict[str, Any] | None = None,
 ) -> Path:
     """Write the deferred-work manifest after a budget- or deadline-tripped run.
 
@@ -5971,7 +6047,12 @@ def _write_deferred_manifest(
             *[f"- {ref}" for ref in failed_refs],
             "",
         ]
-    _write_text(path, "\n".join(lines))
+    from athenaeum.store_decisions import open_store_scope
+
+    # The run-level file write is gated by the open store of the knowledge root, the
+    # parent of the wiki directory (athenaeum#3859).
+    with open_store_scope(wiki_root.parent, config):
+        _write_text(path, "\n".join(lines))
     return path
 
 
@@ -7874,7 +7955,12 @@ def _resolve_run_config(ctx: RunContext) -> int | None:
     return None
 
 
-def _rekey_content_records(wiki_root: Path, rewrites: "list[raw_screening.RawRewrite]") -> None:
+def _rekey_content_records(
+    wiki_root: Path,
+    rewrites: "list[raw_screening.RawRewrite]",
+    *,
+    config: dict[str, Any] | None = None,
+) -> None:
     """Carry records keyed on a raw file's content across a screening rewrite (athenaeum#3178).
 
     The stuck-file ledger, the bound-violation ledger and the never-ingest
@@ -7915,11 +8001,11 @@ def _rekey_content_records(wiki_root: Path, rewrites: "list[raw_screening.RawRew
                 entry["hash"] = hashes[entry["hash"]]
                 changed[name] = True
     if changed["stuck"]:
-        _write_stuck_ledger(wiki_root, stuck)
+        _write_stuck_ledger(wiki_root, stuck, config=config)
     if changed["quarantine"]:
-        _write_quarantine_candidates(wiki_root, quarantine)
+        _write_quarantine_candidates(wiki_root, quarantine, config=config)
     if changed["holdout"]:
-        _write_never_ingest_holdouts(wiki_root, holdouts)
+        _write_never_ingest_holdouts(wiki_root, holdouts, config=config)
 
 
 def _run_raw_screen_phase(ctx: RunContext) -> None:
@@ -7944,7 +8030,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
             ctx.knowledge_root, config, raw_root=ctx.raw_root
         )
         ctx.raw_screen = report
-        _rekey_content_records(ctx.wiki_root, report.rewritten)
+        _rekey_content_records(ctx.wiki_root, report.rewritten, config=ctx.config)
     except Exception as exc:  # noqa: BLE001 - the run goes on; the hold keeps values out
         log.warning("raw screening: the phase failed (%s)", type(exc).__name__)
         return
@@ -8480,15 +8566,18 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
     _start = time.monotonic()
     try:
         from athenaeum.audit_queue import run_nightly_drain
+        from athenaeum.store_decisions import open_store_scope
 
-        summary = run_nightly_drain(
-            ctx.wiki_root,
-            client=ctx.classify_client,
-            model=ctx.knob_models.get("classify", ""),
-            config=ctx.config,
-            now=ctx.now,
-            run_usage=ctx.usage,
-        )
+        # The re-audit write-back is gated by the open store (athenaeum#3859).
+        with open_store_scope(ctx.knowledge_root, ctx.config):
+            summary = run_nightly_drain(
+                ctx.wiki_root,
+                client=ctx.classify_client,
+                model=ctx.knob_models.get("classify", ""),
+                config=ctx.config,
+                now=ctx.now,
+                run_usage=ctx.usage,
+            )
     except Exception:
         log.exception("audit nightly-drain phase failed; continuing run")
         ctx.run_profile.append(
@@ -10061,6 +10150,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         return
 
     from athenaeum.batch import collect_pending_batches
+    from athenaeum.store_decisions import open_store_scope
 
     valid_types, valid_tags, valid_access = _resolve_schema_lists(
         ctx.wiki_root, ctx.content_reader()
@@ -10071,32 +10161,35 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         reader=ctx.content_reader(),
     )
     assert ctx.max_api_calls is not None
-    outcome = collect_pending_batches(
-        index,
-        ctx.wiki_root,
-        ctx.classify_client,
-        valid_types,
-        valid_tags,
-        valid_access,
-        usage=ctx.usage,
-        config=ctx.config,
-        max_api_calls=ctx.max_api_calls,
-        provider=ctx.provider,
-        write_client=ctx.write_client,
-        batch_classify=ctx.batch_classify,
-        batch_write=ctx.batch_write,
-        # Issue athenaeum#2653: literal person-hint candidates need the registry
-        # on the collect path too, or a resumed batch drops valid hint claims.
-        person_registry=PersonRegistry(
-            resolve_person_registry_root(ctx.knowledge_root, ctx.config)
-        ),
-        # Issue athenaeum#1144: a collect that pipelines into a new tier-3 batch
-        # is bounded by the same wall-clock budget the submit path is.
-        deadline=(
-            ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
-        ),
-        cache_dir=cache_dir,
-    )
+    # The collected batches' page writes and raw moves are gated by the open store
+    # (athenaeum#3860).
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        outcome = collect_pending_batches(
+            index,
+            ctx.wiki_root,
+            ctx.classify_client,
+            valid_types,
+            valid_tags,
+            valid_access,
+            usage=ctx.usage,
+            config=ctx.config,
+            max_api_calls=ctx.max_api_calls,
+            provider=ctx.provider,
+            write_client=ctx.write_client,
+            batch_classify=ctx.batch_classify,
+            batch_write=ctx.batch_write,
+            # Issue athenaeum#2653: literal person-hint candidates need the registry
+            # on the collect path too, or a resumed batch drops valid hint claims.
+            person_registry=PersonRegistry(
+                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            ),
+            # Issue athenaeum#1144: a collect that pipelines into a new tier-3 batch
+            # is bounded by the same wall-clock budget the submit path is.
+            deadline=(
+                ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
+            ),
+            cache_dir=cache_dir,
+        )
 
     ctx.total_created += outcome.created
     ctx.total_updated += outcome.updated
@@ -10560,55 +10653,59 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # and out of scope for athenaeum#337 (batch mode is API-only and
                     # off for the nightly run).
                     from athenaeum.batch import process_batch_run
+                    from athenaeum.store_decisions import open_store_scope
 
                     log.info(
                         "Batch mode: tier-2/tier-3 calls via the Messages Batch API"
                     )
-                    outcome = process_batch_run(
-                        ctx.raw_files,
-                        index,
-                        ctx.wiki_root,
-                        classify_client,
-                        valid_types,
-                        valid_tags,
-                        valid_access,
-                        usage=ctx.usage,
-                        config=ctx.config,
-                        max_api_calls=ctx.max_api_calls,
-                        provider=ctx.provider,
-                        # Issue athenaeum#841: the tier-3 write batch routes to its own
-                        # ``write`` knob client — ``None`` falls back to
-                        # *client* (the ``classify`` client) unchanged.
-                        write_client=write_client,
-                        person_registry=person_registry,
-                        # Issue athenaeum#1175: per-knob batch selection. A knob
-                        # resolved OFF takes the synchronous path inside the
-                        # batch transport, so the two can be mixed.
-                        batch_classify=ctx.batch_classify,
-                        batch_write=ctx.batch_write,
-                        # Issue athenaeum#1144: the run's wall-clock deadline, so the
-                        # batch poll stops at the earlier of batch-end or the
-                        # remaining window instead of blocking on the module's
-                        # 24h constant. Prefer the athenaeum#440 ENTITY share when it
-                        # is armed — that is this phase's own budget and is
-                        # always <= ``run_deadline`` — else the run deadline.
-                        # ``None`` on both (deadline disabled) preserves
-                        # today's unbounded-poll behaviour exactly.
-                        deadline=(
-                            ctx.entity_deadline
-                            if ctx.entity_deadline is not None
-                            else ctx.run_deadline
-                        ),
-                        # Issue athenaeum#1627: re-audit a merge's target page
-                        # before it is rewritten — same hook, same closure,
-                        # as the synchronous transport (process_one below).
-                        audit_hook=ctx.build_audit_hook(),
-                        # Issue athenaeum#2363: same never-ingest gate the
-                        # synchronous transport's process_one call enforces
-                        # below (`never_ingest_manifest=never_ingest_manifest`).
-                        never_ingest_manifest=never_ingest_manifest,
-                        relevance_policy=relevance_policy,
-                    )
+                    # The batch run's page writes and raw moves are gated by the open
+                    # store (athenaeum#3860).
+                    with open_store_scope(ctx.knowledge_root, ctx.config):
+                        outcome = process_batch_run(
+                            ctx.raw_files,
+                            index,
+                            ctx.wiki_root,
+                            classify_client,
+                            valid_types,
+                            valid_tags,
+                            valid_access,
+                            usage=ctx.usage,
+                            config=ctx.config,
+                            max_api_calls=ctx.max_api_calls,
+                            provider=ctx.provider,
+                            # Issue athenaeum#841: the tier-3 write batch routes to its own
+                            # ``write`` knob client — ``None`` falls back to
+                            # *client* (the ``classify`` client) unchanged.
+                            write_client=write_client,
+                            person_registry=person_registry,
+                            # Issue athenaeum#1175: per-knob batch selection. A knob
+                            # resolved OFF takes the synchronous path inside the
+                            # batch transport, so the two can be mixed.
+                            batch_classify=ctx.batch_classify,
+                            batch_write=ctx.batch_write,
+                            # Issue athenaeum#1144: the run's wall-clock deadline, so the
+                            # batch poll stops at the earlier of batch-end or the
+                            # remaining window instead of blocking on the module's
+                            # 24h constant. Prefer the athenaeum#440 ENTITY share when it
+                            # is armed — that is this phase's own budget and is
+                            # always <= ``run_deadline`` — else the run deadline.
+                            # ``None`` on both (deadline disabled) preserves
+                            # today's unbounded-poll behaviour exactly.
+                            deadline=(
+                                ctx.entity_deadline
+                                if ctx.entity_deadline is not None
+                                else ctx.run_deadline
+                            ),
+                            # Issue athenaeum#1627: re-audit a merge's target page
+                            # before it is rewritten — same hook, same closure,
+                            # as the synchronous transport (process_one below).
+                            audit_hook=ctx.build_audit_hook(),
+                            # Issue athenaeum#2363: same never-ingest gate the
+                            # synchronous transport's process_one call enforces
+                            # below (`never_ingest_manifest=never_ingest_manifest`).
+                            never_ingest_manifest=never_ingest_manifest,
+                            relevance_policy=relevance_policy,
+                        )
                     ctx.total_created = outcome.created
                     ctx.total_updated = outcome.updated
                     ctx.total_escalated = outcome.escalated
@@ -11515,13 +11612,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # run's git snapshot exactly like the deferred manifest.
                     if not ctx.dry_run:
                         _write_quarantine_candidates(
-                            ctx.wiki_root, quarantine_candidates
+                            ctx.wiki_root, quarantine_candidates, config=ctx.config
                         )
-                        _write_stuck_ledger(ctx.wiki_root, stuck_ledger)
+                        _write_stuck_ledger(ctx.wiki_root, stuck_ledger, config=ctx.config)
                         # Issue athenaeum#2363 addendum: persist the
                         # window-holdout ledger alongside, same cross-run
                         # durability contract as the stuck ledger above.
-                        _write_never_ingest_holdouts(ctx.wiki_root, ni_holdout_ledger)
+                        _write_never_ingest_holdouts(
+                            ctx.wiki_root, ni_holdout_ledger, config=ctx.config
+                        )
                     # Issue athenaeum#2609: the pointer the run summary's
                     # `drops=N` token cannot itself carry (that line is a
                     # strict key=value grep target) -- named here once, after
@@ -11585,6 +11684,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             beyond_window=ctx.beyond_window,
                             failed_refs=ctx.failed_files,
                             reason=manifest_reason,
+                            config=ctx.config,
                         )
                     )
                     log.warning(
@@ -11619,7 +11719,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 # observe. Recording here would drop all of it. Both moved to
                 # the finalize section below so they reflect the WHOLE run.
                 if not ctx.dry_run and (ctx.total_created > 0 or ctx.total_updated > 0):
-                    rebuild_index(ctx.wiki_root)
+                    rebuild_index(ctx.wiki_root, config=ctx.config)
 
                 if not ctx.dry_run:
                     _processed_n = len(ctx.raw_files) - len(ctx.deferred_refs)
@@ -13379,11 +13479,16 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if not ctx.dry_run and ctx.lock is not None:
         try:
             from athenaeum.config import resolve_verdict_ledger_enabled
+            from athenaeum.store_decisions import open_store_scope
             from athenaeum.verdicts import ensure_ledger_initialized, note_run_night
 
             if resolve_verdict_ledger_enabled(ctx.config):
-                ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
-                _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
+                # The ledger directory and epoch registry writes are gated by the open
+                # store (athenaeum#3859), scoped to this block so the sync's own commits
+                # stay gated as before.
+                with open_store_scope(ctx.knowledge_root, ctx.config):
+                    ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
+                    _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
                 if _duty:
                     log.info("verdict ledger duty cycle: %s", _duty)
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
