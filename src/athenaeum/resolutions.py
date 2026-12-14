@@ -799,11 +799,23 @@ def resolve_auto_apply_threshold(config: dict[str, Any] | None = None) -> float:
     return DEFAULT_AUTO_APPLY_THRESHOLD
 
 
+def _optional_wiki_dir(
+    store: storage.StoreArg | None, wiki_root: storage.LegacyWikiRoot
+) -> Path | None:
+    """The wiki directory of the store or legacy ``wiki_root`` given; ``None`` when neither is."""
+    if store is None and wiki_root is None:
+        return None
+    return storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+
+
 def resolve_auto_apply_threshold_for(
     config: dict[str, Any] | None,
     action: str,
     *,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     as_of: str | None = None,
 ) -> float | None:
     """Resolve the auto-apply threshold for a SPECIFIC resolver action.
@@ -853,6 +865,7 @@ def resolve_auto_apply_threshold_for(
     a genuinely fresh verdict being produced right now, which is every
     call site except :func:`athenaeum.tiers.reresolve_open_questions`.
     """
+    wiki_dir = _optional_wiki_dir(store, wiki_root)
     if action in _NEVER_AUTO_APPLY_ACTIONS:
         return None
 
@@ -881,9 +894,9 @@ def resolve_auto_apply_threshold_for(
     # proposal (issue athenaeum#2018) -- only consulted when the caller passed
     # a wiki_root; every pre-athenaeum#2018 call site omits it, so this layer
     # is a pure no-op for them.
-    if wiki_root is not None:
+    if wiki_dir is not None:
         ledger_override = auto_apply_threshold_ledger_override_for(
-            action, wiki_root=wiki_root, config=config, as_of=as_of
+            action, wiki_root=wiki_dir, config=config, as_of=as_of
         )
         if ledger_override is not None:
             return ledger_override
@@ -1792,7 +1805,7 @@ def _fallback(rationale: str, *, incomplete: bool = False) -> ResolutionProposal
 
 
 def _parse_response(
-    text: str, *, wiki_root: Path | None = None
+    text: str, *, store: storage.StoreArg | None = None, wiki_root: storage.LegacyWikiRoot = None
 ) -> "ResolutionProposal | MergeProposal":
     """Parse the resolver's JSON output.
 
@@ -1804,6 +1817,7 @@ def _parse_response(
     - unknown ``recommended_winner`` / ``action`` values → fallback.
     - confidence outside ``[0, 1]`` → clamped.
     """
+    wiki_dir = _optional_wiki_dir(store, wiki_root)
     payload = extract_json_object(text)
     if payload is None:
         log.warning("resolutions: resolver returned no JSON object: %s", text[:200])
@@ -1815,7 +1829,7 @@ def _parse_response(
     from athenaeum.llm_schemas import observe_resolutions
 
     observe_resolutions(
-        payload, call_site="resolutions._parse_response", wiki_root=wiki_root
+        payload, call_site="resolutions._parse_response", wiki_root=wiki_dir
     )
 
     action = str(payload.get("action", "")).strip()
@@ -1930,7 +1944,8 @@ def _propose_via_jev(
     *,
     redact_outbound: bool,
     config: dict[str, Any] | None,
-    wiki_root: Path | None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> "ResolutionProposal":
     """Resolve one contradiction via the Jev typed-decision backend (athenaeum#1997).
 
@@ -1948,6 +1963,7 @@ def _propose_via_jev(
     auto-apply gate (``tiers._should_auto_apply``) treats it as
     human-review-only regardless of confidence.
     """
+    wiki_dir = _optional_wiki_dir(store, wiki_root)
     from athenaeum.outbound_pii import redact_outbound_text
 
     instructions = _RESOLVE_SYSTEM
@@ -2027,7 +2043,7 @@ def _propose_via_jev(
             run_type=spend.RUN_TYPE_RERESOLVE,
             provider="jev",
             config=config,
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
         )
     except Exception:
         log.debug("resolutions: jev spend-ledger write failed", exc_info=True)
@@ -2049,7 +2065,8 @@ def propose_resolution(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     decision_backend: "_DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
 ) -> "ResolutionProposal | MergeProposal":
@@ -2090,6 +2107,7 @@ def propose_resolution(
         is ``action=retain_both_with_context`` with ``confidence=0.0``
         — the user remains the resolver in degraded mode.
     """
+    wiki_dir = _optional_wiki_dir(store, wiki_root)
     if not detector_result.detected:
         return _fallback("detector-not-detected")
     if not members:
@@ -2150,7 +2168,7 @@ def propose_resolution(
             decision_backend,
             redact_outbound=decision_redact_outbound,
             config=config,
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
         )
 
     if client is None:
@@ -2281,7 +2299,7 @@ def propose_resolution(
         # A parseable object on this attempt — route it normally. This is the
         # common path; the retry only triggers on the no-JSON branch below.
         if extract_json_object(text) is not None:
-            return _parse_response(text, wiki_root=wiki_root)
+            return _parse_response(text, wiki_root=wiki_dir)
 
         # No parseable JSON. Retry once with a strict-JSON reminder before
         # letting _parse_response emit the deterministic fallback.
@@ -2299,7 +2317,7 @@ def propose_resolution(
 
     # Attempts exhausted without a parseable object — _parse_response emits the
     # ``resolver-returned-no-json`` fallback (the last resort, as intended).
-    return _parse_response(text, wiki_root=wiki_root)
+    return _parse_response(text, wiki_root=wiki_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -2823,7 +2841,9 @@ def _transcript_authorizes_correct(
     member_paths: list[Path] | list[str] | None,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[bool, str]:
     """Gate a ``correct_a``/``correct_b`` delete on transcript-verified authorship.
 
@@ -2857,6 +2877,7 @@ def _transcript_authorizes_correct(
     populated (even on refusal) so a refusal is diagnosable without
     re-running the resolver.
     """
+    wiki_dir = _optional_wiki_dir(store, wiki_root)
     if not member_paths:
         return False, "no member_paths supplied"
     paths = [Path(p) for p in member_paths]
@@ -2867,7 +2888,7 @@ def _transcript_authorizes_correct(
         winner_path
     )
 
-    receipts_enabled = wiki_root is not None and resolve_transcript_receipts_enabled(config)
+    receipts_enabled = wiki_dir is not None and resolve_transcript_receipts_enabled(config)
 
     if not origin_session_id and not receipts_enabled:
         return False, f"{winner_path}: no origin session recorded"
@@ -2878,7 +2899,7 @@ def _transcript_authorizes_correct(
         origin_turn,
         claim,
         projects_root=projects_root,
-        wiki_root=wiki_root,
+        wiki_root=wiki_dir,
         receipts_enabled=receipts_enabled,
     )
 

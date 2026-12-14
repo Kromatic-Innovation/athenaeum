@@ -91,16 +91,26 @@ DECISION_BUDGET_EVENTS_VERSION = 2
 DECISION_BUDGET_SHAPES_VERSION = 1
 
 
-def default_events_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / DECISION_BUDGET_EVENTS_FILENAME
+def default_events_path(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / DECISION_BUDGET_EVENTS_FILENAME
 
 
-def default_shapes_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / DECISION_BUDGET_SHAPES_FILENAME
+def default_shapes_path(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / DECISION_BUDGET_SHAPES_FILENAME
 
 
 def record_decision_answered(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     decision_id: str,
     decision_type: str,
@@ -109,6 +119,7 @@ def record_decision_answered(
     events_path: Path | None = None,
     channel_host: str = "",
     evidence_strength: str = "",
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Append one answer event to the budget ledger. Never raises.
 
@@ -129,6 +140,9 @@ def record_decision_answered(
     single ``O_APPEND`` + ``fsync`` primitive every other ledger in this
     codebase uses (issue athenaeum#980).
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     record = {
         "v": DECISION_BUDGET_EVENTS_VERSION,
         "decision_id": decision_id,
@@ -138,7 +152,7 @@ def record_decision_answered(
         "channel": {"host": channel_host or ""},
         "evidence": {"strength": evidence_strength or ""},
     }
-    target = events_path if events_path is not None else default_events_path(wiki_root)
+    target = events_path if events_path is not None else default_events_path(wiki_dir)
     try:
         storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
@@ -151,7 +165,10 @@ def record_decision_answered(
 
 
 def read_decision_budget_events(
-    wiki_root: Path, *, events_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    events_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed event, tolerating a torn trailing line.
 
@@ -160,7 +177,10 @@ def read_decision_budget_events(
     malformed or torn line (an in-flight crash at worst leaves a torn
     TRAILING line) is skipped, never a fatal error for the whole file.
     """
-    target = events_path if events_path is not None else default_events_path(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    target = events_path if events_path is not None else default_events_path(wiki_dir)
     raw = storage.read_file(target)
     if raw is None:
         return []
@@ -335,12 +355,13 @@ def queue_depth_trend(
 
 
 def record_overflow_shapes(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     breach_dims: list[str],
     pending_items: list[dict[str, Any]],
     shapes_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any] | None:
     """Record the recurring decision *shapes* driving a sustained overflow.
 
@@ -352,6 +373,9 @@ def record_overflow_shapes(
     the cheapest honest signal available without a second history ledger.
     Returns ``None`` (writes nothing) when ``breach_dims`` is empty.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     if not breach_dims:
         return None
     type_counts = Counter(str(item.get("type") or "unknown") for item in pending_items)
@@ -361,7 +385,7 @@ def record_overflow_shapes(
         "breach_dims": sorted(breach_dims),
         "type_counts": dict(sorted(type_counts.items())),
     }
-    target = shapes_path if shapes_path is not None else default_shapes_path(wiki_root)
+    target = shapes_path if shapes_path is not None else default_shapes_path(wiki_dir)
     try:
         storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
@@ -375,7 +399,7 @@ def record_overflow_shapes(
 
 
 def budget_report(
-    wiki_root: Path,
+    store: storage.StoreArg,
     pending_items: list[dict[str, Any]],
     *,
     items_per_day_max: int,
@@ -386,6 +410,7 @@ def budget_report(
     events_path: Path | None = None,
     now: datetime | None = None,
     record_shapes: bool = True,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """The five athenaeum#717 budget figures, plus a prominent breach report.
 
@@ -398,7 +423,10 @@ def budget_report(
     the shapes" half of athenaeum#717's overflow AC; the CLI/status caller owns
     rendering the prominent part.
     """
-    events = read_decision_budget_events(wiki_root, events_path=events_path)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    events = read_decision_budget_events(wiki_dir, events_path=events_path)
     items_day = items_per_day(events, window_days=window_days, now=now)
     decision_time = decision_time_percentiles(events)
     context_dist = context_size_distribution(pending_items)
@@ -420,7 +448,7 @@ def budget_report(
     recorded_shape = None
     if record_shapes and breach_dims:
         recorded_shape = record_overflow_shapes(
-            wiki_root, breach_dims=breach_dims, pending_items=pending_items, now=now
+            wiki_dir, breach_dims=breach_dims, pending_items=pending_items, now=now
         )
 
     return {

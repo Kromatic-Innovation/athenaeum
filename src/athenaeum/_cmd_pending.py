@@ -143,7 +143,8 @@ def _read_page_text(path: Path) -> str:
 def _resolve_fold_question(
     pq: "PendingQuestion",
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     config: dict | None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
@@ -203,6 +204,9 @@ def _resolve_fold_question(
     Never raises — every failure path is converted to one of the four
     outcomes above.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     from athenaeum.answers import _parse_correction_answer
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
@@ -277,11 +281,11 @@ def _resolve_fold_question(
 
         def _find_page(page_id: str) -> Path | None:
             names = sorted(
-                (m.key.name for m in storage.dir_view(wiki_root).pages.list(hidden=True)),
+                (m.key.name for m in storage.dir_view(wiki_dir).pages.list(hidden=True)),
                 key=lambda n: Path(n).parts,
             )
             for name in names:
-                candidate = wiki_root / name
+                candidate = wiki_dir / name
                 if page_id_for_path(candidate) == page_id:
                     return candidate
             return None
@@ -290,7 +294,7 @@ def _resolve_fold_question(
         path_b = _find_page(id_b)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
-            return "held", f"fold page {missing!r} not found under {wiki_root}"
+            return "held", f"fold page {missing!r} not found under {wiki_dir}"
 
         match = _FOLD_CANONICAL_RE.search(pq.description)
         canonical_id = match.group("id") if match else id_a
@@ -328,7 +332,7 @@ def _resolve_fold_question(
         # for exactly this reuse) gets the IDENTICAL detection rather than a
         # second hand-rolled copy.
         collisions = find_fold_target_collisions(
-            merge_target_name, wiki_root, canonical_path=canonical_path, other_paths=[other_path]
+            merge_target_name, wiki_dir, canonical_path=canonical_path, other_paths=[other_path]
         )
         if collisions:
             return "held", (
@@ -339,7 +343,7 @@ def _resolve_fold_question(
 
         sources = [str(canonical_path), str(other_path)]
         merge_id = _make_id(sources, merge_target_name)
-        merges_path = wiki_root / "_pending_merges.md"
+        merges_path = wiki_dir / "_pending_merges.md"
 
         try:
             write_pending_merge(
@@ -368,13 +372,13 @@ def _resolve_fold_question(
             merge_id,
             decision,
             note=f"{decision} via fold question {pq.id} (athenaeum#2518)",
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
             # Issue athenaeum#2546 review finding: consistent with every
             # other resolve_merge("approve") call site that has a config
             # in scope. Always exactly two pages here (canonical_path,
             # other_path), so the single-pair form applies.
             rejection_cooldown_lapsed=not rejection_still_binds(
-                wiki_root, canonical_path.name, other_path.name, config=config
+                wiki_dir, canonical_path.name, other_path.name, config=config
             ),
         )
         if not result.get("ok"):
