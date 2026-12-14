@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +45,23 @@ def install(tmp_path: Path) -> Any:
 
 @pytest.fixture
 def shared(tmp_path: Path) -> Path:
+    """The shared store: a git repository, whose history orders the introductions."""
     root = tmp_path / "shared-store"
     root.mkdir()
+    _git_init(root)
     return root
+
+
+def _git_init(root: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "t@example.org"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "T"], check=True)
+
+
+def _commit_all(root: Path, message: str = "arrived") -> None:
+    """What a push does to the store's history: the files written so far enter it."""
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", message], check=True)
 
 
 def _accept(
@@ -557,6 +572,7 @@ def knowledge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
     (root / "raw").mkdir()
+    _git_init(root)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     return root
 
@@ -629,10 +645,10 @@ def test_writers_link_cli_round_trip(
     assert [link.id for link in links] == [link_id]
 
 
-# -- the removal rule: monotone, order-independent --------------------------------------------
+# -- the removal rule: the store's history orders it --------------------------------------------
 
 
-def _remove(cache: Path, shared: Path, fingerprint: str, at: str) -> None:
+def _remove(cache: Path, shared: Path, fingerprint: str, at: str | None = None) -> None:
     writers.remove(
         fingerprint,
         store_id=STORE,
@@ -668,137 +684,6 @@ def _write_remove_by(cache: Path, shared: Path, fingerprint: str, at: str) -> No
         f"_store/introductions/{writers._record_id(canonical)}.json",
         {"payload": payload, "public_key": writers._b64(pub), "sig": writers._b64(sig)},
     )
-
-
-def test_self_removal_is_out_stable_and_unaffected_by_an_unrelated_introduction(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    _, fp_e = install("e")
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _write_remove_by(cache_c, shared, fp_c, "2026-01-02T00:00:00Z")
-    assert fp_c not in _members(shared, fp_a)
-    _accept(cache_a, shared, fp_e, "erin", at="2026-01-03T00:00:00Z")
-    after = _members(shared, fp_a)
-    assert fp_c not in after and after[fp_e] == "erin"
-    assert _members(shared, fp_a) == after
-
-
-def test_mutual_removal_of_two_non_seed_members_removes_both_deterministically(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    cache_d, fp_d = install("d")
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
-    _remove(cache_c, shared, fp_d, "2026-01-02T00:00:00Z")
-    _remove(cache_d, shared, fp_c, "2026-01-02T00:00:01Z")
-    first = _members(shared, fp_a)
-    assert fp_c not in first and fp_d not in first
-    assert _members(shared, fp_a) == first == {fp_a: "self"}
-
-
-def test_a_later_accept_readmits_after_a_remove(install: Any, shared: Path) -> None:
-    cache_a, fp_a = install("a")
-    _, fp_c = install("c")
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _remove(cache_a, shared, fp_c, "2026-01-02T00:00:00Z")
-    assert fp_c not in _members(shared, fp_a)
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-03T00:00:00Z")
-    assert _members(shared, fp_a)[fp_c] == "carol"
-
-
-def test_a_removal_by_a_writer_who_was_later_removed_is_ignored(install: Any, shared: Path) -> None:
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    cache_d, fp_d = install("d")
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _accept(cache_a, shared, fp_d, "dan", at="2026-01-01T00:00:01Z")
-    _remove(cache_d, shared, fp_c, "2026-01-02T00:00:00Z")  # dan removes carol
-    assert fp_c not in _members(shared, fp_a)
-    _remove(cache_a, shared, fp_d, "2026-01-03T00:00:00Z")  # then ada removes dan
-    members = _members(shared, fp_a)
-    assert fp_d not in members and members[fp_c] == "carol"
-    _remove(cache_a, shared, fp_c, "2026-01-04T00:00:00Z")  # re-signed by a current member
-    assert fp_c not in _members(shared, fp_a)
-
-
-def test_a_remove_signed_after_the_signers_own_removal_is_ignored_even_backdated(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    _, fp_d = install("d")
-    _, fp_e = install("e")
-    for fp, person in ((fp_c, "carol"), (fp_d, "dan"), (fp_e, "erin")):
-        _accept(cache_a, shared, fp, person, at="2026-01-01T00:00:00Z")
-    _remove(cache_a, shared, fp_c, "2026-01-05T00:00:00Z")  # ada removes carol
-    assert fp_c not in _members(shared, fp_a)
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-06T00:00:00Z")  # admitted again
-    # carol, removed once, signs a later removal and a backdated one
-    _write_remove_by(cache_c, shared, fp_d, "2026-01-09T00:00:00Z")
-    _write_remove_by(cache_c, shared, fp_e, "2026-01-03T00:00:00Z")
-    members = _members(shared, fp_a)
-    assert fp_d in members and fp_e in members and members[fp_c] == "carol"
-
-
-def test_a_planted_extreme_date_cannot_stop_a_member_acting(install: Any, shared: Path) -> None:
-    cache_a, fp_a = install("a")
-    cache_x, fp_x = install("x")
-    _, fp_c = install("c")
-    _write_remove_by(cache_x, shared, fp_c, "9999-12-31T23:59:59.999999Z")  # a stranger's
-    _accept(cache_a, shared, fp_c, "carol")
-    assert fp_c in _members(shared, fp_a)
-    removal = writers.remove(
-        fp_c,
-        store_id=STORE,
-        store_root=shared,
-        context=access.context.cli(),
-        config={},
-        cache_dir=cache_a,
-    )
-    assert removal.effective and fp_c not in _members(shared, fp_a)
-
-
-def test_an_accepted_writer_cannot_make_itself_unremovable_with_a_2999_self_accept(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    _accept(cache_a, shared, fp_c, "carol", at="2026-01-01T00:00:00Z")
-    _accept(cache_c, shared, fp_c, "carol", at="2999-12-31T23:59:59.999999Z")  # self-accept
-    assert fp_c in _members(shared, fp_a)
-    removal = writers.remove(
-        fp_c,
-        store_id=STORE,
-        store_root=shared,
-        context=access.context.cli(),
-        config={},
-        cache_dir=cache_a,
-    )
-    assert removal.effective and fp_c not in _members(shared, fp_a)
-    # an accept cannot be dated after that removal, so it is refused, not written
-    with pytest.raises(writers.WritersRefused, match="dated too late"):
-        _accept(cache_a, shared, fp_c, "carol")
-    assert fp_c not in _members(shared, fp_a)
-
-
-def test_a_cycle_removal_does_not_remove_a_third_party_on_a_removed_writers_authority(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a = install("a")
-    cache_x, fp_x = install("x")
-    cache_y, fp_y = install("y")
-    _, fp_z = install("z")
-    for fp, person in ((fp_x, "xan"), (fp_y, "yan"), (fp_z, "zed")):
-        _accept(cache_a, shared, fp, person, at="2026-01-01T00:00:00Z")
-    _remove(cache_x, shared, fp_y, "2026-01-02T00:00:00Z")
-    _remove(cache_y, shared, fp_x, "2026-01-02T00:00:01Z")
-    _remove(cache_y, shared, fp_z, "2026-01-02T00:00:02Z")  # y, being removed, removes z
-    members = _members(shared, fp_a)
-    assert fp_x not in members and fp_y not in members and members[fp_z] == "zed"
 
 
 def test_the_result_does_not_depend_on_listing_order(
@@ -861,51 +746,6 @@ def test_countersigning_a_link_that_changed_underneath_is_refused_not_a_tracebac
 # -- dating, store resolution and seeds -----------------------------------------------------------
 
 
-def test_an_accept_and_a_remove_in_the_same_second_still_order_as_made(
-    install: Any, shared: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from datetime import UTC, datetime
-
-    frozen = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
-    monkeypatch.setattr(writers, "_utcnow", lambda: frozen)
-    cache_a, fp_a = install("a")
-    cache_c, fp_c = install("c")
-    _, fp_e = install("e")
-    for _ in range(4):  # the id of each payload differs, so a coin flip would show quickly
-        first = _accept(cache_a, shared, fp_c)
-        second = writers.remove(
-            fp_c,
-            store_id=STORE,
-            store_root=shared,
-            context=access.context.cli(),
-            config={},
-            cache_dir=cache_a,
-        )
-        assert writers._parse_at(second.at) > writers._parse_at(first.at)
-        assert fp_c not in _members(shared, fp_a)
-    third = _accept(cache_a, shared, fp_c)
-    assert writers._parse_at(third.at) > writers._parse_at(second.at) and third.effective
-    assert _members(shared, fp_a)[fp_c] == "carol"
-    assert fp_e not in _members(shared, fp_a)
-
-
-def test_a_remove_wins_over_a_future_dated_accept(install: Any, shared: Path) -> None:
-    cache_a, fp_a = install("a")
-    _, fp_c = install("c")
-    _accept(cache_a, shared, fp_c, at="2999-01-01T00:00:00Z")  # a skewed clock
-    assert fp_c in _members(shared, fp_a)
-    removal = writers.remove(
-        fp_c,
-        store_id=STORE,
-        store_root=shared,
-        context=access.context.cli(),
-        config={},
-        cache_dir=cache_a,
-    )
-    assert writers._parse_at(removal.at) > writers._parse_at("2999-01-01T00:00:00Z")
-    assert fp_c not in _members(shared, fp_a)
-
-
 def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
     install: Any, shared: Path, tmp_path: Path
 ) -> None:
@@ -932,7 +772,7 @@ def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
         )
     with pytest.raises(writers.WritersRefused, match="not described"):
         writers.store_root_for("elsewhere", config, tmp_path)
-    assert not list(shared.rglob("*"))
+    assert not [p for p in shared.rglob("*") if ".git" not in p.parts]
     assert writers.store_location("elsewhere", {}) == "elsewhere"  # single-user: the id
 
 
@@ -974,61 +814,126 @@ def test_remove_of_this_installation_or_a_registry_installation_is_refused(
     assert not list((knowledge / "wiki").rglob("introductions/*.json"))
 
 
-FAR = "2999-12-31T23:59:59.999999Z"
+def _members_of(shared: Path, fp_a: str) -> dict[str, str]:
+    return _members(shared, fp_a)
 
 
-def _puppet(install: Any, shared: Path, removal_at: str) -> Any:
-    """A accepts I and T, removes I; removed I accepts a puppet S, which removes T."""
+def test_records_pushed_before_a_removal_stay_honoured_and_later_ones_are_held(
+    install: Any, shared: Path
+) -> None:
     cache_a, fp_a = install("a")
-    cache_i, fp_i = install("i")
-    cache_s, fp_s = install("s")
-    _, fp_t = install("t")
-    _accept(cache_a, shared, fp_i, "ivy", at="2026-01-01T00:00:00Z")
-    _accept(cache_a, shared, fp_t, "tom", at="2026-01-01T00:00:01Z")
-    _remove(cache_a, shared, fp_i, "2026-01-02T00:00:00Z")
-    _write_accept_by(cache_i, shared, fp_s, "sam", "2026-01-03T00:00:00Z")
-    _write_remove_by(cache_s, shared, fp_t, removal_at)
-    return cache_a, fp_a, fp_i, fp_s, fp_t
-
-
-def test_a_removed_writers_puppet_cannot_remove_a_member(install: Any, shared: Path) -> None:
-    _, fp_a, fp_i, fp_s, fp_t = _puppet(install, shared, "2026-01-04T00:00:00Z")
+    cache_c, fp_c = install("c")
+    _, fp_e = install("e")
+    _, fp_f = install("f")
+    _accept(cache_a, shared, fp_c, "carol")
+    _accept(cache_c, shared, fp_e, "erin")  # carol pushed this before her removal
+    _remove(cache_a, shared, fp_c)
     members = _members(shared, fp_a)
-    assert members[fp_t] == "tom" and fp_i not in members and fp_s not in members
+    assert fp_c not in members and members[fp_e] == "erin"
+    _write_accept_by(cache_c, shared, fp_f, "fay", "2026-01-01T00:00:00Z")  # pushed after
+    _commit_all(shared)
+    members = _members(shared, fp_a)
+    assert fp_f not in members and members[fp_e] == "erin" and fp_c not in members
 
 
-def test_a_member_can_be_removed_and_readmitted_despite_a_puppets_far_dated_removal(
-    install: Any, shared: Path
-) -> None:
-    cache_a, fp_a, _, _, fp_t = _puppet(install, shared, FAR)
-    assert _members(shared, fp_a)[fp_t] == "tom"
-    _remove(cache_a, shared, fp_t, "2026-02-01T00:00:00Z")
-    assert fp_t not in _members(shared, fp_a)
-    again = _accept(cache_a, shared, fp_t, "tom")  # dated now, after the honoured remove
-    assert again.effective and _members(shared, fp_a)[fp_t] == "tom"
+def test_a_backdated_record_pushed_after_a_removal_is_ignored(install: Any, shared: Path) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _, fp_e = install("e")
+    _, fp_g = install("g")
+    _accept(cache_a, shared, fp_c, "carol")
+    _accept(cache_a, shared, fp_e, "erin")
+    _remove(cache_a, shared, fp_c)
+    # carol's key signs after her removal, dating its records long before it
+    _write_accept_by(cache_c, shared, fp_g, "gus", "2001-01-01T00:00:00Z")
+    _write_remove_by(cache_c, shared, fp_e, "2001-01-01T00:00:00Z")
+    _commit_all(shared)
+    members = _members(shared, fp_a)
+    assert fp_g not in members and members[fp_e] == "erin"
 
 
-def test_removing_a_puppet_whose_accept_is_far_dated_still_removes_it(
+def test_a_removed_writer_cannot_remove_or_accept_anyone_afterwards(
     install: Any, shared: Path
 ) -> None:
     cache_a, fp_a = install("a")
-    cache_i, fp_i = install("i")
-    _, fp_s = install("s")
-    _accept(cache_a, shared, fp_i, "ivy", at="2026-01-01T00:00:00Z")
-    _write_accept_by(cache_i, shared, fp_s, "sam", FAR)
-    assert _members(shared, fp_a)[fp_s] == "sam"
-    removal = writers.remove(
-        fp_s,
-        store_id=STORE,
-        store_root=shared,
-        context=access.context.cli(),
-        config={},
-        cache_dir=cache_a,
+    cache_c, fp_c = install("c")
+    _, fp_d = install("d")
+    _, fp_e = install("e")
+    _accept(cache_a, shared, fp_c, "carol")
+    _accept(cache_a, shared, fp_d, "dan")
+    _remove(cache_a, shared, fp_c)
+    _write_remove_by(cache_c, shared, fp_d, _now_at())
+    _write_accept_by(cache_c, shared, fp_e, "erin", _now_at())
+    _commit_all(shared)
+    members = _members(shared, fp_a)
+    assert members[fp_d] == "dan" and fp_e not in members and fp_c not in members
+    # the introductions of a removed writer are listed as ignored only by being unused;
+    # a current member re-admits it and its later records count again
+    _accept(cache_a, shared, fp_c, "carol")
+    _write_accept_by(cache_c, shared, fp_e, "erin", _now_at())
+    _commit_all(shared)
+    assert _members(shared, fp_a)[fp_e] == "erin"
+
+
+def _now_at() -> str:
+    return writers._at_now()
+
+
+def test_records_that_arrive_in_the_commit_with_a_removal_are_not_honoured(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_c, fp_c = install("c")
+    _, fp_e = install("e")
+    _accept(cache_a, shared, fp_c, "carol")
+    _write_accept_by(cache_c, shared, fp_e, "erin", _now_at())
+    _write_remove_by(cache_a, shared, fp_c, _now_at())
+    _commit_all(shared)  # one push carries both
+    assert fp_e not in _members(shared, fp_a) and fp_c not in _members(shared, fp_a)
+
+
+def test_a_removal_is_committed_to_the_store_history(install: Any, shared: Path) -> None:
+    cache_a, _ = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol")
+    _remove(cache_a, shared, fp_c)
+    log = subprocess.run(
+        ["git", "-C", str(shared), "log", "--format=%s"], capture_output=True, text=True
+    ).stdout.splitlines()
+    assert log[0] == f"writers: remove {fp_c}" and log[1] == f"writers: accept {fp_c}"
+    assert (
+        subprocess.run(
+            ["git", "-C", str(shared), "status", "--porcelain", "--", "_store/introductions"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        == ""
     )
-    assert removal.effective and fp_s not in _members(shared, fp_a)
-    _remove(cache_a, shared, fp_i, "2026-02-01T00:00:00Z")
-    _accept(cache_a, shared, fp_i, "ivy", at="2026-03-01T00:00:00Z")  # ivy is back
-    assert fp_s not in _members(shared, fp_a)
+
+
+def test_a_store_without_history_refuses_a_removal_and_writes_nothing(
+    install: Any, tmp_path: Path
+) -> None:
+    plain = tmp_path / "plain-store"
+    plain.mkdir()
+    cache_a, fp_a = install("a")
+    _, fp_c = install("c")
+    _accept(cache_a, plain, fp_c, "carol")
+    with pytest.raises(writers.WritersRefused, match="no git history"):
+        _remove(cache_a, plain, fp_c)
+    assert _members(plain, fp_a)[fp_c] == "carol"
+    assert len(list((plain / "_store" / "introductions").glob("*.json"))) == 1
+
+
+def test_the_command_tells_the_operator_to_revoke_push_access(
+    knowledge: Path, install: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, fp = install("c")
+    assert cli.main(["writers", "accept", fp, "--as", "carol", "--path", str(knowledge)]) == 0
+    capsys.readouterr()
+    assert cli.main(["writers", "remove", fp, "--path", str(knowledge)]) == 0
+    out = capsys.readouterr().out
+    assert "revoke its push access" in out
 
 
 def test_re_accepting_a_key_under_its_earlier_name_is_reported_truthfully(
