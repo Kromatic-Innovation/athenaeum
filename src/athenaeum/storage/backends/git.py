@@ -1944,6 +1944,13 @@ class Repository:
         revs = out.split()
         return revs[-1] if revs else None
 
+    def is_shallow(self) -> bool:
+        """Whether this is a shallow clone: its oldest commits are cut off, so a file added
+        before the cut is listed as added by the cut commit and history order is lost."""
+        self._ask("history.read")
+        out = run_git(self.root, "rev-parse", "--is-shallow-repository", text=True).stdout
+        return out.strip() == "true"
+
     def addition_order(self, directory: str | os.PathLike[str]) -> dict[str, int]:
         """``{name: n}`` for every file under *directory* that a commit of ``HEAD`` added.
 
@@ -1960,7 +1967,7 @@ class Repository:
         prefix = self._rel(directory).rstrip("/") + "/"
         tokens = _git_z(
             self.root,
-            "log", "--reverse", "--topo-order", "--diff-filter=A", "--name-only",
+            "log", "--root", "--reverse", "--topo-order", "--diff-filter=A", "--name-only",
             "--format=@@%H", "-z", "--", _literal(prefix),
         )
         order: dict[str, int] = {}

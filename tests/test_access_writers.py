@@ -933,7 +933,7 @@ def test_the_command_tells_the_operator_to_revoke_push_access(
     capsys.readouterr()
     assert cli.main(["writers", "remove", fp, "--path", str(knowledge)]) == 0
     out = capsys.readouterr().out
-    assert "revoke its push access" in out
+    assert "Revoke its push access" in out and "before running" in out
 
 
 def test_re_accepting_a_key_under_its_earlier_name_is_reported_truthfully(
@@ -945,3 +945,102 @@ def test_re_accepting_a_key_under_its_earlier_name_is_reported_truthfully(
     _accept(cache_a, shared, fp_c, "dan")
     third = _accept(cache_a, shared, fp_c, "carol")
     assert third.effective and _members(shared, fp_a)[fp_c] == "carol"
+
+
+def _push(
+    root: Path, cache: Path, action: str, fingerprint: str, person: str | None = None
+) -> None:
+    """One signed record, written without the API's checks and committed on its own."""
+    if action == "accept":
+        assert person is not None
+        _write_accept_by(cache, root, fingerprint, person, _now_at())
+    else:
+        _write_remove_by(cache, root, fingerprint, _now_at())
+    _commit_all(root, f"{action} {fingerprint[-6:]}")
+
+
+def test_a_removal_wins_over_the_targets_accept_in_the_same_batch(
+    install: Any, shared: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    cache_x, fp_x = install("x")
+    _, fp_y = install("y")
+    _, fp_z = install("z")
+    # nothing is committed, so every record lands in one batch (a squash or shallow clone)
+    _write_accept_by(cache_s, shared, fp_x, "xan", _now_at())
+    _write_accept_by(cache_x, shared, fp_y, "yan", _now_at())
+    _write_remove_by(cache_s, shared, fp_x, _now_at())
+    _write_accept_by(cache_x, shared, fp_z, "zed", _now_at())
+    members = _members(shared, fp_s)
+    assert fp_x not in members and fp_z not in members
+
+
+def test_a_target_accepted_and_removed_in_one_commit_is_not_honoured(
+    install: Any, shared: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    _, fp_x = install("x")
+    _write_accept_by(cache_s, shared, fp_x, "xan", _now_at())
+    _write_remove_by(cache_s, shared, fp_x, _now_at())
+    _commit_all(shared)
+    assert fp_x not in _members(shared, fp_s)
+
+
+def test_an_accept_queued_before_a_removal_does_not_return_the_key_when_released(
+    install: Any, shared: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    cache_w, fp_w = install("w")
+    _, fp_x = install("x")
+    _push(shared, cache_s, "accept", fp_x, "xan")
+    _push(shared, cache_w, "accept", fp_x, "xan")  # w is not a member yet: queued
+    _push(shared, cache_s, "remove", fp_x)
+    _push(shared, cache_s, "accept", fp_w, "wes")  # releases w's earlier accept
+    members = _members(shared, fp_s)
+    assert members.get(fp_w) == "wes" and fp_x not in members
+    _push(shared, cache_s, "accept", fp_x, "xan")  # a new accept after the removal re-admits
+    assert _members(shared, fp_s)[fp_x] == "xan"
+
+
+def test_a_shallow_clone_refuses_to_order_a_removal(
+    install: Any, shared: Path, tmp_path: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    cache_x, fp_x = install("x")
+    _, fp_y = install("y")
+    _, fp_z = install("z")
+    _push(shared, cache_s, "accept", fp_x, "xan")
+    _push(shared, cache_x, "accept", fp_y, "yan")
+    _push(shared, cache_s, "remove", fp_x)
+    _push(shared, cache_x, "accept", fp_z, "zed")
+    assert fp_x not in _members(shared, fp_s) and fp_z not in _members(shared, fp_s)
+    clone = tmp_path / "shallow-clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{shared}", str(clone)], check=True
+    )
+    with pytest.raises(writers.WritersRefused, match="shallow"):
+        _members(clone, fp_s)
+    with pytest.raises(writers.WritersRefused, match="shallow"):
+        _remove(cache_s, clone, fp_y)
+    assert len(list((clone / "_store" / "introductions").glob("*.json"))) == 4
+    subprocess.run(["git", "-C", str(clone), "fetch", "-q", "--unshallow"], check=True)
+    assert _members(clone, fp_s) == _members(shared, fp_s)
+
+
+def test_a_vote_cast_before_the_voters_removal_still_counts_toward_a_quorum(
+    install: Any, shared: Path
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_b, fp_b = install("b")
+    cache_v, fp_v = install("v")
+    _, fp_x = install("x")
+    seed = {fp_a: "ada", fp_b: "bob"}
+    quorum: dict[str, int] = {"quorum": 2}
+    _push(shared, cache_a, "accept", fp_v, "val")
+    _push(shared, cache_b, "accept", fp_v, "val")
+    _push(shared, cache_v, "accept", fp_x, "xan")  # v's vote for x
+    _push(shared, cache_a, "remove", fp_v)
+    assert fp_v not in _members(shared, fp_a, quorum, seed)
+    assert fp_x not in _members(shared, fp_a, quorum, seed)
+    _push(shared, cache_b, "accept", fp_x, "xan")  # the second voter: earlier vote stands
+    assert _members(shared, fp_a, quorum, seed)[fp_x] == "xan"

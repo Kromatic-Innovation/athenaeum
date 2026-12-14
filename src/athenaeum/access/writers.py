@@ -669,6 +669,12 @@ def _write_introduction(
             "refused: this store has no git history, so a removal cannot be ordered against "
             "the records the removed writer pushed before it; nothing was written"
         )
+    if action == "remove" and repo is not None and repo.is_shallow():
+        raise WritersRefused(
+            "refused: this clone of the store has shallow history, so a removal cannot be "
+            "ordered against the records pushed before it; fetch full history "
+            "(`git fetch --unshallow`) and try again; nothing was written"
+        )
     when = at or _at_now()
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
     canonical = _canonical(payload)
@@ -871,9 +877,14 @@ def evaluate_introductions(
     * ``any-member``: the signer is in the members. ``self-only``: the signer is this
       installation. ``{quorum: k}``: ``k`` distinct signers that are members have named the
       same fingerprint and person.
-    * A record whose signer is not a member yet waits for the signer's acceptance, however
-      the history ordered the two (introductions can arrive in any order); one whose signer
-      was removed is held for good.
+    * An ``accept`` whose signer is not a member yet waits for the signer's acceptance,
+      however the history ordered the two (introductions can arrive in any order); one
+      whose signer was removed is held for good. A ``remove`` whose signer is not a
+      member is dropped, not queued. An ``accept`` placed before the latest counting
+      removal of its fingerprint, queued or not, never re-admits it, and a removal wins
+      over an accept of the same fingerprint in its own batch, member or not.
+    * A shallow clone cannot order a removal, so a store that holds a ``remove`` and
+      is shallow is refused (:class:`WritersRefused`: fetch full history).
     * A ``remove`` drops its fingerprint from the members and forgets the votes cast for
       it. What the removed writer introduced earlier stands: a removal revokes from the
       point it entered the history, the way revoking push access at the store's host
@@ -889,7 +900,14 @@ def evaluate_introductions(
     if own_fingerprint:
         seed.setdefault(own_fingerprint, _OWN_PERSON)
     intros, ignored = _read_introductions(store_root, store_id)
-    has_history = _history(store_root) is not None
+    repo = _history(store_root)
+    has_history = repo is not None
+    if repo is not None and repo.is_shallow() and any(i.action == "remove" for i in intros):
+        raise WritersRefused(
+            "refused: this clone of the store has shallow history, so a removal cannot be "
+            "ordered against the records pushed before it; fetch full history "
+            "(`git fetch --unshallow`) and try again"
+        )
     if not has_history:
         dropped = [i for i in intros if i.action == "remove"]
         ignored.extend(Ignored(i.id, "no-history") for i in dropped)
@@ -903,27 +921,39 @@ def evaluate_introductions(
     members: dict[str, str] = dict(seed)
     votes: dict[tuple[str, str], set[str]] = {}
     latest: dict[tuple[str, str], tuple[int, int, datetime, str]] = {}
-    removed: set[str] = set()  # writers a counting removal dropped from the members
+    removed: set[str] = set()  # writers a counting removal named, members or not
+    removed_at: dict[str, int] = {}  # fingerprint -> place of its latest counting removal
     waiting: dict[str, list[Introduction]] = {}  # accepts whose signer is not a member yet
     for _, batch in groupby(intros, key=lambda i: _NOT_IN_HISTORY if i.seq is None else i.seq):
         group = list(batch)
+        place = group[0].seq if group[0].seq is not None else _NOT_IN_HISTORY
         gone = {
             r.fingerprint
             for r in group
             if r.action == "remove" and r.fingerprint not in seed and counts(r.introducer, members)
         }
         for fp in gone:
-            if members.pop(fp, None) is not None:
-                removed.add(fp)
-                waiting.pop(fp, None)
+            # the removal wins over every accept of the fingerprint that is not after it,
+            # in this batch too, whether or not the fingerprint is a member yet
+            members.pop(fp, None)
+            removed.add(fp)
+            removed_at[fp] = max(removed_at.get(fp, -1), place)
+            waiting.pop(fp, None)
         votes = {key: who for key, who in votes.items() if key[0] not in gone}
         latest = {key: at for key, at in latest.items() if key[0] not in gone}
         accepts = [a for a in group if a.action == "accept" and a.fingerprint not in seed]
+
+        def stale(a: Introduction) -> bool:
+            """An accept that is not after the latest removal of its fingerprint."""
+            at_place = _NOT_IN_HISTORY if a.seq is None else a.seq
+            return removed_at.get(a.fingerprint, -1) >= at_place
+
+        accepts = [a for a in accepts if not stale(a)]
         changed = True
         while changed:
             changed = False
             for fp in [fp for fp in waiting if fp in members]:
-                accepts.extend(waiting.pop(fp))
+                accepts.extend(a for a in waiting.pop(fp) if not stale(a))
                 changed = True
             for a in accepts:
                 if not counts(a.introducer, members):

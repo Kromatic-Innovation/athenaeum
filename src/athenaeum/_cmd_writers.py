@@ -99,8 +99,9 @@ def cmd_writers(args: argparse.Namespace) -> int:
             print(f"Removed {intro.fingerprint} from store {store_id} (introduction {intro.id}).")
             print(
                 "Records it pushed before this removal stay honoured; later ones are not. "
-                "Also revoke its push access where the store is hosted: removing it here "
-                "does not stop it pushing."
+                "Revoke its push access where the store is hosted, ideally before running "
+                "this: removing it here does not stop it pushing, and a key that can still "
+                "push can front-run the removal."
             )
             return 0
         if action == "link":
