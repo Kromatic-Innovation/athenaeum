@@ -626,7 +626,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         query_cache = cache_dir / "_asof" / as_of.isoformat()
         try:
             backend.build_index(
-                wiki_root,
+                facade_for(knowledge_root, cfg),
                 query_cache,
                 indexed_roots=indexed_roots,
                 as_of=as_of,

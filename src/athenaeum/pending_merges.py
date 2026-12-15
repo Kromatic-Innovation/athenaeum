@@ -730,6 +730,18 @@ def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) ->
     return found
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a function that resolved its wiki to *res* hands its callees (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the callee reads the same directory
+    from it, and the call crosses no path seam. A surface's root is not the store's
+    wiki directory and the store alone would drop that location, so *wiki_dir* stays.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def find_identity_pages(
     merge_target_name: str,
     store: storage.StoreArg | None = None,
@@ -766,7 +778,7 @@ def find_identity_pages(
     found = _identity_pages_in_root(target_slug, wiki_root, recursive=False)
     # athenaeum#2619: the extra surfaces are part of the same lookup space, so a
     # target that lives on one resolves to its real page (wiki pages first).
-    for extra in extra_surface_roots(wiki_root):
+    for extra in extra_surface_roots(_wiki_arg(res, wiki_root)):
         found.extend(_identity_pages_in_root(target_slug, extra, recursive=True))
     return found
 
@@ -878,7 +890,7 @@ def resolve_target_page(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
-    pages = find_identity_pages(merge_target_name, wiki_root)
+    pages = find_identity_pages(merge_target_name, _wiki_arg(res, wiki_root))
     if pages:
         return pages[0]
     # Issue athenaeum#2082: live pages win over tombstones. With NO live page,
@@ -927,9 +939,19 @@ def classify_write_kind(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
-    if resolve_target_page(merge_target_name, wiki_root) is not None:
+    if resolve_target_page(merge_target_name, _wiki_arg(res, wiki_root)) is not None:
         return "fold-into-existing"
     return "create-merged"
+
+
+_MISSING: Any = object()
+
+
+def _wiki_store_of(res: storage.Resolved) -> Any:
+    """The store of *res* for :func:`write_pending_merge`'s ``store``, or ``_MISSING``."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return _MISSING
 
 
 def _make_id(sources: list[str], target_name: str) -> str:
@@ -1455,8 +1477,15 @@ def write_pending_merge(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
+    store: storage.StoreArg = _MISSING,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
+
+    ``store`` (athenaeum#3919): the store whose wiki holds *merges_path*, for a caller that
+    has one. The write-kind classification then reads the wiki through it; left out, it
+    reads the directory *merges_path* sits in, which a path-passing caller crosses the
+    store-argument seam for, as before. Pass it only when
+    ``merges_path.parent`` is that store's wiki directory.
 
     ``audit_client`` / ``audit_model`` / ``audit_counters`` /
     ``audit_freshness_hours`` / ``audit_now`` (issue athenaeum#1627): when
@@ -1509,7 +1538,9 @@ def write_pending_merge(
     pre-existing canonical page, so an empty draft blanks it at approve
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
-    derived_write_kind = classify_write_kind(merge_target_name, merges_path.parent)
+    derived_write_kind = classify_write_kind(
+        merge_target_name, merges_path.parent if store is _MISSING else store
+    )
     if write_kind is None:
         write_kind = derived_write_kind
     elif write_kind not in WRITE_KINDS:

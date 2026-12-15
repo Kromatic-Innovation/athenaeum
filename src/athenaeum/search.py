@@ -3765,6 +3765,19 @@ _BACKENDS: dict[str, type[SearchBackend]] = {
 }
 
 
+def _wiki_build_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands ``build_index`` (athenaeum#3919).
+
+    The store, when *res* names its default wiki: ``build_index`` reads the same
+    directory from it and the call crosses no path seam. A surface's root is not the
+    store's wiki directory, and the store alone would drop that location, so the
+    directory stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def get_backend(name: str, **kwargs: Any) -> SearchBackend:
     """Return a backend instance by name. Raises ``KeyError`` for unknown names.
 

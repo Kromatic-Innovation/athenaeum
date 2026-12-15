@@ -113,7 +113,12 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
 from athenaeum.models import is_tombstone
-from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.pending_merges import (
+    _wiki_store_of,
+    parse_pending_merges,
+    resolve_merge,
+    write_pending_merge,
+)
 from athenaeum.prior_rulings import rejection_still_binds
 from athenaeum.verdict_effects import (
     EffectResult,
@@ -314,6 +319,7 @@ def enact_verdict_effect(
         draft_merged_body=canonical_page.text,
         confidence=1.0,
         write_kind=None,
+        store=_wiki_store_of(res),
     )
     merge_id = _find_open_merge_id(merges_path, sources, target_name)
     if merge_id is None:
