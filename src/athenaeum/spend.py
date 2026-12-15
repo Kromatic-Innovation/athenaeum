@@ -139,7 +139,15 @@ from athenaeum.config import (
     resolve_cache_dir,
 )
 from athenaeum.request_context import current_caller
-from athenaeum.storage import BackendError, dir_view, local
+from athenaeum.storage import (
+    BackendError,
+    LegacyWikiRoot,
+    StoreArg,
+    dir_view,
+    legacy_path,
+    local,
+    merge_legacy,
+)
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
     from athenaeum.models import TokenUsage
@@ -503,10 +511,16 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
         )
 
 
-def durable_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -> Path:
+def durable_ledger_path(
+    store: StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
+) -> Path:
     """Always ``<cache_dir>/spend.jsonl`` — NEVER ``<wiki_root>/``.
 
-    *wiki_root* is retained (every caller passes it) but is unused here: it
+    *store* (or the legacy *wiki_root* keyword) is retained (every caller passes
+    it) but is unused here, so it is not resolved: it
     is no longer a write target, and — since issue athenaeum#2467 removed
     the one-time stranded-ledger warning this function used to emit — it is
     no longer read either. A ``spend.jsonl`` left over at the withdrawn
@@ -553,7 +567,8 @@ def resolve_ledger_path(
     config: dict[str, Any] | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
+    store: StoreArg | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> Path:
     """Resolve the active ledger path: explicit override else the default.
 
@@ -572,8 +587,8 @@ def resolve_ledger_path(
     override = resolve_spend_ledger_path(config)
     if override is not None:
         return override
-    if wiki_root is not None:
-        return durable_ledger_path(wiki_root, cache_dir=cache_dir)
+    if store is not None or wiki_root is not None:
+        return durable_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
     return default_ledger_path(cache_dir)
 
 
@@ -798,8 +813,9 @@ def record_spend(
     files_processed: int | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
+    store: StoreArg | None = None,
     ledger_path: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Append one spend record for a finished pipeline run. Best-effort.
 
@@ -808,7 +824,7 @@ def record_spend(
     debug level: a ledger write must NEVER break or slow the run it measures.
     Returns ``True`` when a record was written.
 
-    *wiki_root*, when supplied, is passed to :func:`resolve_ledger_path` /
+    *store* (or the legacy *wiki_root*), when supplied, is passed to :func:`resolve_ledger_path` /
     :func:`durable_ledger_path`, which now ignores it (issue athenaeum#2467
     removed the stranded-ledger warning it used to feed); it never changes
     where this write lands. Resolution is the cache dir either way.
@@ -838,8 +854,10 @@ def record_spend(
             # label on its api and subscription rows alike.
             account=resolve_spend_account(config),
         )
-        target = ledger_path if ledger_path is not None else resolve_ledger_path(
-            config, cache_dir=cache_dir, wiki_root=wiki_root
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else resolve_ledger_path(config, cache_dir=cache_dir, store=store, wiki_root=wiki_root)
         )
         _append_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
@@ -871,8 +889,9 @@ def record_spend_per_knob_provider(
     files_processed: int | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
+    store: StoreArg | None = None,
     ledger_path: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Split *usage* into one ledger row PER DISTINCT PROVIDER actually used
     this run (issue athenaeum#841 AC2), instead of :func:`record_spend`'s
@@ -936,8 +955,9 @@ def record_spend_per_knob_provider(
             files_processed=files_processed,
             config=config,
             cache_dir=cache_dir,
-            wiki_root=wiki_root,
+            store=store,
             ledger_path=ledger_path,
+            wiki_root=wiki_root,
         )
 
     from athenaeum.models import TokenUsage as _TokenUsage
@@ -998,8 +1018,9 @@ def record_spend_per_knob_provider(
             files_processed=files_processed if provider == default_provider else None,
             config=config,
             cache_dir=cache_dir,
-            wiki_root=wiki_root,
+            store=store,
             ledger_path=ledger_path,
+            wiki_root=wiki_root,
         )
         wrote_any = wrote_any or wrote
     return wrote_any
@@ -1887,8 +1908,9 @@ def ceiling_tripped(
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
+    store: StoreArg | None = None,
     now: datetime | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> str | None:
     """Return a human reason when a configured spend ceiling is breached, else None.
 
@@ -2015,10 +2037,10 @@ def ceiling_tripped(
     # and reading it as 0.0 leaves behaviour exactly as it was before this
     # ledger existed.
     outstanding_usd = 0.0
-    if wiki_root is not None:
+    if store is not None or wiki_root is not None:
         try:
             outstanding_usd = outstanding_reservation_usd(
-                wiki_root, cache_dir=cache_dir
+                store, cache_dir=cache_dir, wiki_root=wiki_root
             )
         except Exception as exc:  # noqa: BLE001 — never break the run it measures
             log.debug(
@@ -2070,8 +2092,9 @@ def per_day_limit_reached(
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
+    store: StoreArg | None = None,
     now: datetime | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> str | None:
     """Return a reason when today's spend ALREADY meets a per-day limit, else None.
 
@@ -2121,10 +2144,10 @@ def per_day_limit_reached(
     if day_cap_usd is None:
         return None
     outstanding_usd = 0.0
-    if wiki_root is not None:
+    if store is not None or wiki_root is not None:
         try:
             outstanding_usd = outstanding_reservation_usd(
-                wiki_root, cache_dir=cache_dir
+                store, cache_dir=cache_dir, wiki_root=wiki_root
             )
         except Exception as exc:  # noqa: BLE001 — never break the caller it informs
             log.debug(
@@ -2308,7 +2331,12 @@ RESERVATION_STATE_RESERVED = "reserved"
 RESERVATION_STATE_SETTLED = "settled"
 
 
-def reservation_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -> Path:
+def reservation_ledger_path(
+    store: StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
+) -> Path:
     """Always ``<cache_dir>/batch_reservations.jsonl`` — never ``wiki_root``.
 
     **Docstring rewrite, issue athenaeum#2469 — supersedes the "legacy
@@ -2333,18 +2361,35 @@ def reservation_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -
     removed from *wiki_root*. ``_has_migrated_content`` is what gates that
     migration's "is there anything left to move" check.
     """
-    new_path = Path(
-        cache_dir if cache_dir is not None else default_cache_dir()
-    ) / RESERVATION_LEDGER_FILENAME
-    legacy_path = Path(wiki_root) / RESERVATION_LEDGER_FILENAME
-    _migrate_legacy_ledger(legacy_path, new_path)
+    new_path = (
+        Path(cache_dir if cache_dir is not None else default_cache_dir())
+        / RESERVATION_LEDGER_FILENAME
+    )
+    wiki_dir = legacy_path(merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root")
+    legacy_file = Path(wiki_dir) / RESERVATION_LEDGER_FILENAME
+    _migrate_legacy_ledger(legacy_file, new_path)
     return new_path
 
 
 def _append_reservation_record(
-    wiki_root: Path, record: dict[str, Any], *, cache_dir: Path | None = None
+    store: StoreArg | None,
+    record: dict[str, Any],
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
-    path = reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+    try:
+        path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    except TypeError as exc:
+        # The store argument names no usable wiki: fail open like the append below.
+        log.warning(
+            "could not resolve the batch-reservation ledger for %s (%s: %s) — the "
+            "ceiling check will be blind to this commitment (issue athenaeum#1147)",
+            record.get("batch_id"),
+            type(exc).__name__,
+            exc,
+        )
+        return False
     try:
         local.ledger("batch_reservations", cache_dir=path.parent).append_line(
             json.dumps(record, sort_keys=True) + "\n"
@@ -2363,7 +2408,7 @@ def _append_reservation_record(
 
 
 def record_reservation(
-    wiki_root: Path,
+    store: StoreArg | None = None,
     *,
     batch_id: str,
     knob: str,
@@ -2375,6 +2420,7 @@ def record_reservation(
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Record a batch's committed-but-unbilled cost at SUBMIT time (AC2).
 
@@ -2392,7 +2438,7 @@ def record_reservation(
         return False
     stamp = now or datetime.now(timezone.utc)
     return _append_reservation_record(
-        wiki_root,
+        store,
         {
             "v": RESERVATION_LEDGER_VERSION,
             "state": RESERVATION_STATE_RESERVED,
@@ -2407,11 +2453,12 @@ def record_reservation(
             "est_usd": round(float(est_usd), 6),
         },
         cache_dir=cache_dir,
+        wiki_root=wiki_root,
     )
 
 
 def record_settlement(
-    wiki_root: Path,
+    store: StoreArg | None = None,
     *,
     batch_id: str,
     knob: str,
@@ -2424,6 +2471,7 @@ def record_settlement(
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> bool:
     """Supersede *batch_id*'s reservation with its actual cost (AC3, AC6).
 
@@ -2464,7 +2512,7 @@ def record_settlement(
     if est_usd is not None:
         record["est_usd"] = round(float(est_usd), 6)
         record["delta_usd"] = round(float(actual_usd) - float(est_usd), 6)
-    return _append_reservation_record(wiki_root, record, cache_dir=cache_dir)
+    return _append_reservation_record(store, record, cache_dir=cache_dir, wiki_root=wiki_root)
 
 
 def _accounting_day_key(
@@ -2478,7 +2526,10 @@ def _accounting_day_key(
 
 
 def read_reservation_ledger(
-    wiki_root: Path, *, cache_dir: Path | None = None
+    store: StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read the reservation ledger, tolerating a torn trailing line (AC1).
 
@@ -2487,7 +2538,11 @@ def read_reservation_ledger(
     is still good data, and a ceiling check must never be broken by one torn
     line.
     """
-    path = reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+    try:
+        path = reservation_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    except TypeError as exc:
+        log.warning("batch-reservation ledger unresolvable (%s) — reading empty", exc)
+        return []
     try:
         text = local.ledger("batch_reservations", cache_dir=path.parent).read_all()
     except (OSError, local.LocalRefusal) as exc:
@@ -2508,7 +2563,10 @@ def read_reservation_ledger(
 
 
 def outstanding_reservations(
-    wiki_root: Path, *, cache_dir: Path | None = None
+    store: StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Reservations with no settlement yet, newest reservation per batch id.
 
@@ -2519,7 +2577,7 @@ def outstanding_reservations(
     """
     reserved: dict[str, dict[str, Any]] = {}
     settled: set[str] = set()
-    for record in read_reservation_ledger(wiki_root, cache_dir=cache_dir):
+    for record in read_reservation_ledger(store, cache_dir=cache_dir, wiki_root=wiki_root):
         batch_id = record.get("batch_id")
         if not isinstance(batch_id, str) or not batch_id:
             continue
@@ -2531,11 +2589,14 @@ def outstanding_reservations(
 
 
 def outstanding_reservation_usd(
-    wiki_root: Path, *, cache_dir: Path | None = None
+    store: StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: LegacyWikiRoot = None,
 ) -> float:
     """Total committed-but-unbilled dollars across outstanding reservations."""
     total = 0.0
-    for record in outstanding_reservations(wiki_root, cache_dir=cache_dir):
+    for record in outstanding_reservations(store, cache_dir=cache_dir, wiki_root=wiki_root):
         try:
             total += float(record.get("est_usd") or 0.0)
         except (TypeError, ValueError):

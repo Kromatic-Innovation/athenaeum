@@ -32,9 +32,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_signal_mining_threshold,
     resolve_signal_mining_window_days,
@@ -111,7 +111,11 @@ def _within_window(entry: dict[str, Any], *, now: datetime, window_days: int) ->
 
 
 def _meta_for_page_id(
-    wiki_root: Path, page_id: str, cache: dict[str, dict[str, Any] | None]
+    store: storage.StoreArg,
+    page_id: str,
+    cache: dict[str, dict[str, Any] | None],
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any] | None:
     """Resolve one comparator-side page id back to its frontmatter.
 
@@ -123,14 +127,17 @@ def _meta_for_page_id(
     raising — a resolution miss just means that side contributes no
     memory_class/scope signal, not a mining failure.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     if page_id in cache:
         return cache[page_id]
     from athenaeum.verdicts import page_id_for_path
 
     found: dict[str, Any] | None = None
     # ``hidden=True``: every ``.md`` whose own file name does not start with ``_``.
-    listed = dir_view(wiki_root).pages.list(hidden=True)
-    for candidate in sorted(wiki_root / entry.key.name for entry in listed):
+    listed = dir_view(wiki_dir).pages.list(hidden=True)
+    for candidate in sorted(wiki_dir / entry.key.name for entry in listed):
         if page_id_for_path(candidate) != page_id:
             continue
         try:
@@ -148,14 +155,21 @@ def _meta_for_page_id(
 
 
 def shape_key_for_entry(
-    entry: dict[str, Any], *, wiki_root: Path, cache: dict[str, dict[str, Any] | None]
+    entry: dict[str, Any],
+    *,
+    store: storage.StoreArg | None = None,
+    cache: dict[str, dict[str, Any] | None],
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ShapeKey:
     """Typed shape key for one underdetermined :class:`~athenaeum.verdicts.VerdictEntry` dict."""
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     missing = tuple(sorted(str(m) for m in (entry.get("missing") or [])))
     pair = str(entry.get("pair") or "")
     id_a, _, id_b = pair.partition("+")
-    meta_a = _meta_for_page_id(wiki_root, id_a, cache) if id_a else None
-    meta_b = _meta_for_page_id(wiki_root, id_b, cache) if id_b else None
+    meta_a = _meta_for_page_id(wiki_dir, id_a, cache) if id_a else None
+    meta_b = _meta_for_page_id(wiki_dir, id_b, cache) if id_b else None
     mem_a = coordinate_value(MEMORY_CLASS, meta_a)
     mem_b = coordinate_value(MEMORY_CLASS, meta_b)
     scope_a = coordinate_value(SCOPE, meta_a)
@@ -171,10 +185,11 @@ def shape_key_for_entry(
 
 
 def mine_underdetermined_shapes(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[MinedShape]:
     """AC1's detector: recurring typed shapes among the live ``underdetermined``
     verdict-ledger entries, over :func:`athenaeum.config.resolve_signal_mining_window_days`.
@@ -186,21 +201,23 @@ def mine_underdetermined_shapes(
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
     caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
     """
-    wiki_root = Path(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
     window_days = resolve_signal_mining_window_days(config)
 
     entries = [
         e
-        for e in list_by_verdict(wiki_root, UNDERDETERMINED)
+        for e in list_by_verdict(wiki_dir, UNDERDETERMINED)
         if _within_window(e, now=now, window_days=window_days)
     ]
 
     cache: dict[str, dict[str, Any] | None] = {}
     grouped: dict[ShapeKey, list[dict[str, Any]]] = {}
     for entry in entries:
-        key = shape_key_for_entry(entry, wiki_root=wiki_root, cache=cache)
+        key = shape_key_for_entry(entry, store=wiki_dir, cache=cache)
         grouped.setdefault(key, []).append(entry)
 
     shapes: list[MinedShape] = []
@@ -301,10 +318,11 @@ def decision_shape_key(record: dict[str, Any]) -> ShapeKey:
 
 
 def mine_decision_shapes(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[MinedShape]:
     """AC2's detector: recurring typed shapes among ACTIVE (non-revoked)
     resolution claims (:mod:`athenaeum.resolution_claims`, issue athenaeum#2017
@@ -318,16 +336,18 @@ def mine_decision_shapes(
     without branching on which detector produced it (AC3: "mined by the same
     shape-clustering machinery ... feeding the same proposal drafter").
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     from athenaeum.resolution_claims import list_active_resolution_claims
 
-    wiki_root = Path(wiki_root)
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
     window_days = resolve_signal_mining_window_days(config)
 
     claims = [
         c
-        for c in list_active_resolution_claims(wiki_root)
+        for c in list_active_resolution_claims(wiki_dir)
         if _within_claim_window(c, now=now, window_days=window_days)
     ]
 
