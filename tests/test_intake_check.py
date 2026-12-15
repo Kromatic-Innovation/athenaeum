@@ -72,8 +72,9 @@ def _jsonl(*objs: Any) -> str:
 
 
 @pytest.fixture
-def kb(tmp_path: Path) -> Path:
-    root = tmp_path / "knowledge"
+def kb(tmp_path: Path, store: Any) -> Path:
+    # The knowledge root is the root of the ``store`` fixture (athenaeum#3919).
+    root = tmp_path
     (root / "wiki").mkdir(parents=True)
     (root / "raw" / "feed").mkdir(parents=True)
     (root / "athenaeum.yaml").write_text(
@@ -168,7 +169,7 @@ def test_each_defect_gets_its_own_finding_code(kb, capsys) -> None:
 
 
 def test_wrong_correction_id_is_processed_under_the_engine_id_and_noted(
-    kb, capsys, content_reader
+    kb, capsys, content_reader, store
 ) -> None:
     wiki = kb / "wiki"
     (wiki / "p.md").write_text("---\nuid: person-a\ntype: person\nname: A\n---\nBody.\n")
@@ -185,7 +186,7 @@ def test_wrong_correction_id_is_processed_under_the_engine_id_and_noted(
         rec,
         envelope,
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=kb,
+        store=store,
         registry_entities={},
         config=config,
     )
@@ -206,7 +207,9 @@ def test_wrong_correction_id_is_processed_under_the_engine_id_and_noted(
     assert rc == 0
 
 
-def test_shape_verdict_equals_what_the_compile_run_does(kb, capsys, content_reader) -> None:
+def test_shape_verdict_equals_what_the_compile_run_does(
+    kb, capsys, content_reader, store
+) -> None:
     files = {
         "20260806T140211Z-9f3ac1d2.md": _prose(),
         "plain.md": _prose(),
@@ -224,7 +227,7 @@ def test_shape_verdict_equals_what_the_compile_run_does(kb, capsys, content_read
     seen_as_prose = {
         rf.path.name
         for rf in discover_raw_files(
-            raw_root, load_config(kb), reader=content_reader, unsupported=set_aside
+            store, load_config(kb), reader=content_reader, unsupported=set_aside
         )
     }
     set_aside_names = {ref.rsplit("/", 1)[-1] for ref in set_aside}

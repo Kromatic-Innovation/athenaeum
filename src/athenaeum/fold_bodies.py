@@ -93,16 +93,31 @@ def stash_page(
     page_path: Path,
     cache_dir: Path | None,
     *,
+    namespace: str = "pages",
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Copy the page at *page_path* into the undo area and return the entry id.
+
+    *namespace* is the store namespace of a file directly under the wiki: ``"pages"``, or
+    ``"queue"`` for the merge-archive sidecar (athenaeum#3919).
 
     Raises :class:`FoldBodyUndoError` for any failure (an unmapped path, an unreadable
     page, an area that cannot be written): the caller then leaves the body in the tree.
     """
     try:
         opened = _open(store, cache_dir, wiki_root=wiki_root)
-        ref = opened.ref_for_path(Path(page_path).absolute())
+        # A page of the wiki is named by its place under it, which the store accepts
+        # directly; only a path outside the wiki still goes through the path token
+        # (athenaeum#3919).
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        absolute = Path(page_path).absolute()
+        if (
+            res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+            and absolute.parent == knowledge_root_of(res.store) / "wiki"
+        ):
+            ref = getattr(opened, namespace).ref(absolute.name, location=res.location)
+        else:
+            ref = opened.ref_for_path(absolute)
         return put_undo(opened, ref, cache_dir=cache_dir)
     except Exception as exc:
         raise FoldBodyUndoError(
@@ -123,14 +138,19 @@ def restore_page(
     Raises :class:`FoldBodyAgedOut` when the entry is gone, with the window and the way to
     recover through the storage medium in the message.
     """
-    wiki_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # The store when *res* names the default wiki; a surface's root stays a path so the
+    # seam keeps its location (athenaeum#3919).
+    wiki_arg: storage.StoreArg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
-    opened = _open(wiki_path, cache_dir)
+    opened = _open(wiki_arg, cache_dir)
     try:
         restore_undo(opened, undo_id, cache_dir=cache_dir)
     except UndoError as exc:
-        days = window_days(knowledge_root_of(wiki_path))
+        days = window_days(wiki_arg if wiki_arg is res.store else knowledge_root_of(wiki_arg))
         raise FoldBodyAgedOut(
             f"the body of this folded page is no longer in the undo area ({exc}). "
             f"The undo window is {days} day(s) (librarian.undo_window_days); after it, "

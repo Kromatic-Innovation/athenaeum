@@ -69,8 +69,9 @@ def _mutate(
 ) -> int:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     if args.restore:
-        report = restore_migration(wiki_path)
+        report = restore_migration(wiki_arg)
         return emit(
             {
                 "mode": "restore",
@@ -91,7 +92,7 @@ def _mutate(
 
     if args.apply:
         try:
-            applied = apply_migration(wiki_path, fingerprint=args.fingerprint)
+            applied = apply_migration(wiki_arg, fingerprint=args.fingerprint)
         except MigrationRefused as exc:
             return emit({"ok": False, "error": str(exc)}, f"error: {exc}", EXIT_REFUSED)
         return emit(
@@ -119,7 +120,9 @@ def _dry_run(
     store: storage.StoreArg, emit: Any, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> int:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    plan = plan_migration(storage.legacy_path(res, "wiki_root"))
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    plan = plan_migration(wiki_arg)
     lines = [
         f"dry run: {len(plan.tombstones)} tombstone(s) with a body, "
         f"{len(plan.archive_blocks)} archived merge block(s) with a draft body",
