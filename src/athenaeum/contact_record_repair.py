@@ -35,7 +35,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.contact_record_fold import (
     REASON_DUPLICATE,
     REASON_PAGE_REMOVED,
@@ -125,7 +125,7 @@ class _WikiFacts:
         return uid
 
 
-def _read_wiki_facts(wiki_root: Path) -> _WikiFacts:
+def _read_wiki_facts(store: storage.StoreArg) -> _WikiFacts:
     """One pass over the wiki: which uids are live, and every recorded absorption.
 
     Uids are read from page frontmatter through
@@ -133,6 +133,7 @@ def _read_wiki_facts(wiki_root: Path) -> _WikiFacts:
     rule ``EntityIndex`` uses — never inferred from a filename. A tombstone
     (``status: folded``) is NOT live, though ``EntityIndex`` indexes it.
     """
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     reader = content_reader_for(wiki_root.parent)
     facts = _WikiFacts(wiki_root=wiki_root, reader=reader)
     if not local.probe(wiki_root).is_dir:
@@ -306,10 +307,16 @@ class ContactRepairPlan:
         }
 
 
-def plan_contact_record_repair(knowledge_root: Path, contacts_root: Path) -> ContactRepairPlan:
+def plan_contact_record_repair(
+    store: storage.StoreArg | None,
+    contacts_root: Path,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> ContactRepairPlan:
     """Read-only: classify every uid on the contacts surface. Writes nothing."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     plan = ContactRepairPlan()
-    facts = _read_wiki_facts(Path(knowledge_root) / "wiki")
+    facts = _read_wiki_facts(res.store)
     index = pii.ExcludedRecordIndex(Path(contacts_root))
     records = pii.iter_contact_records(Path(contacts_root))
     plan.records_scanned = len(records)

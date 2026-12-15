@@ -466,6 +466,7 @@ wl1-wl3-librarian,tests/test_librarian_auto_memory.py
 wl1-wl3-librarian,tests/test_librarian_auto_memory_open_store.py
 wl1-wl3-librarian,tests/test_librarian_clusters.py
 wl1-wl3-librarian,tests/test_librarian_corrections.py
+wl1-wl3-librarian,tests/test_librarian_corrections_shape_rules_open_store.py
 wl1-wl3-librarian,tests/test_librarian_deadline.py
 wl1-wl3-librarian,tests/test_librarian_entity_share.py
 wl1-wl3-librarian,tests/test_librarian_heartbeat.py
@@ -783,6 +784,7 @@ wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
 wb08-corrections,tests/test_store_reference_corrections.py
+wb11-fold-repair,tests/test_store_reference_fold_repair.py
 wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
