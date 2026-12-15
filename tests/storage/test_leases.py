@@ -151,7 +151,8 @@ def test_a_git_location_keeps_its_lease_inside_the_git_directory(tmp_path: Path)
     status = subprocess.run(
         ["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True
     )
-    assert status.stdout == ""
+    # Only the store's marker, which opening wrote (athenaeum#3646); no lease file.
+    assert status.stdout == "?? athenaeum.yaml\n"
 
 
 def test_the_facade_and_a_runlock_share_one_record_whatever_the_history_setting(

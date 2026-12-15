@@ -531,7 +531,12 @@ def _drafted_knowledge_root(
     (knowledge_root / "athenaeum.yaml").write_text("auto_recall: true\n", encoding="utf-8")
 
     shape = shape or _shape(count=10, threshold=5)
-    run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
+    from athenaeum.store_decisions import open_store_scope
+
+    # The proposal ledger is store content: drafted under the store, as the librarian
+    # phase does (athenaeum#3646).
+    with open_store_scope(knowledge_root):
+        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
     pending = list_pending_dimension_proposals(wiki_root)
     decision_id = pending[0]["id"]
     return knowledge_root, wiki_root, raw_root, decision_id

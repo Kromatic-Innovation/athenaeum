@@ -165,12 +165,19 @@ class Vocabulary:
     fields: dict[str, dict[str, Any]]
 
 
-def load_vocabulary(knowledge_root: Path, config: dict[str, Any]) -> Vocabulary:
+def load_vocabulary(
+    store: storage.StoreArg | None,
+    config: dict[str, Any],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Vocabulary:
     """The deployment's declared page types and corrections allowlist, read the way
     the compile run reads them (``types.md`` falling back to ``KNOWN_TYPES``)."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     declared = load_schema_list(
-        content_reader_for(knowledge_root, config),
-        knowledge_root / "wiki" / "_schema",
+        content_reader_for(knowledge_path, config),
+        knowledge_path / "wiki" / "_schema",
         "types.md",
     )
     return Vocabulary(
@@ -446,9 +453,16 @@ def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
             )
 
 
-def check_paths(paths: Iterable[Path], knowledge_root: Path, config: dict[str, Any]) -> CheckReport:
-    """Check every file named by *paths* against the deployment at *knowledge_root*."""
-    vocab = load_vocabulary(knowledge_root, config)
+def check_paths(
+    paths: Iterable[Path],
+    store: storage.StoreArg | None,
+    config: dict[str, Any],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckReport:
+    """Check every file named by *paths* against the deployment at *store*."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    vocab = load_vocabulary(storage.legacy_path(res, "knowledge_root"), config)
     return CheckReport(files=[check_file(p, vocab) for p in expand_paths(paths)])
 
 

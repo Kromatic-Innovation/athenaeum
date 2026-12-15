@@ -94,7 +94,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import pii, pii_attribution
+from athenaeum import pii, pii_attribution, storage
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
 from athenaeum.models import parse_frontmatter, resolve_page_type
@@ -279,10 +279,16 @@ def _target_name_type(
 
 
 def scan_contact_surface(
-    knowledge_root: Path, context: "pii_attribution.AttributionContext"
+    store: storage.StoreArg | None,
+    context: "pii_attribution.AttributionContext",
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> SurfaceLintReport:
     """The base, deterministic surface report (design §10.4). Read-only."""
-    plan = plan_contact_record_repair(Path(knowledge_root), context.contacts_root)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    plan = plan_contact_record_repair(
+        storage.legacy_path(res, "knowledge_root"), context.contacts_root
+    )
     pageless_uids = tuple(uid for uid, _paths in plan.pageless_records)
 
     idx = context.excluded_index
@@ -511,7 +517,7 @@ class ContactSurfaceLintResult:
 
 
 def run_contact_surface_lint(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     *,
     contacts_root: Path | None = None,
@@ -520,6 +526,7 @@ def run_contact_surface_lint(
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
     escalate_limit: int | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ContactSurfaceLintResult:
     """Run the lint (``run_attribution=False``) or the full backfill report.
 
@@ -529,24 +536,25 @@ def run_contact_surface_lint(
     applies -- scanning the wiki as if it were the excluded surface would
     read wiki pages as if they were contact records).
     """
-    root = Path(knowledge_root)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     resolved_contacts_root = (
         Path(contacts_root)
         if contacts_root is not None
-        else resolve_contacts_root(root, config)
+        else resolve_contacts_root(storage.legacy_path(res, "knowledge_root"), config)
     )
     if resolved_contacts_root is None:
         raise ContactSurfaceLintError(
             "The `pii` class is not mapped to an excluded surface "
             "(storage.mapping.pii); there is no contacts surface to lint."
         )
-    if local.probe(resolved_contacts_root).resolved == local.probe(root / "wiki").resolved:
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    if local.probe(resolved_contacts_root).resolved == local.probe(wiki_dir).resolved:
         raise ContactSurfaceLintError("Refusing: the contacts root is the wiki root.")
 
     context = pii_attribution.build_attribution_context(
-        root, config, contacts_root=resolved_contacts_root
+        res.store, config, contacts_root=resolved_contacts_root
     )
-    surface = scan_contact_surface(root, context)
+    surface = scan_contact_surface(res.store, context)
 
     attribution_report: AttributionSweepReport | None = None
     observe_report: pii_attribution.ObserveReport | None = None

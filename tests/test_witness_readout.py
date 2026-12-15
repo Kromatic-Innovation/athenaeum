@@ -1021,7 +1021,7 @@ class TestWitnessSide:
         import inspect
 
         params = set(inspect.signature(build_readout).parameters)
-        assert params == {"wiki_root", "witness_dir", "cache_dir", "since"}
+        assert params == {"store", "wiki_root", "witness_dir", "cache_dir", "since"}
         fields = set(witness_readout.ReadoutSummary.__dataclass_fields__)
         assert not {f for f in fields if "threshold" in f or "rate" in f or "window" in f}
 
