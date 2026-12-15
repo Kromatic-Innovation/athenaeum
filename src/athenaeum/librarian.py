@@ -6294,6 +6294,16 @@ _DEADLINE_STARVED_PHASES: tuple[str, ...] = (
 # spelling (Seer review on PR athenaeum#2134).
 
 
+def _erasure_refused_field(stats: dict) -> dict[str, int]:
+    """The run-summary field naming compiled pages refused for erasure-class taint (athenaeum#3526).
+
+    Present only when a page was refused, so a run that refused nothing keeps its summary
+    line as it was.
+    """
+    refused = int(stats.get("erasure_refused", 0))
+    return {"erasure_refused": refused} if refused else {}
+
+
 def _render_run_summary(
     profile: "list[tuple[str, float, dict]]",
     *,
@@ -10131,6 +10141,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
                 "resolver_opus": 0,
                 "sweep_pairs": 0,
                 "clusters_merged": _merge_only_stats.get("entries_merged", 0),
+                **_erasure_refused_field(_merge_only_stats),
                 "escalations": _comparator_dual_source(ctx, "escalations"),
                 "reason": _auto_memory_reason(_merge_only_stats),
             },
@@ -13010,6 +13021,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                     "resolver_opus": 0,
                     "sweep_pairs": 0,
                     "clusters_merged": _merge_stats.get("entries_merged", 0),
+                    **_erasure_refused_field(_merge_stats),
                     "escalations": _comparator_dual_source(ctx, "escalations"),
                     # Issue athenaeum#1279: per-file embedder provenance this run's
                     # C2 cluster pass resolved — see
@@ -13045,6 +13057,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
                 "resolver_opus": 0,
                 "sweep_pairs": 0,
                 "clusters_merged": _merge_stats.get("entries_merged", 0),
+                **_erasure_refused_field(_merge_stats),
                 "escalations": _comparator_dual_source(ctx, "escalations"),
                 # Issue athenaeum#1279: per-file embedder provenance this run's C2
                 # cluster pass resolved — see the deadline-trip branch above

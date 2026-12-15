@@ -235,6 +235,11 @@ class SweepReport:
     #: Pages an ``always`` relevance-policy rule protects (athenaeum#3152):
     #: skipped, neither archived nor routed off-corpus. ``(path, rule label)``.
     protected: list[tuple[Path, str]] = field(default_factory=list)
+    #: Erasure-class pages refused because no off-corpus surface is configured
+    #: (athenaeum#3526): neither swept, archived nor routed. ``(path, reason)``.
+    #: Kept apart from ``errors`` so a standing refusal does not fail every run or skip
+    #: the recall-index rebuild; the CLI prints the list.
+    refused: list[tuple[Path, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -329,7 +334,7 @@ def build_sweep_report(
     a page with no ``data_class`` at all.
 
     **Refusal (operator ruling, athenaeum#3526).** Routing needs a real off-corpus
-    surface (:func:`athenaeum.storage.off_corpus_root_for` against
+    surface (:func:`athenaeum.storage.off_corpus_configured` against
     *knowledge_root*, default the parent of the wiki directory, and *config*).
     When none is configured, an erasure-class page is refused: it is not swept,
     not archived and not routed, it stays retained, and ``report.errors`` names
@@ -347,7 +352,7 @@ def build_sweep_report(
         kroot = storage.legacy_path(kres, "knowledge_root")
     else:
         kroot = wiki_path.parent
-    off_corpus_configured = storage.off_corpus_root_for(config, kroot) is not None
+    off_corpus_configured = storage.off_corpus_configured(config, kroot)
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
@@ -396,8 +401,9 @@ def build_sweep_report(
                     raise
                 # Nothing can be classified, so nothing erasure-class may be swept
                 # or archived as ordinary: retained, reported (athenaeum#3526).
-                report.errors.append(f"{path.name}: retention pack unusable - retained: {exc}")
-                report.retained.append((path, "retention pack unusable - retained for safety"))
+                report.refused.append(
+                    (path, f"retention pack unusable - retained for safety: {exc}")
+                )
                 continue
             rule = reconcile_bucket_daily_with_pack(
                 memory_class=memory_class, data_class=data_class, pack=pack
@@ -414,8 +420,7 @@ def build_sweep_report(
                         "(off_corpus.enabled=false) - refused, not swept"
                     )
                     log.error("erasure-class-refused: %s", msg)
-                    report.errors.append(msg)
-                    report.retained.append((path, "erasure-class - refused, no off-corpus surface"))
+                    report.refused.append((path, msg.split(": ", 1)[1]))
                     continue
                 report.routed_off_corpus.append(
                     SweepCandidate(
@@ -678,7 +683,7 @@ def _apply_off_corpus_routing(
 
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(res, "knowledge_root")
-    if storage.off_corpus_root_for(config, knowledge_path) is None:
+    if not storage.off_corpus_configured(config, knowledge_path):
         # Config changed between build_sweep_report and apply_sweep (or a
         # caller built the report by hand) — refuse rather than doing
         # anything destructive with nowhere to route to (athenaeum#3526: the

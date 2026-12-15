@@ -485,8 +485,8 @@ class TestAC3RetentionPackAuthority:
 
         assert report.routed_off_corpus == []
         assert report.kill == [], "an erasure-class page is not archived as an ordinary expiry"
-        assert [p.name for p, _ in report.retained] == ["subject-status.md"]
-        assert len(report.errors) == 1 and "refused" in report.errors[0]
+        assert [p.name for p, _ in report.refused] == ["subject-status.md"]
+        assert report.errors == [], "a standing refusal is not an error: it must not fail the run"
         assert (wiki / "subject-status.md").exists()
         assert any("erasure-class-refused" in rec.message for rec in caplog.records)
 
@@ -513,3 +513,36 @@ class TestAC3RetentionPackAuthority:
 
         assert report.errors == []
         assert [c.path.name for c in report.kill] == ["plain.md"]
+
+    def test_a_refused_page_is_printed_and_does_not_fail_the_decay_command(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A standing refusal is listed, not an error: exit 0 and the run is not skipped."""
+        import argparse
+
+        from athenaeum._cmd_decay import cmd_decay_sweep
+
+        knowledge_root = tmp_path / "knowledge"
+        wiki = knowledge_root / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "subject-status.md").write_text(
+            _page(
+                name="Subject status",
+                bucket="daily",
+                valid_until="2099-01-01",
+                memory_class="entity",
+                data_class="pii",
+                body="Erasure-class.",
+            ),
+            encoding="utf-8",
+        )
+        _git_init(knowledge_root)
+
+        code = cmd_decay_sweep(
+            argparse.Namespace(path=knowledge_root, apply=False, as_of=None)
+        )
+
+        out = capsys.readouterr()
+        assert code == 0
+        assert "REFUSED" in out.out and "subject-status.md" in out.out
+        assert "ERR" not in out.err

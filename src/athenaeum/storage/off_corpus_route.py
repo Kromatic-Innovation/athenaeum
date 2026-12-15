@@ -46,6 +46,7 @@ __all__ = [
     "append_erasure_class_ledger",
     "append_erasure_class_verdict",
     "off_corpus_adapter_for",
+    "off_corpus_configured",
     "off_corpus_page_stems",
     "off_corpus_root_for",
     "off_corpus_store_for",
@@ -106,6 +107,20 @@ def off_corpus_adapter_for(config: dict[str, Any] | None) -> StorageAdapter | No
             f"known adapters: {sorted(adapters)}"
         )
     return adapter
+
+
+def off_corpus_configured(config: dict[str, Any] | None, knowledge_dir: Path | None = None) -> bool:
+    """Whether an erasure-class write has an off-corpus location to go to.
+
+    With *knowledge_dir* the root is validated too (:func:`off_corpus_root_for`), so a
+    root inside the knowledge root raises :class:`OffCorpusConfigError` as the write would.
+    Without it only the adapter is resolved. A predicate for a caller that must decide
+    before it has anything to write; the write itself still goes through
+    :func:`route_erasure_class_write`.
+    """
+    if knowledge_dir is None:
+        return off_corpus_adapter_for(config) is not None
+    return off_corpus_root_for(config, knowledge_dir) is not None
 
 
 def off_corpus_root_for(config: dict[str, Any] | None, knowledge_dir: Path) -> Path | None:

@@ -1323,7 +1323,7 @@ def record_pair_decision(
         if erasure_class_sources:
             if config is not None and knowledge_root is not None:
                 try:
-                    write_off_corpus = storage.off_corpus_adapter_for(config) is not None
+                    write_off_corpus = storage.off_corpus_configured(config)
                 except storage.OffCorpusConfigError as exc:
                     log.warning(
                         "verdicts: off_corpus is enabled but misconfigured (%s) — "

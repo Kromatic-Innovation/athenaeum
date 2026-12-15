@@ -28,6 +28,8 @@ _CHOOSERS = frozenset(
         "off_corpus_store",
         "off_corpus_store_for",
         "off_corpus_adapter",
+        "off_corpus_adapter_for",
+        "off_corpus_root_for",
         "append_verdict_off_corpus",
     }
 )

@@ -1489,7 +1489,12 @@ def merge_clusters_to_wiki(
             ``~/.claude/projects``; inject a temp dir in tests.
 
     Returns:
-        The list of :class:`MergedWikiEntry` records in cluster-file order.
+        The list of :class:`MergedWikiEntry` records in cluster-file order. A real run
+        returns only the entries written under the wiki root: one refused, or routed
+        off-corpus, because it derives from erasure-class basis (athenaeum#3526) is not
+        in the wiki, so the retire pass that takes this list never moves its raw into
+        ``wiki/``. ``out_stats`` counts them (``erasure_refused``,
+        ``erasure_routed_off_corpus``). A dry run returns every entry it would build.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(res, "knowledge_root")
@@ -1645,6 +1650,10 @@ def merge_clusters_to_wiki(
         # membership and grown in-run as entries get routed off-corpus below.
         erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, knowledge_path)
         refused = 0
+        # Only the entries now under ``wiki_root``: a refused or off-corpus-routed entry is
+        # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
+        # handed, so handing it one that was not written would put that page into ``wiki/``.
+        written: list[MergedWikiEntry] = []
         for entry in entries:
             text = render_merged_entry(entry)
             try:
@@ -1660,9 +1669,13 @@ def merge_clusters_to_wiki(
                 # Refused per page (athenaeum#3526): nothing was written for it, the rest
                 # of the run goes on, and the refusal is counted and logged.
                 refused += 1
+                # A later entry that cites this one is derived from it too.
+                erasure_class_slugs.add(entry.topic_slug)
                 log.error("merge: %s: %s", entry.filename, exc)
                 write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
                 continue
+            if page_path is not None:
+                written.append(entry)
             log.info(
                 "merge: wrote %s (cluster %s, %d source(s)) "
                 "[write-before-detect retired, athenaeum#1256]",
@@ -1674,6 +1687,7 @@ def merge_clusters_to_wiki(
         write_heartbeat.done()
         if out_stats is not None:
             out_stats["erasure_refused"] = refused
+            out_stats["erasure_routed_off_corpus"] = len(entries) - len(written) - refused
 
     if dry_run:
         for entry in entries:
@@ -1690,7 +1704,7 @@ def merge_clusters_to_wiki(
     if out_stats is not None:
         out_stats.update({"entries_merged": len(entries)})
 
-    return entries
+    return written
 
 
 def compile_as_of(
