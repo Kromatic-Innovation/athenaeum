@@ -100,10 +100,10 @@ def test_routing_import_failure_is_named_and_writes_nothing(
     kb = tmp_path / "knowledge"
     init_knowledge_dir(kb)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setitem(sys.modules, "athenaeum.sensitivity_routing", None)
+    monkeypatch.setitem(sys.modules, "athenaeum.storage.value_routing", None)
     result = _remember(kb)
     assert result.startswith("Error: value routing unavailable")
-    assert "sensitivity_routing" in result
+    assert "value_routing" in result
     assert "UnboundLocalError" not in result and "cannot access local variable" not in result
     assert not list((kb / "raw").rglob("*.md"))
 
@@ -118,7 +118,9 @@ def test_routing_error_keeps_its_own_message(
     def _boom(*args: Any, **kwargs: Any) -> str:
         raise sensitivity_routing.SensitivityRoutingError("vault is down")
 
-    monkeypatch.setattr(sensitivity_routing, "screen_intake_content", _boom)
+    from athenaeum.storage import value_routing
+
+    monkeypatch.setattr(value_routing, "screen_note_for_intake", _boom)
     result = _remember(kb)
     assert result == "Error: value routing failed, nothing was written: vault is down"
     assert not list((kb / "raw").rglob("*.md"))

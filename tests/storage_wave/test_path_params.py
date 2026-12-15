@@ -14,25 +14,46 @@ from pathlib import Path
 from tests.storage_wave import path_params
 
 
-def _failures(current: set[path_params.Entry], baseline: list[path_params.Entry]) -> list[str]:
-    base = set(baseline)
-    return [f"new store-path parameter: {','.join(e)}" for e in sorted(current - base)] + [
-        f"baseline line the census no longer finds: {','.join(e)}" for e in sorted(base - current)
-    ]
+def _failures(
+    current: set[path_params.Entry], baseline: list[path_params.Entry], *, strict: bool = True
+) -> list[str]:
+    return path_params.ratchet_failures(
+        "store-path parameter",
+        current,
+        baseline,
+        None,
+        strict=strict,
+    )
+
+
+def _allowed() -> set[path_params.FunctionKey]:
+    """Every ``(module, function)`` in any of the three committed baselines."""
+    return path_params.baseline_functions(
+        path_params.read_baseline(),
+        path_params.read_legacy_baseline(),
+        path_params.read_directory_baseline(),
+    )
 
 
 def test_census_matches_baseline() -> None:
-    failures = _failures(path_params.census(), path_params.read_baseline())
+    failures = path_params.ratchet_failures(
+        "store-path parameter",
+        path_params.census(),
+        path_params.read_baseline(),
+        None,
+        strict=path_params.STRICT,
+    )
     assert not failures, (
-        "\n".join(failures[:20]) + "\nA family deletes its baseline lines; regenerate with "
-        "`python -m tests.storage_wave.path_params --write`"
+        "\n".join(failures[:20]) + "\nThe path census may only shrink; regenerate after a "
+        "sweep with `python -m tests.storage_wave.path_params --write`"
     )
 
 
 def test_baseline_is_sorted_unique_and_counts_the_census() -> None:
     rows = path_params.read_baseline()
     assert rows == sorted(set(rows)), "baseline must be sorted with no duplicate line"
-    assert len(rows) == len(path_params.census())
+    if path_params.STRICT:
+        assert len(rows) == len(path_params.census())
 
 
 def _tree(tmp_path: Path, extra: str = "") -> Path:
@@ -137,11 +158,20 @@ def test_negative_control_plain_wiki_root_still_fails_the_main_ratchet(tmp_path:
 
 
 def test_legacy_census_is_totalled_per_module_and_matches_its_baseline() -> None:
-    entries = path_params.legacy_census()
-    assert entries == path_params.read_legacy_baseline(), (
-        "the legacy seam grew or shrank; regenerate with "
+    failures = path_params.ratchet_failures(
+        "legacy seam item",
+        path_params.legacy_census(),
+        path_params.read_legacy_baseline(),
+        None,
+        strict=path_params.STRICT,
+        counted=True,
+    )
+    assert not failures, (
+        "\n".join(failures[:20]) + "\nthe legacy seam grew; regenerate after a sweep with "
         "`python -m tests.storage_wave.path_params --write-legacy`"
     )
+    rows = path_params.read_legacy_baseline()
+    assert rows == sorted(set(rows)), "legacy baseline must be sorted with no duplicate line"
     assert path_params.legacy_per_module(
         [
             ("a", "f", "legacy_path", 2),
@@ -159,3 +189,182 @@ def test_legacy_census_reads_a_tree_outside_storage(tmp_path: Path) -> None:
         ("fam", "conv", "legacy_path", 2),
         ("fam", "conv", "param:wiki_root", 1),
     ]
+
+
+# -- the seam call's path argument (athenaeum#3919, plan section 2.4) ------------------
+
+
+def test_only_the_path_argument_of_a_seam_call_counts() -> None:
+    """``facade_for(root, config)`` passes a path and a config: only the path counts."""
+    source = (
+        "def f(root, config):\n"
+        "    return facade_for(root, config)\n"
+        "def g(root, config):\n"
+        "    return content_reader_for(config=config, knowledge_root=root)\n"
+        "def h(where, mode):\n"
+        "    return dir_view(where, mode=mode), wiki_view(wiki_root=where)\n"
+        "def i(path, other):\n"
+        "    return store.ref_for_path(path), ref_for_path(path=other)\n"
+    )
+    assert path_params.scan_source(source, "m") == {
+        ("m", "f", "root"),
+        ("m", "g", "root"),
+        ("m", "h", "where"),
+        ("m", "i", "path"),
+        ("m", "i", "other"),
+    }
+
+
+def test_negative_control_a_config_in_the_path_position_still_counts() -> None:
+    """The fix is positional, not by name: whatever is passed as the path counts."""
+    source = "def f(config):\n    return facade_for(config)\n"
+    assert path_params.scan_source(source, "m") == {("m", "f", "config")}
+
+
+def test_a_starred_argument_that_may_hold_the_path_counts() -> None:
+    source = (
+        "def f(args, kw, config):\n"
+        "    return dir_view(*args), facade_for(**kw), facade_for(root(), *config)\n"
+    )
+    assert path_params.scan_source(source, "m") == {("m", "f", "args"), ("m", "f", "kw")}
+
+
+# -- the folder census and the relaxed ratchet (athenaeum#3919) ------------------------
+
+_FOLDER_SOURCE = (
+    "TOP = STORE.directory()\n"
+    "def conv(store):\n"
+    "    def inner():\n"
+    "        return store.directory('raw')\n"
+    "    return store.directory('wiki'), store.directory(), inner\n"
+    "class K:\n"
+    "    def m(self, store):\n"
+    "        return store.directory('wiki', location='excluded')\n"
+)
+
+
+def test_folder_census_counts_directory_calls_per_function() -> None:
+    assert path_params.scan_directory_source(_FOLDER_SOURCE, "m") == {
+        ("m", "<module>"): 1,
+        ("m", "conv"): 2,
+        ("m", "conv.inner"): 1,
+        ("m", "K.m"): 1,
+    }
+
+
+def test_folder_census_reads_a_tree_outside_storage(tmp_path: Path) -> None:
+    src = _tree(tmp_path)
+    (src / "fam.py").write_text(_FOLDER_SOURCE, encoding="utf-8")
+    (src / "storage" / "inner.py").write_text(_FOLDER_SOURCE, encoding="utf-8")
+    assert path_params.directory_census(src) == [
+        ("fam", "<module>", 1),
+        ("fam", "K.m", 1),
+        ("fam", "conv", 2),
+        ("fam", "conv.inner", 1),
+    ]
+
+
+def test_folder_census_matches_its_baseline() -> None:
+    failures = path_params.ratchet_failures(
+        "folder call",
+        path_params.directory_census(),
+        path_params.read_directory_baseline(),
+        _allowed(),
+        strict=path_params.STRICT,
+    )
+    assert not failures, (
+        "\n".join(failures[:20]) + "\nA function new to every baseline may not ask the store "
+        "for a folder; read and write through the store instead"
+    )
+    rows = path_params.read_directory_baseline()
+    assert rows == sorted(set(rows)), "folder baseline must be sorted with no duplicate line"
+
+
+def test_render_and_read_of_the_folder_baseline_round_trip(tmp_path: Path) -> None:
+    rows = [("a", "f", 2), ("b", "<module>", 1)]
+    target = tmp_path / "b.csv"
+    target.write_text(path_params.render_directory(rows), encoding="utf-8")
+    assert path_params.read_directory_baseline(target) == sorted(rows)
+
+
+_CONVERTED = (
+    "def conv(store):\n"
+    "    return store.directory('wiki'), store.directory('raw')\n"
+    "def moved(wiki_root):\n"
+    "    return wiki_root\n"
+)
+
+
+def test_relaxed_a_legacy_path_call_may_become_a_folder_call() -> None:
+    """The folder census may grow in a function another baseline already lists."""
+    legacy = [("m", "conv", "legacy_path", 2), ("m", "moved", "param:wiki_root", 1)]
+    allowed = path_params.baseline_functions([], legacy, [])
+    folders = path_params.scan_directory_source(_CONVERTED, "m")
+    current = sorted((*k, n) for k, n in folders.items())
+    assert path_params.ratchet_failures("folder call", current, [], allowed, strict=False) == []
+    assert path_params.ratchet_failures(
+        "legacy", [], legacy, None, strict=False, counted=True
+    ) == []
+
+
+def test_negative_control_relaxed_the_census_trap_still_fails() -> None:
+    """Dropping a ``Legacy*Root`` annotation but keeping the name is a new path row."""
+    params = path_params.scan_source(_CONVERTED, "m")
+    assert params == {("m", "moved", "wiki_root")}
+    assert path_params.ratchet_failures("p", params, [], None, strict=False) == [
+        "new p: m,moved,wiki_root"
+    ]
+
+
+def test_relaxed_a_legacy_count_may_fall_but_not_rise() -> None:
+    baseline = [("m", "conv", "legacy_path", 2)]
+    fell = [("m", "conv", "legacy_path", 1)]
+    rose = [("m", "conv", "legacy_path", 3)]
+    added = [("m", "conv", "legacy_path", 2), ("m", "conv", "param:wiki_root", 1)]
+    check = path_params.ratchet_failures
+    assert check("l", fell, baseline, None, strict=False, counted=True) == []
+    assert check("l", rose, baseline, None, strict=False, counted=True) == [
+        "new l: m,conv,legacy_path,3"
+    ]
+    assert check("l", added, baseline, None, strict=False, counted=True) == [
+        "new l: m,conv,param:wiki_root,1"
+    ]
+
+
+def test_negative_control_relaxed_a_function_new_to_every_baseline_fails() -> None:
+    allowed = path_params.baseline_functions([("m", "conv", "legacy_path", 2)])
+    current = [("m", "conv", 2), ("m", "fresh", 1)]
+    assert path_params.ratchet_failures("folder call", current, [], allowed, strict=False) == [
+        "new folder call: m,fresh,1"
+    ]
+    assert path_params.ratchet_failures(
+        "store-path parameter", {("m", "fresh", "wiki_root")}, [], allowed, strict=False
+    ) == ["new store-path parameter: m,fresh,wiki_root"]
+
+
+def test_negative_control_relaxed_a_module_level_call_is_keyed_under_module() -> None:
+    current = [("m", "<module>", 1)]
+    other_module = path_params.baseline_functions([("n", "<module>", "legacy_path", 1)])
+    assert path_params.ratchet_failures("f", current, [], other_module, strict=False) == [
+        "new f: m,<module>,1"
+    ]
+    same = path_params.baseline_functions([("m", "<module>", "legacy_path", 1)])
+    assert path_params.ratchet_failures("f", current, [], same, strict=False) == []
+
+
+def test_strict_mode_fails_on_any_difference_relaxed_mode_only_on_new_functions() -> None:
+    baseline = [("m", "conv", 2), ("m", "gone", 1)]
+    current = [("m", "conv", 3)]
+    allowed = path_params.baseline_functions(baseline)
+    assert path_params.ratchet_failures("f", current, baseline, allowed, strict=False) == []
+    assert path_params.ratchet_failures("f", current, baseline, allowed, strict=True) == [
+        "new f: m,conv,3",
+        "baseline line the census no longer finds: m,conv,2",
+        "baseline line the census no longer finds: m,gone,1",
+    ]
+
+
+def test_relaxed_stale_baseline_line_passes(tmp_path: Path) -> None:
+    src = _tree(tmp_path)
+    baseline = [*sorted(path_params.census(src)), ("gone", "h", "raw_root")]
+    assert _failures(path_params.census(src), baseline, strict=False) == []

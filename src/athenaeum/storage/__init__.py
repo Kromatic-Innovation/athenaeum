@@ -173,6 +173,15 @@ __all__ = [
     "Span",
     "free_or_matching_record_id",
     "value_from_vault_body",
+    "POINTER_PREFIX",
+    "SENSITIVITY_ROUTED_FLAG",
+    "SensitivityRoutingError",
+    "class_routing_action",
+    "field_class_name",
+    "pointer_pattern",
+    "refuse_unrouted_value_classes",
+    "screen_note_for_intake",
+    "screen_raw_for_read",
     "GIT_MISSING_MESSAGE",
     "HistoryUnavailable",
     "InitResult",
@@ -336,6 +345,27 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3775: the legacy routed-value writer's collision probe.
     "free_or_matching_record_id": ("athenaeum.storage.vault_records", "free_or_matching_record_id"),
     "value_from_vault_body": ("athenaeum.storage.vault_records", "value_from_vault_body"),
+    # athenaeum#3523: value routing for intake and the compile read, by the caller's
+    # configuration. Named by a variable: the classifier module imports it from here.
+    **dict.fromkeys(
+        (
+            "refuse_unrouted_value_classes",
+            "screen_note_for_intake",
+            "screen_raw_for_read",
+        ),
+        ("athenaeum.storage.value_routing", ""),
+    ),
+    **dict.fromkeys(
+        (
+            "POINTER_PREFIX",
+            "SENSITIVITY_ROUTED_FLAG",
+            "SensitivityRoutingError",
+            "class_routing_action",
+            "field_class_name",
+            "pointer_pattern",
+        ),
+        ("athenaeum.storage.markers", ""),
+    ),
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
     "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
     "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),

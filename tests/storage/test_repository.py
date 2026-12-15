@@ -198,6 +198,23 @@ def test_first_commit(repo: Repository, root: Path) -> None:
     assert repo.first_commit("wiki/never.md") is None
 
 
+def test_addition_order_follows_the_history_and_leaves_out_what_is_not_in_it(
+    repo: Repository, root: Path
+) -> None:
+    write(root / "d" / "a.json", "a\n")
+    write(root / "d" / "b.json", "b\n")
+    commit_all(root, "a and b together")
+    write(root / "d" / "c.json", "c\n")
+    commit_all(root, "c later")
+    write(root / "d" / "a.json", "a edited\n")  # an edit is not an addition
+    commit_all(root, "edit a")
+    write(root / "d" / "untracked.json", "u\n")
+    order = repo.addition_order("d")
+    assert order["a.json"] == order["b.json"] < order["c.json"]
+    assert "untracked.json" not in order
+    assert repo.addition_order("elsewhere") == {}
+
+
 def test_log_follows_a_rename(repo: Repository, root: Path) -> None:
     first = git(root, "rev-parse", "HEAD")
     git(root, "mv", "wiki/ada.md", "wiki/lovelace.md")
@@ -880,6 +897,8 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("first_commit", ("x",)),
         ("log", ("x",)),
         ("added_paths", ("x",)),
+        ("addition_order", ("x",)),
+        ("is_shallow", ()),
         ("deletion_messages", ("x", "a", "b")),
     ],
     "history.commit": [

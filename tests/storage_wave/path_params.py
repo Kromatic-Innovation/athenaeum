@@ -24,6 +24,25 @@ above ignores it; a second census, *the legacy census*, counts those parameters 
 retirement issue has a measured target::
 
     python -m tests.storage_wave.path_params --write-legacy
+
+A third census, *the folder census* (athenaeum#3919), counts the calls of
+``StorageFacade.directory`` outside ``storage/`` per function: the permanent, narrow
+way a converted function still reaches a file path. Its snapshot is
+``tests/storage_wave/store_directory_baseline.csv``, and it may only shrink::
+
+    python -m tests.storage_wave.path_params --write-directory
+
+While athenaeum#3919's waves move functions off the seam, the ratchet is *relaxed* (``STRICT``
+is false), so no wave edits a baseline by hand:
+
+- the path and legacy censuses may only shrink: a row must be in the baseline (a legacy
+  row's count may fall, never rise), and a removed row passes;
+- the folder census may grow, but only in a function already in one of the three
+  baselines, so a ``legacy_path`` call may become a ``directory`` call. A function new to
+  every baseline fails.
+
+The final pull request of athenaeum#3919 sets ``STRICT`` and empties the path and legacy
+baselines; from then on each census must match its baseline exactly.
 """
 
 from __future__ import annotations
@@ -33,15 +52,22 @@ import ast
 import csv
 import io
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src" / "athenaeum"
 BASELINE = Path(__file__).resolve().parent / "path_params_baseline.csv"
 LEGACY_BASELINE = Path(__file__).resolve().parent / "legacy_seam_baseline.csv"
+DIRECTORY_BASELINE = Path(__file__).resolve().parent / "store_directory_baseline.csv"
 HEADER = ("module", "function", "parameter")
 LEGACY_HEADER = ("module", "function", "item", "count")
+DIRECTORY_HEADER = ("module", "function", "count")
+
+#: Whether each census must equal its baseline exactly. False while athenaeum#3919's
+#: waves run (see the module docstring); its final pull request sets it.
+STRICT = False
 
 #: Parameter names that are store paths by name alone.
 PATH_PARAM_NAMES = frozenset({"knowledge_root", "wiki_root", "raw_root"})
@@ -49,6 +75,19 @@ PATH_PARAM_NAMES = frozenset({"knowledge_root", "wiki_root", "raw_root"})
 SEAM_CALLS = frozenset(
     {"ref_for_path", "dir_view", "wiki_view", "facade_for", "content_reader_for"}
 )
+#: The argument of each seam call that is the path: ``(position, keyword)``. Only that
+#: argument counts; ``facade_for(root, config)`` passes ``config`` too (athenaeum#3919).
+SEAM_PATH_ARG: dict[str, tuple[int, str]] = {
+    "ref_for_path": (0, "path"),
+    "dir_view": (0, "root"),
+    "wiki_view": (0, "wiki_root"),
+    "facade_for": (0, "knowledge_root"),
+    "content_reader_for": (0, "knowledge_root"),
+}
+assert frozenset(SEAM_PATH_ARG) == SEAM_CALLS
+
+#: The store method that returns a folder (athenaeum#3919): the folder census counts it.
+DIRECTORY_CALL = "directory"
 
 #: The annotation aliases that mark a transitional legacy keyword, and the call that
 #: is the reverse-path escape (athenaeum#3940).
@@ -57,6 +96,8 @@ LEGACY_CALL = "legacy_path"
 
 Entry = tuple[str, str, str]
 LegacyEntry = tuple[str, str, str, int]
+DirectoryEntry = tuple[str, str, int]
+FunctionKey = tuple[str, str]
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -143,7 +184,7 @@ def _seam_hits(func: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -
         if not live:
             continue
         if isinstance(node, ast.Call) and _call_name(node) in SEAM_CALLS:
-            hits.update(n for n in _passed_names(node) if n in live)
+            hits.update(n for n in _path_arg_names(node) if n in live)
         if isinstance(node, _SCOPES):
             # Decorators and defaults run in the enclosing scope; the body in its own.
             outer = [*getattr(node, "decorator_list", []), *node.args.defaults]
@@ -166,10 +207,25 @@ def _call_name(call: ast.Call) -> str | None:
     return None
 
 
-def _passed_names(call: ast.Call) -> Iterator[str]:
-    for arg in (*call.args, *(k.value for k in call.keywords)):
+def _path_arg_names(call: ast.Call) -> Iterator[str]:
+    """The name passed as the seam call's path argument (:data:`SEAM_PATH_ARG`).
+
+    A starred argument before or at the path's position could be the path, so the
+    name it unpacks counts too.
+    """
+    name = _call_name(call)
+    assert name is not None
+    position, keyword = SEAM_PATH_ARG[name]
+    candidates: list[ast.expr] = []
+    for i, arg in enumerate(call.args):
         if isinstance(arg, ast.Starred):
-            arg = arg.value
+            candidates.append(arg.value)
+            break
+        if i == position:
+            candidates.append(arg)
+            break
+    candidates += [k.value for k in call.keywords if k.arg == keyword or k.arg is None]
+    for arg in candidates:
         if isinstance(arg, ast.Name):
             yield arg.id
 
@@ -195,6 +251,105 @@ def scan_source(source: str, module: str) -> set[Entry]:
 
     visit(ast.parse(source), "")
     return entries
+
+
+def _count_calls(source: str, call: str) -> dict[str, int]:
+    """The calls named *call* made directly in each function: ``(function) -> n``.
+
+    A call outside any function is counted under ``<module>``; a call in a nested
+    function counts on the nested function.
+    """
+    counts: dict[str, int] = {}
+
+    def visit(body: ast.AST, prefix: str, function: str) -> None:
+        for child in ast.iter_child_nodes(body):
+            if isinstance(child, ast.ClassDef):
+                visit(child, f"{prefix}{child.name}.", function)
+            elif isinstance(child, _FUNCTIONS):
+                qualified = f"{prefix}{child.name}"
+                visit(child, f"{qualified}.", qualified)
+            else:
+                if isinstance(child, ast.Call) and _call_name(child) == call:
+                    counts[function] = counts.get(function, 0) + 1
+                visit(child, prefix, function)
+
+    visit(ast.parse(source), "", "<module>")
+    return counts
+
+
+def scan_directory_source(source: str, module: str) -> dict[FunctionKey, int]:
+    """The folder-census counts of one module: ``(module, function) -> n`` calls."""
+    return {(module, fn): n for fn, n in _count_calls(source, DIRECTORY_CALL).items()}
+
+
+def directory_census(src: Path = SRC) -> list[DirectoryEntry]:
+    """Every ``directory(...)`` call in *src* outside ``storage/``, per function."""
+    found: dict[FunctionKey, int] = {}
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src).parts[0] == "storage":
+            continue
+        found.update(
+            scan_directory_source(path.read_text(encoding="utf-8"), _module_name(path, src))
+        )
+    return sorted((*key, n) for key, n in found.items())
+
+
+def render_directory(entries: list[DirectoryEntry]) -> str:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(DIRECTORY_HEADER)
+    writer.writerows(sorted(entries))
+    return buffer.getvalue()
+
+
+def read_directory_baseline(path: Path = DIRECTORY_BASELINE) -> list[DirectoryEntry]:
+    """The folder baseline's rows, in file order."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert tuple(rows[0]) == DIRECTORY_HEADER, (
+        f"{path} must start with {','.join(DIRECTORY_HEADER)}"
+    )
+    return [(r[0], r[1], int(r[2])) for r in rows[1:]]
+
+
+def baseline_functions(*baselines: Iterable[tuple[Any, ...]]) -> set[FunctionKey]:
+    """The ``(module, function)`` of every row of *baselines*: what the relaxed ratchet allows."""
+    return {(row[0], row[1]) for rows in baselines for row in rows}
+
+
+def ratchet_failures(
+    label: str,
+    current: Iterable[tuple[Any, ...]],
+    baseline: Iterable[tuple[Any, ...]],
+    allowed: set[FunctionKey] | None,
+    *,
+    strict: bool,
+    counted: bool = False,
+) -> list[str]:
+    """Why *current* does not pass the ratchet against *baseline* (``[]``: it passes).
+
+    Strict: every row must be in the baseline, and every baseline row in the census.
+    Relaxed: a baseline row the census no longer finds passes, and a row not in the
+    baseline passes when *counted* (the last field is a count) and the baseline has the
+    same row with a count at least as high, or when its ``(module, function)`` is in
+    *allowed* (``None``: nothing is; the shrink-only censuses pass ``None``).
+    """
+    now, base = set(current), set(baseline)
+    ceiling = {r[:-1]: r[-1] for r in base} if counted else {}
+
+    def passes(r: tuple[Any, ...]) -> bool:
+        if counted and r[:-1] in ceiling and r[-1] <= ceiling[r[:-1]]:
+            return True
+        return allowed is not None and (r[0], r[1]) in allowed
+
+    added = sorted(r for r in now - base if strict or not passes(r))
+    failures = [f"new {label}: {','.join(map(str, r))}" for r in added]
+    if strict:
+        failures += [
+            f"baseline line the census no longer finds: {','.join(map(str, r))}"
+            for r in sorted(base - now)
+        ]
+    return failures
 
 
 def scan_legacy_source(source: str, module: str) -> dict[tuple[str, str, str], int]:
@@ -294,7 +449,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--write-legacy", action="store_true", help="regenerate the legacy census baseline CSV"
     )
+    parser.add_argument(
+        "--write-directory", action="store_true", help="regenerate the folder census baseline CSV"
+    )
     args = parser.parse_args(argv)
+    if args.write_directory:
+        folders = directory_census()
+        DIRECTORY_BASELINE.write_text(render_directory(folders), encoding="utf-8")
+        print(f"wrote {DIRECTORY_BASELINE.relative_to(REPO)}: {len(folders)} entries")
+        return 0
     if args.write_legacy:
         legacy = legacy_census()
         LEGACY_BASELINE.write_text(render_legacy(legacy), encoding="utf-8")

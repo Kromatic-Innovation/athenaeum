@@ -181,7 +181,9 @@ def classify_decay_bucket(
     if not snippet:
         return ""
 
-    wiki_path = _wiki_path(store, wiki_root)
+    # Validates the store arguments only: the observation sink takes no directory
+    # any more (athenaeum#3954), but a refused argument still raises or logs as before.
+    _wiki_path(store, wiki_root)
     model = _get_classify_model(config)
     # Fence the untrusted snippet via the shared prompt_safety helper. `_snippet`
     # already truncated + defanged; the two defences are complementary and
@@ -252,7 +254,6 @@ def classify_decay_bucket(
             contract="decay_bucket",
             call_site="decay_bucket.classify_decay_bucket",
             detail="malformed-classify-response",
-            wiki_root=wiki_path,
         )
         return ""
 
@@ -266,7 +267,6 @@ def classify_decay_bucket(
             contract="decay_bucket",
             call_site="decay_bucket.classify_decay_bucket",
             detail="no-json-object",
-            wiki_root=wiki_path,
         )
         return ""
     # Observe-only schema validation: log any delta from the accepted
@@ -275,9 +275,7 @@ def classify_decay_bucket(
     # import graph until first use.
     from athenaeum.llm_schemas import observe_decay_bucket
 
-    observe_decay_bucket(
-        payload, call_site="decay_bucket.classify_decay_bucket", wiki_root=wiki_path
-    )
+    observe_decay_bucket(payload, call_site="decay_bucket.classify_decay_bucket")
     value = payload.get("bucket")
     if isinstance(value, str) and value in MEMORY_BUCKETS:
         return value

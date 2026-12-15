@@ -35,8 +35,8 @@ What is here
 Every signature is made with the installation key under a domain prefix of its own
 (:data:`INTRODUCTION_DOMAIN`, :data:`LINK_DOMAIN`), on top of the key's own prefix, so a
 signature made here cannot be replayed as any other record. Nothing here compares a
-timestamp with the current time: ``at`` only orders introductions, and ties break on the
-record id.
+timestamp with the current time, and no signer-chosen date decides anything: the order of
+introductions is the order the store's git history received them in.
 """
 
 from __future__ import annotations
@@ -48,8 +48,9 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,7 @@ from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.principals import PrincipalsError, load_configured_principals
 from athenaeum.access.vocab import Right
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import ConflictError, dir_view, local, target_root
+from athenaeum.storage import ConflictError, dir_view, local, repository, target_root
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,8 @@ _FINGERPRINT_BODY = re.compile(r"[A-Za-z0-9+/]{43}")
 _PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
 _RECORD_ID = re.compile(r"[0-9a-f]{32}")
 _AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z")
+_AT_FIRST = datetime(2000, 1, 1, tzinfo=UTC)
+_AT_LAST = datetime(2999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
 _OWN_PERSON = "self"
 _LABEL_LIMIT = 120
 
@@ -142,20 +145,38 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _utcnow() -> datetime:
-    """The current UTC time; the one clock read an introduction's date comes from."""
-    return datetime.now(UTC)
+def _at_now() -> str:
+    """The date a new introduction carries: microsecond resolution, informational."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _parse_at(text: str) -> datetime:
-    """The instant of a record's ``at`` (whole seconds, or microseconds after a point)."""
+    """The instant of a record's ``at`` (whole seconds, or microseconds after a point).
+
+    Raises :class:`ValueError` for a date outside ``_AT_FIRST``..``_AT_LAST``. ``at`` is
+    set by the signer and never decides whether a record is honoured; it only breaks a tie
+    between records that entered the store's history together (see :func:`_order`).
+    """
     fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in text else "%Y-%m-%dT%H:%M:%SZ"
-    return datetime.strptime(text, fmt).replace(tzinfo=UTC)
+    when = datetime.strptime(text, fmt).replace(tzinfo=UTC)
+    if not _AT_FIRST <= when <= _AT_LAST:
+        raise ValueError(f"at {text} is outside the accepted dates")
+    return when
 
 
-def _order(item: Introduction) -> tuple[datetime, str]:
-    """The order introductions apply in: ``at`` as an instant, then the record id."""
-    return (_parse_at(item.at), item.id)
+_NOT_IN_HISTORY = 1 << 62
+
+
+def _order(item: Introduction) -> tuple[int, int, datetime, str]:
+    """The order introductions apply in.
+
+    First the place of the commit that added the record to the store's history (a record
+    not yet in the history comes after every one that is). Within one commit, ``remove``
+    before ``accept``, so a removal never honours a record that arrived with it; then the
+    record's own ``at`` and id, which only name the person among accepts of one commit.
+    """
+    place = _NOT_IN_HISTORY if item.seq is None else item.seq
+    return (place, 0 if item.action == "remove" else 1, _parse_at(item.at), item.id)
 
 
 def _canonical(obj: Mapping[str, Any]) -> bytes:
@@ -535,6 +556,13 @@ class Introduction:
     #: ``remove`` is out of it). ``False`` only for an ``accept`` under ``{quorum: k}``,
     #: which may need more signers.
     effective: bool = True
+    #: For a ``remove`` just written: whether the fingerprint was honoured before it. A
+    #: removal of a writer that was not a member yet still counts, and drops the accepts
+    #: of it that are waiting for their signers.
+    was_member: bool = True
+    #: Place of the commit that added the record to the store's history; ``None`` when it
+    #: is not in the history (yet). Set when records are read, never by the signer.
+    seq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -572,18 +600,42 @@ def _introduction_payload(
     }
 
 
-def _next_at(store_root: Path | str, store_id: str, fingerprint: str, now: datetime) -> str:
-    """A date strictly after every introduction already in the store for *fingerprint*.
+def _history(store_root: Path | str) -> Any:
+    """The git repository holding *store_root*, or ``None`` when the store has no history."""
+    try:
+        return repository(store_root)
+    except (OSError, ValueError):
+        return None
 
-    *now* with microseconds, or one microsecond after the latest existing introduction of
-    that fingerprint when *now* is not later (the same second, or a skewed peer's clock),
-    so an ``accept`` and a ``remove`` order as they were made.
+
+def _commit_record(
+    repo: Any, store_root: Path | str, rid: str, action: str, fingerprint: str
+) -> None:
+    """Record an introduction in the store's history: one commit holding just that record.
+
+    Order is the history's, so an accept made before a removal has to be in the history
+    before the removal is, or it would be ordered after it.
     """
-    existing, _ = _read_introductions(store_root, store_id)
-    latest = max((_parse_at(i.at) for i in existing if i.fingerprint == fingerprint), default=None)
-    if latest is not None and now <= latest:
-        now = latest + timedelta(microseconds=1)
-    return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    name = Path(store_root) / _INTRODUCTIONS_DIR / f"{rid}.json"
+    try:
+        committed = repo.commit_paths([name], f"writers: {action} {fingerprint}")
+    except Exception as exc:
+        raise WritersRefused(
+            f"refused: the {action} {rid} was written but could not be committed ({exc}); "
+            "commit it to the store before relying on it"
+        ) from exc
+    if committed is None:
+        raise WritersRefused(
+            f"refused: the {action} {rid} was written but there was nothing to commit; "
+            "commit it to the store before relying on it"
+        )
+
+
+_SHALLOW_REFUSAL = (
+    "refused: this clone of the store has shallow history, so a removal cannot be "
+    "ordered against the records pushed before it; fetch full history "
+    "(`git fetch --unshallow`) and try again"
+)
 
 
 def _write_introduction(
@@ -621,7 +673,29 @@ def _write_introduction(
             f"refused: {fingerprint} is {who} and cannot be removed here by an introduction; "
             "nothing was written"
         )
-    when = at or _next_at(store_root, store_id, fingerprint, _utcnow())
+    acceptance = acceptance_from_config(config)
+    repo = _history(store_root)
+    if action == "remove" and repo is None:
+        raise WritersRefused(
+            "refused: this store has no git history, so a removal cannot be ordered against "
+            "the records the removed writer pushed before it; nothing was written"
+        )
+    if repo is not None and repo.is_shallow():
+        # a removal cannot be ordered here; and an accept written to a clone that holds
+        # one would be signed and committed, then reported as refused when re-evaluated
+        held, _ = _read_introductions(store_root, store_id)
+        if action == "remove" or any(i.action == "remove" for i in held):
+            raise WritersRefused(f"{_SHALLOW_REFUSAL}; nothing was written")
+    was_member = True
+    if action == "remove":
+        was_member = fingerprint in accepted_writers(
+            store_root,
+            store_id=store_id,
+            own_fingerprint=own,
+            acceptance=acceptance,
+            local_members=seeds,
+        )
+    when = at or _at_now()
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
     canonical = _canonical(payload)
     pub, sig = _sign(INTRODUCTION_DOMAIN, canonical, cache_dir)
@@ -631,7 +705,8 @@ def _write_introduction(
         f"{_INTRODUCTIONS_DIR}/{rid}.json",
         {"payload": payload, "public_key": _b64(pub), "sig": _b64(sig)},
     )
-    acceptance = acceptance_from_config(config)
+    if repo is not None:
+        _commit_record(repo, store_root, rid, action, fingerprint)
     members = accepted_writers(
         store_root,
         store_id=store_id,
@@ -643,14 +718,26 @@ def _write_introduction(
         write_members_view(store_root, members)
     except Exception as exc:  # noqa: BLE001 - a derived view never fails the act
         log.warning("writers: members.yaml not refreshed (%s)", exc)
-    effective = (fingerprint in members) == (action == "accept")
+    if action == "accept":
+        # a seed (this installation, a registry member) keeps its own name
+        effective = fingerprint == own or fingerprint in seeds or members.get(fingerprint) == person
+    else:
+        effective = fingerprint not in members
     if not effective and not (action == "accept" and isinstance(acceptance, dict)):
-        outcome = "does not honour" if action == "accept" else "still honours"
+        honoured_as = members.get(fingerprint)
+        if action == "remove":
+            outcome = f"still honours {fingerprint}"
+        elif honoured_as is None:
+            outcome = f"does not honour {fingerprint}"
+        else:
+            outcome = f"honours {fingerprint} as {honoured_as!r}, not {person!r}"
         raise WritersRefused(
             f"refused: the {action} introduction {rid} was written, but re-evaluating the "
-            f"store {outcome} {fingerprint}; inspect `athenaeum writers list`"
+            f"store {outcome}; inspect `athenaeum writers list`"
         )
-    return Introduction(rid, action, store_id, fingerprint, person, own, when, effective)
+    return Introduction(
+        rid, action, store_id, fingerprint, person, own, when, effective, was_member
+    )
 
 
 def accept(
@@ -669,12 +756,12 @@ def accept(
 
     The ``writers_accept`` act (``manage-identities``): refused unless *context* holds the
     right on a local channel. *fingerprint* must be the full form
-    (:func:`require_full_fingerprint`). The introduction is dated strictly after every
-    existing introduction of that fingerprint, written under *store_root* and signed by
-    this installation's key. It then re-evaluates the store and raises
-    :class:`WritersRefused` if the fingerprint is still not honoured here (unless the rule
-    is ``{quorum: k}``, where ``effective`` is ``False``). Whether other installations
-    honour it is their own policy's decision (:func:`accepted_writers`).
+    (:func:`require_full_fingerprint`). The introduction is written under *store_root* and
+    signed by this installation's key; its ``at`` is informational. It then re-evaluates
+    the store and raises
+    :class:`WritersRefused` if the fingerprint is still not honoured here as *person*
+    (unless the rule is ``{quorum: k}``, where ``effective`` is ``False``). Whether other
+    installations honour it is their own policy's decision (:func:`accepted_writers`).
     ``_store/members.yaml`` is then rewritten from the set this installation honours.
     """
     return _write_introduction(
@@ -706,7 +793,11 @@ def remove(
     """Remove the writer *fingerprint* from *store_id*: a signed ``remove`` introduction.
 
     The same act and the same rules as :func:`accept` (``writers_remove``), including the
-    re-evaluation: it raises :class:`WritersRefused` if the fingerprint is still honoured. A
+    re-evaluation: it raises :class:`WritersRefused` if the fingerprint is still honoured.
+    The removal is committed to the store's git history, because the order of that history
+    is what separates the records the writer pushed before the removal (which stay
+    honoured) from those after it (which do not); a store with no git history refuses.
+    Removing a writer does not revoke its push access: do that at the store's host. A
     seed (this installation, or an installation the principals registry lists) is refused
     before anything is written: an introduction cannot remove it here.
     """
@@ -763,8 +854,13 @@ def _parse_introduction(rid: str, doc: Mapping[str, Any], store_id: str) -> Intr
 def _read_introductions(
     store_root: Path | str, store_id: str
 ) -> tuple[list[Introduction], list[Ignored]]:
+    """Every verified introduction, in :func:`_order`, and the records that were ignored."""
     good: list[Introduction] = []
     bad: list[Ignored] = []
+    repo = _history(store_root)
+    places: dict[str, int] = {}
+    if repo is not None:
+        places = repo.addition_order(Path(store_root) / _INTRODUCTIONS_DIR)
     for rid, name in _list_records(store_root, _INTRODUCTIONS_DIR):
         got = _read_json(store_root, name)
         if isinstance(got, str):
@@ -774,7 +870,7 @@ def _read_introductions(
         if isinstance(parsed, Ignored):
             bad.append(parsed)
         else:
-            good.append(parsed)
+            good.append(replace(parsed, seq=places.get(f"{rid}.json")))
     good.sort(key=_order)
     return good, bad
 
@@ -791,71 +887,118 @@ def evaluate_introductions(
 
     Seeds are *local_members* plus this installation itself; an introduction never removes
     one. Records with a bad signature, a fingerprint that does not match its key, an id
-    that is not the hash of the payload or another store's id are ignored and listed. The
-    rest are evaluated by this rule, whose result does not depend on listing order:
+    that is not the hash of the payload or another store's id are ignored and listed.
 
-    * ``cancelled`` is a set of ``accept`` introduction ids. It starts empty and only grows.
-    * Repeat until ``cancelled`` stops growing (it is bounded by the number of
-      introductions, so this ends):
+    The rest are replayed in the order the store's own history received them
+    (:func:`_order`: the place of the commit that added each record, parents first; never
+    the signer's ``at``). Records that entered one commit are applied together: every
+    ``remove`` first, judged against the members as that commit found them, then the
+    ``accept`` records to their fixed point. A record counts only if its signer is a member
+    at that point:
 
-      1. ``members`` is the seeds plus the closure, iterated to its fixed point (it only
-         grows), over the ``accept`` introductions not in ``cancelled`` under the
-         acceptance rule. ``any-member``: the signer is in ``members``. ``self-only``: the
-         signer is this installation. ``{quorum: k}``: ``k`` distinct signers that are in
-         ``members`` have signed introductions naming the same fingerprint and person.
-      2. Every valid ``remove`` whose signer counts (in ``members`` under ``any-member`` and
-         quorum; this installation under ``self-only``) adds to ``cancelled`` every
-         ``accept`` introduction for its fingerprint ordered before it by ``(at, id)``.
-
-    An ``accept`` ordered after a ``remove`` admits the fingerprint again. Once cancelled,
-    an ``accept`` stays cancelled even if the signer of the ``remove`` is later out
-    (fail closed). ``at`` only orders; it is never compared with the current time.
+    * ``any-member``: the signer is in the members. ``self-only``: the signer is this
+      installation. ``{quorum: k}``: ``k`` distinct signers that are members have named the
+      same fingerprint and person.
+    * An ``accept`` whose signer is not a member yet waits for the signer's acceptance,
+      however the history ordered the two (introductions can arrive in any order); one
+      whose signer was removed is held for good. A ``remove`` whose signer is not a
+      member is dropped, not queued. An ``accept`` placed before the latest counting
+      removal of its fingerprint, queued or not, never re-admits it, and a removal wins
+      over an accept of the same fingerprint in its own batch, member or not.
+    * A shallow clone cannot order a removal, so a store that holds a ``remove`` and
+      is shallow is refused (:class:`WritersRefused`: fetch full history).
+    * A ``remove`` drops its fingerprint from the members and forgets the votes cast for
+      it. What the removed writer introduced earlier stands: a removal revokes from the
+      point it entered the history, the way revoking push access at the store's host
+      does. Whatever the removed writer's key signs later is ignored, so a removed writer
+      can neither accept nor remove anyone.
+    * A record not yet in the history comes after every one that is. A store with no git
+      history cannot order a removal, so its ``remove`` records are ignored and listed
+      as ``no-history``; accepts are still honoured.
     """
     mode = _parse_acceptance(acceptance)
     k = mode["quorum"] if isinstance(mode, dict) else 1
     seed: dict[str, str] = dict(local_members or {})
     if own_fingerprint:
         seed.setdefault(own_fingerprint, _OWN_PERSON)
-    intros, ignored = _read_introductions(store_root, store_id)  # sorted by _order
-    accepts = [i for i in intros if i.action == "accept" and i.fingerprint not in seed]
-    removes = [i for i in intros if i.action == "remove" and i.fingerprint not in seed]
+    intros, ignored = _read_introductions(store_root, store_id)
+    repo = _history(store_root)
+    has_history = repo is not None
+    if repo is not None and repo.is_shallow() and any(i.action == "remove" for i in intros):
+        raise WritersRefused(_SHALLOW_REFUSAL)
+    if not has_history:
+        dropped = [i for i in intros if i.action == "remove"]
+        ignored.extend(Ignored(i.id, "no-history") for i in dropped)
+        intros = [i for i in intros if i.action == "accept"]
 
     def counts(signer: str, members: Mapping[str, str]) -> bool:
         if mode == "self-only":
             return own_fingerprint is not None and signer == own_fingerprint
         return signer in members
 
-    def closure(cancelled: set[str]) -> dict[str, str]:
-        members = dict(seed)
-        live = [a for a in accepts if a.id not in cancelled]
-        while True:
-            votes: dict[tuple[str, str], set[str]] = {}
-            for a in live:
-                if counts(a.introducer, members):
-                    assert a.person is not None
-                    votes.setdefault((a.fingerprint, a.person), set()).add(a.introducer)
-            grown = dict(members)
-            for (fp, person), signers in votes.items():
-                if len(signers) >= k:
-                    grown[fp] = person
-            if grown == members:
-                return members
-            members = grown
+    members: dict[str, str] = dict(seed)
+    votes: dict[tuple[str, str], set[str]] = {}
+    latest: dict[tuple[str, str], tuple[int, int, datetime, str]] = {}
+    removed: set[str] = set()  # writers a counting removal named, members or not
+    removed_at: dict[str, int] = {}  # fingerprint -> place of its latest counting removal
+    waiting: dict[str, list[Introduction]] = {}  # accepts whose signer is not a member yet
+    for _, batch in groupby(intros, key=lambda i: _NOT_IN_HISTORY if i.seq is None else i.seq):
+        group = list(batch)
+        place = group[0].seq if group[0].seq is not None else _NOT_IN_HISTORY
+        gone = {
+            r.fingerprint
+            for r in group
+            if r.action == "remove" and r.fingerprint not in seed and counts(r.introducer, members)
+        }
+        for fp in gone:
+            # the removal wins over every accept of the fingerprint that is not after it,
+            # in this batch too, whether or not the fingerprint is a member yet
+            members.pop(fp, None)
+            removed.add(fp)
+            removed_at[fp] = max(removed_at.get(fp, -1), place)
+            waiting.pop(fp, None)
+        votes = {key: who for key, who in votes.items() if key[0] not in gone}
+        latest = {key: at for key, at in latest.items() if key[0] not in gone}
+        accepts = [a for a in group if a.action == "accept" and a.fingerprint not in seed]
 
-    cancelled: set[str] = set()
-    for _ in range(len(accepts) + 2):
-        members = closure(cancelled)
-        before = len(cancelled)
-        for r in removes:
-            if counts(r.introducer, members):
-                cancelled.update(
-                    a.id
-                    for a in accepts
-                    if a.fingerprint == r.fingerprint and _order(a) < _order(r)
-                )
-        if len(cancelled) == before:
-            return Honoured(members, tuple(ignored))
-    raise AssertionError("cancelled grows by at least one accept per round")  # pragma: no cover
+        def stale(a: Introduction) -> bool:
+            """An accept that is not after the latest removal of its fingerprint."""
+            at_place = _NOT_IN_HISTORY if a.seq is None else a.seq
+            return removed_at.get(a.fingerprint, -1) >= at_place
+
+        accepts = [a for a in accepts if not stale(a)]
+        changed = True
+        while changed:
+            changed = False
+            for fp in [fp for fp in waiting if fp in members]:
+                accepts.extend(a for a in waiting.pop(fp) if not stale(a))
+                changed = True
+            for a in accepts:
+                if not counts(a.introducer, members):
+                    # a record from a writer not accepted yet waits for its signer's
+                    # acceptance; one from a removed writer is held for good
+                    if a.introducer not in removed and mode != "self-only":
+                        pending = waiting.setdefault(a.introducer, [])
+                        if all(w.id != a.id for w in pending):
+                            pending.append(a)
+                    continue
+                assert a.person is not None
+                key = (a.fingerprint, a.person)
+                voters = votes.setdefault(key, set())
+                latest[key] = max(latest.get(key, _order(a)), _order(a))
+                if a.introducer not in voters:
+                    voters.add(a.introducer)
+                    changed = True
+                if len(voters) >= k and a.fingerprint not in members:
+                    members[a.fingerprint] = a.person
+                    changed = True
+        # when several people qualify for one fingerprint, the latest accept names it
+        named: dict[str, tuple[int, int, datetime, str]] = {}
+        for (fp, person), voters in votes.items():
+            if len(voters) >= k and (fp not in named or latest[(fp, person)] > named[fp]):
+                named[fp] = latest[(fp, person)]
+                members[fp] = person
+    return Honoured(members, tuple(ignored))
 
 
 def accepted_writers(
@@ -1308,7 +1451,11 @@ def _members_for(
     knowledge_root: Path | str,
     cache_dir: Path | str | None,
 ) -> tuple[dict[str, str], str | None]:
-    """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read."""
+    """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read.
+
+    A :class:`WritersRefused` (a shallow clone holding a removal) is not swallowed: it
+    propagates, so the caller shows it rather than a list that is wrong.
+    """
     own_id = install_key.installation_id_if_present(cache_dir)
     own = own_id[1] if own_id else None
     seed = registry_members(knowledge_root, config)
@@ -1321,6 +1468,8 @@ def _members_for(
             acceptance=acceptance_from_config(config),
             local_members=seed,
         )
+    except WritersRefused:
+        raise
     except WritersError as exc:
         log.debug("writers: introductions of %s not read (%s)", store_id, exc)
         members = dict(seed)
@@ -1340,6 +1489,8 @@ def writer_rows(
 
     Keys: ``fingerprint``, ``first_seen``, ``label`` (a self-given claim), ``introducer``,
     ``accepted_as`` (a person or ``None``), ``held`` (new items are held) and ``clone_flag``.
+    Raises :class:`WritersRefused` when this clone cannot evaluate the store (shallow
+    history holding a removal).
     """
     members, _ = _members_for(store_id, config, knowledge_root, cache_dir)
     seen = {s.fingerprint: s for s in sightings(store_id, cache_dir=cache_dir)}
@@ -1369,20 +1520,30 @@ def notices(
     *,
     cache_dir: Path | str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """What ``athenaeum status`` shows about writers: ``new_writers`` and ``clone_flags``.
+    """What ``athenaeum status`` shows about writers: ``new_writers``, ``clone_flags``, ``refused``.
 
     ``new_writers`` has a row (store, full fingerprint, first-seen date, label, introducer)
     for each sighting not honoured as a member. Both are empty on an install that has
-    seen no writer, so a zero-config install shows nothing.
+    seen no writer, so a zero-config install shows nothing. ``refused`` has a row
+    (``store_id``, ``reason``) for each store this clone cannot evaluate; no writer of it
+    is listed as new, because accepting it would be refused too.
     """
     new: list[dict[str, Any]] = []
+    refused: dict[str, str] = {}
     members_by_store: dict[str, dict[str, str]] = {}
     for s in sightings(cache_dir=cache_dir):
+        if s.store_id in refused:
+            continue
         members = members_by_store.get(s.store_id)
         if members is None:
-            members = members_by_store[s.store_id] = _members_for(
-                s.store_id, config, knowledge_root, cache_dir
-            )[0]
+            try:
+                members = members_by_store[s.store_id] = _members_for(
+                    s.store_id, config, knowledge_root, cache_dir
+                )[0]
+            except WritersRefused as exc:
+                log.warning("writers: store %s not evaluated (%s)", s.store_id, exc)
+                refused[s.store_id] = str(exc)
+                continue
         if s.fingerprint not in members:
             new.append(
                 {
@@ -1393,4 +1554,8 @@ def notices(
                     "introducer": s.introducer,
                 }
             )
-    return {"new_writers": new, "clone_flags": clone_flags(cache_dir=cache_dir)}
+    return {
+        "new_writers": new,
+        "clone_flags": clone_flags(cache_dir=cache_dir),
+        "refused": [{"store_id": k, "reason": v} for k, v in refused.items()],
+    }

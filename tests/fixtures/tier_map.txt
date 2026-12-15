@@ -374,6 +374,7 @@ storage.lease 3 storage
 storage.ledger_text 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
+storage.markers 3 storage
 storage.paths 0 foundation
 storage.registry 3 storage
 storage.routing 3 storage
@@ -383,6 +384,7 @@ storage.sync_lease 3 storage
 storage.transition 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
+storage.value_routing 3 storage
 storage.vault_records 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines
