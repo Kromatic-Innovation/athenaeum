@@ -593,8 +593,19 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    # athenaeum#3919: the index builds and the pull read the store, not the folder.
-    store = facade_for(knowledge_root, cfg)
+    # athenaeum#3919: the pull and the index builds read the store, not the folder. An
+    # as-of rewind never opened one and still does not; a store that cannot be opened
+    # leaves the folder as it was: the pull is skipped and the last good copy indexed.
+    store: Any = None
+    if getattr(args, "as_of", None) is None:
+        try:
+            store = facade_for(knowledge_root, cfg)
+        except Exception as exc:  # noqa: BLE001 -- the pull step's own rule: never fatal
+            print(
+                f"[warn] could not open the store ({exc}); skipping the pull of "
+                "read-only surfaces and indexing the last good copy.",
+                file=sys.stderr,
+            )
     if args.backend is not None:
         backend = args.backend
     else:
@@ -605,7 +616,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#2621: pull read-only mounts before building; a failed
     # pull is reported and the last good copy is indexed.
-    if getattr(args, "as_of", None) is None:
+    if store is not None:
         from athenaeum.librarian import pull_read_only_surfaces
 
         for _surface, _ok in pull_read_only_surfaces(store, cfg).items():
@@ -659,7 +670,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
             if backend == "vector":
                 try:
                     count = build_vector_index(
-                        store,
+                        store or wiki_root,
                         cache_dir,
                         indexed_roots=indexed_roots,
                         incremental=incremental,
@@ -697,14 +708,14 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                         f"(wiki + {len(indexed_roots)} extra root(s))"
                     )
                     _rebuild_off_corpus_index_if_live(
-                        cfg, store, cache_dir, as_of, incremental
+                        cfg, store or knowledge_root, cache_dir, as_of, incremental
                     )
                     _reindex_summary(command, backend, mode, count, t0, 0)
                     return 0
 
             if backend == "fts5":
                 count = build_fts5_index(
-                    store,
+                    store or wiki_root,
                     cache_dir,
                     indexed_roots=indexed_roots,
                     incremental=incremental,
@@ -715,7 +726,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, store, cache_dir, as_of, incremental
+                    cfg, store or knowledge_root, cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "

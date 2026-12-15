@@ -1477,15 +1477,15 @@ def write_pending_merge(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
-    store: storage.StoreArg = _MISSING,
+    store: storage.StoreArg | None = _MISSING,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
-    ``store`` (athenaeum#3919): the store whose wiki holds *merges_path*, for a caller that
-    has one. The write-kind classification then reads the wiki through it; left out, it
-    reads the directory *merges_path* sits in, which a path-passing caller crosses the
-    store-argument seam for, as before. Pass it only when
-    ``merges_path.parent`` is that store's wiki directory.
+    ``store`` (athenaeum#3919): the store whose wiki holds *merges_path*, for a caller
+    that has one. The write-kind classification then reads the wiki through it. Left
+    out (or ``None``), it reads the directory *merges_path* sits in, which crosses the
+    store-argument seam, as before. Pass it only when ``merges_path.parent`` is that
+    store's wiki directory.
 
     ``audit_client`` / ``audit_model`` / ``audit_counters`` /
     ``audit_freshness_hours`` / ``audit_now`` (issue athenaeum#1627): when
@@ -1539,7 +1539,7 @@ def write_pending_merge(
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
     derived_write_kind = classify_write_kind(
-        merge_target_name, merges_path.parent if store is _MISSING else store
+        merge_target_name, merges_path.parent if store is _MISSING or store is None else store
     )
     if write_kind is None:
         write_kind = derived_write_kind

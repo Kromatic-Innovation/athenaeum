@@ -228,9 +228,16 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     )
 
     wiki_root = _resolve_wiki_root(args)
+
     # athenaeum#3919: the write-kind classification reads the wiki through the store.
-    knowledge_root = _resolve_knowledge_root(args)
-    store = facade_for(knowledge_root, load_config(knowledge_root))
+    # Opened at the first use, after every argument check has passed.
+    _opened: list[Any] = []
+
+    def _store() -> Any:
+        if not _opened:
+            knowledge_root = _resolve_knowledge_root(args)
+            _opened.append(facade_for(knowledge_root, load_config(knowledge_root)))
+        return _opened[0]
 
     def _fail(message: str) -> int:
         if args.json:
@@ -363,7 +370,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         stem_path = wiki_root / f"{slugify(stem)}.md"
         if (
             _resolved(stem_path) != into_path
-            or classify_write_kind(stem, store) != "fold-into-existing"
+            or classify_write_kind(stem, _store()) != "fold-into-existing"
         ):
             return _fail(
                 f"canonical target {target_slug!r} is ambiguous ({others} also "
@@ -457,7 +464,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         draft_merged_body = canonical_text
         draft_source = "canonical page (verbatim)"
 
-    derived_write_kind = classify_write_kind(merge_target_name, store)
+    derived_write_kind = classify_write_kind(merge_target_name, _store())
     merge_id = _make_id(sources, merge_target_name)
     rationale = (
         args.rationale
@@ -507,7 +514,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         confidence=1.0,
         write_kind=None,  # derived (athenaeum#748) — never taken from the caller
         display_name=display_name,
-        store=store,
+        store=_store(),
     )
 
     if args.json:

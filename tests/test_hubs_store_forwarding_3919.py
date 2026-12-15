@@ -132,6 +132,7 @@ def test_session_end_forwards_the_stores_it_was_given(
     assert seen["ingest"]["raw_store"] is store
     assert seen["ingest"]["wiki_store"] is store
     assert seen["reindex"]["store"] is store
+    assert seen["reindex"]["wiki_store"] is store
     assert not {"raw_root", "wiki_root", "knowledge_root"} & set(seen["ingest"])
     assert not {"wiki_root", "knowledge_root"} & set(seen["reindex"])
     assert strict == []
@@ -162,3 +163,144 @@ def test_session_end_still_forwards_paths_for_a_path_caller(
     )
     assert set(seen["ingest"]) >= {"raw_root", "wiki_root", "knowledge_root"}
     assert set(seen["reindex"]) >= {"wiki_root", "knowledge_root"}
+
+
+class _Idle:
+    exit_code = 0
+    noop = True
+    new_or_changed = 0
+    compiled = 0
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_session_end_hands_the_staleness_preview_the_stores(
+    tmp_path: Path, strict: list[Any], monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    store = facade_for(tmp_path)
+    previews: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(librarian, "ingest", lambda *a, **k: _Idle())
+    monkeypatch.setattr(librarian, "reindex", lambda *a, **k: ("fts5", 0))
+
+    def preview(*args: Any, **kwargs: Any) -> int:
+        previews.append(args)
+        return 0
+
+    monkeypatch.setattr(librarian, "_reindex_would_change", preview)
+    librarian.session_end(
+        raw_store=store, wiki_store=store, store=store, config={}, dry_run=dry_run
+    )
+    assert previews == [(store, store)]
+    assert strict == []
+
+
+def test_session_end_hands_the_staleness_preview_paths_to_a_path_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previews: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(librarian, "ingest", lambda *a, **k: _Idle())
+
+    def preview(*args: Any, **kwargs: Any) -> int:
+        previews.append(args)
+        return 0
+
+    monkeypatch.setattr(librarian, "_reindex_would_change", preview)
+    librarian.session_end(
+        raw_root=tmp_path / "raw",
+        wiki_root=tmp_path / "wiki",
+        knowledge_root=tmp_path,
+        config={},
+        dry_run=True,
+    )
+    assert [tuple(Path(each) for each in args) for args in previews] == [
+        (tmp_path, tmp_path / "wiki")
+    ]
+
+
+def test_write_pending_merge_treats_store_none_as_not_given(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    _page(wiki, "taken")
+    _propose(wiki / "_pending_merges.md", "taken", store=None)
+    blocks = parse_pending_merges(wiki / "_pending_merges.md")
+    assert [b.write_kind for b in blocks] == ["fold-into-existing"]
+
+
+def _reindex_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "knowledge"
+    _page(root / "wiki", "one-page")
+    return root, tmp_path / "cache"
+
+
+def test_rebuild_index_indexes_the_last_good_copy_when_the_store_will_not_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum import _cmd_index
+    from athenaeum.cli import main
+
+    root, cache = _reindex_fixture(tmp_path)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("store cannot be opened")
+
+    monkeypatch.setattr(_cmd_index, "facade_for", refuse)
+    rc = main(["reindex", "--path", str(root), "--cache-dir", str(cache), "--backend", "fts5"])
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "could not open the store" in err
+    assert (cache / "wiki-index.db").exists()
+
+
+def test_rebuild_index_builds_through_the_store_it_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.search as search
+    from athenaeum.cli import main
+
+    root, cache = _reindex_fixture(tmp_path)
+    seen: list[Any] = []
+    real = search.build_fts5_index
+
+    def spy(store: Any, *args: Any, **kwargs: Any) -> int:
+        seen.append(store)
+        return real(store, *args, **kwargs)
+
+    monkeypatch.setattr(search, "build_fts5_index", spy)
+    argv = ["reindex", "--path", str(root), "--cache-dir", str(cache), "--backend", "fts5"]
+    assert main(argv) == 0
+    assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
+
+
+def test_rebuild_index_as_of_opens_no_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import _cmd_index
+    from athenaeum.cli import main
+
+    root, cache = _reindex_fixture(tmp_path)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an as-of rewind must not open a store")
+
+    monkeypatch.setattr(_cmd_index, "facade_for", refuse)
+    rc = main(
+        [
+            "reindex", "--path", str(root), "--cache-dir", str(cache),
+            "--backend", "fts5", "--as-of", "2026-01-01",
+        ]
+    )
+    assert rc == 0
+
+
+def test_propose_fold_opens_no_store_before_its_argument_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import _cmd_merges
+    from athenaeum.cli import main
+
+    _page(tmp_path / "wiki", "a-page")
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("no store before the page references resolve")
+
+    monkeypatch.setattr(_cmd_merges, "facade_for", refuse)
+    argv = ["decisions", "propose-fold", "--path", str(tmp_path), "--into", "missing-page"]
+    assert main([*argv, "--source", "a-page"]) == 2
