@@ -109,7 +109,10 @@ def test_init_replaces_the_marker_with_the_default_config(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("which", ["home", "an ancestor of home"])
 def test_a_store_over_the_home_directory_is_refused_before_it_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    which: str,
 ) -> None:
     """athenaeum#3646: the marker is never written at the home directory, the filesystem
     root or any ancestor of home; a store rooted there refuses its write, naming it."""
@@ -123,9 +126,40 @@ def test_a_store_over_the_home_directory_is_refused_before_it_writes(
             store.put(store.ref_for_path(root / "wiki" / "a.md"), b"x")
     assert not (root / "athenaeum.yaml").exists()
     assert not (root / "wiki" / "a.md").exists()
-    # A store of its own beside home marks its root as usual.
-    beside = tmp_path / "kb"
+    # A store of its own, outside that root (which owns, and would gate, everything under
+    # it), marks its root as usual.
+    beside = tmp_path_factory.mktemp("beside") / "kb"
     (beside / "wiki").mkdir(parents=True)
     other = storage.open_facade({"storage": {"history": "none"}}, beside, cache_dir=tmp_path / "c2")
     _write_once(other, beside)
     assert local.is_config_marker(beside)
+
+
+def test_the_home_refusal_holds_for_every_write_not_only_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / "wiki").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    store = storage.open_facade({"storage": {"history": "none"}}, home, cache_dir=tmp_path / "c")
+    for name in ("a.md", "b.md"):
+        with pytest.raises(local.LocalRefusal, match="refusing to make"):
+            with acting_as(Caller.system("cli")):
+                store.put(store.ref_for_path(home / "wiki" / name), b"x")
+    assert not (home / "wiki" / "a.md").exists() and not (home / "wiki" / "b.md").exists()
+
+
+def test_a_configured_store_at_home_writes_normally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3646: the refusal is only for creating a marker; a store whose
+    athenaeum.yaml already exists at $HOME (configured by its owner) is not refused."""
+    home = tmp_path / "home"
+    (home / "wiki").mkdir(parents=True)
+    (home / "athenaeum.yaml").write_text("storage: {history: none}\n")
+    monkeypatch.setenv("HOME", str(home))
+    store = storage.open_facade(None, home, cache_dir=tmp_path / "c")
+    with acting_as(Caller.system("cli")):
+        store.put(store.ref_for_path(home / "wiki" / "a.md"), b"x")
+    assert (home / "wiki" / "a.md").read_bytes() == b"x"
+    assert (home / "athenaeum.yaml").read_text() == "storage: {history: none}\n"

@@ -22,7 +22,6 @@ write (it holds the store's facade across its writes). Their scenarios stay as g
 from __future__ import annotations
 
 import argparse
-import contextlib
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator
@@ -75,7 +74,7 @@ from tests.test_owner_memory_bridge_2690 import (  # noqa: F401  (fixture)
     _write_memory,
     make_env,
 )
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The write sites of the group's rows: ``(module under src/athenaeum, function)``.
 _ROWS = frozenset(
@@ -438,15 +437,11 @@ def test_negative_control_unowned_views_are_seen_unbound(
         return dataclasses.replace(original(self, *args, **kwargs), facade=None)
 
     monkeypatch.setattr(wiki_dir.DirView, "_access", _unowned)
-    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
-    # refused at its first store write and stops there. Every row being bound is now
-    # enforced by the positive tests (an unbound row raises); the control shows the
-    # scenario reaches store writes and that the refusal stops it.
-    with record_unbound_writes() as writes, contextlib.suppress(Exception):
+    with refusal_off(), record_unbound_writes() as writes:
         run_()
-    assert writes.refused, (
-        f"the store-less run was not refused:\n{writes.describe()}"
-    )
+    seen = {w.site for w in writes.writes}
+    missing = _EXPECTED_ROWS[name] - seen
+    assert not missing, f"the control did not see {sorted(missing)}; saw {sorted(seen, key=str)}"
 
 
 #: Entry points whose write may also find a store another step of the run holds, so the

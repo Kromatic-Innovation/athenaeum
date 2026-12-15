@@ -22,7 +22,6 @@ happened to open one first.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import gc
 import json
@@ -36,7 +35,7 @@ from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
 from tests.test_decision_answers import _seed_audit_item, _write_merge, _write_question_block
 from tests.test_decisions_cli import _RAISE_ARGV
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The modules of the group's write sites.
 _GROUP = (
@@ -266,13 +265,10 @@ def test_negative_control_the_run_reaches_the_rows_unbound(
     """With no owner visible, the same run is seen writing each named row unbound."""
     root = _kb(tmp_path)
     argv, rows = _SCENARIOS[name](root)
-    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
-    # refused at its first store write and stops there. Every row being bound is now
-    # enforced by the positive tests (an unbound row raises); the control shows the
-    # scenario reaches store writes and that the refusal stops it.
-    with record_unbound_writes() as writes, contextlib.suppress(Exception):
+    with refusal_off(), record_unbound_writes() as writes:
         _run(argv)
-    assert writes.refused, f"{name} was not refused:\n{writes.describe()}"
+    missing = rows - _sites(writes)
+    assert not missing, f"{name} never reached {sorted(missing)}:\n{writes.describe()}"
 
 
 def test_the_decision_rows_land_where_the_scenarios_expect(
@@ -425,16 +421,14 @@ def test_mcp_negative_control_reaches_the_rows_unbound(
     qid = _write_question_block(wiki / "_pending_questions.md")
     audit_id = _seed_audit_item(wiki, pid="unbound-proposal")
     server = _server(root)
-    with record_unbound_writes() as writes:
-        for call in (
-            ("resolve_question", qid, "Series B."),
-            ("review_audit_item", audit_id, "approve"),
-            ("list_pending_decisions",),
-        ):
-            with contextlib.suppress(Exception):
-                _call_tool(server, *call)
-    # The refusal is live (athenaeum#3646): with no store owning the views, each tool
-    # call is refused at its first store write and stops there. Every row being bound is now
-    # enforced by the positive tests (an unbound row raises); the control shows the
-    # scenario reaches store writes and that the refusal stops it.
-    assert writes.refused, f"no tool call was refused:\n{writes.describe()}"
+    with refusal_off(), record_unbound_writes() as writes:
+        _call_tool(server, "resolve_question", qid, "Series B.")
+        _call_tool(server, "review_audit_item", audit_id, "approve")
+        _call_tool(server, "list_pending_decisions")
+    sites = _sites(writes)
+    for row in (
+        ("answers.py", "_write_text"),
+        ("decision_budget.py", "record_decision_answered"),
+        ("decisions.py", "migrate_legacy_queues"),
+    ):
+        assert row in sites, f"{row} not reached:\n{writes.describe()}"

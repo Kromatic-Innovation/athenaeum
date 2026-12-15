@@ -12,7 +12,6 @@ recorder then sees the same runs write unbound, so the assertions can fail.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator
@@ -37,7 +36,7 @@ from tests.test_librarian_audit_nightly_drain_phase import _make_ctx as _drain_c
 from tests.test_librarian_audit_nightly_drain_phase import _page
 from tests.test_librarian_zero_yield import _finalize_ctx
 from tests.test_retire_index_sweep_682 import _config, _knowledge_root, _landed_entry
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 _GROUP = (
     "audit.py",
@@ -209,10 +208,6 @@ def test_negative_control_unowned_views_are_seen_unbound(
         return dataclasses.replace(original(self, *args, **kwargs), facade=None)
 
     monkeypatch.setattr(wiki_dir.DirView, "_access", _unowned)
-    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
-    # refused at its first store write and stops there. Every row being bound is now
-    # enforced by the positive tests (an unbound row raises); the control shows the
-    # scenario reaches store writes and that the refusal stops it.
-    with record_unbound_writes() as writes, contextlib.suppress(Exception):
+    with refusal_off(), record_unbound_writes() as writes:
         run()
-    assert writes.refused, f"the store-less run was not refused:\n{writes.describe()}"
+    assert writes.from_modules(*_GROUP), "the control saw no unbound write: it cannot fail"

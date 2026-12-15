@@ -554,6 +554,18 @@ def _unbound_knowledge_root(tmp_path: Path) -> Path:
     return root
 
 
+def test_an_unbound_move_out_of_a_store_is_refused(tmp_path: Path) -> None:
+    """athenaeum#3646: a move removes its source, so moving a file out of a store's root
+    through a view no store owns is refused even though the destination is outside it."""
+    root = _unbound_knowledge_root(tmp_path)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    above = storage.dir_view(tmp_path)
+    with pytest.raises(local.UnboundStoreWrite, match="no open store owns it"):
+        above.files.move("knowledge/wiki/a.md", "outside/a.md")
+    assert (root / "wiki" / "a.md").read_bytes() == b"a"
+    assert not (tmp_path / "outside" / "a.md").exists()
+
+
 def test_a_dotdot_after_a_symlink_is_judged_where_the_kernel_goes(tmp_path: Path) -> None:
     """athenaeum#3646: ``link/..`` is the parent of where the link leads, not the directory
     the link sits in; a lexical collapse would put the write outside the store."""

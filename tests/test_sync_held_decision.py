@@ -17,7 +17,7 @@ import yaml
 from athenaeum import librarian, sync_integrate
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import render_frontmatter
-from athenaeum.store_decisions import load_queue, queue_path, resolve_mounts
+from athenaeum.store_decisions import load_queue, open_store_scope, queue_path, resolve_mounts
 from athenaeum.sync_integrate import (
     DECISION_KIND_HELD_PAGE,
     HeldDecisionRefused,
@@ -87,7 +87,18 @@ class Env:
             mounts=resolve_mounts(self.kr, self.config),
             asserter=ME,
         )
-        return SyncSettings(page_roots=(PageRoot("wiki"),), sleep=lambda _s: None, file_held=filer)
+        config = self.config
+        kr = self.kr
+
+        def file_under_store(*args: Any, **kwargs: Any) -> Any:
+            # As the librarian wires it: the filing runs under the run's open store, with
+            # the run's own config (athenaeum#3864, athenaeum#3646).
+            with open_store_scope(kr, config):
+                return filer(*args, **kwargs)
+
+        return SyncSettings(
+            page_roots=(PageRoot("wiki"),), sleep=lambda _s: None, file_held=file_under_store
+        )
 
     def contested(self) -> None:
         self.h.first.commit("wiki/jordan.md", GLOBEX)
@@ -375,3 +386,18 @@ def test_a_decision_is_superseded_when_the_page_is_held_again_on_a_newer_version
             env.h.second.root, env.kr, store_id=STORE, decision_id=old, answer="keep-remote"
         )
     assert gone.value.code == "not_pending"
+
+
+def test_a_filer_with_no_open_store_logs_and_never_stops_the_sync(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """athenaeum#3646: an unbound filing is refused; the filer logs it and files nothing,
+    keeping its contract that it never stops a sync."""
+    filer = make_held_filer(
+        env.h.second.root, (PageRoot("wiki"),), knowledge_root=env.kr, store_id=STORE, asserter=ME
+    )
+    item = HeldItem("page", ("conflict",), UID, path="wiki/jordan.md", local="b", remote="c")
+    with caplog.at_level("WARNING"):
+        assert filer(item, "Jordan", "gist") is None
+    assert "not filed as a decision" in caplog.text
+    assert env.queue() == []

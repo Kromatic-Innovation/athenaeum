@@ -902,10 +902,10 @@ Person-wiki dedupe (HIGH-confidence apollo_id / linkedin / exact-name match). De
 | `--find` | off (flag absent) | — | Discover duplicate pairs and write a YAML report. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--from` | — | — | Path to the YAML report to apply (default: stdin). --apply only. |
-| `--knowledge-root`, `--path` | — | — | Knowledge root the wiki must live inside. Optional: without it the store is the wiki's parent directory. |
+| `--knowledge-root`, `--path` | — | — | Knowledge root the wiki must live inside. Required with --wiki-root (one store owns one wiki). |
 | `--out` | — | — | Path to write the YAML report (default: stdout). --find only. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Must be inside --knowledge-root when that is given. |
+| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it. |
 
 ## `athenaeum dedupe wiki-pages`
 
@@ -1980,7 +1980,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--trailing-prose` | off (flag absent) | — | Move prose that sits after a page's footnote definitions up above them, in order and unchanged. Lossless and idempotent. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki) |
+| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it (one store owns one wiki). |
 
 ## `athenaeum reresolve-questions`
 

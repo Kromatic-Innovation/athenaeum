@@ -15,7 +15,6 @@ counts an unbound run reports.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -34,7 +33,7 @@ from tests.test_repair import (
     VALUE_QUOTING_BROKEN,
 )
 from tests.test_tombstone_status_pairs_3541 import UID_A, _clobbered, _folded, _pair
-from tests.unbound_writes import record_unbound_writes
+from tests.unbound_writes import record_unbound_writes, refusal_off
 
 
 def _forget_open_stores() -> None:
@@ -61,19 +60,51 @@ def _kb(tmp_path: Path) -> tuple[Path, Path]:
 def _tag_indent(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
     _, wiki = _kb(tmp_path)
     (wiki / "bob.md").write_text(TAG_INDENT_BROKEN, encoding="utf-8")
-    return ["repair", "--tag-indent", "--apply", "--wiki-root", str(wiki)], ("repair.py",), 0
+    return (
+        [
+            "repair",
+            "--tag-indent",
+            "--apply",
+            "--knowledge-root",
+            str(wiki.parent),
+            "--wiki-root",
+            str(wiki),
+        ],
+        ("repair.py",),
+        0,
+    )
 
 
 def _value_quoting(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
     _, wiki = _kb(tmp_path)
     (wiki / "carol.md").write_text(VALUE_QUOTING_BROKEN, encoding="utf-8")
-    return ["repair", "--value-quoting", "--apply", "--wiki-root", str(wiki)], ("repair.py",), 0
+    return (
+        [
+            "repair",
+            "--value-quoting",
+            "--apply",
+            "--knowledge-root",
+            str(wiki.parent),
+            "--wiki-root",
+            str(wiki),
+        ],
+        ("repair.py",),
+        0,
+    )
 
 
 def _legacy_slugs(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
     _, wiki = _kb(tmp_path)
     (wiki / "gail.md").write_text(LEGACY_EXTENDED, encoding="utf-8")
-    argv = ["repair", "--legacy-source-slugs", "--apply", "--wiki-root", str(wiki)]
+    argv = [
+        "repair",
+        "--legacy-source-slugs",
+        "--apply",
+        "--knowledge-root",
+        str(wiki.parent),
+        "--wiki-root",
+        str(wiki),
+    ]
     return argv, ("repair.py",), 0
 
 
@@ -81,7 +112,15 @@ def _tombstone_status(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
     _, wiki = _kb(tmp_path)
     _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
     _clobbered(wiki / "ffff6666-z.md", "ffff6666", "Z")
-    argv = ["repair", "--tombstone-status", "--apply", "--wiki-root", str(wiki)]
+    argv = [
+        "repair",
+        "--tombstone-status",
+        "--apply",
+        "--knowledge-root",
+        str(wiki.parent),
+        "--wiki-root",
+        str(wiki),
+    ]
     return argv, ("tombstone_repair.py",), 0
 
 
@@ -89,7 +128,15 @@ def _tombstone_pairs(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
     _, wiki = _kb(tmp_path)
     _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
     _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
-    argv = ["repair", "--tombstone-pairs", "--apply", "--wiki-root", str(wiki)]
+    argv = [
+        "repair",
+        "--tombstone-pairs",
+        "--apply",
+        "--knowledge-root",
+        str(wiki.parent),
+        "--wiki-root",
+        str(wiki),
+    ]
     return argv, ("tombstone_repair.py",), 0
 
 
@@ -113,7 +160,15 @@ def _fold_targets(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
         + "\n",
         encoding="utf-8",
     )
-    argv = ["repair", "--fold-targets", "--apply", "--wiki-root", str(wiki)]
+    argv = [
+        "repair",
+        "--fold-targets",
+        "--apply",
+        "--knowledge-root",
+        str(wiki.parent),
+        "--wiki-root",
+        str(wiki),
+    ]
     return argv, ("fold_target_repair.py",), 0
 
 
@@ -224,7 +279,7 @@ def test_negative_control_unopened_store_is_seen_unbound(
 ) -> None:
     """With no store left open the same run IS seen writing unbound."""
     argv, modules, want_rc = _SCENARIOS[mode](tmp_path)
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         rc = main(argv)
     assert rc == want_rc
     assert writes.from_modules(*modules), "the recorder saw no write: the test cannot fail"
@@ -249,19 +304,18 @@ def test_contact_records_negative_control_is_seen_unbound(
 
     argv, _, _ = _contact_records(tmp_path)
     monkeypatch.setattr(wiki_dir.DirView, "_access", _ownerless)
-    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
-    # refused at its first store write and stops there. Every row being bound is now
-    # enforced by the positive tests (an unbound row raises); the control shows the
-    # scenario reaches store writes and that the refusal stops it.
-    with record_unbound_writes() as writes, contextlib.suppress(Exception):
-        main(argv)
-    assert writes.refused, writes.describe()
+    with refusal_off(), record_unbound_writes() as writes:
+        assert main(argv) == 0
+    sites = {w.site for w in writes.writes}
+    assert ("contact_record_fold.py", "fold_duplicate_record") in sites, sites
+    assert ("contact_record_repair.py", "apply_contact_record_repair") in sites, sites
+    assert any(site and site[0] == "pii.py" for site in sites), sites
 
 
 def test_bounce_fold_negative_control_reaches_the_page_text_row(
     tmp_path: Path, no_store_stays_open: None
 ) -> None:
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         assert main(_bounce_fold(tmp_path)[0]) == 0
     assert ("pii.py", "_write_page_text") in {w.site for w in writes.writes}
 
@@ -269,7 +323,7 @@ def test_bounce_fold_negative_control_reaches_the_page_text_row(
 def test_fold_targets_negative_control_reaches_both_rows(
     tmp_path: Path, no_store_stays_open: None
 ) -> None:
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         assert main(_fold_targets(tmp_path)[0]) == 0
     sites = {w.site for w in writes.writes}
     assert ("fold_target_repair.py", "_repair_one") in sites, sites
@@ -324,7 +378,7 @@ def test_backfill_sources_outside_negative_control(
     tmp_path: Path, no_store_stays_open: None
 ) -> None:
     knowledge, _ = _backfill_fixture(tmp_path, tmp_path / "projects")
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         assert main(_backfill_argv(knowledge, tmp_path / "projects")) == 0
     assert writes.from_modules("repair.py")
 
@@ -362,7 +416,7 @@ def test_negative_control_reaches_the_named_repair_and_tombstone_rows(
     tmp_path: Path, no_store_stays_open: None
 ) -> None:
     """Unbound, the runs reach the named ``repair.py`` / ``tombstone_repair.py`` functions."""
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         assert main(_tag_indent(tmp_path / "a")[0]) == 0
         assert main(_tombstone_status(tmp_path / "b")[0]) == 0
         assert main(_tombstone_pairs(tmp_path / "c")[0]) == 0

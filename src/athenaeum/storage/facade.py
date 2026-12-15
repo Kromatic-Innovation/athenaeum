@@ -487,6 +487,8 @@ def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
     main = locations.get(DEFAULT_ADAPTER_NAME)
     if main is None or main.root is None or not os.path.isdir(main.root):
         return None
+    if local.has_config(main.root):
+        return None  # a configured (or already marked) store: nothing to create
     _refuse_marker_over_home(Path(main.root))
     try:
         return Path(main.root) if local.ensure_config_marker(main.root) else None
@@ -1816,9 +1818,11 @@ class StorageFacade:
                     raise AccessDenied(op, name, decision.reason)
         if allowed and op in WRITE_OPERATIONS and not self._marker_tried:
             # Opened for writing: the store marks its root on its first allowed write
-            # (operator ruling on athenaeum#3646), so a read-only use writes nothing.
-            self._marker_tried = True
+            # (operator ruling on athenaeum#3646), so a read-only use writes nothing. The
+            # flag is set only once that step has passed: a root refused for the marker
+            # (the home directory) refuses every write, not only the first.
             self._created_marker = _mark_store_root(self._locations)
+            self._marker_tried = True
         return allowed
 
     def _view_gate(self, op: str, location: str) -> RequestContext:

@@ -595,6 +595,8 @@ def _view_write(
     if op == "move":
         assert src is not None
         source = view._access("delete", src)
+        # A move removes its source: one out of a store is refused like a delete there.
+        _refuse_unbound_store_write(view, source, src)
         if source.owners != access.owners:
             raise ValueError("move needs one location for both names")
         data = engine.read(src, None)
