@@ -303,6 +303,11 @@ VAULT_RECORD_NAME = re.compile(
 )
 
 
+def is_vault_record_name(name: str) -> bool:
+    """Whether *name* is a vault record in either layout (:data:`VAULT_RECORD_NAME`)."""
+    return VAULT_RECORD_NAME.search(name) is not None
+
+
 def privacy_treatment(namespace: str, name: str) -> str:
     """The one declared treatment of object *name* in *namespace*: ``route``, ``verify`` or ``opaque``.
 
