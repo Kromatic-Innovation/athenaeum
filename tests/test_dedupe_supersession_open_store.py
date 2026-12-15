@@ -267,7 +267,17 @@ def test_dedupe_persons_apply_merges_and_rewrites_references_bound(tmp_path: Pat
         "utf-8",
     )
     _settle(root)
-    argv = ["dedupe", "persons", "--apply", "--wiki-root", str(wiki), "--from", str(report)]
+    argv = [
+        "dedupe",
+        "persons",
+        "--apply",
+        "--knowledge-root",
+        str(wiki.parent),
+        "--wiki-root",
+        str(wiki),
+        "--from",
+        str(report),
+    ]
     with record_unbound_writes() as writes, _store_openings() as opened:
         assert main(argv) == 0
     _assert_opened_by(opened, ("_cmd_curate.py", "cmd_dedupe"))

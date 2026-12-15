@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
@@ -177,7 +178,11 @@ def _refuse_read_only_target(config: dict[str, Any] | None, target_name: str) ->
 
 
 def validate_move_target(
-    config: dict[str, Any] | None, knowledge_root: Path, target_name: str
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None,
+    target_name: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MoveTarget:
     """Resolve *target_name* to a surface a type can be moved into, or raise
     :class:`MoveRefused`.
@@ -201,21 +206,23 @@ def validate_move_target(
             f"surface {target_name!r} is not indexed (embedded: false); moving pages "
             "to a surface recall cannot see is not supported"
         )
-    root = adapter.resolve_root(knowledge_root)
-    wiki_root = local.probe(knowledge_root / "wiki").resolved
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root_path = storage.legacy_path(res, "knowledge_root")
+    root = adapter.resolve_root(root_path)
+    wiki_root = local.probe(storage.legacy_path(res, "wiki_root")).resolved
     resolved_root = local.probe(root).resolved
     if resolved_root == wiki_root or wiki_root in resolved_root.parents:
         raise MoveRefused(
             f"surface {target_name!r} lives inside wiki/, so it is not a separate store"
         )
-    store = open_store(config, knowledge_root)
-    wiki_repo = store.surface_repo(DEFAULT_ADAPTER_NAME)
+    opened = open_store(config, root_path)
+    wiki_repo = opened.surface_repo(DEFAULT_ADAPTER_NAME)
     if wiki_repo is None:
         raise MoveRefused(
             "the wiki is not in a git repository, so there is no restore point to "
             "take before the move; put it under git first"
         )
-    repo = store.surface_repo(target_name)
+    repo = opened.surface_repo(target_name)
     if repo is None or local.probe(repo).resolved == local.probe(wiki_repo).resolved:
         raise MoveRefused(
             f"surface {target_name!r} is not in its own git repository (root {root}); "
@@ -227,17 +234,22 @@ def validate_move_target(
 
 def plan_move(
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     entity_type: str,
     target_name: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MovePlan:
     """Plan moving every wiki page of *entity_type* to *target_name* (read-only)."""
     entity_type = entity_type.strip()
     if not entity_type:
         raise MoveRefused("an entity type is required")
-    target = validate_move_target(config, knowledge_root, target_name)
-    wiki_root = knowledge_root / "wiki"
-    locator = PageLocator(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    target = validate_move_target(config, res.store, target_name)
+    wiki_root = storage.legacy_path(res, "wiki_root")
+    locator = PageLocator(
+        wiki_root, resolve_locator_surfaces(storage.legacy_path(res, "knowledge_root"), config)
+    )
     moves: list[PlannedMove] = []
     for key, path in locator.iter_pages():
         if "/" in key:  # a page already on an extra surface
@@ -258,7 +270,7 @@ def plan_move(
     violations: tuple[LinkViolation, ...] = ()
     if moves:
         violations = scan_links_after_move(
-            knowledge_root, {m.src: target_name for m in moves}, config
+            storage.legacy_path(res, "knowledge_root"), {m.src: target_name for m in moves}, config
         ).violations
     mapped = routed_storage_mapping(config).get(entity_type) == target_name
     return MovePlan(
@@ -279,9 +291,10 @@ def record_path(record_id: str, cache_dir: Path | None = None) -> Path:
 def apply_move(
     plan: MovePlan,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MoveRecord:
     """Apply *plan*: snapshot both repos, move the pages, commit both repos.
 

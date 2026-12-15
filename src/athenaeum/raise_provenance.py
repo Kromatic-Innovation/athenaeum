@@ -31,9 +31,9 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.provenance import parse_source
 from athenaeum.raise_projection import is_raise_id
@@ -283,16 +283,21 @@ class RaisedFromReport:
 
 
 def scan_raised_from(
-    knowledge_root: Path, config: dict[str, Any] | None = None
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RaisedFromReport:
     """Run :func:`lint_raised_from` over every page of every surface (read-only)."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
     if config is None:
-        config = load_config(knowledge_root)
-    wiki_root = knowledge_root / "wiki"
+        config = load_config(root)
+    wiki_root = root / "wiki"
     index = load_entity_index(
         wiki_root,
-        resolve_locator_surfaces(knowledge_root, config),
-        reader=content_reader_for(knowledge_root, config),
+        resolve_locator_surfaces(root, config),
+        reader=content_reader_for(root, config),
     )
     scanned = 0
     found: list[RaisedFromFinding] = []

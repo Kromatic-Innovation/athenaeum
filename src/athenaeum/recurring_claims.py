@@ -45,11 +45,11 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.fingerprint import normalize_side
 from athenaeum.merge import _parse_one_source
 from athenaeum.models import is_inactive_memory, parse_frontmatter
@@ -160,7 +160,9 @@ def _body_sentences(body: str) -> list[str]:
     return sentences
 
 
-def extract_claim_occurrences(wiki_root: Path) -> list[Occurrence]:
+def extract_claim_occurrences(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Occurrence]:
     """Scan ``wiki/**`` and return one :class:`Occurrence` per claim.
 
     Entity discovery reuses :func:`athenaeum.search._iter_wiki_entries`, the
@@ -172,8 +174,11 @@ def extract_claim_occurrences(wiki_root: Path) -> list[Occurrence]:
     then skipped. Entities with source ``claim:`` footnotes yield ``footnote``
     occurrences; otherwise the body is sentence-split into ``sentence`` ones.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     occurrences: list[Occurrence] = []
-    for _fname, path in _iter_wiki_entries(wiki_root):
+    for _fname, path in _iter_wiki_entries(wiki_dir):
         try:
             raw = read_file(path)
             if raw is None:

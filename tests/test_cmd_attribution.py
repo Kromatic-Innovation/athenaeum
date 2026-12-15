@@ -32,6 +32,7 @@ from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 from athenaeum.storage import load_entity_index
+from athenaeum.store_decisions import open_store_scope
 from tests.conftest import init_git_repo
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
@@ -79,29 +80,31 @@ def knowledge(tmp_path: Path) -> Path:
     _write_page(wiki, uid=_TARGET_UID, name=_TARGET_NAME)
     _write_page(wiki, uid=_OWNER_UID, name=_OWNER_NAME)
     (root / "athenaeum.yaml").write_text(_EXCLUDED_CONFIG, encoding="utf-8")
-    context = pii_attribution.build_attribution_context(
-        root, _CONFIG
-    )
-    verdict = pii_attribution.AttributionVerdict(
-        disposition=pii_attribution.DISPOSITION_SUSPECT,
-        checks=(
-            pii_attribution.CheckEvidence(
-                check_id=pii_attribution.CHECK_D2_HELD_ELSEWHERE, uids=(_OWNER_UID,)
+    # Seeding writes the key and the parked suspect: store content, so under the store.
+    with open_store_scope(root, _CONFIG):
+        context = pii_attribution.build_attribution_context(
+            root, _CONFIG
+        )
+        verdict = pii_attribution.AttributionVerdict(
+            disposition=pii_attribution.DISPOSITION_SUSPECT,
+            checks=(
+                pii_attribution.CheckEvidence(
+                    check_id=pii_attribution.CHECK_D2_HELD_ELSEWHERE, uids=(_OWNER_UID,)
+                ),
             ),
-        ),
-        candidates=(_OWNER_UID,),
-        value_key=pii_attribution.value_key_for(context, _VALUE),
-    )
-    pii_attribution.park_suspect(
-        context,
-        _VALUE,
-        verdict,
-        target_uid=_TARGET_UID,
-        target_name=_TARGET_NAME,
-        writer=pii_attribution.WRITER_OBSERVED_CONTACT,
-        source_ref="raw/intake/note.md",
-        shadow=True,
-    )
+            candidates=(_OWNER_UID,),
+            value_key=pii_attribution.value_key_for(context, _VALUE),
+        )
+        pii_attribution.park_suspect(
+            context,
+            _VALUE,
+            verdict,
+            target_uid=_TARGET_UID,
+            target_name=_TARGET_NAME,
+            writer=pii_attribution.WRITER_OBSERVED_CONTACT,
+            source_ref="raw/intake/note.md",
+            shadow=True,
+        )
     return root
 
 

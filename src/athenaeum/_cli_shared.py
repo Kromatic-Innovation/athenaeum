@@ -89,6 +89,59 @@ def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Pat
     return local.probe(chosen).resolved
 
 
+def _refuse_external_wiki_root(
+    command: str,
+    wiki_arg: Path | None,
+    store_arg: Path | None,
+    *,
+    requires_store: bool = False,
+) -> int | None:
+    """Exit code 1 (after printing why) when an explicit ``--wiki-root`` is outside the store.
+
+    One store owns one wiki (athenaeum#3646): a ``--wiki-root`` outside the
+    knowledge root would have the command write pages to a wiki no open store
+    owns. Returns ``None`` when the check passes. Only an explicit
+    ``--wiki-root`` is checked: a defaulted wiki derives from the knowledge
+    root and is inside it by construction. Both paths are expanded (``~``) and
+    resolved, and containment is decided by :func:`athenaeum.storage.local.is_within`
+    (file identity, not string prefixes); a path it cannot resolve is refused.
+    Call it right after the paths are resolved, before any lock, config read or
+    write. With *requires_store*, a ``--wiki-root`` given without a knowledge root is
+    refused too (``repair``, ``dedupe persons``: athenaeum#3646).
+    """
+    if wiki_arg is not None and store_arg is None and requires_store:
+        # *requires_store*: the command would otherwise treat ``<wiki-root>/..`` as the
+        # store and write its marker there, which can be any shared directory.
+        print(
+            f"error: `{command}` --wiki-root needs --knowledge-root: one store owns one wiki, "
+            "so name the knowledge root the wiki lives in (or omit --wiki-root to use "
+            "<knowledge-root>/wiki).",
+            file=sys.stderr,
+        )
+        return 1
+    if wiki_arg is None or store_arg is None:
+        return None
+    wiki = Path(wiki_arg).expanduser()
+    root = Path(store_arg).expanduser()
+    try:
+        wiki = local.probe(wiki).resolved
+        root = local.probe(root).resolved
+        inside = local.is_within(wiki, root)
+        reason = ""
+    except (OSError, RuntimeError, local.LocalRefusal) as exc:
+        inside = False
+        reason = f" ({exc})"
+    if inside:
+        return None
+    print(
+        f"error: `{command}` --wiki-root {wiki} is outside the knowledge root {root}"
+        f"{reason}. One store owns one wiki: pass a --wiki-root inside the knowledge "
+        "root, or omit it to use <knowledge-root>/wiki.",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def _resolve_wiki_root(args: argparse.Namespace) -> Path:
     """Resolve the wiki root under the knowledge root (issue athenaeum#1349).
 

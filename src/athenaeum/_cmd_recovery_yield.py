@@ -47,6 +47,7 @@ import argparse
 import json
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
@@ -79,7 +80,9 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
     parser.set_defaults(func=cmd_recovery_yield)
 
 
-def _scan_corpus(knowledge_root: Path) -> dict[str, object]:
+def _scan_corpus(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> dict[str, object]:
     """AC4: count compiled ``type: auto-memory`` pages and their ``sources: []`` share.
 
     Reuses :func:`athenaeum.auto_memory_prune.discover_auto_pages` (the SAME
@@ -89,7 +92,11 @@ def _scan_corpus(knowledge_root: Path) -> dict[str, object]:
     ``wiki/`` does not exist — distinct from a real zero, which is a
     legitimate corpus reading.
     """
-    wiki_root = knowledge_root / "wiki"
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    wiki_root = knowledge_dir / "wiki"
     if not local.probe(wiki_root).is_dir:
         return {
             "auto_memory_pages": None,

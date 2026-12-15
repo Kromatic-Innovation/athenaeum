@@ -548,3 +548,22 @@ class TestHelp:
         with pytest.raises(SystemExit) as excinfo:
             main(["quiesce", "--help"])
         assert excinfo.value.code == 0
+
+
+def test_no_path_uses_the_home_knowledge_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no ``--path`` the marker lands under ``$HOME/knowledge``, not ``<cwd>/~/knowledge``."""
+    home = tmp_path / "home"
+    (home / "knowledge").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(elsewhere)
+
+    rc = main(["quiesce", "--for", "1h", "--reason", "r"])
+
+    assert rc == 0
+    capsys.readouterr()
+    assert quiesce_path(home / "knowledge").is_file()
+    assert not (elsewhere / "~").exists()

@@ -39,10 +39,9 @@ from __future__ import annotations
 
 import functools
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import spend
+from athenaeum import spend, storage
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.models import TokenUsage
 from athenaeum.pending_merges import _make_id
@@ -108,12 +107,13 @@ def t1_screen_rejects_merge_proposal(
     cluster_id: str,
     client: "LLMBackend | None",
     usage: TokenUsage | None,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None,
     provider: str,
     authority_manifest: Any,
     enabled: bool,
     dry_run: bool,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Run the T1 reasoning tier over one merge proposal (issue athenaeum#518).
 
@@ -187,11 +187,13 @@ def t1_screen_rejects_merge_proposal(
             authority_manifest=authority_manifest,
         ),
     )
-    result = run_reasoning_pipeline(proposal, tier_chain=tier_chain, wiki_root=wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    result = run_reasoning_pipeline(proposal, tier_chain=tier_chain, wiki_root=wiki_path)
     if result.rejected and result.rejecting_decision is not None:
         decision = result.rejecting_decision
         sample_tier_decision(
-            wiki_root,
+            wiki_path,
             tier=decision.tier,
             verdict=decision.verdict,
             proposal_id=decision.proposal_id,

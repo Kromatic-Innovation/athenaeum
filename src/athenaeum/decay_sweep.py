@@ -263,19 +263,23 @@ class SweepLedgerRecord:
         }
 
 
-def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
+def discover_daily_bucket_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Path]:
     """Return sorted wiki pages carrying ``bucket: daily`` in frontmatter.
 
     Shallow scan (mirrors :mod:`athenaeum.auto_memory_prune`'s ``wiki/*.md``
     convention) — the underscore-prefixed operational subtree
     (``_pending_questions.md`` etc.) is never a candidate.
     """
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return []
     candidates: list[Path] = []
     for found in view.files.list("", recursive=False, pattern="*.md"):
-        path = wiki_root / found.key.name
+        path = wiki_path / found.key.name
         if path.name.startswith("_"):
             continue
         try:
@@ -289,10 +293,11 @@ def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
 
 
 def build_sweep_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     as_of: date | None = None,
-    knowledge_root: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     config: dict[str, Any] | None = None,
 ) -> SweepReport:
     """Classify every ``bucket: daily`` page into kill vs retained (issue athenaeum#904, AC6).
@@ -326,7 +331,7 @@ def build_sweep_report(
 
     Requires a real off-corpus surface to route to
     (:func:`athenaeum.off_corpus.off_corpus_store` against *knowledge_root*,
-    default ``wiki_root.parent``, and *config*) — when none is configured
+    default the parent of the wiki directory, and *config*) — when none is configured
     (the common case today), pack consultation is skipped entirely and this
     function's behavior is BYTE-IDENTICAL to before this issue: no existing
     write path stamps ``data_class`` yet, so this gate does not fire on any
@@ -337,19 +342,25 @@ def build_sweep_report(
     """
     from athenaeum.off_corpus import off_corpus_store
 
-    kroot = knowledge_root if knowledge_root is not None else wiki_root.parent
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    if knowledge_root is not None:
+        kres = storage.merge_legacy(None, knowledge_root=knowledge_root)
+        kroot = storage.legacy_path(kres, "knowledge_root")
+    else:
+        kroot = wiki_path.parent
     off_corpus_configured = off_corpus_store(config, kroot) is not None
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
     report = SweepReport()
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(wiki_path)
     except RelevancePolicyError as exc:
         # Fail closed: with an unreadable policy nothing may be proposed for removal.
         report.errors.append(f"relevance policy invalid - nothing swept: {exc}")
         return report
-    for path in discover_daily_bucket_pages(wiki_root):
+    for path in discover_daily_bucket_pages(wiki_path):
         report.scanned += 1
         try:
             text = _read_text(path)
