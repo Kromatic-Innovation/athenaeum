@@ -918,6 +918,11 @@ def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
     refusing when a record cannot be made. The answer is a reason to log; ``None`` means
     go ahead.
     """
+    try:  # before anything can be checked out under pushed attributes
+        repo.pin_checkout_bytes(_DECLARATION_GLOB)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        log.warning("athenaeum sync: checkout of %s not pinned: %s", repo.root, exc)
+        return "the checkout of store declarations could not be pinned"
     head = repo.head()  # ``None`` for a repository with no commit: everything is incoming
     if head is not None and repo.is_ancestor(tip, head):
         return None

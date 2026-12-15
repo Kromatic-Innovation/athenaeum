@@ -725,8 +725,13 @@ def pull_branch(
     *,
     ff_only: bool = True,
     autostash: bool = True,
+    rev: str | None = None,
 ) -> PullResult:
     """``git pull [--ff-only] [--autostash] <remote> [branch]`` (athenaeum#3519).
+
+    With *rev* (a full object id already fetched) nothing is fetched again: the pull
+    merges that commit from this repository (``git pull . <rev>``), so what lands is
+    exactly what the caller looked at, and *remote* and *branch* are not used.
 
     With no *branch* git pulls the checkout's configured upstream. A non-zero exit is
     never raised: the result carries it (a diverged history under ``--ff-only``, an
@@ -739,9 +744,14 @@ def pull_branch(
         argv.append("--ff-only")
     if autostash:
         argv.append("--autostash")
-    argv.append(_checked_remote(remote))
-    if branch is not None:
-        argv.append(_checked_branch(branch))
+    if rev is not None:
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rev) is None:
+            raise ValueError("pull: rev must be a full object id")
+        argv += [".", rev]
+    else:
+        argv.append(_checked_remote(remote))
+        if branch is not None:
+            argv.append(_checked_branch(branch))
     result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
     detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
     return PullResult(result.returncode == 0, result.returncode, detail)
@@ -1374,7 +1384,12 @@ class GitSync:
         return self._fetched
 
     def pull(
-        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+        self,
+        *,
+        ff_only: bool = True,
+        autostash: bool = True,
+        branch: str | None = None,
+        rev: str | None = None,
     ) -> PullResult:
         """``git pull`` from the remote; see :func:`pull_branch`. Never raises for a failed pull.
 
@@ -1382,7 +1397,12 @@ class GitSync:
         checkout's configured upstream.
         """
         return pull_branch(
-            self._repo, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+            self._repo,
+            self._remote,
+            branch or self._branch,
+            ff_only=ff_only,
+            autostash=autostash,
+            rev=rev,
         )
 
     def integrate(
@@ -2248,18 +2268,29 @@ class Repository:
             ) from exc
 
     def pull(
-        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+        self,
+        *,
+        ff_only: bool = True,
+        autostash: bool = True,
+        branch: str | None = None,
+        rev: str | None = None,
     ) -> PullResult:
         """``git pull [--ff-only] [--autostash] <remote> [branch]``.
 
         With no *branch* (and none named for the handle) git pulls the checkout's
         configured upstream. A failed pull is never raised: the result carries git's
         exit status and what it reported. Runs under the store's git policy like every
-        other command (no hook exception).
+        other command (no hook exception). With *rev*, a full object id already fetched,
+        that commit is merged without a second fetch.
         """
         self._ask("sync.fetch")
         return pull_branch(
-            self.root, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+            self.root,
+            self._remote,
+            branch or self._branch,
+            ff_only=ff_only,
+            autostash=autostash,
+            rev=rev,
         )
 
     def integrate(

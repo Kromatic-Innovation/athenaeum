@@ -1032,7 +1032,7 @@ def test_a_failed_fetch_means_no_pull(tmp_path: Path, monkeypatch: pytest.Monkey
     assert pulled == [] and git(w.second.root, "rev-parse", "HEAD") == before
 
 
-def test_a_declaration_pushed_between_the_fetch_and_the_pull_is_recorded(
+def test_a_declaration_pushed_between_the_fetch_and_the_pull_is_not_pulled_unrecorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum import librarian
@@ -1051,8 +1051,23 @@ def test_a_declaration_pushed_between_the_fetch_and_the_pull_is_recorded(
 
     monkeypatch.setattr(sync_integrate, "declaration_pull_guard", racing)
     assert librarian.git_pull(w.second.root, "origin", "main") is True
+    # the pull took the tip that was fetched and recorded: the racing push is not in the tree
+    assert "answer" not in (w.second.root / "_store/access.yaml").read_text()
+    assert w.rights() == {"read"}
+    monkeypatch.undo()  # the next run fetches it, records it, and it grants nothing
+    assert librarian.git_pull(w.second.root, "origin", "main") is True
     assert "answer" in (w.second.root / "_store/access.yaml").read_text()
-    assert w.rights() == {"read"}  # recorded as arrived after the pull, so it grants nothing
+    assert w.rights() == {"read"}
+
+
+def test_the_checkout_pin_is_written_even_when_there_is_nothing_incoming(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    repo = sync_integrate._require(w.second.root, w.second.branch)
+    tip = repo.fetch()
+    attributes = w.second.root / ".git/info/attributes"
+    assert not attributes.exists() or "access.yaml" not in attributes.read_text()
+    assert sync_integrate.declaration_pull_guard(repo, tip) is None  # nothing to pull
+    assert "_store/access.yaml" in attributes.read_text()
 
 
 def test_a_post_pull_record_failure_is_a_failed_pull(
@@ -1231,15 +1246,6 @@ def test_a_declaration_changed_on_both_sides_is_never_text_merged_nor_pinned(
 # -- what a pusher can do to the bytes that are read back (athenaeum#3300, review 2026-12-14) --
 
 
-def _case_insensitive(directory: Path) -> bool:
-    probe = directory / "CaseProbe"
-    probe.write_text("x")
-    try:
-        return (directory / "caseprobe").exists()
-    finally:
-        probe.unlink()
-
-
 def test_a_pushed_ident_attribute_cannot_make_the_checkout_differ_from_the_recorded_blob(
     tmp_path: Path,
 ) -> None:
@@ -1291,19 +1297,46 @@ def test_a_case_variant_of_the_declaration_path_is_recorded_as_a_declaration(
     assert sync_integrate._is_declaration("_Store/ACCESS.yaml")
 
 
-def test_a_case_variant_declaration_is_not_pinned_as_local(tmp_path: Path) -> None:
+def _push_symlink_declaration(w: Wired, *, directory: bool) -> None:
+    root = w.h.first.root
+    if directory:
+        git(root, "rm", "-q", "-r", "_store")
+        (root / "evil").mkdir()
+        (root / "evil/access.yaml").write_text(_declaration(rights="read,answer,compile"))
+        (root / "_store").symlink_to("evil")
+    else:
+        git(root, "rm", "-q", "_store/access.yaml")
+        (root / "elsewhere.yaml").write_text(_declaration(rights="read,answer,compile"))
+        (root / "_store").mkdir(exist_ok=True)
+        (root / "_store/access.yaml").symlink_to("../elsewhere.yaml")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "symlink")
+    assert w.h.first.push().ok
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_a_pushed_symlink_declaration_is_refused_and_grants_nothing(
+    tmp_path: Path, directory: bool
+) -> None:
+    from athenaeum.store_access import StoreDeclarationInvalid
+
     w = Wired(tmp_path)
-    if not _case_insensitive(tmp_path):
-        pytest.skip("needs a case-insensitive filesystem")
     assert w.rights() == {"read"}
-    git(w.h.first.root, "mv", "_store/access.yaml", "_store/tmp.yaml")
-    git(w.h.first.root, "mv", "_store/tmp.yaml", "_store/Access.yaml")
-    (w.h.first.root / "_store/Access.yaml").write_text(_declaration(rights="read,answer,compile"))
-    git(w.h.first.root, "add", "-A")
-    git(w.h.first.root, "commit", "-m", "case variant")
+    _push_symlink_declaration(w, directory=directory)
+    w.pull()
+    assert isinstance(sync_integrate._load_trusted_declaration(w.second.root), StoreDeclarationInvalid)
+    assert not {"answer", "compile"} & w.rights()
+
+
+def test_a_symlink_retargeted_later_grants_nothing(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    _push_symlink_declaration(w, directory=False)
+    w.pull()
+    # the target changes without any ``_store/access.yaml`` path changing
+    w.h.first.commit("elsewhere.yaml", _declaration(rights="read,answer"))
     assert w.h.first.push().ok
     w.pull()
-    assert w.rights() == {"read"}
+    assert not {"answer", "compile"} & w.rights()
 
 
 def test_a_path_that_looks_like_a_log_header_is_a_path_not_a_commit(tmp_path: Path) -> None:

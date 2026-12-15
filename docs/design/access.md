@@ -504,10 +504,21 @@ pull fetches first and does not pull when the fetch fails, when an incoming
 declaration cannot be recorded, or when an incoming declaration has uncommitted
 local changes (the autostash would merge bytes nobody recorded). After the pull
 it records every declaration version between the old and new `HEAD` (the same
-range walk), which covers a push that landed between the fetch and the pull. If that last record
-fails, the declaration is already in the tree and unrecorded: the call logs an
-error and reports a failed pull, and nothing records that version later, so the
-next load pins it as this install's own. Other readers of the declaration
+range walk; a repository with no commit yet walks the whole incoming history) as a
+check. The pull merges the tip that was fetched and recorded, with no second fetch,
+so a push that lands after the fetch is not in the tree until the next run records
+it; if the post-pull check fails the call logs an error and reports a failed pull.
+What is recorded is the blob's bytes, so the clone is told, through its own
+`info/attributes` (which outranks an in-tree `.gitattributes`), to check the
+declaration out unchanged (no `ident`, filter, eol or encoding); this is written
+before the guard's early return as well as before any record. The declaration path
+is matched without regard to ASCII case in the history, and a log line is a commit
+header only when it is `@@` and a full object id. The declaration is read only
+through real, byte-exact directory entries (`_store`, then `access.yaml`), each
+opened with `O_NOFOLLOW`: a symlinked file or directory, or a sibling entry a
+volume could fold to the same name (another case or normalisation form, a Unicode
+alias such as `_ſtore`), makes the declaration invalid rather than absent, so the
+pin is neither replaced nor dropped. Other readers of the declaration
 (rights checks outside the sync, the librarian's decision filer) still read the
 file in the tree.
 

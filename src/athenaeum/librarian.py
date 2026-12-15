@@ -1652,6 +1652,81 @@ def git_pull(
     (the autostash would merge them into bytes no one recorded), or when an incoming
     ``_store/access.yaml`` version cannot be recorded as arrived (athenaeum#3300). After a
     successful pull it records every ``_store/access.yaml`` version between the old and
+    new ``HEAD`` as a check. The pull merges the tip that was fetched and recorded, so a
+    push that lands in between is not pulled this time (the next run fetches it).
+    """
+    repo = _own_repository(knowledge_root, remote=remote)
+    if repo is None:
+        log.warning("No git repository at %s — skipping git push", knowledge_root)
+        return False
+
+    _push_cache_dir = _resolve_cache_dir(None)
+    try:
+        result = repo.push(branch=branch, upstream=True)
+        failure: str | None = None if result.ok else (result.detail.strip() or None)
+    except _storage.HistoryError as exc:  # a timeout or a git that would not run
+        result = None
+        failure = f"{type(exc).__name__}: {exc}"
+    record_push(
+        knowledge_root,
+        remote,
+        result.ok if result else False,
+        result.detail if result else (failure or ""),
+    )
+    if result is None or not result.ok:
+        returncode = result.returncode if result is not None else -1
+        reason = failure or f"exit {returncode}"
+        _report_push_failure(
+            remote,
+            branch,
+            reason,
+            returncode=returncode,
+            track_failure_streak=track_failure_streak,
+        )
+        return False
+    if track_failure_streak:
+        push_state.write_state(_push_cache_dir, consecutive=0, last_reason="")
+    log.info(
+        "Pushed knowledge commits to %s%s",
+        remote,
+        f" {branch}" if branch else "",
+    )
+    return True
+
+
+def git_pull(
+    knowledge_root: Path,
+    remote: str = "origin",
+    branch: str | None = None,
+) -> bool:
+    """Pull the knowledge repo's current branch from *remote* (issue athenaeum#399).
+
+    Runs ``git pull --ff-only --autostash``. ``--ff-only`` refuses to create
+    a merge commit on divergent history — this is a compilation pipeline,
+    not a collaborative branch, so a fast-forward is the only sync shape we
+    want. ``--autostash`` handles the librarian's common dirty-working-tree
+    starting state (uncommitted raw intake from ``remember`` appends,
+    ``.athenaeum.lock``, contact-sync state): it stashes local changes
+    before the ff-only merge and re-applies them after, so a routine dirty
+    tree does not block the pull.
+
+    Returns ``True`` when the pull succeeded, ``False`` otherwise. A failure
+    — diverged history that ``--ff-only`` rejects, an autostash re-apply
+    conflict, or any other non-zero exit — is logged as a clearly-marked
+    WARNING and is NEVER fatal: the run proceeds against the local tree
+    exactly as it would have before this pull existed. Athenaeum performs no
+    credential handling; the operator's ambient git credentials (credential
+    helper / SSH) are used.
+
+    When *branch* is ``None``, ``git pull`` defaults to the configured
+    upstream for the current branch. Passing an explicit branch makes the
+    refspec deterministic.
+
+    Before pulling it fetches, and refuses to pull (returns ``False``, logged) when the
+    fetch fails, when an incoming ``_store/access.yaml`` has uncommitted local changes
+    (the autostash would merge them into bytes no one recorded), or when an incoming
+    ``_store/access.yaml`` version cannot be recorded as arrived (athenaeum#3300). After a
+    successful pull it records every ``_store/access.yaml`` version between the old and
     new ``HEAD``, which also covers a push that landed between the fetch and the pull. The
     remaining window: that post-pull record can fail, and then the declaration is in the
     tree unrecorded; the call logs an error and returns ``False``, and nothing records
@@ -1687,7 +1762,9 @@ def git_pull(
                 refusal,
             )
             return False
-        result = repo.pull(ff_only=True, autostash=True, branch=branch)
+        # Merge the tip that was fetched and recorded, not a second fetch: a push that
+        # lands after the guard cannot reach the tree unrecorded.
+        result = repo.pull(ff_only=True, autostash=True, branch=branch, rev=tip)
         if result.ok and not sync_integrate.note_pulled_declarations(repo, old_head):
             # A push that raced in between the fetch and the pull brought a declaration
             # that is in the tree and not recorded as arrived; nothing records it later.
