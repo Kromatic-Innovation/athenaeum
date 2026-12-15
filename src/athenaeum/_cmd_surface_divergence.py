@@ -75,7 +75,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _refuse_external_wiki_root, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 
 def cmd_surface_divergence(args: argparse.Namespace) -> int:
@@ -97,10 +97,11 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     if refused_wiki is not None:
         return refused_wiki
     config = load_config(knowledge_root)
-    wiki_root = args.wiki_root or (knowledge_root / "wiki")
     contacts_root = args.contacts_root or contacts_surface_root(knowledge_root, config)
 
-    report = spec.compute(wiki_root, contacts_root, None)
+    # athenaeum#3919: the wiki is read through the root's store, not a path (the wiki root is
+    # refused above unless it is the store's own).
+    report = spec.compute(facade_for(knowledge_root, config), contacts_root, None)
 
     if args.json:
         # athenaeum#1111: "diverged" is overridden to track exceeds_allowance
