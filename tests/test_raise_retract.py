@@ -82,13 +82,13 @@ def _reject(env: Env, raise_id: str) -> None:
     )
 
 
-def _accept(kr: Path, root: Path, store: Any, decision_id: str) -> None:
+def _accept(queue: Any, root: Path, store: Any, decision_id: str) -> None:
     """Leave the state an accepted raise leaves: the copy, its commit and its ledger row.
 
     Nothing in the package accepts a raise (athenaeum#3866), so the test builds the copy at
     the derived uid, committed with the ``Athenaeum-Raise`` line, for the retract to act on.
     """
-    (rec,) = [r for r in load_queue(kr, TARGET) if r["id"] == decision_id]
+    (rec,) = [r for r in load_queue(queue, TARGET) if r["id"] == decision_id]
     msg = parse_message(rec["detail"]["message"])
     assert isinstance(msg, RaiseMessage) and msg.page is not None
     assert msg.raise_id is not None and msg.seq is not None
@@ -128,7 +128,7 @@ def _accept(kr: Path, root: Path, store: Any, decision_id: str) -> None:
         proposer=msg.proposer, location=str(rec["detail"].get("location", "")),
         payload_hash=msg.content_hash, blob_id=blob,
     )
-    resolve_decision(kr, store_id=TARGET, decision_id=decision_id, disposition="accepted")
+    resolve_decision(queue, store_id=TARGET, decision_id=decision_id, disposition="accepted")
 
 
 class Env:
@@ -179,12 +179,12 @@ class Env:
 
     def raise_and_accept(self, raise_id: str = RID, mid: str | None = None) -> None:
         out = submit_raise(
-            self.kr, self.msg(raise_id=raise_id, message_id=mid or _mid(0)),
+            self.store, self.msg(raise_id=raise_id, message_id=mid or _mid(0)),
             target_store_id=TARGET, target_root=self.root, store=self.store,
             location="install_raw",
         )
         assert out.status == "asked", out
-        _accept(self.kr, self.root, self.store, out.decision["id"])  # type: ignore[index]
+        _accept(self.store, self.root, self.store, out.decision["id"])  # type: ignore[index]
 
     def copy_path(self, raise_id: str = RID) -> Path:
         hits = list(self.root.glob(f"{derived_uid(TARGET, raise_id)}*.md"))
@@ -205,7 +205,7 @@ class Env:
         subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "edit"], check=True)
 
     def kinds(self) -> list[str]:
-        return [r["kind"] for r in load_queue(self.kr, TARGET) if r["disposition"] == "pending"]
+        return [r["kind"] for r in load_queue(self.store, TARGET) if r["disposition"] == "pending"]
 
 
 class RetractEnv(Env):
@@ -223,7 +223,7 @@ class RetractEnv(Env):
 
     def apply_retract(self, record: object, location: str = "install_raw") -> Outcome:
         return rr.apply_retract(
-            self.kr, record, target_store_id=TARGET, target_root=self.root,
+            self.store, record, target_store_id=TARGET, target_root=self.root,
             store=self.store, location=location,
         )
 
@@ -248,7 +248,7 @@ def env(tmp_path: Path) -> RetractEnv:
 def waiting(tmp_path: Path) -> RetractEnv:
     e = RetractEnv(tmp_path)
     out = submit_raise(
-        e.kr, e.msg(), target_store_id=TARGET, target_root=e.root, store=e.store,
+        e.store, e.msg(), target_store_id=TARGET, target_root=e.root, store=e.store,
         location="install_raw",
     )
     assert out.status == "asked"
@@ -282,7 +282,7 @@ def test_ac2_tombstone_is_followed_and_is_the_copy(env: RetractEnv) -> None:
     env.edit(lambda m, b: ({**m, "status": "folded", "folded_into": "the-other-page"}, b))
     out = env.retract()
     assert out.status == "asked", out
-    [rec] = [r for r in load_queue(env.kr, TARGET) if r["kind"] == rr.DECISION_KIND_RETRACT]
+    [rec] = [r for r in load_queue(env.store, TARGET) if r["kind"] == rr.DECISION_KIND_RETRACT]
     assert rec["detail"]["reason"] == "folded"
     assert rec["detail"]["folded_into"] == "the-other-page"  # named, never touched
     assert not env.gone()
@@ -295,7 +295,7 @@ def test_ac2_nothing_at_the_uid_after_an_accepted_raise_is_recorded_and_stops(
     out = env.retract()
     assert out.status == rr.IGNORED and out.reason == "copy_removed"
     assert disposition_of(env.store, _mid(3)).reason == "copy_removed"  # type: ignore[union-attr]
-    assert load_queue(env.kr, TARGET) == [] or env.kinds() == []
+    assert load_queue(env.store, TARGET) == [] or env.kinds() == []
 
 
 def test_ac2_a_waiting_raise_is_withdrawn_and_both_messages_are_consumed(
@@ -307,7 +307,7 @@ def test_ac2_a_waiting_raise_is_withdrawn_and_both_messages_are_consumed(
     assert disposition_of(waiting.store, _mid(0)).reason == "withdrawn"  # type: ignore[union-attr]
     assert disposition_of(waiting.store, _mid(3)).reason == "withdrawn"  # type: ignore[union-attr]
     assert waiting.kinds() == []  # the raise's pending decision is settled
-    assert [r["disposition"] for r in load_queue(waiting.kr, TARGET)] == ["withdrawn"]
+    assert [r["disposition"] for r in load_queue(waiting.store, TARGET)] == ["withdrawn"]
     assert is_rejected(waiting.store, RID)  # later messages for it are dropped
     assert waiting.gone()
 
@@ -495,7 +495,7 @@ def test_retract_consults_the_shared_helper(
 
     monkeypatch.setattr(rr, "find_policy_protected", fake)
     assert env.retract().status == rr.APPLIED
-    assert seen == [(env.kr, [derived_uid(TARGET, RID)])]
+    assert seen == [(env.store, [derived_uid(TARGET, RID)])]
 
 
 def test_retract_keeps_a_policy_protected_copy_and_asks(env: RetractEnv) -> None:
@@ -565,8 +565,8 @@ def test_the_retract_handler_is_called_from_a_stores_raw_intake(
     kb.drop(TARGET, "a.jsonl", kb.batch(kb.env.msg()))
     first = kb.run()
     assert first.handled == 1
-    [decision] = load_queue(kb.kr, TARGET)
-    _accept(kb.kr, kb.env.root, kb.env.store, decision["id"])
+    [decision] = load_queue(kb.env.store, TARGET)
+    _accept(kb.env.store, kb.env.root, kb.env.store, decision["id"])
     retract = {
         "record": "retract", "raise_id": RID, "seq": 2, "message_id": _mid(3),
         "origin": ORIGIN, "target": TARGET, "proposer": PROPOSER, "via": "proposer",
@@ -585,8 +585,8 @@ def test_apply_retract_and_submit_raise_without_a_record_raise_type_error(
     env: RetractEnv,
 ) -> None:
     with pytest.raises(TypeError, match="record"):
-        rr.apply_retract(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+        rr.apply_retract(env.store, target_store_id=TARGET, target_root=env.root, store=env.store,
                          location="install_raw")
     with pytest.raises(TypeError, match="record"):
-        submit_raise(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+        submit_raise(env.store, target_store_id=TARGET, target_root=env.root, store=env.store,
                      location="install_raw")
