@@ -108,6 +108,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_recompile_auto_apply_class,
@@ -311,7 +312,7 @@ def page_budget(
 
 
 def run_nightly_page_recompile(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     client: Any,
     config: dict[str, Any] | None = None,
@@ -321,6 +322,7 @@ def run_nightly_page_recompile(
     heartbeat: Callable[[], None] | None = None,
     dry_run: bool = False,
     ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> PageRecompileRunSummary:
     """Plan the top of the oversized-page backlog, bounded (issue
     athenaeum#2547), and -- in mode ``auto`` -- apply a valid structure-only
@@ -341,6 +343,9 @@ def run_nightly_page_recompile(
     The phase's own caller wraps it as well, so a defect here can never
     change a run's exit code.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    reader_config = config  # a local, so `config` is not itself handed to the seam call
     from athenaeum.models import resolve_page_type
     from athenaeum.page_recompile_apply import (
         REASON_CONFLICT,
@@ -361,7 +366,7 @@ def run_nightly_page_recompile(
         # contract rather than planning under a mode that forbids it.
         return summary
 
-    scan = find_recompile_candidates(wiki_root, config)
+    scan = find_recompile_candidates(wiki_path, config)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
     budget, opening = page_budget(scan.candidates, config)
@@ -379,7 +384,7 @@ def run_nightly_page_recompile(
     # file that grows with every plan ever drafted.
     open_plan_hashes: dict[str, str] = {}
     if queues_items:
-        pending = list_pending_page_recompile_plans(wiki_root, ledger_path=ledger_path)
+        pending = list_pending_page_recompile_plans(wiki_path, ledger_path=ledger_path)
         for record in pending:
             uid = str(record.get("uid") or "")
             pinned = record.get("content_hash")
@@ -410,7 +415,7 @@ def run_nightly_page_recompile(
     # second `mode == "auto"` branch above this one for no real saving.
     max_auto_applies = resolve_page_recompile_max_auto_applies_per_run(config)
     never_auto_types = resolve_page_recompile_never_auto_types(config)
-    index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
+    index = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent, reader_config))
     calls_at_start = _api_calls(usage)
 
     for position, candidate in enumerate(scan.candidates):
@@ -446,7 +451,7 @@ def run_nightly_page_recompile(
             summary.errors.append(f"{candidate.uid}: page unreadable")
             continue
         suppressed = rejected_page_skip_reason(
-            wiki_root, uid=candidate.uid, body=body, ledger_path=ledger_path
+            wiki_path, uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if suppressed:
             summary.skipped_suppressed += 1
@@ -458,7 +463,7 @@ def run_nightly_page_recompile(
         # mode, not only `auto`: the spend this avoids is the planner's,
         # which every mode in `_PLANNING_MODES` pays.
         invalid_reason = invalid_plan_skip_reason(
-            wiki_root, uid=candidate.uid, body=body, ledger_path=ledger_path
+            wiki_path, uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if invalid_reason:
             summary.skipped_invalid += 1
@@ -481,7 +486,7 @@ def run_nightly_page_recompile(
         summary.input_chars += candidate.chars
         try:
             result = plan_page(
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
                 uid=candidate.uid,
                 client=client,
                 config=config,
@@ -509,8 +514,7 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: {result.error}")
             elif plan is not None:
                 summary.errors.append(
-                    f"{candidate.uid}: "
-                    + ", ".join(sorted({issue.code for issue in plan.issues}))
+                    f"{candidate.uid}: " + ", ".join(sorted({issue.code for issue in plan.issues}))
                 )
             continue
 
@@ -541,7 +545,7 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    wiki_root,
+                    wiki_path,
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -573,9 +577,7 @@ def run_nightly_page_recompile(
                     type(exc).__name__,
                     exc,
                 )
-                summary.errors.append(
-                    f"{candidate.uid}: auto-apply raised {type(exc).__name__}"
-                )
+                summary.errors.append(f"{candidate.uid}: auto-apply raised {type(exc).__name__}")
                 continue
             if outcome.ok:
                 summary.applied += 1
@@ -617,7 +619,7 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: auto-apply refused: {outcome.reason}")
                 summary.apply_refused += 1
                 record_apply_refusal(
-                    wiki_root,
+                    wiki_path,
                     plan_id=result.plan_id,
                     uid=candidate.uid,
                     content_hash=page_content_hash(body),
@@ -634,12 +636,10 @@ def run_nightly_page_recompile(
                 _units_for(body),
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
-                never_merge_rulings=find_never_merge_rulings(
-                    plan, wiki_root, page_meta or {}
-                ),
+                never_merge_rulings=find_never_merge_rulings(plan, wiki_path, page_meta or {}),
             )
             queue_plan_for_approval(
-                wiki_root,
+                wiki_path,
                 plan_id=result.plan_id,
                 plan=plan,
                 outline=outline,

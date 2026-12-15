@@ -36,7 +36,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _refuse_external_wiki_root,
+    _resolve_knowledge_root,
+)
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
@@ -169,7 +174,8 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki)",
+        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
+        "and must be inside it (one store owns one wiki).",
     )
     repair_parser.add_argument(
         "--knowledge-root",
@@ -221,6 +227,17 @@ def cmd_repair(args: argparse.Namespace) -> int:
         repair_trailing_prose,
         repair_value_quoting,
     )
+
+    # athenaeum#3646: one store owns one wiki. Checked once, before every mode: a
+    # --wiki-root needs the --knowledge-root it lives in.
+    refused_wiki = _refuse_external_wiki_root(
+        "repair",
+        getattr(args, "wiki_root", None),
+        getattr(args, "knowledge_root", None),
+        requires_store=True,
+    )
+    if refused_wiki is not None:
+        return refused_wiki
 
     # Source-backfill (issue athenaeum#328) reads the scope-indexed auto-memory tree, not
     # the wiki, so it branches BEFORE the wiki_root resolution below.

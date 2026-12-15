@@ -211,7 +211,12 @@ def test_alias_update_replans_when_the_page_changes_under_it(
         page.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
 
     _race_on_owner_page(monkeypatch, race, times=1)
-    second = set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
+    from athenaeum.store_decisions import open_store_scope
+
+    # The first call opened the store (writing its marker): the page is store content now,
+    # so the update runs under the store, as `athenaeum owner set` does (athenaeum#3646).
+    with open_store_scope(knowledge):
+        second = set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
 
     meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
     assert second.page_aliases_added == ["Rye Quill"]

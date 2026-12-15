@@ -8,8 +8,7 @@ copy stays until a person decides. :func:`apply_retract` is what the target's
 compile role does with one:
 
 1. **Find the copy** by the uid derived from the target ``store_id`` and the
-   ``raise_id`` (the lookup :mod:`athenaeum.raise_supersede` uses: no index, no
-   scan). What is there decides the action (§7.2):
+   ``raise_id`` (no index, no scan). What is there decides the action (§7.2):
 
    * the copy: continue below;
    * a tombstone: the copy was folded into another page. The tombstone is the
@@ -36,9 +35,8 @@ compile role does with one:
    removal; pending merges naming it are withdrawn). The removal commit carries
    ``Athenaeum-Raise: <raise_id> seq=<n> retract``.
 5. **Edited**: not removed. A ``raise_retract`` decision asks the compile role to
-   remove it or keep it as the target's own page; :func:`answer_retract` applies
-   the answer. Kept, the copy's ``watch`` becomes ``ended`` and every later
-   message for that ``raise_id`` is recorded ``copy_ended`` and ignored.
+   remove it or keep it as the target's own page. Nothing in the package applies
+   the answer (athenaeum#3952): the decision stays pending until one is wired.
 
 A retract does not check ``seq`` against what was applied: it is the origin's
 withdrawal, and it applies to whatever version is there. A retract with reason
@@ -54,7 +52,7 @@ its knowledge root), whose ``ledgers`` namespace holds the acceptance ledger
 (athenaeum#3660). It is not the target store at *target_root*.
 
 Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.retire_pages` (L4),
-:mod:`athenaeum.raise_supersede`, :mod:`athenaeum.raise_acceptance` and
+:mod:`athenaeum.raise_acceptance` and
 :mod:`athenaeum.store_intake_dispatch` (L3), :mod:`athenaeum.raise_acceptance_ledger`,
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.raise_projection`,
 :mod:`athenaeum.raise_provenance`, :mod:`athenaeum.store_decisions`,
@@ -71,10 +69,10 @@ from athenaeum import storage
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
-    render_frontmatter,
     tombstone_target,
 )
 from athenaeum.raise_acceptance import (
+    _MISSING,
     _STORAGE_ERRORS,
     ASKED,
     COMMIT_LINE_KEY,
@@ -83,11 +81,9 @@ from athenaeum.raise_acceptance import (
     DUPLICATE,
     HELD,
     Outcome,
-    RaiseAcceptRefused,
     _message_dict,
     _pages_at_uid,
     _read_text,
-    _write_text,
 )
 from athenaeum.raise_acceptance_ledger import (
     DISPOSITION_ACCEPTED,
@@ -102,13 +98,13 @@ from athenaeum.raise_acceptance_ledger import (
 from athenaeum.raise_messages import (
     KIND_RAISE,
     KIND_RETRACT,
+    KIND_SUPERSEDE,
     Fallthrough,
     RaiseMessage,
     parse_message,
 )
 from athenaeum.raise_projection import derived_uid, payload_hash
 from athenaeum.raise_provenance import RaisedFrom, RaisedFromError, parse_raised_from
-from athenaeum.raise_supersede import APPLIED, IGNORED, _accepted_rows, _has_waiting_raise
 from athenaeum.retire_pages import (
     RetireCandidate,
     apply_retirement,
@@ -125,12 +121,15 @@ from athenaeum.store_intake_dispatch import (
 __all__ = [
     "DECISION_KIND_RETRACT",
     "WITHDRAWN",
-    "answer_retract",
     "apply_retract",
     "commit_line",
     "handle_retract",
     "register_retract_handler",
 ]
+
+#: Outcome statuses added to those of :mod:`athenaeum.raise_acceptance`.
+APPLIED = "applied"
+IGNORED = "ignored"
 
 #: The decision kind asking the compile role to remove an edited copy or keep it.
 DECISION_KIND_RETRACT = "raise_retract"
@@ -145,6 +144,26 @@ _REASON_KEPT = "copy_kept"
 def commit_line(raise_id: str, seq: int) -> str:
     """The one commit line of an applied retract: ids only (§7.4)."""
     return f"{COMMIT_LINE_KEY}: {raise_id} seq={seq} retract"
+
+
+def _accepted_rows(store: Any, raise_id: str) -> list[AcceptanceRow]:
+    return [
+        r
+        for r in iter_rows(store)
+        if r.raise_id == raise_id
+        and r.disposition == DISPOSITION_ACCEPTED
+        and r.kind in (KIND_RAISE, KIND_SUPERSEDE)
+    ]
+
+
+def _has_waiting_raise(store: Any, raise_id: str) -> bool:
+    """The raise was seen and is waiting for a person: held, never accepted or rejected."""
+    seen = False
+    for r in iter_rows(store):
+        if r.raise_id != raise_id or r.kind != KIND_RAISE or r.reason == "duplicate":
+            continue
+        seen = True
+    return seen and not _accepted_rows(store, raise_id) and not is_rejected(store, raise_id)
 
 
 # -- reading what is at the uid ----------------------------------------------
@@ -249,8 +268,8 @@ def _kept(store: Any, raise_id: str) -> bool:
 
 
 def apply_retract(
-    knowledge_root: Path,
-    record: object,
+    queue_store: storage.StoreArg | None = None,
+    record: object = _MISSING,
     *,
     target_store_id: str,
     target_root: Path,
@@ -260,27 +279,29 @@ def apply_retract(
     asserter: Any = None,
     now: datetime | None = None,
     cache_dir: Path | str | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Outcome:
     """Apply one ``retract`` to the target's copy (§7.2, §7.3, §7.4).
 
     *record* is a decoded message record or an already parsed
-    :class:`~athenaeum.raise_messages.RaiseMessage` (such as the retract
-    :func:`athenaeum.raise_supersede.retract_for_rejected_successor` builds).
+    :class:`~athenaeum.raise_messages.RaiseMessage` .
 
     Returns an :class:`~athenaeum.raise_acceptance.Outcome` whose ``status`` is
-    :data:`~athenaeum.raise_supersede.APPLIED` (the copy was removed; ``commit`` is
+    :data:`APPLIED` (the copy was removed; ``commit`` is
     the removal), :data:`WITHDRAWN` (a waiting raise was withdrawn),
     :data:`~athenaeum.raise_acceptance.ASKED` (an edited copy: a decision asks
-    remove or keep), :data:`~athenaeum.raise_supersede.IGNORED` (recorded, nothing
+    remove or keep), :data:`IGNORED` (recorded, nothing
     to do), ``held`` (recorded, with a decision) or ``duplicate``.
     """
+    if record is _MISSING:
+        raise TypeError("apply_retract() missing the required argument: 'record'")
     parsed = record if isinstance(record, RaiseMessage) else parse_message(record)
     if isinstance(parsed, Fallthrough) or parsed.kind != KIND_RETRACT:
         decision = file_decision(
-            knowledge_root, store_id=target_store_id,
+            queue_store, store_id=target_store_id,
             question="A raised message could not be applied by rule (reason: unparseable).",
             kind=DECISION_KIND_HELD, mounts=mounts, asserter=asserter,
-            detail={"reason": "unparseable"},
+            detail={"reason": "unparseable"}, knowledge_root=knowledge_root,
         )
         return Outcome(HELD, "unparseable", decision)
     msg = parsed
@@ -297,7 +318,7 @@ def apply_retract(
 
     def hold(reason: str, question: str) -> Outcome:
         decision = file_decision(
-            knowledge_root,
+            queue_store,
             store_id=target_store_id,
             question=question,
             kind=DECISION_KIND_HELD,
@@ -307,6 +328,7 @@ def apply_retract(
                 "reason": reason, "raise_id": msg.raise_id, "message_id": msg.message_id,
                 "seq": msg.seq, "message": _message_dict(msg), "location": location,
             },
+            knowledge_root=knowledge_root,
         )
         row = _record(
             store, msg, target_store_id, location,
@@ -332,8 +354,8 @@ def apply_retract(
             return stop("copy_removed")  # the target removed the copy itself
         if _has_waiting_raise(store, msg.raise_id):
             return _withdraw(
-                knowledge_root, msg, uid, target_store_id=target_store_id, store=store,
-                location=location, hold=hold, now=now,
+                queue_store, msg, uid, target_store_id=target_store_id, store=store,
+                location=location, hold=hold, now=now, knowledge_root=knowledge_root,
             )
         return stop("raise_unknown")
     if isinstance(found, str):
@@ -360,10 +382,11 @@ def apply_retract(
         and found.block is not None
         and payload_hash(found.text) == found.block.content_hash
     )
-    protection = _protection(knowledge_root, found, uid)
+    protection = _protection(queue_store, found, uid, knowledge_root=knowledge_root)
     if untouched and protection is None:
         commit = _remove(
-            root, found, uid, msg, knowledge_root=knowledge_root, cache_dir=cache_dir
+            root, found, uid, msg, queue_store=queue_store, knowledge_root=knowledge_root,
+            cache_dir=cache_dir,
         )
         row = _record(
             store, msg, target_store_id, location,
@@ -391,7 +414,7 @@ def apply_retract(
         "watched and later messages about it are ignored."
     )
     decision = file_decision(
-        knowledge_root,
+        queue_store,
         store_id=target_store_id,
         question=question,
         kind=DECISION_KIND_RETRACT,
@@ -407,6 +430,7 @@ def apply_retract(
             "uid": uid,
             **({"folded_into": folded} if folded else {}),
         },
+        knowledge_root=knowledge_root,
     )
     row = _record(
         store, msg, target_store_id, location, disposition=DISPOSITION_HELD, now=now
@@ -414,7 +438,13 @@ def apply_retract(
     return Outcome(ASKED, None, decision, row, uid)
 
 
-def _protection(knowledge_root: Path, found: _Found, uid: str) -> str | None:
+def _protection(
+    store: storage.StoreArg | None,
+    found: _Found,
+    uid: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
     """Why the relevance policy protects the copy from removal, or ``None`` (athenaeum#3152).
 
     Asks the one shared helper (:func:`athenaeum.retire_pages.find_policy_protected`,
@@ -426,7 +456,7 @@ def _protection(knowledge_root: Path, found: _Found, uid: str) -> str | None:
 
     cand = RetireCandidate(uid=uid, path=found.path)
     try:
-        hits = find_policy_protected(knowledge_root, [cand])
+        hits = find_policy_protected(store, [cand], knowledge_root=knowledge_root)
     except RelevancePolicyError as exc:
         return f"the relevance policy is invalid: {exc}"
     if not hits:
@@ -440,9 +470,10 @@ def _remove(
     uid: str,
     msg: RaiseMessage,
     *,
-    knowledge_root: Path,
+    queue_store: storage.StoreArg | None = None,
     forced: bool = False,
     cache_dir: Path | str | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """Remove the copy with the retirement mechanics; the removal commit carries the line.
 
@@ -456,7 +487,7 @@ def _remove(
     overridden: list[tuple[RetireCandidate, Any]] = []
     if forced:
         try:
-            overridden = find_policy_protected(knowledge_root, [cand])
+            overridden = find_policy_protected(queue_store, [cand], knowledge_root=knowledge_root)
         except RelevancePolicyError:  # an invalid policy: the operator's answer stands
             overridden = []
     report = apply_retirement(
@@ -475,7 +506,7 @@ def _remove(
 
 
 def _withdraw(
-    knowledge_root: Path,
+    queue_store: storage.StoreArg | None,
     msg: RaiseMessage,
     uid: str,
     *,
@@ -484,6 +515,7 @@ def _withdraw(
     location: str,
     hold: Any,
     now: datetime | None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Outcome:
     """A retract for a raise still waiting for a person: both messages are consumed."""
     assert msg.raise_id is not None
@@ -507,7 +539,7 @@ def _withdraw(
         store, msg, target_store_id, location,
         disposition=DISPOSITION_REJECTED, reason=_REASON_WITHDRAWN, now=now,
     )
-    for rec in load_queue(knowledge_root, target_store_id):
+    for rec in load_queue(queue_store, target_store_id, knowledge_root=knowledge_root):
         message = (rec.get("detail") or {}).get("message") or {}
         if (
             rec.get("kind") == DECISION_KIND_RAISE
@@ -515,108 +547,10 @@ def _withdraw(
             and message.get("raise_id") == msg.raise_id
         ):
             resolve_decision(
-                knowledge_root, store_id=target_store_id, decision_id=rec["id"],
-                disposition=_REASON_WITHDRAWN,
+                queue_store, store_id=target_store_id, decision_id=rec["id"],
+                disposition=_REASON_WITHDRAWN, knowledge_root=knowledge_root,
             )
     return Outcome(WITHDRAWN, _REASON_WITHDRAWN, None, row, uid)
-
-
-# -- the answer to "remove or keep" ------------------------------------------
-
-
-def answer_retract(
-    knowledge_root: Path,
-    *,
-    target_store_id: str,
-    target_root: Path,
-    store: Any,
-    decision_id: str,
-    keep: bool,
-    now: datetime | None = None,
-    cache_dir: Path | str | None = None,
-) -> Outcome:
-    """Apply the compile role's answer to a pending ``raise_retract`` decision.
-
-    ``keep=False`` removes the copy (edited or not) with the retirement mechanics
-    and the same commit line. ``keep=True`` keeps it as the target's own page: its
-    ``raised_from.watch`` becomes ``ended`` (a tombstone without a block is only
-    recorded), the retract is recorded ``copy_kept`` and later messages for the
-    ``raise_id`` are recorded and ignored. Either way the decision is settled
-    (``removed`` or ``kept``). Raises :class:`RaiseAcceptRefused` when the decision
-    is not a pending ``raise_retract`` one.
-    """
-    rec = next(
-        (r for r in load_queue(knowledge_root, target_store_id) if r.get("id") == decision_id),
-        None,
-    )
-    if rec is None:
-        raise RaiseAcceptRefused("no_decision", f"no decision {decision_id} in the queue")
-    if rec.get("kind") != DECISION_KIND_RETRACT or rec.get("disposition") != "pending":
-        raise RaiseAcceptRefused("not_pending", f"{decision_id} is not a pending retract decision")
-    detail = rec.get("detail") or {}
-    parsed = parse_message(detail.get("message"))
-    if isinstance(parsed, Fallthrough) or parsed.kind != KIND_RETRACT:
-        raise RaiseAcceptRefused("unparseable", f"{decision_id} carries no parseable retract")
-    msg = parsed
-    assert msg.raise_id is not None and msg.seq is not None
-    location = str(detail.get("location", ""))
-    root = Path(target_root)
-    uid = derived_uid(target_store_id, msg.raise_id)
-    found = _locate(root, uid, msg.raise_id)
-    commit: str | None = None
-    if isinstance(found, str):
-        raise RaiseAcceptRefused(
-            "uid_taken", "the page at the uid of this raise is no longer its copy"
-        )
-    if found is None:
-        row = _record(
-            store, msg, target_store_id, location,
-            disposition=DISPOSITION_ACCEPTED, now=now,
-        )
-        resolve_decision(
-            knowledge_root, store_id=target_store_id, decision_id=decision_id,
-            disposition="removed",
-        )
-        return Outcome(IGNORED, "copy_removed", None, row, uid)
-    if keep:
-        if found.block is not None:
-            meta = dict(found.meta)
-            block = dict(meta["raised_from"])
-            block["watch"] = "ended"
-            meta["raised_from"] = block
-            _write_text(found.path, render_frontmatter(meta) + found.body)
-            try:
-                repo = storage.repository(root)
-                if repo is not None:
-                    commit = repo.commit_paths(
-                        [found.path],
-                        f"Keep a retracted raised page as the store's own ({uid})\n\n"
-                        f"{COMMIT_LINE_KEY}: {msg.raise_id} seq={msg.seq} keep\n",
-                    )
-            except (storage.HistoryError, *_STORAGE_ERRORS):
-                _write_text(found.path, found.text)
-                raise
-        row = _record(
-            store, msg, target_store_id, location,
-            disposition=DISPOSITION_HELD, reason=_REASON_KEPT, now=now,
-        )
-        resolve_decision(
-            knowledge_root, store_id=target_store_id, decision_id=decision_id,
-            disposition="kept",
-        )
-        return Outcome(IGNORED, _REASON_KEPT, None, row, uid, commit)
-    # An operator answering "remove" on a protected copy is the explicit override
-    # (the counterpart of ``retire-pages --force-retire``): it is recorded in the commit.
-    commit = _remove(
-        root, found, uid, msg, knowledge_root=knowledge_root, forced=True, cache_dir=cache_dir
-    )
-    row = _record(
-        store, msg, target_store_id, location, disposition=DISPOSITION_ACCEPTED, now=now
-    )
-    resolve_decision(
-        knowledge_root, store_id=target_store_id, decision_id=decision_id, disposition="removed"
-    )
-    return Outcome(APPLIED, None, None, row, uid, commit)
 
 
 # -- the raw-intake handler --------------------------------------------------

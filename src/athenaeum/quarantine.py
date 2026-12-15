@@ -48,17 +48,17 @@ consecutive-violation threshold and decides WHEN to call
 :func:`quarantine_file` — this module only executes the mechanical action
 (move + ledger write) and the reversal, and never imports ``librarian`` back.
 
-Store injection (issue athenaeum#982): every public function below still takes
-bare ``wiki_root``/``raw_root`` roots — unchanged from before this migration,
-so no existing caller needs to change — plus a new keyword-only ``store=``
-parameter. When omitted, directory views over exactly those two roots are used
-(see :func:`_ops_for`);
-a caller that already holds a resolved :class:`~athenaeum.storage.Store` (for
-example from :func:`athenaeum.storage.resolve_store_for_class`) may pass it
-explicitly instead. ``wiki_root``/``raw_root``/``ledger_path`` are typed
-``Any`` (matching this module's existing ``raw: Any`` convention) rather than
-a filesystem path-object type: this module cannot import that standard
-library module at all (see above), so it cannot name the type either.
+Store injection (issue athenaeum#982): every public function below takes the wiki
+(and, where it moves files, the raw) as a store or directory, plus a keyword-only
+``store=`` parameter. When ``store=`` is omitted, directory views over exactly those two
+roots are used (see :func:`_resolve`); a caller that already holds a resolved
+:class:`~athenaeum.storage.Store` (for example from
+:func:`athenaeum.storage.resolve_store_for_class`) may pass it explicitly instead. That
+injected ``store=`` is an object store and is never the store-reference argument: the
+wiki and raw arguments are ``wiki_store`` and ``raw_store`` (athenaeum#3906), with the
+old ``wiki_root=`` and ``raw_root=`` keywords kept for callers that have not converted.
+``ledger_path`` is a plain path and is typed ``Any`` (matching this module's existing
+``raw: Any`` convention).
 """
 
 from __future__ import annotations
@@ -67,10 +67,11 @@ import hashlib
 import json
 import logging
 import os
-from typing import Any
+from typing import Any, NamedTuple
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.storage import ConflictError, Store, StoreKey, dir_view, local
+from athenaeum.storage import ConflictError, DirView, Store, StoreKey, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -130,9 +131,9 @@ def _relative_key(path: Any, root: Any) -> str | None:
     return rel if os.sep == "/" else rel.replace(os.sep, "/")
 
 
-def _ledger_key(wiki_root: Any, ledger_path: Any) -> str:
-    """The ledger's store key: ``ledger_path`` made relative to ``wiki_root``
-    when given, else the default ``_quarantine.jsonl`` filename.
+def _ledger_key(wiki: DirView, ledger_path: Any) -> str:
+    """The ledger's store key: ``ledger_path`` made relative to the wiki directory
+    *wiki* views when given, else the default ``_quarantine.jsonl`` filename.
 
     Known limitation introduced by the store migration (issue athenaeum#982,
     not exercised by any test or caller in this repo): the store addresses
@@ -143,11 +144,11 @@ def _ledger_key(wiki_root: Any, ledger_path: Any) -> str:
     """
     if ledger_path is None:
         return QUARANTINE_LEDGER_FILENAME
-    key = _relative_key(ledger_path, wiki_root)
+    key = _relative_key(ledger_path, wiki.root)
     if key is None:
         raise ValueError(
             f"ledger_path={ledger_path!r} must be located under "
-            f"wiki_root={wiki_root!r}: the store (issue athenaeum#982) addresses "
+            f"wiki_root={os.fspath(wiki.root)!r}: the store (issue athenaeum#982) addresses "
             "objects by a surface-relative key, so an override outside "
             "wiki_root is not representable"
         )
@@ -191,10 +192,12 @@ class _ViewOps:
     create-only put at the destination followed by a delete of the source.
     """
 
-    def __init__(self, wiki_root: Any, raw_root: Any = None) -> None:
-        self._wiki_root = os.fspath(wiki_root)
-        self._raw_root = None if raw_root is None else os.fspath(raw_root)
-        self._wiki = dir_view(self._wiki_root).files
+    def __init__(self, wiki: DirView, raw: DirView | None = None) -> None:
+        self._wiki_view = wiki
+        self._raw_view = raw
+        self._wiki_root = os.fspath(wiki.root)
+        self._raw_root = None if raw is None else os.fspath(raw.root)
+        self._wiki = wiki.files
 
     def read_ledger(self, key: str) -> bytes | None:
         return self._wiki.read(key)
@@ -217,14 +220,15 @@ class _ViewOps:
 
         return common, prefix(wiki), prefix(raw)
 
-    def _move(self, source_root: str, source_key: str, dest_root: str, dest_key: str) -> None:
+    def _move(self, source: DirView, source_key: str, dest: DirView, dest_key: str) -> None:
         shared = self._common()
         if shared is not None:
             common, wiki_prefix, raw_prefix = shared
             prefixes = {self._wiki_root: wiki_prefix, self._raw_root: raw_prefix}
             try:
                 dir_view(common).files.move(
-                    prefixes[source_root] + source_key, prefixes[dest_root] + dest_key
+                    prefixes[os.fspath(source.root)] + source_key,
+                    prefixes[os.fspath(dest.root)] + dest_key,
                 )
                 return
             except local.LocalRefusal as exc:
@@ -233,11 +237,11 @@ class _ViewOps:
                 # view per root. Any other refusal on this write path propagates.
                 if not str(exc).startswith("a directory view over "):
                     raise
-        self._move_between_views(source_root, source_key, dest_root, dest_key)
+        self._move_between_views(source, source_key, dest, dest_key)
 
     @staticmethod
     def _move_between_views(
-        source_root: str, source_key: str, dest_root: str, dest_key: str
+        source_view: DirView, source_key: str, dest_view: DirView, dest_key: str
     ) -> None:
         """Copy then delete, the delete guarded by the source version that was copied.
 
@@ -245,8 +249,8 @@ class _ViewOps:
         its newer bytes copied over the destination copy, so a concurrent write is never
         deleted unseen. Bounded; a source that will not hold still raises.
         """
-        source = dir_view(source_root).files
-        dest = dir_view(dest_root).files
+        source = source_view.files
+        dest = dest_view.files
         dest_version: str | None | object = None
         for _attempt in range(5):
             meta = source.meta(source_key)
@@ -262,42 +266,64 @@ class _ViewOps:
         raise ConflictError(f"move source {source_key!r} kept changing during the move")
 
     def hold(self, original_key: str, quarantine_key: str) -> None:
-        assert self._raw_root is not None
-        self._move(self._raw_root, original_key, self._wiki_root, quarantine_key)
+        assert self._raw_view is not None
+        self._move(self._raw_view, original_key, self._wiki_view, quarantine_key)
 
     def release(self, quarantine_key: str, original_key: str) -> None:
-        assert self._raw_root is not None
-        self._move(self._wiki_root, quarantine_key, self._raw_root, original_key)
+        assert self._raw_view is not None
+        self._move(self._wiki_view, quarantine_key, self._raw_view, original_key)
 
     def discard(self, quarantine_key: str) -> None:
         if not self._wiki.delete(quarantine_key):
             raise FileNotFoundError(quarantine_key)
 
 
-def _ops_for(store: Store | None, wiki_root: Any, raw_root: Any = None) -> _StoreOps | _ViewOps:
-    """The injected store's operations, else directory views over *wiki_root*/*raw_root*.
+class _Resolved(NamedTuple):
+    """The wiki (and raw) directory a call names and the operations over them."""
 
-    :func:`athenaeum.storage.resolve_store_for_class` is the canonical
-    resolver, but it needs an *entity_class* + *config* + *knowledge_root*
-    this module's public functions were never given — they take bare
-    ``wiki_root``/``raw_root`` roots, and changing that would break every
-    existing caller. A caller that already holds a real resolved store should
-    pass it via *store=* instead.
+    wiki: DirView
+    raw: DirView | None
+    ops: _StoreOps | _ViewOps
+
+
+def _resolve(
+    store: Store | None,
+    wiki_store: storage.StoreArg | None,
+    wiki_root: storage.LegacyWikiRoot,
+    raw_store: storage.StoreArg | None = None,
+    raw_root: storage.LegacyRawRoot = None,
+    *,
+    need_raw: bool = False,
+) -> _Resolved:
+    """The directories the arguments name, and the injected store's operations, else views.
+
+    *wiki_store* and *wiki_root* (and, when *need_raw*, *raw_store* and *raw_root*) are
+    the store-reference argument and its old keyword; each pair resolves on its own
+    through :func:`athenaeum.storage.merge_legacy`. *store* is the injected object store,
+    which never goes through that seam. :func:`athenaeum.storage.resolve_store_for_class`
+    is the canonical resolver, but it needs an *entity_class* + *config* +
+    *knowledge_root* this module's public functions were never given; a caller that
+    already holds a real resolved store should pass it via *store=* instead.
     """
-    return _StoreOps(store) if store is not None else _ViewOps(wiki_root, raw_root)
+    wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = dir_view(storage.legacy_path(wiki_res, "wiki_root"))
+    raw: DirView | None = None
+    if need_raw:
+        raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
+        raw = dir_view(storage.legacy_path(raw_res, "raw_root"))
+    return _Resolved(wiki, raw, _StoreOps(store) if store is not None else _ViewOps(wiki, raw))
 
 
-def read_quarantine_ledger(
-    wiki_root: Any, *, ledger_path: Any = None, store: Store | None = None
+def _read_records(
+    ops: _StoreOps | _ViewOps, wiki: DirView, ledger_path: Any
 ) -> list[dict[str, Any]]:
-    """Read every well-formed ledger record, tolerating a torn trailing line.
+    """Every well-formed ledger record, tolerating a torn trailing line.
 
     Returns ``[]`` when the ledger does not exist. Malformed lines (a crash
     mid-write, or a hand-edit) are skipped, not fatal.
     """
-    ops = _ops_for(store, wiki_root)
     try:
-        raw_bytes = ops.read_ledger(_ledger_key(wiki_root, ledger_path))
+        raw_bytes = ops.read_ledger(_ledger_key(wiki, ledger_path))
         if raw_bytes is None:
             return []
     except (OSError, KeyError):
@@ -321,20 +347,27 @@ def read_quarantine_ledger(
     return records
 
 
+def read_quarantine_ledger(
+    wiki_store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Any = None,
+    store: Store | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[dict[str, Any]]:
+    """Read every well-formed ledger record, tolerating a torn trailing line.
+
+    Returns ``[]`` when the ledger does not exist. Malformed lines (a crash
+    mid-write, or a hand-edit) are skipped, not fatal.
+    """
+    res = _resolve(store, wiki_store, wiki_root)
+    return _read_records(res.ops, res.wiki, ledger_path)
+
+
 def _released_ids(records: list[dict[str, Any]]) -> set[str]:
     return {str(r.get("id")) for r in records if r.get("kind") == RELEASE_KIND}
 
 
-def list_pending_quarantine(
-    wiki_root: Any, *, ledger_path: Any = None, store: Store | None = None
-) -> list[dict[str, Any]]:
-    """Quarantined files awaiting an operator decision (issue athenaeum#898, AC 4/5).
-
-    Excludes any quarantine event that already has a matching ``release``
-    record — the same "unreviewed" filter shape as
-    :func:`athenaeum.calibration.list_pending_audit`.
-    """
-    records = read_quarantine_ledger(wiki_root, ledger_path=ledger_path, store=store)
+def _pending(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     released = _released_ids(records)
     return [
         r
@@ -343,17 +376,36 @@ def list_pending_quarantine(
     ]
 
 
+def list_pending_quarantine(
+    wiki_store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Any = None,
+    store: Store | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[dict[str, Any]]:
+    """Quarantined files awaiting an operator decision (issue athenaeum#898, AC 4/5).
+
+    Excludes any quarantine event that already has a matching ``release``
+    record — the same "unreviewed" filter shape as
+    :func:`athenaeum.calibration.list_pending_audit`.
+    """
+    res = _resolve(store, wiki_store, wiki_root)
+    return _pending(_read_records(res.ops, res.wiki, ledger_path))
+
+
 def quarantine_file(
     raw: Any,
     *,
-    wiki_root: Any,
-    raw_root: Any,
+    wiki_store: storage.StoreArg | None = None,
+    raw_store: storage.StoreArg | None = None,
     bound: str,
     detail: str,
     violations: int,
     ledger_path: Any = None,
     store: Store | None = None,
     attempts: list[dict[str, Any]] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+    raw_root: storage.LegacyRawRoot = None,
 ) -> dict[str, Any]:
     """Move *raw* out of the discovery set and record the quarantine (issue athenaeum#898, AC 4).
 
@@ -404,9 +456,17 @@ def quarantine_file(
     destination is only ever occupied by a file this same ``ref``'s prior,
     still-unreleased quarantine already owns).
     """
-    ops = _ops_for(store, wiki_root, raw_root)
+    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    assert res.raw is not None
+    ops = res.ops
 
-    original_relpath = _relative_key(raw.path, raw_root)
+    original_relpath = _relative_key(raw.path, res.raw.root)
+    if original_relpath is None:
+        # A live store hands the raw directory back under its own spelling of it (a
+        # symlinked directory is its resolved path), so compare the resolved spellings.
+        original_relpath = _relative_key(
+            local.probe(raw.path).resolved, local.probe(res.raw.root).resolved
+        )
     if original_relpath is None:
         # Defensive: a raw file not actually rooted under raw_root (e.g. a
         # hand-built test double) still gets a sensible, reconstructable
@@ -431,7 +491,7 @@ def quarantine_file(
     }
     if attempts:
         record["attempts"] = list(attempts)
-    ledger_key = _ledger_key(wiki_root, ledger_path)
+    ledger_key = _ledger_key(res.wiki, ledger_path)
     ops.append_ledger(
         ledger_key,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
@@ -452,10 +512,11 @@ def quarantine_file(
 def record_attempt(
     raw: Any,
     *,
-    wiki_root: Any,
+    wiki_store: storage.StoreArg | None = None,
     attempt: dict[str, Any],
     ledger_path: Any = None,
     store: Store | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Append one tripped-attempt record to the quarantine ledger (athenaeum#2075 AC2).
 
@@ -464,7 +525,8 @@ def record_attempt(
     moved: during the retry schedule it stays in ``raw/``. Informational only —
     the record has ``kind == "attempt"`` and never surfaces as a decision.
     """
-    ops = _ops_for(store, wiki_root)
+    res = _resolve(store, wiki_store, wiki_root)
+    ops = res.ops
     created_at = now_iso()
     record = {
         "v": QUARANTINE_LEDGER_VERSION,
@@ -476,21 +538,23 @@ def record_attempt(
         **attempt,
     }
     ops.append_ledger(
-        _ledger_key(wiki_root, ledger_path),
+        _ledger_key(res.wiki, ledger_path),
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
     return record
 
 
 def requeue_legacy_quarantine(
-    wiki_root: Any,
-    raw_root: Any,
+    wiki_store: storage.StoreArg | None = None,
+    raw_store: storage.StoreArg | None = None,
     *,
     apply: bool,
     bounds: tuple[str, ...] = ("llm_calls", "wall_clock"),
     note: str = "requeued under the athenaeum#2075 retry schedule",
     ledger_path: Any = None,
     store: Store | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+    raw_root: storage.LegacyRawRoot = None,
 ) -> list[dict[str, Any]]:
     """Re-queue pre-schedule quarantine entries once (athenaeum#2075 AC5).
 
@@ -505,7 +569,8 @@ def requeue_legacy_quarantine(
     ``requeued``, ``skipped`` or ``error:<ExcType>``.
     """
     out: list[dict[str, Any]] = []
-    for rec in list_pending_quarantine(wiki_root, ledger_path=ledger_path, store=store):
+    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    for rec in _pending(_read_records(res.ops, res.wiki, ledger_path)):
         row = {"id": rec.get("id"), "ref": rec.get("ref"), "bound": rec.get("bound")}
         if rec.get("attempts"):
             out.append(
@@ -531,8 +596,8 @@ def requeue_legacy_quarantine(
             continue
         try:
             release_quarantine(
-                wiki_root,
-                raw_root,
+                res.wiki.root,
+                res.raw.root if res.raw is not None else None,
                 quarantine_id=str(rec.get("id")),
                 note=note,
                 ledger_path=ledger_path,
@@ -547,14 +612,16 @@ def requeue_legacy_quarantine(
 
 
 def release_quarantine(
-    wiki_root: Any,
-    raw_root: Any,
+    wiki_store: storage.StoreArg | None = None,
+    raw_store: storage.StoreArg | None = None,
     *,
     quarantine_id: str,
     note: str = "",
     ledger_path: Any = None,
     store: Store | None = None,
     record_budget: bool = True,
+    wiki_root: storage.LegacyWikiRoot = None,
+    raw_root: storage.LegacyRawRoot = None,
 ) -> dict[str, Any]:
     """Reverse a quarantine: move the file back into the discovery set (issue athenaeum#898, AC 6).
 
@@ -580,26 +647,30 @@ def release_quarantine(
     other way — but a WARNING is logged naming exactly what happened.
     """
     return _close_quarantine(
-        wiki_root,
-        raw_root,
+        wiki_store,
+        raw_store,
         quarantine_id=quarantine_id,
         note=note,
         ledger_path=ledger_path,
         store=store,
         discard=False,
         record_budget=record_budget,
+        wiki_root=wiki_root,
+        raw_root=raw_root,
     )
 
 
 def discard_quarantine(
-    wiki_root: Any,
-    raw_root: Any,
+    wiki_store: storage.StoreArg | None = None,
+    raw_store: storage.StoreArg | None = None,
     *,
     quarantine_id: str,
     note: str = "",
     ledger_path: Any = None,
     store: Store | None = None,
     record_budget: bool = True,
+    wiki_root: storage.LegacyWikiRoot = None,
+    raw_root: storage.LegacyRawRoot = None,
 ) -> dict[str, Any]:
     """Permanently drop a quarantined file and close its record (athenaeum#3540).
 
@@ -611,20 +682,22 @@ def discard_quarantine(
     already deleted by hand logs a warning and still writes the closing record).
     """
     return _close_quarantine(
-        wiki_root,
-        raw_root,
+        wiki_store,
+        raw_store,
         quarantine_id=quarantine_id,
         note=note,
         ledger_path=ledger_path,
         store=store,
         discard=True,
         record_budget=record_budget,
+        wiki_root=wiki_root,
+        raw_root=raw_root,
     )
 
 
 def _close_quarantine(
-    wiki_root: Any,
-    raw_root: Any,
+    wiki_store: storage.StoreArg | None,
+    raw_store: storage.StoreArg | None,
     *,
     quarantine_id: str,
     note: str,
@@ -632,10 +705,13 @@ def _close_quarantine(
     store: Store | None,
     discard: bool,
     record_budget: bool,
+    wiki_root: storage.LegacyWikiRoot,
+    raw_root: storage.LegacyRawRoot,
 ) -> dict[str, Any]:
     """Shared body of :func:`release_quarantine` / :func:`discard_quarantine`."""
-    ops = _ops_for(store, wiki_root, raw_root)
-    records = read_quarantine_ledger(wiki_root, ledger_path=ledger_path, store=store)
+    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    ops = res.ops
+    records = _read_records(ops, res.wiki, ledger_path)
     quarantined = next(
         (
             r
@@ -683,7 +759,7 @@ def _close_quarantine(
     }
     if discard:
         record["disposition"] = "discarded"
-    ledger_key = _ledger_key(wiki_root, ledger_path)
+    ledger_key = _ledger_key(res.wiki, ledger_path)
     ops.append_ledger(
         ledger_key,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
@@ -706,7 +782,7 @@ def _close_quarantine(
         from athenaeum.decision_budget import record_decision_answered
 
         record_decision_answered(
-            wiki_root,
+            res.wiki.root,
             decision_id=quarantine_id,
             decision_type="quarantine",
             raised_at=str(quarantined.get("created_at") or ""),

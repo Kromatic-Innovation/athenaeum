@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from athenaeum import spend
+from athenaeum import spend, storage
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
@@ -188,7 +188,9 @@ def per_day_limit_warning(max_usd: float, config: dict[str, Any] | None) -> str 
 def per_day_limit_stop_note(
     config: dict[str, Any] | None,
     ledger_path: Path,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str | None:
     """A sentence naming the per-day limit when it has been reached, else None.
 
@@ -205,7 +207,9 @@ def per_day_limit_stop_note(
             return None
         ledger_usd = spend.spend_today(ledger_path, config=config)["api_usd"]
         in_flight = (
-            spend.outstanding_reservation_usd(wiki_root) if wiki_root is not None else 0.0
+            spend.outstanding_reservation_usd(store, wiki_root=wiki_root)
+            if store is not None or wiki_root is not None
+            else 0.0
         )
     except Exception as exc:  # noqa: BLE001 — a hint must never break the drain
         log.debug("drain: per-day limit stop note skipped (%s): %s", type(exc).__name__, exc)

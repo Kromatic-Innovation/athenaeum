@@ -46,6 +46,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.filing_checks import (
     CHECK_HELD_ELSEWHERE,
     CHECK_NAMES_OTHER,
@@ -175,13 +176,14 @@ def _check_unit(page: PageRecord, unit: str, text: str, store: _Store) -> Iterab
 
 
 def file_findings(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     store_id: str,
     findings: Iterable[FilingFinding],
     result: FilingResult,
     *,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Open one item in *store_id*'s queue per finding; an identical open one is not repeated.
 
@@ -189,7 +191,15 @@ def file_findings(
     check named; it never carries the contact value. Counts land on *result*. The
     queue item is :func:`athenaeum.filing_checks.file_findings`'s.
     """
-    _file_findings(knowledge_root, store_id, findings, result, mounts=mounts, asserter=asserter)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    _file_findings(
+        storage.legacy_path(res, "knowledge_root"),
+        store_id,
+        findings,
+        result,
+        mounts=mounts,
+        asserter=asserter,
+    )
 
 
 def run_after_push(
@@ -197,11 +207,12 @@ def run_after_push(
     outcome: PushOutcome,
     roots: tuple[PageRoot, ...],
     *,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     store_id: str,
     report: SyncReport | None = None,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> FilingResult | None:
     """The post-push step. Never raises, never changes *outcome*, holds nothing.
 
@@ -216,12 +227,13 @@ def run_after_push(
         result = run_filing_checks(repo, outcome.remote_before, outcome.pushed, roots)
         if result.findings:
             file_findings(
-                knowledge_root,
+                store,
                 store_id,
                 result.findings,
                 result,
                 mounts=mounts,
                 asserter=asserter,
+                knowledge_root=knowledge_root,
             )
     except Exception as exc:  # noqa: BLE001 - the checks must never fail the sync
         log.warning("filing checks after push failed in %s: %s", repo, type(exc).__name__)

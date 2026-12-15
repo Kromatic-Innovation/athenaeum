@@ -363,30 +363,128 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
         assert count == 1
 
 
-def test_record_attempt_in_a_store_above_the_wiki_still_writes(tmp_path: Path) -> None:
-    """``record_attempt`` keeps its path-typed ``wiki_root`` (athenaeum#3906).
+def _store_above_the_wiki(tmp_path: Path):  # type: ignore[no-untyped-def]
+    """``(knowledge root, raw file, store)``: a store live at ``tmp_path``, none on the root.
 
-    A store live at ``tmp_path`` with the wiki at ``tmp_path/knowledge/wiki`` and no store
-    on ``tmp_path/knowledge`` is a path the store-argument seam refuses; the ledger row
-    must still be written.
+    The knowledge root is ``tmp_path/knowledge``, so its wiki is ``tmp_path/knowledge/wiki``,
+    the shape the store-argument seam refused before athenaeum#3956.
     """
     from types import SimpleNamespace
 
     from athenaeum import storage
-    from athenaeum.quarantine import record_attempt
-    from athenaeum.request_context import RequestContext
 
     kr = tmp_path / "knowledge"
     (kr / "wiki").mkdir(parents=True)
-    (kr / "raw").mkdir()
-    member = kr / "raw" / "m.md"
+    (kr / "raw" / "auto-memory").mkdir(parents=True)
+    member = kr / "raw" / "auto-memory" / "m.md"
     member.write_text("---\nname: x\n---\ntext\n", encoding="utf-8")
-    raw = SimpleNamespace(path=member, ref="raw/m.md", source="auto-memory", origin_scope="s")
+    raw = SimpleNamespace(path=member, ref="auto-memory/m.md", source="auto-memory")
+    store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+    return kr, raw, store
+
+
+def test_record_attempt_in_a_store_above_the_wiki_still_writes(tmp_path: Path) -> None:
+    """``record_attempt`` resolves a wiki directory nested in a store opened higher up."""
+    from athenaeum import storage
+    from athenaeum.quarantine import record_attempt
+    from athenaeum.request_context import RequestContext
+
     with storage.acting_as(RequestContext.system("cli")):
-        store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+        kr, raw, store = _store_above_the_wiki(tmp_path)
         try:
             record = record_attempt(raw, wiki_root=kr / "wiki", attempt={"outcome": "x"})
             assert record["kind"] == "attempt"
+            assert read_quarantine_ledger(kr / "wiki")[0]["kind"] == "attempt"
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
+
+
+def test_quarantine_and_release_in_a_store_above_the_wiki(tmp_path: Path) -> None:
+    """The move, the pending list and the positional release pair work in that shape too."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        kr, raw, store = _store_above_the_wiki(tmp_path)
+        try:
+            record = quarantine_file(
+                raw,
+                wiki_root=kr / "wiki",
+                raw_root=kr / "raw",
+                bound="bytes",
+                detail="d",
+                violations=2,
+            )
+            assert record["original_path"] == "auto-memory/m.md"
+            assert not raw.path.exists()
+            assert [r["id"] for r in list_pending_quarantine(kr / "wiki")] == [record["id"]]
+            release_quarantine(kr / "wiki", kr / "raw", quarantine_id=record["id"])
+            assert raw.path.exists()
+            assert list_pending_quarantine(kr / "wiki") == []
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
+
+
+def test_the_store_reference_arguments_name_the_same_directories(tmp_path: Path) -> None:
+    """``wiki_store=`` / ``raw_store=`` and the old keywords write the same ledger and move."""
+    raw_root, wiki_root, raw = _make_tree(tmp_path)
+    record = quarantine_file(
+        raw,
+        wiki_store=wiki_root,
+        raw_store=raw_root,
+        bound="llm_calls",
+        detail="d",
+        violations=3,
+    )
+    assert (wiki_root / record["quarantine_path"]).exists()
+    assert [r["id"] for r in list_pending_quarantine(wiki_store=wiki_root)] == [record["id"]]
+    assert [r["id"] for r in list_pending_quarantine(wiki_root=wiki_root)] == [record["id"]]
+    release_quarantine(wiki_store=wiki_root, raw_store=raw_root, quarantine_id=record["id"])
+    assert raw.path.exists()
+
+
+def test_a_wiki_directory_may_not_be_given_twice(tmp_path: Path) -> None:
+    _raw_root, wiki_root, _raw = _make_tree(tmp_path)
+    with pytest.raises(TypeError):
+        read_quarantine_ledger(wiki_root, wiki_root=wiki_root)
+    with pytest.raises(TypeError):
+        read_quarantine_ledger()
+
+
+def test_a_raw_file_reached_through_a_symlink_keeps_its_relative_key(tmp_path: Path) -> None:
+    """A live store spells its raw directory by its resolved path; the key is the same."""
+    from types import SimpleNamespace
+
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        kr, raw, store = _store_above_the_wiki(tmp_path)
+        try:
+            link = tmp_path / "link"
+            link.symlink_to(kr, target_is_directory=True)
+            nested = kr / "raw" / "auto-memory" / "deep"
+            nested.mkdir()
+            member = nested / "n.md"
+            member.write_text("text\n", encoding="utf-8")
+            via_link = SimpleNamespace(
+                path=link / "raw" / "auto-memory" / "deep" / "n.md",
+                ref="auto-memory/deep/n.md",
+                source="auto-memory",
+            )
+            record = quarantine_file(
+                via_link,
+                wiki_root=kr / "wiki",
+                raw_root=kr / "raw",
+                bound="bytes",
+                detail="d",
+                violations=2,
+            )
+            assert record["original_path"] == "auto-memory/deep/n.md"
         finally:
             close = getattr(store, "close", None)
             if callable(close):

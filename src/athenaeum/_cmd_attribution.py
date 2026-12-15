@@ -91,6 +91,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for
@@ -309,7 +310,14 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_name: str) -> Any:
+def _merge_proposer(
+    store: storage.StoreArg,
+    suspect_id: str,
+    owner_name: str,
+    target_name: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Any:
     """Build the L4 adapter from the executor's ``propose_merge`` onto
     ``pending_merges.write_pending_merge``.
 
@@ -345,9 +353,13 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
     from athenaeum.pending_merges import resolve_target_page, write_pending_merge
     from athenaeum.storage import content_reader_for, load_entity_index
 
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
-        index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+        index = load_entity_index(wiki_dir, reader=content_reader_for(wiki_dir.parent))
         owner_page = index.get_by_uid(owner_uid)
         sources = [
             str(path)
@@ -364,10 +376,10 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
         # owner's own page is still the right content to carry into the new
         # canonical, and ``_cmd_place`` has already refused a uid with no
         # page at all, so the empty fallback is unreachable.
-        fold_target = resolve_target_page(owner_name, wiki_root) or owner_page
+        fold_target = resolve_target_page(owner_name, wiki_dir) or owner_page
         draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
         return write_pending_merge(
-            wiki_root / "_pending_merges.md",
+            wiki_dir / "_pending_merges.md",
             merge_target_name=owner_name,
             display_name=owner_name,
             sources=sources,

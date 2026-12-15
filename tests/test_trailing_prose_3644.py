@@ -344,6 +344,9 @@ def _args(**kw: object) -> argparse.Namespace:
         limit=None,
     )
     base.update(kw)
+    if base.get("wiki_root") is not None and base.get("knowledge_root") is None:
+        # One store owns one wiki: --wiki-root needs its --knowledge-root (athenaeum#3646).
+        base["knowledge_root"] = Path(str(base["wiki_root"])).parent
     return argparse.Namespace(**base)
 
 
