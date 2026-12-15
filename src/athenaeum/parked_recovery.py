@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
+
 log = logging.getLogger(__name__)
 
 
@@ -98,22 +100,41 @@ def _safe_raw_target(raw_path: str) -> str:
     return rel.as_posix()
 
 
-def _raw_present(knowledge_root: Path, name: str) -> bool:
+def _raw_present(
+    store: storage.StoreArg,
+    name: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> bool:
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import BackendKeyError, dir_view
 
     try:
-        return dir_view(knowledge_root).files.meta(name) is not None
+        return dir_view(knowledge_dir).files.meta(name) is not None
     except BackendKeyError as exc:
         raise RecoveryError("manifest raw_path escapes the raw/ tree") from exc
 
 
-def _write_raw(knowledge_root: Path, name: str, data: bytes) -> bool:
+def _write_raw(
+    store: storage.StoreArg,
+    name: str,
+    data: bytes,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> bool:
     """Create *name* with *data*; ``False`` when the file appeared in the meantime."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import BackendKeyError, ConflictError, dir_view
 
     try:
         # The old ``write_bytes`` created the file under the umask (0644).
-        dir_view(knowledge_root).files.put(name, data, expect=None, mode=0o644)
+        dir_view(knowledge_dir).files.put(name, data, expect=None, mode=0o644)
     except ConflictError:
         return False
     except BackendKeyError as exc:
@@ -137,11 +158,19 @@ def _git_show(repository: Any, commit: str, raw_path: str) -> bytes | None:
     return None
 
 
-def _history(knowledge_root: Path) -> Any:
+def _history(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Any:
     """The knowledge root's git history, or ``None`` when it has none."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import repository
 
-    return repository(knowledge_root)
+    return repository(knowledge_dir)
 
 
 def _load_state(path: Path) -> set[str]:
@@ -171,13 +200,18 @@ def _save_state(path: Path, tracked: set[str]) -> None:
 
 
 def restore_raw_files(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     rows: list[ManifestRow],
     state_path: Path,
     *,
     apply: bool,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """Phase ``restore``. Returns counts (see the module docstring)."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     counts = {
         "restored": 0,
         "already_present": 0,
@@ -189,7 +223,7 @@ def restore_raw_files(
     looked_up = False
     for row in rows:
         target = _safe_raw_target(row.raw_path)
-        if _raw_present(knowledge_root, target):
+        if _raw_present(knowledge_dir, target):
             counts["already_present"] += 1
             tracked.add(row.question_id)
             continue
@@ -197,12 +231,12 @@ def restore_raw_files(
             counts["needs_refetch"] += 1
             continue
         if not looked_up:
-            repo, looked_up = _history(knowledge_root), True
+            repo, looked_up = _history(knowledge_dir), True
         data = _git_show(repo, row.last_commit, row.raw_path)
         if data is None:
             counts["not_in_git"] += 1
             continue
-        if apply and not _write_raw(knowledge_root, target, data):
+        if apply and not _write_raw(knowledge_dir, target, data):
             # Someone created the file since the check: nothing was written here.
             counts["already_present"] += 1
             tracked.add(row.question_id)
@@ -216,14 +250,19 @@ def restore_raw_files(
 
 
 def resolve_recovered(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     pending_path: Path,
     rows: list[ManifestRow],
     state_path: Path,
     *,
     apply: bool,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """Phase ``resolve``: archive tracked questions whose raw file was consumed."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.answers import parse_pending_questions
     from athenaeum.tiers import archive_pending_blocks
 
@@ -240,7 +279,7 @@ def resolve_recovered(
         if pq is None:
             counts["not_open"] += 1
             continue
-        if _raw_present(knowledge_root, _safe_raw_target(row.raw_path)):
+        if _raw_present(knowledge_dir, _safe_raw_target(row.raw_path)):
             counts["awaiting_ingest"] += 1
             continue
         counts["closed"] += 1
