@@ -65,12 +65,13 @@ import logging
 import random
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum import storage
+from athenaeum import access, storage
 from athenaeum.config import (
     StructuredUpsertSpec,
     resolve_push_branch,
@@ -82,6 +83,7 @@ from athenaeum.models import generate_uid, parse_frontmatter
 from athenaeum.page_merge import merge_page
 from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_records
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     LEASE_HELD,
     LEASE_TAKEN,
     AccessDenied,
@@ -136,6 +138,8 @@ __all__ = [
     "answer_held_decision",
     "integrate_remote",
     "make_held_filer",
+    "declaration_pull_guard",
+    "note_pulled_declarations",
     "plan_repo_syncs",
     "push_after_compile",
     "resolve_sync_mode",
@@ -160,10 +164,12 @@ HELD_STORE_FILE = "store-file"
 HELD_UNREGISTERED = "unregistered-path"
 HELD_CONTESTED = "contested"
 HELD_RECORD = "record"
+HELD_ARRIVAL = "arrival"
 BLOCK_UNRELATED = "unrelated-histories"
 BLOCK_UID_COLLISION = "uid-collision"
 BLOCK_FETCH = "fetch-failed"
 BLOCK_DIRTY = "uncommitted-changes"
+BLOCK_ARRIVAL = "arrival-unrecorded"
 
 _NONE_BLOB = "none"
 
@@ -265,6 +271,11 @@ class SyncSettings:
     #: Files one held page as a decision and returns its id (``None`` when it could
     #: not be). ``None`` here means no decision is filed (athenaeum#2995).
     file_held: HeldFiler | None = None
+    #: Checks one remote-changed raw item of a separately held store:
+    #: ``(repo-relative path, remote bytes, blob id) -> (verdict, reason)`` for an item
+    #: that is not accepted, ``None`` otherwise. ``None`` here is today's behaviour: no
+    #: arrival check (athenaeum#3300, :func:`athenaeum.access.arrival.arrival_checker`).
+    arrival: access.arrival.ArrivalCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -637,11 +648,15 @@ def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateRes
     if repo.is_ancestor(tip, local_rev):
         return IntegrateResult("up-to-date")
     if repo.is_ancestor(local_rev, tip):
+        arrived = set(repo.changed_paths(local_rev, tip))
+        if not _note_declaration_arrivals(repo, local_rev, tip):
+            return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
         try:
             repo.fast_forward(tip)
         except HistoryError:
             return IntegrateResult("blocked", reason=BLOCK_DIRTY)
-        return IntegrateResult("fast-forward", commit=tip)
+        held = _arrival_held(repo, tip, arrived, cfg)
+        return IntegrateResult("fast-forward", commit=tip, held=tuple(held))
     ancestor = repo.merge_base(local_rev, tip)
     if ancestor is None:
         return IntegrateResult("blocked", reason=BLOCK_UNRELATED)
@@ -691,6 +706,8 @@ def _merge(
 ) -> IntegrateResult:
     local_changed = set(repo.changed_paths(ancestor, local))
     remote_changed = set(repo.changed_paths(ancestor, tip))
+    if not _note_declaration_arrivals(repo, ancestor, tip):
+        return IntegrateResult("blocked", reason=BLOCK_ARRIVAL)
     specs = resolve_structured_upsert(dict(cfg.config) if cfg.config is not None else None)
 
     final: dict[str, bytes | None] = {}  # merged content of every path either side changed
@@ -781,6 +798,8 @@ def _merge(
         both_pages,
     )
 
+    held.extend(_arrival_held(repo, tip, remote_changed, cfg))
+
     _validate(repo, local, tip, final, both_pages, held, page_lines, roots, cfg.config)
 
     # One uid still on two pages either side changed (§7.4 could not settle it: the uid
@@ -816,6 +835,188 @@ def _merge(
         pages_changed_both=uids,
         reminted=tuple(reminted),
         erased=tuple(erased),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Arrival checks and the store declaration (athenaeum#3300)
+# ---------------------------------------------------------------------------
+
+
+_DECLARATION_GLOB = "**/_store/access.yaml"
+
+
+def _is_declaration(path: str) -> bool:
+    """Whether *path* is a store declaration, whatever its case: on a case-insensitive
+    filesystem ``_store/Access.yaml`` is read as the declaration."""
+    return tuple(part.casefold() for part in PurePosixPath(path).parts[-2:]) == (
+        "_store",
+        "access.yaml",
+    )
+
+
+def _scope_of(surface: Path) -> str:
+    """The key a surface's declaration pin and arrivals live under.
+
+    Folded for case and Unicode normalisation, so the spelling history gives the
+    directory (``Wiki/``) and the one the install configures (``wiki/``) are one key on a
+    volume that reads them as one directory.
+    """
+    resolved = str(storage_local.probe(surface).resolved)
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", resolved).casefold())
+
+
+def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
+    """The key the pin of the declaration at *declaration_path* (in the repository) lives under."""
+    return _scope_of(repo_root / PurePosixPath(declaration_path).parent.parent)
+
+
+def _declaration_versions(
+    repo: Repository, base: str | None, tip: str
+) -> list[tuple[str, bytes | None]]:
+    """Every ``_store/access.yaml`` version in ``base..tip`` as ``(path, bytes)``.
+
+    ``None`` bytes is a deletion. Each commit of the range that touches a declaration
+    is read, side branches included, so a version the range later changed again or
+    reverted is listed too (a path compared only at *tip* would miss it). A *base* of
+    ``None`` is a repository with no commit yet: the whole history of *tip*.
+    """
+    out: list[tuple[str, bytes | None]] = []
+    for rev, path in repo.commits_touching(base, tip, _DECLARATION_GLOB):
+        if _is_declaration(path):
+            out.append((path, _read_at(repo, rev, path)))
+    return out
+
+
+def _note_declaration_arrivals(repo: Repository, base: str | None, tip: str) -> bool:
+    """Record each ``_store/access.yaml`` version in ``base..tip``, before it can reach the tree.
+
+    A deletion is recorded as an arrival too, so the absence is never read as a local
+    edit. The receiver's own pin decides which declaration is authority
+    (:func:`athenaeum.access.arrival.trusted_declaration`); a version recorded here as
+    arrived is never taken as one. ``False`` when a record could not be made: the
+    integrate must then not touch the tree.
+
+    What is recorded is the blob's bytes, so first pin the checkout to write them: an
+    in-tree ``.gitattributes`` must not make the file on disk differ from the recording.
+    """
+    try:
+        repo.pin_checkout_bytes(_DECLARATION_GLOB)
+    except Exception as exc:  # noqa: BLE001 - fail closed: an unpinned checkout is not recorded
+        log.warning("athenaeum sync: checkout of %s not pinned: %s", repo.root, exc)
+        return False
+    try:
+        versions = _declaration_versions(repo, base, tip)
+    except HistoryError as exc:
+        log.warning("athenaeum sync: store declarations in %s not read: %s", repo.root, exc)
+        return False
+    for path, data in versions:
+        try:
+            access.arrival.record_declaration_arrival(_declaration_scope(repo.root, path), data)
+        except access.arrival.ArrivalError as exc:
+            log.warning("athenaeum sync: %s in %s not applied: %s", path, repo.root, exc)
+            return False
+    return True
+
+
+def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
+    """Why a plain ``git pull --ff-only`` of the fetched *tip* must not run, or ``None``.
+
+    Call it after the fetch and before the pull (athenaeum#3300). It refuses when an
+    incoming ``_store/access.yaml`` has uncommitted local changes (the pull's autostash
+    would merge the two into bytes that match no recorded version), and otherwise records
+    every ``_store/access.yaml`` version in the incoming range (``HEAD..tip``) as arrived,
+    refusing when a record cannot be made. The answer is a reason to log; ``None`` means
+    go ahead.
+    """
+    try:  # before anything can be checked out under pushed attributes
+        repo.pin_checkout_bytes(_DECLARATION_GLOB)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        log.warning("athenaeum sync: checkout of %s not pinned: %s", repo.root, exc)
+        return "the checkout of store declarations could not be pinned"
+    head = repo.head()  # ``None`` for a repository with no commit: everything is incoming
+    if head is not None and repo.is_ancestor(tip, head):
+        return None
+    try:
+        incoming = sorted({p for p, _ in _declaration_versions(repo, head, tip)})
+    except HistoryError:
+        return "the incoming store declarations could not be read"
+    dirty = repo.uncommitted(incoming) if incoming else []
+    if dirty:
+        return (
+            f"{', '.join(dirty)} has uncommitted local changes and the incoming range "
+            "changes it; commit or discard them first"
+        )
+    if not _note_declaration_arrivals(repo, head, tip):
+        return "an incoming store declaration was not recorded"
+    return None
+
+
+def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
+    """Record every ``_store/access.yaml`` version between *old_head* and the new ``HEAD``.
+
+    For after a pull has landed, as a check. The pull merges the tip that
+    :func:`declaration_pull_guard` fetched and recorded, so this finds nothing new unless the
+    pull brought more than that tip (a hook, a rewritten ref). ``False`` when a record could not
+    be made; the file is then already in the tree and unrecorded.
+    """
+    new_head = repo.head()
+    if new_head is None or new_head == old_head:
+        return True
+    return _note_declaration_arrivals(repo, old_head, new_head)
+
+
+def _is_raw_item(path: str, roots: tuple[PageRoot, ...]) -> bool:
+    """A ``.md`` / ``.jsonl`` file that is neither a page, a record, derived, nor engine state."""
+    pure = PurePosixPath(path)
+    return (
+        pure.suffix in (".md", ".jsonl")
+        and not pure.name.startswith("_")
+        and _classify(path, roots)[0] == "unregistered"
+    )
+
+
+def _arrival_held(
+    repo: Repository, tip: str, changed: set[str], cfg: SyncSettings
+) -> list[HeldItem]:
+    """One ``arrival`` :class:`HeldItem` for each remote-changed raw item that is not accepted.
+
+    Reads each item at the remote tip. The bytes land in the tree as usual: nothing is
+    rewritten or removed. Reasons are ``(verdict, reason)``; blob ids only.
+    """
+    check = cfg.arrival
+    if check is None:
+        return []
+    out: list[HeldItem] = []
+    for path in sorted(changed):
+        if not _is_raw_item(path, cfg.page_roots):
+            continue
+        data = _read_at(repo, tip, path)
+        if data is None:
+            continue
+        blob = _blob_at(repo, tip, path)
+        try:
+            judged = check(path, data, blob)
+        except Exception:  # noqa: BLE001 - a failing check holds the item; it never ends the sync
+            log.warning("athenaeum sync: arrival check of %s failed", path)
+            judged = ("quarantined", "check-failed")
+        if judged is not None:
+            out.append(
+                HeldItem(HELD_ARRIVAL, judged, remote=blob or _NONE_BLOB, path=path)
+            )
+    return out
+
+
+def _load_trusted_declaration(root: Path) -> StoreDeclaration | StoreDeclarationInvalid | None:
+    """The declaration this install trusts at surface *root*: its pin, never an arrived file.
+
+    Applies to every store. A file in the tree that is not a recorded arrival is pinned and
+    used; one that is a recorded arrival gives the earlier pin, or no declaration when
+    there is none.
+    """
+    scope = _scope_of(root)
+    return load_store_declaration(
+        root, trust=lambda raw: access.arrival.trusted_declaration(scope, raw)
     )
 
 
@@ -1352,7 +1553,9 @@ def _answer_held_decision(
         raise HeldDecisionRefused(
             "not_pending", f"{decision_id} is not a pending held-page decision"
         )
-    if mounts is not None and "answer" not in _rights(store_id, mounts, asserter):
+    if mounts is not None and "answer" not in _rights(
+        store_id, mounts, asserter, load=_load_trusted_declaration
+    ):
         raise HeldDecisionRefused("not_allowed", f"this install may not answer for {store_id}")
     if answer not in HELD_ANSWERS:
         raise HeldDecisionRefused("bad_answer", f"answer must be one of {', '.join(HELD_ANSWERS)}")
@@ -1579,8 +1782,11 @@ def plan_repo_syncs(
 ) -> list[RepoSyncPlan]:
     """One plan per git repository that holds a writable surface and has a remote.
 
-    The declaration is the first one found at a held surface's root
-    (``_store/access.yaml``); the local narrowing is the most restrictive
+    The declaration is the first one found at a writable surface's root
+    (``_store/access.yaml``), read through this install's pin
+    (:func:`athenaeum.access.arrival.trusted_declaration`), never the file as it arrived by
+    sync; this applies to every store, whether or not its policy block says ``held``. The
+    local narrowing is the most restrictive
     ``sync_mode`` among the repository's adapters. A repository with no
     declaration resolves to ``fast_forward``, so a caller acts only on the plans
     whose ``decision.integrate`` is true and reports ``decision.local_ignored``.
@@ -1603,6 +1809,7 @@ def plan_repo_syncs(
         if not writable or not opened.capabilities_for(writable[0]).has_remote:
             continue
         roots: list[PageRoot] = []
+        raw_roots: list[tuple[str, str]] = []  # where a surface's raw items land (not pages)
         declaration: StoreDeclaration | StoreDeclarationInvalid | None = None
         local_modes: set[str] = set()
         for name in writable:
@@ -1615,8 +1822,23 @@ def plan_repo_syncs(
             except ValueError:
                 continue
             roots.append(PageRoot("" if rel == "." else rel, name))
+            if name == DEFAULT_ADAPTER_NAME:
+                # The default location keeps its raw items in ``raw/`` beside its ``wiki/``
+                # page root, not under it (athenaeum#3300).
+                try:
+                    raw_rel = (
+                        storage_local.probe(
+                            root_path / storage.KNOWLEDGE_ROOT_LAYOUT["raw"].directory
+                        ).resolved.relative_to(
+                            storage_local.probe(repo).resolved
+                        )
+                    ).as_posix()
+                except ValueError:
+                    pass
+                else:
+                    raw_roots.append(("" if raw_rel == "." else raw_rel, name))
             if declaration is None:
-                declaration = load_store_declaration(root)
+                declaration = _load_trusted_declaration(root)
             if adapter.sync_mode:
                 local_modes.add(adapter.sync_mode)
         local = (
@@ -1635,7 +1857,16 @@ def plan_repo_syncs(
                     else _current_branch(repo)
                 ),
                 decision=decision,
-                settings=SyncSettings(page_roots=tuple(roots), config=config, remote=remote),
+                settings=SyncSettings(
+                    page_roots=tuple(roots),
+                    config=config,
+                    remote=remote,
+                    arrival=access.arrival.arrival_checker(
+                        config,
+                        root_path,
+                        [(r.rel, r.surface) for r in roots] + raw_roots,
+                    ),
+                ),
             )
         )
     return plans

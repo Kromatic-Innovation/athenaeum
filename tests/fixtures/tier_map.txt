@@ -94,6 +94,7 @@ _yesno_worker 3 provider
 access 3 access
 access.acts 3 access
 access.admin 3 access
+access.arrival 3 access
 access.audit 3 access
 access.authorization 3 access
 access.conformance 3 access
@@ -119,6 +120,7 @@ access.providers 3 access
 access.providers.base 3 access
 access.providers.local 3 access
 access.providers.oidc 3 access
+access.signing 3 access
 access.source 3 access
 access.vocab 0 foundation
 access.writers 3 access

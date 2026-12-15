@@ -350,12 +350,11 @@ def _merge_proposer(
     ``same-entity`` ruling is for — the alias bookkeeping and the source
     tombstone — and leaves the body alone.
     """
-    from athenaeum.pending_merges import resolve_target_page, write_pending_merge
+    from athenaeum.pending_merges import _wiki_store_of, resolve_target_page, write_pending_merge
     from athenaeum.storage import content_reader_for, load_entity_index
 
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
 
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
@@ -391,6 +390,7 @@ def _merge_proposer(
             draft_merged_body=draft_merged_body,
             confidence=1.0,
             write_kind=None,  # derived (athenaeum#748) — never taken from the caller
+            store=_wiki_store_of(res),
         )
 
     return _propose

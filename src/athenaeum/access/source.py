@@ -7,16 +7,23 @@ written here and nowhere else. :class:`AccessStamper` is the storage facade's
 athenaeum#3239); :func:`stamper` builds one and :func:`athenaeum.access.authorizing`
 installs it for every store an entry point opens.
 
-The label has two parts, and this module writes only the first.
+The label has up to three parts; this module writes the first two.
 
 **Core** (immutable once written): ``v``, ``request_id``, ``signed_at``,
 ``store_id`` (``intake:<directory>`` for a drop), ``transport``; ``submitter``,
 ``on_behalf_of``, ``asserter{principal, kind, authorship}`` and ``originator``;
 ``host``, ``model``, ``device``; ``content_digest``. A field with no value is left
-out. ``writer_seq`` is held separately by a store that keeps one and is not written
-here. What a caller used to pass as ``_asserter``, ``_on_behalf_of`` or ``_model``
-is copied from the item's own frontmatter into ``declared``
-(:func:`athenaeum.provenance.declared_claims`): it is what the caller said.
+out. ``writer_seq`` is part of the signed block, not of this core. What a caller used
+to pass as ``_asserter``, ``_on_behalf_of`` or ``_model`` is copied from the item's own
+frontmatter into ``declared`` (:func:`athenaeum.provenance.declared_claims`): it is what
+the caller said.
+
+**Signed block** (``signed``): only on an item of a separately held store (a store whose
+block in the local policy has ``held: true``). It carries the signed core of the record,
+the installation's public key and the signature (:func:`athenaeum.access.signing.sign_record`,
+athenaeum#3300); the core repeats ``store_id``, ``signed_at``, ``content_digest`` and
+``request_id`` of this label and adds the installation fingerprint and ``writer_seq``.
+A revoked key leaves the block out. :meth:`AccessStamper.carry` keeps it with the core.
 
 **Envelope** (``filed``, ``arrival``): written by receivers and routing, never here.
 
@@ -60,6 +67,7 @@ from typing import Any
 import yaml
 
 from athenaeum.access.policy import Policy, PolicyError, load_policy
+from athenaeum.access.signing import sign_record
 from athenaeum.access.vocab import AsserterKind, Authorship
 from athenaeum.models import asserter_identity_key, parse_frontmatter, render_frontmatter
 from athenaeum.provenance import declared_claims
@@ -367,7 +375,17 @@ class AccessStamper:
             "declared": declared or None,
             "content_digest": _digest(clean, jsonl),
         }
-        return {k: v for k, v in label.items() if v is not None}
+        label = {k: v for k, v in label.items() if v is not None}
+        if self._held(label["store_id"]):
+            signed = sign_record(label)
+            if signed is not None:
+                label["signed"] = signed
+        return label
+
+    def _held(self, store_id: str) -> bool:
+        """Whether *store_id* is a store of the local policy with ``held: true``."""
+        policy = self._policy
+        return isinstance(policy, Policy) and policy.stores.get(store_id, {}).get("held") is True
 
     def _who(self, context: RequestContext, location: str, name: str) -> dict[str, Any]:
         """Who submitted the item and how well that is known, from its caller."""

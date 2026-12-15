@@ -155,6 +155,7 @@ wa1-config,tests/test_3460_removed_key_compile.py
 wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
+wb19-sync-federation,tests/test_access_arrival.py
 wb19-sync-federation,tests/test_access_authorizer.py
 wb19-sync-federation,tests/test_access_break_glass.py
 wb19-sync-federation,tests/test_access_cross_store.py
@@ -431,6 +432,7 @@ wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
 wx-shared,tests/test_hook_examples_guard.py
 wx-shared,tests/test_hook_group_matcher.py
+wb27-cli-ledgers,tests/test_hubs_store_forwarding_3919.py
 wb05-mcp-memory,tests/test_identity_provider.py
 wx-shared,tests/test_import_budget.py
 wx-shared,tests/test_import_graph_acyclic.py
