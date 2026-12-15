@@ -2287,3 +2287,82 @@ def test_module_docstring_references_model_constants_not_literals() -> None:
     # The drifted literal (and its classify sibling) are gone from the docstring.
     assert "claude-sonnet-4-6" not in doc
     assert "claude-haiku-4-5-20251001" not in doc
+
+
+# ---------------------------------------------------------------------------
+# Store-reference rename (athenaeum#3917): a converted root parameter takes a
+# store, a path in the same position, or the old keyword, and runs on the
+# directory the old parameter named.
+# ---------------------------------------------------------------------------
+
+
+class TestStoreArgument:
+    def test_rebuild_index_same_for_store_path_and_old_keyword(
+        self, store: object, tmp_path: Path
+    ) -> None:
+        from athenaeum.librarian import rebuild_index
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir(exist_ok=True)
+        (wiki / "a.md").write_text("---\nuid: a1\nname: Alpha\ntype: person\n---\n")
+        outputs = []
+        for call in (
+            lambda: rebuild_index(store),
+            lambda: rebuild_index(wiki),
+            lambda: rebuild_index(wiki_root=wiki),
+        ):
+            (wiki / "_index.md").unlink(missing_ok=True)
+            call()
+            outputs.append((wiki / "_index.md").read_text())
+        assert all("[Alpha](a.md)" in text for text in outputs)
+        assert len(set(outputs)) == 1
+
+    def test_store_and_old_keyword_together_are_refused(self, store: object) -> None:
+        from athenaeum.librarian import rebuild_index
+
+        with pytest.raises(TypeError, match="not both"):
+            rebuild_index(store, wiki_root=Path("elsewhere"))
+
+    def test_wiki_under_an_unmounted_directory_of_an_open_store(
+        self, store: object, tmp_path: Path
+    ) -> None:
+        """A wiki at <root>/knowledge/wiki of a store open at <root> is its own directory."""
+        from athenaeum.librarian import _load_quarantine_candidates, _raw_target_ref
+
+        wiki = tmp_path / "knowledge" / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "_quarantine_candidates.json").write_text(
+            '{"files": {"raw/x.md": {"violations": 2}}}'
+        )
+        assert _load_quarantine_candidates(wiki) == {"raw/x.md": {"violations": 2}}
+        raw = tmp_path / "knowledge" / "raw"
+        raw.mkdir()
+        assert _raw_target_ref(raw, raw / "s" / "x.md") == "s/x.md"
+
+    def test_wiki_and_raw_with_no_store_open(self, tmp_path: Path) -> None:
+        from athenaeum.librarian import _load_quarantine_candidates, resolve_raw_targets
+
+        assert _load_quarantine_candidates(tmp_path / "wiki") == {}
+        raw = tmp_path / "raw"
+        (raw / "s").mkdir(parents=True)
+        (raw / "s" / "x.md").write_text("x")
+        expected = ([(raw / "s" / "x.md").resolve()], [])
+        assert resolve_raw_targets(raw, ["s/*.md"]) == expected
+        assert resolve_raw_targets(raw_root=raw, targets=["s/*.md"]) == expected
+
+    def test_raw_target_ref_degrades_on_a_refused_path(
+        self, store: object, tmp_path: Path
+    ) -> None:
+        """A path the seam refuses gives the bare path, as any other failure there does."""
+        from athenaeum.librarian import _raw_target_ref
+
+        inside = tmp_path / "raw" / "deeper"
+        assert _raw_target_ref(inside, tmp_path / "raw" / "x.md") == str(
+            tmp_path / "raw" / "x.md"
+        )
+
+    def test_required_arguments_after_a_converted_one_stay_required(self) -> None:
+        from athenaeum.librarian import resolve_raw_targets
+
+        with pytest.raises(TypeError, match="'targets'"):
+            resolve_raw_targets(raw_root=Path("raw"))
