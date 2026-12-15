@@ -30,9 +30,12 @@ hides unadopted files from ``raw.list`` and leaves them out of ``history.commit`
 
 **Vault layout.** A vault location holds its records in the ``pages`` namespace
 of its backend at ``sensitivity/<class>/<record id>.md``, which is the path they
-have always been written to (:func:`vault_record_key`); the off-corpus ledger
-shard is ``_verdicts/<month>.jsonl`` there too (:func:`off_corpus_ledger_key`).
-Nothing moves on disk (athenaeum#3227 relocates).
+have always been written to (:func:`unowned_record_key`, alias :func:`vault_record_key`);
+the off-corpus ledger shard is ``_verdicts/<month>.jsonl`` there too
+(:func:`off_corpus_ledger_key`). A record owned by a page has a second form,
+``records/<page type>/<uid>/<record id>.md`` (:func:`owner_record_key`, athenaeum#3664);
+this module only builds and validates that key, and nothing writes it yet. Nothing moves
+on disk (athenaeum#3227 relocates).
 
 Layering: the storage seam (tier 3). It must not import an access module or
 :mod:`athenaeum.sensitivity_routing`.
@@ -102,6 +105,8 @@ __all__ = [
     "AdoptionReport",
     "Classifier",
     "OFF_CORPUS_LEDGER_DIR",
+    "OWNED_RECORD_DIR",
+    "PageOwner",
     "REVEALED_MARK",
     "RawScreening",
     "ScreenJob",
@@ -114,11 +119,13 @@ __all__ = [
     "ledger_filename",
     "needs_processing",
     "off_corpus_ledger_key",
+    "owner_record_key",
     "out_of_scope_sources",
     "refuse_revealed",
     "routing_enabled",
     "rules_configured",
     "screen_ledger",
+    "unowned_record_key",
     "vault_read_targets",
     "vault_record_key",
     "whole_page_types",
@@ -126,6 +133,8 @@ __all__ = [
 
 #: The directory under a vault location's root every record lives in.
 VAULT_RECORD_DIR = "sensitivity"
+#: The directory a page-owned record lives in, ``records/<page type>/<uid>/<id>.md``.
+OWNED_RECORD_DIR = "records"
 #: The off-corpus verdict-ledger shard's directory under the off-corpus root.
 OFF_CORPUS_LEDGER_DIR = "_verdicts"
 
@@ -279,9 +288,46 @@ def out_of_scope_sources(config: dict[str, Any] | None) -> frozenset[str]:
 # ---------------------------------------------------------------------------
 
 
-def vault_record_key(sensitivity_class: str, record_id: str) -> Key:
-    """The key of a vault record: ``pages:sensitivity/<class>/<id>.md`` in its location."""
+def unowned_record_key(sensitivity_class: str, record_id: str) -> Key:
+    """The key of a record no page owns: ``pages:sensitivity/<class>/<id>.md`` in its location."""
     return Key("pages", f"{VAULT_RECORD_DIR}/{sensitivity_class}/{record_id}.md")
+
+
+#: The long-standing name of :func:`unowned_record_key`.
+vault_record_key = unowned_record_key
+
+#: Canonical page-type grammar: lowercase, starts with a letter (so ``_schema`` is refused), at
+#: most 64 characters; case can never make two spellings of one type on a case-sensitive disk.
+_PAGE_TYPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_OWNER_UID_RE = re.compile(r"^(?:[0-9a-f]{8}|[0-9a-f]{16})$")
+_RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+@dataclass(frozen=True)
+class PageOwner:
+    """The page a vault record belongs to: its page type and uid, both validated.
+
+    Neither value is ever joined into a path unchecked, so ``..`` or a separator in a
+    page's frontmatter cannot build a key outside ``records/`` (athenaeum#3664).
+    """
+
+    page_type: str
+    uid: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.page_type, str) or not _PAGE_TYPE_RE.fullmatch(self.page_type):
+            raise ScreeningError(f"{self.page_type!r} is not a page type a record can be owned by")
+        if not isinstance(self.uid, str) or not _OWNER_UID_RE.fullmatch(self.uid):
+            raise ScreeningError(f"{self.uid!r} is not a page uid (8 or 16 lowercase hex)")
+
+
+def owner_record_key(owner: PageOwner, record_id: str) -> Key:
+    """The key of a record owned by a page: ``pages:records/<page type>/<uid>/<id>.md``."""
+    if not isinstance(owner, PageOwner):
+        raise ScreeningError("a record owner must be a PageOwner")
+    if not isinstance(record_id, str) or not _RECORD_ID_RE.fullmatch(record_id):
+        raise ScreeningError(f"{record_id!r} is not a record id (32 lowercase hex)")
+    return Key("pages", f"{OWNED_RECORD_DIR}/{owner.page_type}/{owner.uid}/{record_id}.md")
 
 
 def off_corpus_ledger_key(month: str) -> Key:

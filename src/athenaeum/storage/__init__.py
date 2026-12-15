@@ -58,6 +58,7 @@ __all__ = [
     "as_indexed_surface",
     "content_reader_for",
     "is_page_authorized_at",
+    "is_vault_record_name",
     "available_adapters",
     "configured_excluded_fields",
     "configured_excluded_read_mapping",
@@ -473,6 +474,7 @@ _FACADE = "athenaeum.storage.facade"
 #: ``lock: RunLock`` annotation keeps working.
 _WAVE_NAMES: dict[str, str] = {
     "ARTIFACT_REGISTRY": "athenaeum.storage.registry",
+    "is_vault_record_name": "athenaeum.storage.registry",
     "HistoryError": "athenaeum.storage.backends.gitexec",
     # Read-only: whether git hooks and commit signing run for a store, resolved in
     # gitexec's order (env, config override, registered repo, default off). The init
