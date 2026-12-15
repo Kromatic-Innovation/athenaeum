@@ -231,7 +231,6 @@ context,record_context_push,legacy_path,1
 context,record_context_push,param:wiki_root,1
 context,record_context_skip,legacy_path,1
 context,record_context_skip,param:wiki_root,1
-contradictions,_parse_response,legacy_path,1
 contradictions,_parse_response,param:wiki_root,1
 contradictions,detect_contradictions,param:wiki_root,1
 convergence,_demand_series,legacy_path,1
