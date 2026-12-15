@@ -337,7 +337,7 @@ class TestAC2AnswersLaneClassification:
 
         assert count == 0, "a refused answer is not ingested"
         assert report.erasure_refused == 1
-        assert not (raw_root / "answers").exists() or not list((raw_root / "answers").glob("*"))
+        assert list((raw_root / "answers").rglob("*")) == []
         assert list(knowledge_root.rglob("*.md")) == [pending_path], (
             "nothing about the answer landed in the corpus or raw intake"
         )
