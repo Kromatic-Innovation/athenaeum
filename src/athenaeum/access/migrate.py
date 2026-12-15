@@ -1193,7 +1193,9 @@ def apply_migration(
         failed: list[str] = []
         try:
             if previous is None:
-                local.remove_config(knowledge_root)
+                # The store's marker stays (athenaeum#3646): a store root without its
+                # athenaeum.yaml would no longer refuse unbound writes under it.
+                local.write_config(knowledge_root, local.STORE_MARKER_CONFIG)
             else:
                 local.write_config(knowledge_root, previous)
         except Exception as exc:  # noqa: BLE001 - reported below, with the pages

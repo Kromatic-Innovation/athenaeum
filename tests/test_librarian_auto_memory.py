@@ -1695,7 +1695,10 @@ def _seed_clean_verdict(knowledge_root: Path, member_a: Path, member_b: Path) ->
     entry = build_verdict_entry(
         id_a, id_b, "duplicate", basis=Basis(), decided_by="comparator"
     )
-    with RunLock(knowledge_root) as lock:
+    from athenaeum.store_decisions import open_store_scope
+
+    # The verdict ledger is store content: seeded under the store (athenaeum#3646).
+    with RunLock(knowledge_root) as lock, open_store_scope(knowledge_root):
         append_verdict(wiki_root, entry, lock=lock)
 
 

@@ -81,6 +81,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from athenaeum import storage
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
 from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
@@ -1012,14 +1013,22 @@ def _install_fix(extra: str) -> str:
     return f'pip install "athenaeum[{extra}]"'
 
 
-def _explicit_search_backend(knowledge_root: Path) -> str | None:
+def _explicit_search_backend(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
     """The ``search_backend`` value written in ``athenaeum.yaml`` itself, or
     ``None`` when the key is absent (``load_config`` merges the shipped
     default in, so the merged config cannot tell the two apart)."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     import yaml
 
     try:
-        data = yaml.safe_load(local.read_config(knowledge_root) or "")
+        data = yaml.safe_load(local.read_config(knowledge_dir) or "")
     except (OSError, local.LocalRefusal, UnicodeDecodeError, yaml.YAMLError):
         return None
     raw = data.get("search_backend") if isinstance(data, dict) else None
@@ -1333,7 +1342,11 @@ def check_schedule_state(
     )
 
 
-def check_page_relations(wiki_root: Path) -> CheckResult:
+def check_page_relations(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> CheckResult:
     """Count of one-sided parent/child page relation pairs (issue
     athenaeum#2535 AC7) -- a ``parent:`` key with no matching ``related``
     row on the named parent, or the reverse. Counts only, no further
@@ -1344,11 +1357,15 @@ def check_page_relations(wiki_root: Path) -> CheckResult:
     check, not a broken install (that is :func:`check_last_compile`'s and
     friends' job, not this one's).
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     from athenaeum.page_relations import count_one_sided_relations
 
-    if not dir_view(wiki_root).present():
+    if not dir_view(wiki_dir).present():
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
-    count = count_one_sided_relations(wiki_root)
+    count = count_one_sided_relations(wiki_dir)
     if count == 0:
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
     return CheckResult(
@@ -1359,7 +1376,11 @@ def check_page_relations(wiki_root: Path) -> CheckResult:
     )
 
 
-def check_merge_rejected_with_targets(wiki_root: Path) -> CheckResult:
+def check_merge_rejected_with_targets(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> CheckResult:
     """A ``merge_rejected_with:`` entry naming no live page (issue
     athenaeum#2546 AC4) -- e.g. the page it named was removed by hand
     outside the fold/rename primitives (both of which keep an old identity
@@ -1374,13 +1395,17 @@ def check_merge_rejected_with_targets(wiki_root: Path) -> CheckResult:
     :func:`athenaeum.declared_relationships.unresolved_merge_rejected_with`,
     so this reuses the one primitive rather than re-deriving the match.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     from athenaeum.declared_relationships import (
         DeclaredRelationshipFacts,
         unresolved_merge_rejected_with,
     )
     from athenaeum.models import parse_frontmatter
 
-    wiki_view = dir_view(wiki_root)
+    wiki_view = dir_view(wiki_dir)
     if not wiki_view.present():
         return CheckResult(
             name="merge_rejected_with_targets", status="ok", detail="0 dangling link(s)"
@@ -1609,7 +1634,12 @@ def check_unmarked_vault_locations(config: dict) -> CheckResult:
     )
 
 
-def check_undeclared_vault_data(config: dict, knowledge_root: Path) -> CheckResult:
+def check_undeclared_vault_data(
+    config: dict,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """FAIL when the installation holds vault data no rule declares (athenaeum#3170).
 
     Both halves: a ``storage.mapping`` entry to a location outside the corpus
@@ -1618,11 +1648,15 @@ def check_undeclared_vault_data(config: dict, knowledge_root: Path) -> CheckResu
     every writing command refuses to start until it is declared. An
     installation with no location outside the corpus in use is "ok".
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import SUGGEST_ROUTES_COMMAND, StorageConfigError
     from athenaeum.vault_declaration import undeclared_report
 
     try:
-        report = undeclared_report(config, knowledge_root)
+        report = undeclared_report(config, knowledge_dir)
     except StorageConfigError as exc:
         return CheckResult("undeclared_vault_data", "skip", f"storage config invalid: {exc}")
     if not report["undeclared"]:
@@ -1646,13 +1680,22 @@ def check_undeclared_vault_data(config: dict, knowledge_root: Path) -> CheckResu
     )
 
 
-def check_storage_history(config: dict, knowledge_root: Path) -> CheckResult:
+def check_storage_history(
+    config: dict,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """Report the declared ``storage.history`` and whether a repository backs it (athenaeum#3160).
 
     ``none``: an operator's choice of plain files, reported as OK with what is
     lost. ``git`` with no repository: WARN, because destructive operations
     will be refused there (the restore point they rely on is missing). Read-only.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import StorageConfigError, resolve_storage_history
 
     try:
@@ -1679,20 +1722,24 @@ def check_storage_history(config: dict, knowledge_root: Path) -> CheckResult:
             "history: none (plain files; no history-based commands; undo is the undo area, "
             f"within librarian.undo_window_days){suffix}",
         )
-    if has_repository(knowledge_root):
+    if has_repository(knowledge_dir):
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")
     return CheckResult(
         "storage_history",
         "warn",
         "history: git, but there is no git repository at the knowledge root: "
         f"destructive operations will be refused{suffix}",
-        fix=f"run `git init` in {knowledge_root}, or set storage.history: none "
+        fix=f"run `git init` in {knowledge_dir}, or set storage.history: none "
         "in athenaeum.yaml to keep plain files",
     )
 
 
 def check_intake_roots(
-    config: dict, knowledge_root: Path, cache_dir: Path | None = None
+    config: dict,
+    store: storage.StoreArg | None = None,
+    cache_dir: Path | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> CheckResult:
     """WARN for a linked folder under ``raw/`` the store will not read (athenaeum#3506).
 
@@ -1704,12 +1751,16 @@ def check_intake_roots(
     its links yet. Read-only: looks at directory entries and link targets, never at
     a file.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import StorageConfigError
     from athenaeum.storage import intake_roots_status
 
     name = "intake_roots"
     try:
-        found = intake_roots_status(config, knowledge_root, cache_dir)
+        found = intake_roots_status(config, knowledge_dir, cache_dir)
     except StorageConfigError as exc:
         return CheckResult(
             name, "fail", str(exc), fix="correct storage.intake_roots in athenaeum.yaml"
@@ -1810,7 +1861,12 @@ def _held(meta: dict[str, Any], field: str) -> set[str]:
     return {str(v).strip() for v in (raw if isinstance(raw, list) else [raw])}
 
 
-def check_multi_target_divergence(config: dict, knowledge_root: Path) -> CheckResult:
+def check_multi_target_divergence(
+    config: dict,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """FAIL when a later target holds what the primary lacks (athenaeum#3169).
 
     Reads resolve from the primary, so a record or field value present only on a
@@ -1818,6 +1874,10 @@ def check_multi_target_divergence(config: dict, knowledge_root: Path) -> CheckRe
     (a file) missing from the primary, and, for a rule that names fields, a value
     of a named field missing from the primary's copy of the record. Read-only.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import StorageConfigError, configured_routes, target_root
 
     try:
@@ -1829,9 +1889,9 @@ def check_multi_target_divergence(config: dict, knowledge_root: Path) -> CheckRe
     problems: list[str] = []
     for route in routes:
         scope = f"sensitivity/{route.sensitivity_class}" if route.sensitivity_class else None
-        primary = _vault_records(target_root(route.to[0], config, knowledge_root), scope)
+        primary = _vault_records(target_root(route.to[0], config, knowledge_dir), scope)
         for name in route.to[1:]:
-            later = _vault_records(target_root(name, config, knowledge_root), scope)
+            later = _vault_records(target_root(name, config, knowledge_dir), scope)
             for rel, meta in later.items():
                 if rel not in primary:
                     problems.append(
@@ -1859,20 +1919,29 @@ def check_multi_target_divergence(config: dict, knowledge_root: Path) -> CheckRe
     )
 
 
-def check_raw_values_in_history(config: dict, knowledge_root: Path) -> CheckResult:
+def check_raw_values_in_history(
+    config: dict,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """WARN listing committed raw files that hold a routed or discarded value (athenaeum#3178).
 
     By path and class only, never a value, so an operator can see what history
     holds. Reads each tracked raw file as committed at ``HEAD``; a value that an
     earlier commit held and a later one removed is not listed. Read-only.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.raw_screening import committed_raw_with_values, rules_configured
 
     if not rules_configured(config):
         return CheckResult(
             "raw_values_in_history", "ok", "no routing or discard rule is configured"
         )
-    found = committed_raw_with_values(config, knowledge_root)
+    found = committed_raw_with_values(config, knowledge_dir)
     if not found:
         return CheckResult(
             "raw_values_in_history",
@@ -1889,16 +1958,24 @@ def check_raw_values_in_history(config: dict, knowledge_root: Path) -> CheckResu
     )
 
 
-def check_quarantined_journals(knowledge_root: Path) -> CheckResult:
+def check_quarantined_journals(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """WARN with a count and the ids of transaction journals set aside (athenaeum#3238).
 
     A journal is set aside when it cannot be decoded or can never be applied (a
     namespace its location no longer maps). Each one keeps the original journal and
     the reason; its page targets stay protected from the vault sweep. Read-only.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import quarantined_journals
 
-    ids = quarantined_journals(knowledge_root)
+    ids = quarantined_journals(knowledge_dir)
     if not ids:
         return CheckResult("quarantined_journals", "ok", "no quarantined transaction journals")
     return CheckResult(
@@ -1912,7 +1989,11 @@ def check_quarantined_journals(knowledge_root: Path) -> CheckResult:
 
 
 def check_deferred_journals(
-    knowledge_root: Path, *, now: float | None = None, threshold: float | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    now: float | None = None,
+    threshold: float | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> CheckResult:
     """WARN with the id, age and deferral count of transaction journals stuck pending.
 
@@ -1922,10 +2003,14 @@ def check_deferred_journals(
     ``txn`` lease could reach. A permission error is set aside after a few attempts
     (see ``quarantined_journals``). Read-only (athenaeum#3453).
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import DEFERRED_REPORT_SECONDS, deferred_journals
 
     limit = DEFERRED_REPORT_SECONDS if threshold is None else threshold
-    stuck = deferred_journals(knowledge_root, now=now, threshold=limit)
+    stuck = deferred_journals(knowledge_dir, now=now, threshold=limit)
     if not stuck:
         return CheckResult("deferred_journals", "ok", "no transaction journal stuck pending")
     listing = ", ".join(
@@ -1940,7 +2025,12 @@ def check_deferred_journals(
     )
 
 
-def check_storage_layout(knowledge_root: Path, cache_dir: Path | None = None) -> CheckResult:
+def check_storage_layout(
+    store: storage.StoreArg | None = None,
+    cache_dir: Path | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> CheckResult:
     """FAIL when ``athenaeum storage migrate`` has a pending step with something to move.
 
     The same test ``athenaeum run`` refuses on (athenaeum#3674): the layout stamp in
@@ -1951,6 +2041,10 @@ def check_storage_layout(knowledge_root: Path, cache_dir: Path | None = None) ->
     it reads the stamp and runs each pending step's ``detect``, which writes nothing
     (:func:`athenaeum.layout_migrate.plan`); it never stamps or moves.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum import layout_migrate
 
     name = "storage_layout"
@@ -1961,20 +2055,20 @@ def check_storage_layout(knowledge_root: Path, cache_dir: Path | None = None) ->
 
     resolved_cache = resolve_cache_dir(cache_dir)
     try:
-        inside = local.is_within(resolved_cache, knowledge_root)
+        inside = local.is_within(resolved_cache, knowledge_dir)
     except local.LocalRefusal:
         inside = True  # not provably outside the store, as the run check treats it
     if inside:
         return CheckResult(
             name,
             "fail",
-            f"the cache dir {resolved_cache} is inside the knowledge root {knowledge_root}; "
+            f"the cache dir {resolved_cache} is inside the knowledge root {knowledge_dir}; "
             "`athenaeum run` and `athenaeum storage migrate` refuse to start",
             fix="set ATHENAEUM_CACHE_DIR to a directory outside the knowledge root",
         )
     target = layout_migrate.current_layout_version()
     try:
-        plan = layout_migrate.plan(layout_migrate.open_context(knowledge_root, cache_dir))
+        plan = layout_migrate.plan(layout_migrate.open_context(knowledge_dir, cache_dir))
     except layout_migrate.LayoutStampError as exc:
         return CheckResult(
             name,
@@ -2008,12 +2102,13 @@ def check_storage_layout(knowledge_root: Path, cache_dir: Path | None = None) ->
 
 
 def run_checks(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     cache_dir: Path | None = None,
     claude_config_dir: Path | None = None,
     fetch: FetchFn | None = None,
     home: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
@@ -2026,6 +2121,10 @@ def run_checks(
     also search the home-level ``.claude.json`` real Claude Code versions
     write the user-scope registration to.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import load_config
 
@@ -2033,7 +2132,7 @@ def run_checks(
     resolved_claude_dir = local.probe(
         (claude_config_dir or default_claude_config_dir()).expanduser()
     ).resolved
-    config = load_config(knowledge_root, enforce_spend_ledger=False)
+    config = load_config(knowledge_dir, enforce_spend_ledger=False)
 
     mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
     return [
@@ -2044,26 +2143,26 @@ def run_checks(
         check_hooks_present(resolved_claude_dir),
         check_key_mode(config, resolved_cache_dir),
         check_search_index(resolved_cache_dir, config),
-        check_search_backend_package(_explicit_search_backend(knowledge_root)),
+        check_search_backend_package(_explicit_search_backend(knowledge_dir)),
         check_witness_package(config, resolved_cache_dir),
         check_witness_hook_errors(config, resolved_cache_dir),
         check_index_rebuild(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
-        check_page_relations(knowledge_root / "wiki"),
-        check_merge_rejected_with_targets(knowledge_root / "wiki"),
+        check_page_relations(knowledge_dir / "wiki"),
+        check_merge_rejected_with_targets(knowledge_dir / "wiki"),
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
         check_unmarked_vault_locations(config),
-        check_undeclared_vault_data(config, knowledge_root),
-        check_storage_history(config, knowledge_root),
-        check_intake_roots(config, knowledge_root, resolved_cache_dir),
-        check_multi_target_divergence(config, knowledge_root),
-        check_raw_values_in_history(config, knowledge_root),
-        check_quarantined_journals(knowledge_root),
-        check_deferred_journals(knowledge_root),
-        check_storage_layout(knowledge_root, resolved_cache_dir),
+        check_undeclared_vault_data(config, knowledge_dir),
+        check_storage_history(config, knowledge_dir),
+        check_intake_roots(config, knowledge_dir, resolved_cache_dir),
+        check_multi_target_divergence(config, knowledge_dir),
+        check_raw_values_in_history(config, knowledge_dir),
+        check_quarantined_journals(knowledge_dir),
+        check_deferred_journals(knowledge_dir),
+        check_storage_layout(knowledge_dir, resolved_cache_dir),
     ]
 
 

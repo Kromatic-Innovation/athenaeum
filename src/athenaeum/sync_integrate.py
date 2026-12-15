@@ -1280,7 +1280,9 @@ def make_held_filer(
                     root_path, store_id=store_id, decision_id=old, disposition="superseded"
                 )
             return str(record["id"])
-        except (StoreDecisionRefused, OSError, KeyError) as exc:
+        except (StoreDecisionRefused, OSError, KeyError, storage_local.LocalRefusal) as exc:
+            # A refused store write (an unbound filer, athenaeum#3646) is logged like any
+            # other filing failure: the filer never stops a sync.
             log.warning(
                 "athenaeum sync: held page %s not filed as a decision: %s",
                 item.uid,

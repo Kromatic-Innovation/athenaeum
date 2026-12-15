@@ -313,14 +313,18 @@ def _frontmatter_uid(path: Path) -> str | None:
     return uid if isinstance(uid, str) and uid else None
 
 
-def wiki_uid_map(wiki_root: Path) -> dict[str, list[Path]]:
+def wiki_uid_map(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> dict[str, list[Path]]:
     """``{uid: [page, ...]}`` over ``wiki/*.md`` (underscore files skipped)."""
     out: dict[str, list[Path]] = {}
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return out
     for found in view.files.list("", recursive=False, pattern="*.md"):
-        path = wiki_root / found.key.name
+        path = wiki_path / found.key.name
         if path.name.startswith("_"):
             continue
         uid = _frontmatter_uid(path)

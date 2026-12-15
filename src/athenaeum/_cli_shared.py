@@ -93,6 +93,8 @@ def _refuse_external_wiki_root(
     command: str,
     wiki_arg: Path | None,
     store_arg: Path | None,
+    *,
+    requires_store: bool = False,
 ) -> int | None:
     """Exit code 1 (after printing why) when an explicit ``--wiki-root`` is outside the store.
 
@@ -104,8 +106,19 @@ def _refuse_external_wiki_root(
     resolved, and containment is decided by :func:`athenaeum.storage.local.is_within`
     (file identity, not string prefixes); a path it cannot resolve is refused.
     Call it right after the paths are resolved, before any lock, config read or
-    write.
+    write. With *requires_store*, a ``--wiki-root`` given without a knowledge root is
+    refused too (``repair``, ``dedupe persons``: athenaeum#3646).
     """
+    if wiki_arg is not None and store_arg is None and requires_store:
+        # *requires_store*: the command would otherwise treat ``<wiki-root>/..`` as the
+        # store and write its marker there, which can be any shared directory.
+        print(
+            f"error: `{command}` --wiki-root needs --knowledge-root: one store owns one wiki, "
+            "so name the knowledge root the wiki lives in (or omit --wiki-root to use "
+            "<knowledge-root>/wiki).",
+            file=sys.stderr,
+        )
+        return 1
     if wiki_arg is None or store_arg is None:
         return None
     wiki = Path(wiki_arg).expanduser()

@@ -410,14 +410,18 @@ class TestPastingReproducesThePreviousRelease:
         pasted = _pasted(
             OLD_PII_CONFIG, suggested_routes_text(suggested_routes(OLD_PII_CONFIG, new_root))
         )
+        from athenaeum.store_decisions import open_store_scope
+
         for root, config in ((old_root, OLD_PII_CONFIG), (new_root, pasted)):
-            pii.mark_bounced(
-                pii.contacts_surface_root(root, config),
-                "ann@example.org",
-                diagnostic="550 5.1.1 user unknown",
-                observed_at="2026-11-27",
-                source="script:test",
-            )
+            # A contact write is store content: under the store (athenaeum#3646).
+            with open_store_scope(root, config):
+                pii.mark_bounced(
+                    pii.contacts_surface_root(root, config),
+                    "ann@example.org",
+                    diagnostic="550 5.1.1 user unknown",
+                    observed_at="2026-11-27",
+                    source="script:test",
+                )
         old_bytes = (old_root / "excluded" / "ann.md").read_bytes()
         assert (new_root / "excluded" / "ann.md").read_bytes() == old_bytes
 

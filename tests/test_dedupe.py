@@ -1471,6 +1471,7 @@ class TestDedupeApplyCliWiresTheOwner:
         args = argparse.Namespace(
             dedupe_target="persons",
             wiki_root=knowledge_root / "wiki",
+            knowledge_root=knowledge_root,
             find=False,
             apply=True,
             out=None,
@@ -1772,6 +1773,7 @@ class TestDedupeCliWiresTheStrongIdentifierKeys:
             argparse.Namespace(
                 dedupe_target="persons",
                 wiki_root=knowledge_root / "wiki",
+                knowledge_root=knowledge_root,
                 find=True,
                 apply=False,
                 out=out,

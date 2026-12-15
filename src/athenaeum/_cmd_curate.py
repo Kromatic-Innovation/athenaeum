@@ -64,8 +64,8 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki). Must be inside "
-        "--knowledge-root when that is given.",
+        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
+        "and must be inside it.",
     )
     dedupe_persons.add_argument(
         "--knowledge-root",
@@ -74,7 +74,7 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         dest="knowledge_root",
         help="Knowledge root the wiki must live inside. "
-        "Optional: without it the store is the wiki's parent directory.",
+        "Required with --wiki-root (one store owns one wiki).",
     )
     dedupe_persons.add_argument(
         "--out",
@@ -179,7 +179,10 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
 
     # athenaeum#3646: one store owns one wiki; refuse before any read or write.
     refused_wiki = _refuse_external_wiki_root(
-        "dedupe persons", args.wiki_root, getattr(args, "knowledge_root", None)
+        "dedupe persons",
+        args.wiki_root,
+        getattr(args, "knowledge_root", None),
+        requires_store=True,
     )
     if refused_wiki is not None:
         return refused_wiki
