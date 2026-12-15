@@ -756,7 +756,16 @@ def _ledger_path(wiki_root: Path) -> Path:
     return Path(wiki_root) / SUPERSESSION_LEDGER_NAME
 
 
-def append_supersession_record(wiki_root: Path, record: dict[str, Any]) -> Path:
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
+
+def append_supersession_record(
+    store: storage.StoreArg | None = None,
+    record: dict[str, Any] = _MISSING,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> Path:
     """Append *record* (any JSON-serializable dict) to the audit ledger.
 
     Durable ``O_APPEND`` + fsync via
@@ -766,7 +775,10 @@ def append_supersession_record(wiki_root: Path, record: dict[str, Any]) -> Path:
     crash mid-write can at worst leave a torn TRAILING line, never corrupt an
     already-written record. Returns the ledger path.
     """
-    path = _ledger_path(wiki_root)
+    if record is _MISSING:
+        raise TypeError("append_supersession_record() missing required argument: 'record'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    path = _ledger_path(res.store.directory("wiki", location=res.location))
     line = json.dumps(record, separators=(",", ":")) + "\n"
     storage.append_file(path, line.encode("utf-8"))
     return path

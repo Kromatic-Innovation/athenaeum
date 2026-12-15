@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from athenaeum.answers import raise_pending_question
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
@@ -470,3 +473,113 @@ def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
         answered_at="2026-10-01T00:30:00Z",
     )
     assert [e["decision_id"] for e in read_decision_budget_events(wiki_root)] == ["x1"]
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_budget_ledger_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    record_decision_answered(
+        *args, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z", **kw
+    )
+    assert len(read_decision_budget_events(*args, **kw)) == 1
+    assert (wiki / "_decision_budget_events.jsonl").exists()
+    report = budget_report(
+        *args,
+        pending_items=[],
+        items_per_day_max=99,
+        decision_minutes_p50_max=99,
+        decision_minutes_p95_max=99,
+        item_age_p95_days_max=99,
+        window_days=7,
+        record_shapes=False,
+        **kw,
+    )
+    assert report["items_per_day_max"] == 99
+
+
+def test_budget_ledger_without_an_open_store_reads_the_path_it_was_given(tmp_path: Path) -> None:
+    wiki = tmp_path / "elsewhere"
+    wiki.mkdir()
+    record_decision_answered(
+        wiki, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
+    )
+    assert len(read_decision_budget_events(wiki_root=wiki)) == 1
+
+
+def test_budget_ledger_refuses_both_or_neither_of_store_and_old_keyword(
+    store: Any, tmp_path: Path
+) -> None:
+    with pytest.raises(TypeError):
+        read_decision_budget_events(store, wiki_root=tmp_path / "wiki")
+    with pytest.raises(TypeError):
+        read_decision_budget_events()
+    with pytest.raises(TypeError):
+        record_decision_answered(decision_id="d1", decision_type="merge", raised_at="")
+    with pytest.raises(TypeError):
+        budget_report(store)
+
+
+def test_record_decision_answered_never_raises_for_a_path_the_seam_refuses(
+    store: Any, tmp_path: Path
+) -> None:
+    inside = tmp_path / "wiki" / "sub"
+    inside.mkdir(parents=True)
+    record = record_decision_answered(
+        inside, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
+    )
+    assert record["decision_id"] == "d1"
+    assert not (inside / "_decision_budget_events.jsonl").exists()
+
+
+def test_budget_report_with_an_events_path_override_needs_no_store(tmp_path: Path) -> None:
+    report = budget_report(
+        None,
+        pending_items=[],
+        events_path=tmp_path / "events.jsonl",
+        items_per_day_max=99,
+        decision_minutes_p50_max=99,
+        decision_minutes_p95_max=99,
+        item_age_p95_days_max=99,
+        window_days=7,
+        record_shapes=False,
+    )
+    assert report["items_per_day_max"] == 99
+
+
+def test_budget_report_with_a_wiki_and_events_path_records_shapes_under_the_wiki(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    events = tmp_path / "events.jsonl"
+    record_decision_answered(
+        wiki, events_path=events, decision_id="d1", decision_type="merge", raised_at=""
+    )
+    report = budget_report(
+        store,
+        pending_items=[{"type": "merge", "summary": "x"}],
+        events_path=events,
+        items_per_day_max=0,
+        decision_minutes_p50_max=99,
+        decision_minutes_p95_max=99,
+        item_age_p95_days_max=99,
+        window_days=7,
+    )
+    assert report["breach"]
+    assert (wiki / "_decision_budget_shapes.jsonl").exists()
+    assert list(cwd.iterdir()) == []

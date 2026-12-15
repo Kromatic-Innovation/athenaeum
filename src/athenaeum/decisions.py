@@ -1260,7 +1260,7 @@ def page_recompile_plan_to_decision(rec: dict, *, resolver: SubjectResolver | No
 
 
 def list_pending_decisions(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
@@ -1270,6 +1270,7 @@ def list_pending_decisions(
     limit: int | None = None,
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """Unified list of pending questions + merges, oldest first.
 
@@ -1344,6 +1345,8 @@ def list_pending_decisions(
     page. For a bounded call that also reports a total count, next-offset,
     and the effective limit, see :func:`list_pending_decisions_page`.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     page = _list_pending_decisions_unresolved(
         wiki_root,
         with_proposal=with_proposal,
@@ -1466,11 +1469,12 @@ def _resolve_value_refs(
 
 
 def collect_unframed_decisions(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     caller_audience: set[str] | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, audience-filtered, unsorted.
 
@@ -1482,6 +1486,8 @@ def collect_unframed_decisions(
     """
     from athenaeum.storage import all_sources_authorized, content_reader_for, is_page_authorized_at
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     knowledge_root = wiki_root.parent
     reader = content_reader_for(knowledge_root)
     resolver = SubjectResolver(wiki_root)
@@ -1658,7 +1664,7 @@ def _store_decisions(
 
 
 def list_pending_decisions_page(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
@@ -1668,6 +1674,7 @@ def list_pending_decisions_page(
     limit: int | None = None,
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict:
     """Bounded, self-describing page of :func:`list_pending_decisions`.
 
@@ -1700,6 +1707,8 @@ def list_pending_decisions_page(
     check of athenaeum#3220 asked and audited -- only for an item the caller
     actually receives.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     all_decisions = _list_pending_decisions_unresolved(
         wiki_root,
         with_proposal=with_proposal,
