@@ -372,6 +372,9 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "has_history",
         "release_all_leases",
         "legacy",
+        # Returns a folder path and reads nothing; its callers are held to the folder
+        # census (tests/storage_wave/path_params.py, athenaeum#3919).
+        "directory",
         "pages",
         "raw",
         "queue",

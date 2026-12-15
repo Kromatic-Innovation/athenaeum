@@ -282,10 +282,11 @@ class TestServe:
         """Issue athenaeum#355: KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH override the
         raw/wiki roots individually so `athenaeum serve` is a drop-in
         replacement for the legacy standalone knowledge-mcp server, whose
-        MCP config pins those env vars."""
-        alt_raw = knowledge_with_wiki / "alt-raw"
+        MCP config pins those env vars. The raw folder must lie inside
+        ``<knowledge-root>/raw`` (athenaeum#3919)."""
+        alt_raw = knowledge_with_wiki / "raw" / "alt-raw"
         alt_wiki = knowledge_with_wiki / "alt-wiki"
-        alt_raw.mkdir()
+        alt_raw.mkdir(parents=True)
         alt_wiki.mkdir()
         monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(alt_raw))
         monkeypatch.setenv("KNOWLEDGE_WIKI_PATH", str(alt_wiki))
