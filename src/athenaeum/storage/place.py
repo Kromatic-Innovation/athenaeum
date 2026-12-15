@@ -35,9 +35,8 @@ The write helpers go through the directory view of the destination's root:
 
 from __future__ import annotations
 
-import dataclasses
 import importlib
-from dataclasses import dataclass
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +54,7 @@ __all__ = [
     "DiscardedPlacement",
     "append_ledger",
     "field_destination",
+    "is_issued",
     "move_record",
     "put_record",
     "record_destination",
@@ -82,29 +82,63 @@ class DiscardedPlacement(StorageConfigError):
         )
 
 
-@dataclass(frozen=True)
 class Destination:
     """A place the storage layer chose: a location name and the directory that holds it.
 
     Issued by :func:`field_destination`, :func:`record_destination` and
-    :func:`value_class_destination` only; constructing one anywhere else raises
-    :class:`TypeError`.
+    :func:`value_class_destination` only, and unforgeable: the constructor refuses any
+    other caller, the instance is immutable, ``dataclasses.replace``, ``copy`` and
+    pickling fail, and :func:`is_issued` (which every write checks) knows only the
+    instances this module made, so one built another way (``object.__new__``) is refused.
     """
+
+    __slots__ = ("location", "root", "__weakref__")
 
     location: str
     root: Path
-    _issuer: object = dataclasses.field(default=None, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
-        if self._issuer is not _ISSUER:
+    def __init__(self, location: str, root: Path, _issuer: object = None) -> None:
+        if _issuer is not _ISSUER:
             raise TypeError(
                 "a Destination is issued by athenaeum.storage.place "
                 "(field_destination, record_destination, value_class_destination)"
             )
+        object.__setattr__(self, "location", location)
+        object.__setattr__(self, "root", root)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("a Destination is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a Destination is immutable")
+
+    def __copy__(self) -> Destination:
+        raise TypeError("a Destination cannot be copied; ask the store for another")
+
+    def __deepcopy__(self, memo: object) -> Destination:
+        raise TypeError("a Destination cannot be copied; ask the store for another")
+
+    def __reduce__(self) -> tuple[object, ...]:
+        raise TypeError("a Destination cannot be pickled; ask the store for another")
+
+    def __repr__(self) -> str:
+        return f"Destination(location={self.location!r}, root={self.root!r})"
+
+
+#: Every destination this module issued, by identity (a forged one is not here).
+_ISSUED: weakref.WeakValueDictionary[int, Destination] = weakref.WeakValueDictionary()
+
+
+def is_issued(dest: object) -> bool:
+    """Whether *dest* is a :class:`Destination` that :func:`field_destination` and the
+    other questions of this module issued."""
+    return isinstance(dest, Destination) and _ISSUED.get(id(dest)) is dest
 
 
 def _issue(location: str, root: Path) -> Destination:
-    return Destination(location, Path(root), _ISSUER)
+    dest = Destination(location, Path(root), _ISSUER)
+    _ISSUED[id(dest)] = dest
+    return dest
 
 
 def _knowledge_path(store: StoreArg | None) -> Path:
@@ -210,6 +244,6 @@ def append_ledger(dest: Destination, relpath: str, line: str) -> None:
 
 
 def _root(dest: Destination) -> Path:
-    if not isinstance(dest, Destination):
+    if not is_issued(dest):
         raise TypeError("a placement write takes a Destination issued by athenaeum.storage.place")
     return dest.root

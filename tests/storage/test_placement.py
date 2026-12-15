@@ -502,15 +502,23 @@ _CONTACT_NAME = re.compile(
     re.IGNORECASE,
 )
 
-#: Files that name artifacts (a ledger's or an index's file name), not a placement policy.
-_ARTIFACT_FILES = frozenset({"registry.py", "local.py", "files.py"})
+#: String literals, per file, that name an artifact (a ledger's, an index's or a directory's
+#: file name) or point at the module that owns one; never an identifier, never another file.
+_NAME = r"[\w./{}-]+"
+_ARTIFACT_LITERALS: dict[str, tuple[str, ...]] = {
+    "backends/files.py": (r"_pii-allowlist\.ya?ml",),
+    "local.py": (_NAME,),
+    "registry.py": (_NAME, r"\w+\.py\b.*", r"storage\.local kind \w+"),
+}
 
 #: Text that is not a contact policy: the module that owns the field lists (named, never
 #: imported, because it imports this package) and git's own configuration key.
 _ALLOWED_TEXT = frozenset({"athenaeum.pii", "user.email"})
 
 
-def _contact_names_in_code(path: Path) -> list[tuple[int, str]]:
+def _contact_names_in_code(
+    path: Path, allowed_literals: tuple[str, ...] = ()
+) -> list[tuple[int, str]]:
     """Each name and string in *path*'s code (no docstring, no comment) that is a contact name."""
     tree = ast.parse(path.read_text())
     docstrings = {
@@ -526,7 +534,9 @@ def _contact_names_in_code(path: Path) -> list[tuple[int, str]]:
     for node in ast.walk(tree):
         texts: list[str] = []
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in docstrings:
+            if id(node) not in docstrings and not any(
+                re.fullmatch(pattern, node.value, flags=re.DOTALL) for pattern in allowed_literals
+            ):
                 texts.append(node.value)
         elif isinstance(node, ast.Name):
             texts.append(node.id)
@@ -552,8 +562,11 @@ def test_no_contact_name_anywhere_in_storage() -> None:
     hits = {
         str(path.relative_to(root)): names
         for path in sorted(root.rglob("*.py"))
-        if path.name not in _ARTIFACT_FILES
-        if (names := _contact_names_in_code(path))
+        if (
+            names := _contact_names_in_code(
+                path, _ARTIFACT_LITERALS.get(str(path.relative_to(root)), ())
+            )
+        )
     }
     assert hits == {}
 
@@ -637,3 +650,44 @@ def test_the_same_place_from_the_default_and_a_user_rule_moves_the_pages_value()
     )
     assert route_for("company", "emails", config=cfg).targets == ("vault",)
     assert route_for("company", "phones", config=cfg).targets == ()
+
+
+def test_an_artifact_name_is_allowed_only_in_its_own_file(tmp_path: Path) -> None:
+    planted = tmp_path / "routing.py"
+    planted.write_text('NAME = "contact-index"\nCONTACT_INDEX = 1\n')
+    assert [t for _, t in _contact_names_in_code(planted, (_NAME,))] == ["CONTACT_INDEX"]
+    assert [t for _, t in _contact_names_in_code(planted)] == ["contact-index", "CONTACT_INDEX"]
+
+
+def test_a_rule_for_every_page_type_that_discards_discards_on_every_page() -> None:
+    cfg = _cfg([{"page_type": "*", "fields": ["badge"], "to": []}])
+    for page_type in ("person", "company", "concept"):
+        decision = route_for(page_type, "badge", config=cfg)
+        assert decision.discarded, page_type
+        assert decision.targets == ()
+        assert decision.rule == "storage.routes[0]"
+    assert not route_for("company", "nickname", config=cfg).discarded
+
+
+def test_off_corpus_adapter_is_read_from_the_placement_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from athenaeum.storage import off_corpus_route
+
+    cfg = _cfg(off_corpus="archive")
+    assert off_corpus_route.off_corpus_adapter_for(cfg).name == "archive"  # type: ignore[union-attr]
+    asked: list[dict[str, Any]] = []
+
+    def table_says_vault(config: Any, **kwargs: Any) -> Any:
+        asked.append(kwargs)
+        return athenaeum_storage_placement(location="vault")
+
+    def athenaeum_storage_placement(location: str) -> Any:
+        from athenaeum.storage import Placement
+
+        return Placement(location, "off_corpus.adapter", "erasure")
+
+    monkeypatch.setattr(off_corpus_route, "placement_for", table_says_vault)
+    # The config still says "archive"; the answer follows the table, not the config key.
+    assert off_corpus_route.off_corpus_adapter_for(cfg).name == "vault"  # type: ignore[union-attr]
+    assert asked == [{"erasure": True}]

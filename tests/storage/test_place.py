@@ -328,3 +328,49 @@ def test_place_module_takes_no_contact_name() -> None:
         node.id for node in ast.walk(ast.parse(source.read_text())) if isinstance(node, ast.Name)
     }
     assert not {n for n in names if "contact" in n.lower() or n in {"emails", "phones"}}
+
+
+# --- a Destination cannot be forged -----------------------------------------
+
+
+def _issued(tmp_path: Path) -> Destination:
+    return record_destination(tmp_path, _cfg(mapping={"recipe": "archive"}), page_type="recipe")
+
+
+def test_replace_cannot_make_a_destination(tmp_path: Path) -> None:
+    import copy
+    import dataclasses
+    import pickle
+
+    dest = _issued(tmp_path)
+    with pytest.raises(TypeError):
+        dataclasses.replace(dest, root=Path("/elsewhere"))  # type: ignore[type-var]
+    with pytest.raises(TypeError):
+        copy.copy(dest)
+    with pytest.raises(TypeError):
+        copy.deepcopy(dest)
+    with pytest.raises(TypeError):
+        pickle.dumps(dest)
+    with pytest.raises(AttributeError):
+        dest.root = Path("/elsewhere")  # type: ignore[misc]
+
+
+def test_a_hand_built_destination_is_refused_everywhere(tmp_path: Path) -> None:
+    forged = object.__new__(Destination)
+    object.__setattr__(forged, "location", "archive")
+    object.__setattr__(forged, "root", tmp_path / "elsewhere")
+    with pytest.raises(TypeError):
+        Destination("archive", tmp_path / "elsewhere", object())
+    for write in (
+        lambda: put_record(forged, "x.md", "text"),
+        lambda: remove_record(forged, "x.md"),
+        lambda: append_ledger(forged, "x.jsonl", "{}\n"),
+        lambda: move_record(forged, "a", "b"),
+        lambda: pii.append_supersession(forged, retracts="o", reason="r", at=_AT),
+        lambda: pii.mark_bounced(
+            forged, "e@example.org", diagnostic="550", observed_at=_AT, source="s"
+        ),
+    ):
+        with pytest.raises(TypeError):
+            write()
+    assert not (tmp_path / "elsewhere").exists()

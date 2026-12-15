@@ -2162,7 +2162,11 @@ def _placement_root(where: "storage.Destination | Path") -> Path:
     :func:`athenaeum.storage.record_destination`); the path form stays for callers that
     still hold one.
     """
-    return where.root if isinstance(where, storage.Destination) else cast(Path, where)
+    if isinstance(where, storage.Destination):
+        if not storage.is_issued(where):
+            raise TypeError("a Destination must be issued by the store (athenaeum.storage.place)")
+        return where.root
+    return cast(Path, where)
 
 
 def entity_page_type(
