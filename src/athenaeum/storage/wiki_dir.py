@@ -101,9 +101,15 @@ Privacy (athenaeum#3221)
     facade's own screen, the code a facade write runs (vault record first, then the
     pointer; a refusal for a class no rule places), ``verify`` refuses a private value
     and never changes the bytes, ``opaque`` is untouched. A view no facade owns has no
-    configuration and no classifier, so it cannot screen, and stores the bytes it is
-    given; making such a write refuse store content is not decided yet (see
-    :func:`_privacy_step`). Just before
+    configuration and no classifier, so it cannot screen. Every write of store content
+    needs an open store: a write, append, move, delete or erasure that no open store
+    owns and that lands under a store's root (a registered store location, or the
+    nearest directory holding the store's ``athenaeum.yaml``, judged where symlinks lead),
+    whatever the name, is refused
+    (:func:`_refuse_unbound_store_write`, athenaeum#3646) and writes nothing. A store
+    writes a minimal ``athenaeum.yaml`` at its root on its first write when it has none,
+    so every store written through carries its marker. A write outside every store's
+    root is not store content and is stored as given. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
@@ -332,8 +338,9 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     untouched (athenaeum#3225). *name* is relative to the owning location.
 
     A view no facade owns has no configuration and no classifier, so it cannot screen:
-    its bytes are stored as given. Refusing store content there (athenaeum#3225's last
-    criterion) needs every writer bound to an open store first, and is left open.
+    its bytes are stored as given. A write of store content there is refused before this
+    step (:func:`_refuse_unbound_store_write`, athenaeum#3646), so what reaches this step
+    unbound is a write outside every store's root.
     """
     store = access.facade
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
@@ -431,6 +438,134 @@ def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join([*lines, total]) + "\n"
 
 
+#: The file that marks a directory as a store's root on disk: the store's own
+#: configuration (the ``config`` kind of :mod:`athenaeum.storage.local`, anchored at the root).
+_STORE_ROOT_MARKER = "athenaeum.yaml"
+
+#: What :func:`_store_root_of` returns for a path the kernel cannot resolve.
+_UNRESOLVABLE = "<a path that cannot be resolved>"
+
+
+def _store_root_of(target: str) -> str | None:
+    """The root of the store that holds the path *target*, or ``None`` when there is none.
+
+    A store's root is a store location registered in this process
+    (:func:`local.store_locations`: every location a store has been opened on) or, on
+    disk, the nearest directory above *target* that holds the store's own configuration
+    file (``athenaeum.yaml``). Decided by identity, as :mod:`athenaeum.storage.paths`
+    decides containment: the deepest existing directory the kernel reaches for *target*
+    (symlinks and ``..`` in the kernel's order) is opened and its ancestors are walked by
+    descriptor, so a symlinked view is judged where it leads; every directory up to the
+    filesystem root is checked, the home directory included (a store may be rooted there).
+    A path the kernel cannot resolve (a symlink
+    loop, ``..`` through a missing directory) is not provably outside, so it counts as
+    store content, as :func:`local._refuse_in_store` decides. Everything under a store's
+    root is store content, whatever its name (operator ruling on athenaeum#3646,
+    2026-12-14): pages, ledgers, dot-files and internal files such as
+    ``_attribution/_key``.
+    """
+    # Never collapsed lexically: ``a/link/..`` is wherever the kernel says, not ``a``.
+    absolute = target if os.path.isabs(target) else os.path.join(os.getcwd(), target)
+    try:
+        fd, rest = paths._containing_dir(absolute)
+    except (paths.PathRefused, OSError):
+        return _UNRESOLVABLE
+    try:
+        for location in local.store_locations():
+            if paths.is_within_path(absolute, location):
+                return os.fspath(location)
+        levels = _marked_ancestor(fd)
+        if levels is None:
+            return None
+        # Named for the message only (the decision was made by identity above): the
+        # physical path where every ancestor can be listed, else the spelling given.
+        named = _physical_path(fd, levels)
+        if named is not None:
+            return named
+        text = absolute
+        for _ in range(len(rest) + levels):
+            text = os.path.dirname(text)
+        return text
+    except (paths.PathRefused, OSError):
+        return _UNRESOLVABLE
+    finally:
+        os.close(fd)
+
+
+def _marked_ancestor(fd: int) -> int | None:
+    """How many levels above *fd* the nearest directory holding the store's marker is,
+    walking by descriptor up to the filesystem root."""
+    cur = os.dup(fd)
+    levels = 0
+    try:
+        while True:
+            here = paths.identity(cur)
+            try:
+                marker = os.stat(_STORE_ROOT_MARKER, dir_fd=cur)
+            except (FileNotFoundError, NotADirectoryError):
+                marker = None
+            if marker is not None and stat_mod.S_ISREG(marker.st_mode):
+                return levels
+            parent = paths._open_search("..", cur)
+            if paths.identity(parent) == here:
+                os.close(parent)
+                return None
+            os.close(cur)
+            cur = parent
+            levels += 1
+    finally:
+        os.close(cur)
+
+
+def _physical_path(fd: int, levels: int) -> str | None:
+    """The path of the directory *levels* above *fd*, named by inode from the filesystem
+    root down (for a message only; it decides nothing); ``None`` when an ancestor cannot
+    be listed or is not listed in its parent (a mount point, a firmlink)."""
+    names: list[str] = []
+    cur = os.dup(fd)
+    try:
+        for _ in range(levels):
+            parent = paths._open_search("..", cur)
+            os.close(cur)
+            cur = parent
+        while True:
+            here = os.fstat(cur)
+            parent = paths._open_search("..", cur)
+            if paths.identity(parent) == paths._ident(here):
+                os.close(parent)
+                return "/" + "/".join(reversed(names))
+            try:
+                names.append(paths._child_name(parent, here))
+            except paths.PathRefused:
+                os.close(parent)
+                return None
+            os.close(cur)
+            cur = parent
+    finally:
+        os.close(cur)
+
+
+def _refuse_unbound_store_write(view: DirView, access: _Access, name: str) -> None:
+    """Refuse a write of store content that no open store owns (athenaeum#3646).
+
+    A view no store owns has no configuration, no authorizer and no classifier, so a write
+    there could be neither gated nor screened. Such a write under a store's root
+    (:func:`_store_root_of`) raises
+    :class:`~athenaeum.storage.local.UnboundStoreWrite` (a
+    :class:`~athenaeum.storage.local.LocalRefusal`) before anything changes; a write
+    outside every store's root is not store content and is unaffected.
+    """
+    if access.facade is not None:
+        return
+    root = _store_root_of(os.path.join(os.fspath(view.root), name))
+    if root is not None:
+        raise local.UnboundStoreWrite(
+            f"{name!r} under {os.fspath(view.root)!r} is refused: it is store content (under "
+            f"the store root {root!r}) and no open store owns it, so the write could not be "
+            "gated or screened; open the store first (storage.facade_for)"
+        )
+
+
 def _view_write(
     view: DirView,
     op: str,
@@ -450,13 +585,18 @@ def _view_write(
     source's). Nothing else in this module calls a backend write. A put over an existing
     object and an overwriting move first file the replaced bytes in the undo area
     (:func:`_view_undo`, athenaeum#3790); an append replaces nothing. *erasure* is set
-    only by :func:`redact_file`: a redaction keeps no copy of the bytes it replaces.
+    only by :func:`redact_file`: a redaction keeps no copy of the bytes it replaces. A
+    write of store content that no open store owns is refused first
+    (:func:`_refuse_unbound_store_write`).
     """
     access = view._access("put", name)
+    _refuse_unbound_store_write(view, access, name)
     engine = access.engine
     if op == "move":
         assert src is not None
         source = view._access("delete", src)
+        # A move removes its source: one out of a store is refused like a delete there.
+        _refuse_unbound_store_write(view, source, src)
         if source.owners != access.owners:
             raise ValueError("move needs one location for both names")
         data = engine.read(src, None)
@@ -547,8 +687,10 @@ def _view_undo(view: DirView, access: _Access, name: str) -> str | None:
 
 
 def _view_delete(view: DirView, name: str, expect: str | object) -> bool:
-    """Every delete of a view: gate, the undo copy, then the one backend delete."""
+    """Every delete of a view: gate, the unbound-write refusal, the undo copy, then the one
+    backend delete."""
     access = view._access("delete", name)
+    _refuse_unbound_store_write(view, access, name)
     _view_undo(view, access, name)
     return access.engine.delete(name, expect)
 
@@ -1606,6 +1748,7 @@ def erase_file(path: str | os.PathLike[str]) -> bool:
     # Gated as ``erase`` before anything changes: no undo copy is kept and earlier ones go.
     view._access("erase", name)
     access = view._access("delete", name)
+    _refuse_unbound_store_write(view, access, name)
     removed = access.engine.delete(name, ANY)
     if access.facade is not None:
         access.facade._forget_undo_path(os.path.join(os.path.abspath(view.root), name))

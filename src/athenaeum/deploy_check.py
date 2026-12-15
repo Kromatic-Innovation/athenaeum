@@ -35,6 +35,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.storage import local
 
 #: Exit codes, mirroring ``scripts/deploy-guard.sh --check``'s convention so the
@@ -142,7 +143,11 @@ class ConfigCheckResult:
     unknown: list[str]
 
 
-def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
+def check_live_config(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> ConfigCheckResult:
     """Validate *knowledge_root*'s ``athenaeum.yaml`` against the current schema.
 
     Reads the RAW file (not the defaults-merged config) so only keys the
@@ -150,6 +155,10 @@ def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
     (the module's undetermined-state error) when the file is absent,
     unreadable, or not a YAML mapping -- never a silent "clean".
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     import yaml
 
     from athenaeum.config import (
@@ -158,9 +167,9 @@ def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
         find_unknown_config_keys,
     )
 
-    path = knowledge_root / "athenaeum.yaml"
+    path = knowledge_dir / "athenaeum.yaml"
     try:
-        text = local.read_config(knowledge_root)
+        text = local.read_config(knowledge_dir)
         if text is None:
             raise FileNotFoundError(f"No such file or directory: {str(path)!r}")
         raw = yaml.safe_load(text)
@@ -178,11 +187,19 @@ def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
     )
 
 
-def _run_config_check(knowledge_root: Path) -> int:
+def _run_config_check(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> int:
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import _REMOVED_CONFIG_KEYS, format_removed_key_notice
 
     try:
-        result = check_live_config(knowledge_root)
+        result = check_live_config(knowledge_dir)
     except VersionDriftError as exc:
         print(f"config-check: UNDETERMINED — {exc}", file=sys.stderr)
         return EXIT_UNDETERMINED
@@ -197,7 +214,7 @@ def _run_config_check(knowledge_root: Path) -> int:
         )
     if result.refusing:
         for key, stops in result.refusing:
-            where = knowledge_root / "athenaeum.yaml"
+            where = knowledge_dir / "athenaeum.yaml"
             print(
                 f"config-check: REFUSING key `{key}` is set in {where}: {stops}. "
                 f"{format_removed_key_notice(key, _REMOVED_CONFIG_KEYS[key])}"

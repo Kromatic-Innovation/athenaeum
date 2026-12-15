@@ -344,9 +344,12 @@ class TestPersistWitnessedSource:
             )
 
     def test_acquired_lock_rewrites_and_returns_true(self, tmp_path: Path) -> None:
+        from athenaeum.store_decisions import open_store_scope
+
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
-        with RunLock(knowledge_root) as lock:
+        # The rewrite is store content: under the store, as the librarian runs it (athenaeum#3646).
+        with RunLock(knowledge_root) as lock, open_store_scope(knowledge_root):
             changed = persist_witnessed_source(
                 member,
                 session_id="sess1",

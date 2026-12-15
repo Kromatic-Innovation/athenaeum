@@ -21,7 +21,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, exit_when_compile_disabled
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _refuse_external_wiki_root,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
@@ -59,7 +64,17 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki).",
+        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
+        "and must be inside it.",
+    )
+    dedupe_persons.add_argument(
+        "--knowledge-root",
+        "--path",
+        type=Path,
+        default=None,
+        dest="knowledge_root",
+        help="Knowledge root the wiki must live inside. "
+        "Required with --wiki-root (one store owns one wiki).",
     )
     dedupe_persons.add_argument(
         "--out",
@@ -161,6 +176,16 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+
+    # athenaeum#3646: one store owns one wiki; refuse before any read or write.
+    refused_wiki = _refuse_external_wiki_root(
+        "dedupe persons",
+        args.wiki_root,
+        getattr(args, "knowledge_root", None),
+        requires_store=True,
+    )
+    if refused_wiki is not None:
+        return refused_wiki
 
     wiki_root = _local_storage.probe(
         (args.wiki_root or Path("~/knowledge/wiki")).expanduser()

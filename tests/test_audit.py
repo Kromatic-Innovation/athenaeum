@@ -1072,3 +1072,28 @@ class TestTransitoryClassStamping:
         # past, the existing decay-sweep dry run's kill-list selects it.
         expired = build_sweep_report(wiki, as_of=date(2026, 6, 1))
         assert path in [c.path for c in expired.kill]
+
+
+def test_audit_page_selection_on_a_surface_root_reads_only_that_surface(
+    tmp_path: Path, store: Any
+) -> None:
+    """A store open at the root and its ``excluded/`` surface passed as the wiki root.
+
+    The surface is read on every call and through the nested converted helpers
+    (athenaeum#3915); the main wiki is never listed in its place.
+    """
+    from athenaeum.audit import discover_wiki_pages, select_audit_pages
+
+    main = tmp_path / "wiki"
+    surface = tmp_path / "excluded"
+    main.mkdir(exist_ok=True)
+    surface.mkdir(exist_ok=True)
+    body = "---\nuid: {uid}\nname: {uid}\ntype: reference\n---\nBody of {uid}.\n"
+    (main / "main-page.md").write_text(body.format(uid="main1"), encoding="utf-8")
+    (surface / "surface-page.md").write_text(body.format(uid="surf1"), encoding="utf-8")
+
+    for _ in range(2):
+        assert [p.name for p in discover_wiki_pages(surface)] == ["surface-page.md"]
+        picked = select_audit_pages(surface)
+        assert [item[0].name for item in picked] == ["surface-page.md"]
+    assert [p.name for p in discover_wiki_pages(main)] == ["main-page.md"]

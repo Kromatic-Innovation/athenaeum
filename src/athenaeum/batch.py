@@ -78,7 +78,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence, cast
 
 import anthropic
 
-from athenaeum import batch_state, spend
+from athenaeum import batch_state, spend, storage
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError, with_retry
@@ -517,8 +517,9 @@ def _estimate_batch_tokens(
     requests: list[BatchRequest],
     *,
     config: dict[str, object] | None,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     cache_dir: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[int, int, str | None]:
     """Estimate ``(input, output, model)`` for an assembled batch (AC2).
 
@@ -565,6 +566,7 @@ def _estimate_batch_tokens(
         ledger_path = spend.resolve_ledger_path(
             cast("dict[str, Any] | None", config),
             cache_dir=cache_dir,
+            store=store,
             wiki_root=wiki_root,
         )
         observed = drain_advisor.observed_tokens_per_file(spend.read_ledger(ledger_path))
@@ -1228,7 +1230,7 @@ def _spill_to_handle(
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
-    wiki_root: Path,
+    store: storage.StoreArg,
     client: anthropic.Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
@@ -1249,6 +1251,7 @@ def process_batch_run(
     never_ingest_manifest: AuthorityManifest | None = None,
     relevance_policy: RelevancePolicy | None = None,
     person_registry: "PersonRegistry | None" = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
@@ -1336,6 +1339,9 @@ def process_batch_run(
     ``None`` (every pre-athenaeum#2363 caller) is a complete no-op, matching
     :func:`athenaeum.librarian.process_one`'s own default.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -1343,7 +1349,7 @@ def process_batch_run(
     # Issue athenaeum#1147: one reservation recorder for the whole run, shared by
     # both phase submits and by the collect path.
     reservation = _SpendReservation(
-        wiki_root=wiki_root, config=config, cache_dir=effective_cache_dir
+        wiki_root=wiki_dir, config=config, cache_dir=effective_cache_dir
     )
     from athenaeum.config import resolve_owner
     from athenaeum.storage import load_config
@@ -1391,7 +1397,7 @@ def process_batch_run(
             # (free-text value routing, then dropping fields a `to: []` rule
             # discards), before any tier reads the raw. A routing error
             # propagates to the handler below and leaves the raw on disk.
-            screen_raw_for_compile(raw, config=config, knowledge_root=wiki_root.parent)
+            screen_raw_for_compile(raw, config=config, knowledge_root=wiki_dir.parent)
 
             # Issue athenaeum#2363: the never-ingest class gate, entity tier --
             # mirrors athenaeum.librarian.process_one's own check (the only
@@ -1458,7 +1464,7 @@ def process_batch_run(
                     if resolve_drop_log(config):
                         for _rp_reason, _rp_excerpt in _rp_rows:
                             drops_mod.record_drop(
-                                facade_for(wiki_root.parent, config),
+                                facade_for(wiki_dir.parent, config),
                                 raw_ref=raw.ref,
                                 content=_rp_excerpt,
                                 stage=drops_mod.DROP_STAGE_OTHER,
@@ -1471,7 +1477,7 @@ def process_batch_run(
                         continue
                     raw._content = _rp_gate.kept_content
 
-            passthrough = tier0_passthrough(raw, index, wiki_root, valid_types)
+            passthrough = tier0_passthrough(raw, index, wiki_dir, valid_types)
             if passthrough is not None:
                 log.info(
                     "  T0 passthrough: %s → %s",
@@ -1486,7 +1492,7 @@ def process_batch_run(
             # same deterministic step the synchronous path runs after
             # passthrough. Without it a uid-bound update would silently
             # degrade to name matching here. A refusal leaves the raw on disk.
-            su_outcome = tier0_structured_upsert(raw, index, wiki_root, valid_types, config=config)
+            su_outcome = tier0_structured_upsert(raw, index, wiki_dir, valid_types, config=config)
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
                     st.skipped.append(su_outcome.skipped_label)
@@ -1499,7 +1505,7 @@ def process_batch_run(
                         # misfit signal.
                         record_field_group_misfits(
                             su_outcome.field_group_misfits,
-                            wiki_root=wiki_root,
+                            wiki_root=wiki_dir,
                             uid=su_outcome.uid,
                         )
                 elif su_outcome.status == STATUS_APPLIED:
@@ -1510,7 +1516,7 @@ def process_batch_run(
             # Issue athenaeum#2653: person-hint candidates (literal registry hits
             # plus the owner's reserved slot) from the SAME helper the sync
             # transport uses, so both decide identically on the same input.
-            st.hint_set = build_person_hints(raw, wiki_root, index, person_registry, config)
+            st.hint_set = build_person_hints(raw, wiki_dir, index, person_registry, config)
             # Issue athenaeum#662: filter junk-name matches before they cost a tier-3 call.
             st.matched = tier1_programmatic_match(raw, index, config=config)
             # Issue athenaeum#1866: a uid that is a hint candidate must not ALSO
@@ -1553,7 +1559,7 @@ def process_batch_run(
                         valid_tags,
                         valid_access,
                         AnthropicBatchClientBackend(client),
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                         usage=usage,
                         config=config,
                         stats=sync_stats,
@@ -1577,7 +1583,7 @@ def process_batch_run(
                                 valid_types,
                                 valid_tags,
                                 valid_access,
-                                wiki_root=wiki_root,
+                                wiki_root=wiki_dir,
                                 config=config,
                                 person_candidates=st.hint_set.candidates or None,
                                 relevance_policy=relevance_policy,
@@ -1593,9 +1599,9 @@ def process_batch_run(
         # refusal -- and load (not overwrite) first, so a never-ingest raw
         # the SYNCHRONOUS transport recorded on a prior run is not clobbered
         # by this transport's own write.
-        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_root)
+        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_dir)
         _ni_ledger.update(ni_holdout_updates)
-        stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, _ni_ledger)
+        stuck_ledger_mod.write_never_ingest_holdouts(wiki_dir, _ni_ledger)
 
     # --- Phase 1: tier-2 classification batch ---
     # Issue athenaeum#483: enforce the spend ceiling BEFORE submitting tier-2. Any
@@ -1622,7 +1628,7 @@ def process_batch_run(
             # Issue athenaeum#1147 AC4/AC7: the athenaeum#483 pre-submit check is
             # PRESERVED, not replaced — it simply now counts committed
             # in-flight cost as well as this run's own accrual.
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
             cache_dir=effective_cache_dir,
         )
     )
@@ -1682,9 +1688,7 @@ def process_batch_run(
         if st.hint_set is None:
             # A state rebuilt from a resume handle: recompute (deterministic on
             # the same raw + corpus) so the parse sees the same candidate set.
-            st.hint_set = build_person_hints(
-                st.raw, wiki_root, index, person_registry, config
-            )
+            st.hint_set = build_person_hints(st.raw, wiki_dir, index, person_registry, config)
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already
@@ -1726,7 +1730,7 @@ def process_batch_run(
                 owner=owner,
                 stats=t2_stats,
                 stop_reason=getattr(msg, "stop_reason", None),
-                wiki_root=wiki_root,
+                wiki_root=wiki_dir,
                 person_candidates=_hint_candidates,
             )
             # athenaeum#476: a batch response TRUNCATED at max_tokens dropped every
@@ -1746,7 +1750,7 @@ def process_batch_run(
                     valid_tags,
                     valid_access,
                     AnthropicBatchClientBackend(client),
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_dir,
                     usage=usage,
                     config=config,
                     owner=owner,
@@ -1800,8 +1804,8 @@ def process_batch_run(
         # docs/design/librarian-email-gate-index-coherence.md.
         address_outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=wiki_root.parent,
-            wiki_root=wiki_root,
+            knowledge_root=wiki_dir.parent,
+            wiki_root=wiki_dir,
             config=config,
             excluded_index=None,
             entity_index=index,
@@ -1954,7 +1958,7 @@ def process_batch_run(
                 _rel_rows = [(d.reason, d.excerpt) for d in _rel_drops]
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
-                    facade_for(wiki_root.parent, config),
+                    facade_for(wiki_dir.parent, config),
                     raw_ref=st.raw.ref,
                     content=_rel_text,
                     stage=drops_mod.DROP_STAGE_OTHER,
@@ -2030,7 +2034,7 @@ def process_batch_run(
                             params=tier3_create_params(
                                 action,
                                 st.raw.ref,
-                                wiki_root=wiki_root,
+                                wiki_root=wiki_dir,
                                 config=config,
                             ),
                         )
@@ -2084,7 +2088,7 @@ def process_batch_run(
                         config,
                         existing_path=existing_path,
                         existing_meta=meta,
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                     )
                     if oversize_escalation is not None:
                         st.address_escalations.append(oversize_escalation)
@@ -2124,7 +2128,7 @@ def process_batch_run(
                                 # Issue athenaeum#2590: same per-type guidance
                                 # keying as the sync transport — the TARGET
                                 # page's type, never action.entity_type.
-                                wiki_root=wiki_root,
+                                wiki_root=wiki_dir,
                                 target_type=resolve_page_type(meta) or None,
                             ),
                         )
@@ -2167,7 +2171,7 @@ def process_batch_run(
             usage,
             provider=provider,
             config=config,
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
             cache_dir=effective_cache_dir,
         )
     )
@@ -2236,7 +2240,7 @@ def process_batch_run(
     # (mirrors process_one / tier3_derive_actions's defer-writes-until-success).
     # Same-page synchronous merges execute here, serialized in intake
     # order, re-reading the page fresh so each sees the previous write.
-    resolved_config = config if config is not None else load_config(wiki_root.parent)
+    resolved_config = config if config is not None else load_config(wiki_dir.parent)
     # Issue athenaeum#2216: one AttributionContext for the whole finalize pass,
     # reusing the EntityIndex this run already built (`index`) rather than
     # paying a second O(corpus) scan — the same sharing
@@ -2246,7 +2250,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     attribution_context = build_attribution_context(
-        wiki_root.parent, resolved_config, entity_index=index
+        wiki_dir.parent, resolved_config, entity_index=index
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -2291,7 +2295,7 @@ def process_batch_run(
                 # otherwise the raw file's deletion below destroys the fact.
                 tier4_escalate(
                     st.address_escalations,
-                    wiki_root / "_pending_questions.md",
+                    wiki_dir / "_pending_questions.md",
                     config=resolved_config,
                 )
                 result.escalated += len(st.address_escalations)
@@ -2390,7 +2394,7 @@ def process_batch_run(
                     st.raw.ref,
                     existing_body,
                     stop_reason=merge_stop_reason,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_dir,
                     # Issue athenaeum#1463: same shared ``usage`` instance the
                     # synchronous transport threads through — accumulates
                     # citation_only_merges/full_merges identically on both
@@ -2409,7 +2413,7 @@ def process_batch_run(
                         config=config,
                         attribution_context=attribution_context,
                         target_type=merge_target_type,
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                     )
                 if esc:
                     # Issue athenaeum#2519: same durable write-back stamp as
@@ -2424,7 +2428,7 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=page_path,
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -2449,7 +2453,7 @@ def process_batch_run(
                         action,
                         st.raw.ref,
                         AnthropicBatchClientBackend(effective_write_client),
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                         usage=usage,
                         config=config,
                         attribution_context=attribution_context,
@@ -2497,7 +2501,7 @@ def process_batch_run(
                     config,
                     existing_path=existing_path,
                     existing_meta=meta,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_dir,
                 )
                 if oversize_escalation is not None:
                     escalations.append(oversize_escalation)
@@ -2517,7 +2521,7 @@ def process_batch_run(
                     AnthropicBatchClientBackend(effective_write_client),
                     usage=usage,
                     config=config,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_dir,
                     # Issue athenaeum#1289: this loop (``st.sync_merges``) is
                     # reached for THREE reasons (see the append sites above:
                     # ``not batch_write``, a same-page multi-merge group, or
@@ -2549,7 +2553,7 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=existing_path,
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_dir,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -2578,7 +2582,7 @@ def process_batch_run(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
                     index=index,
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_dir,
                     config=resolved_config,
                     excluded_index=None,
                 ),
@@ -2629,14 +2633,18 @@ def process_batch_run(
                         _prevented_uids.append(str(updated_uids[_update_idx]).strip())
                     continue
                 _ro_refusal = refuse_read_only_write(
-                    path, wiki_root.parent, resolved_config, op="compile update"
+                    path, wiki_dir.parent, resolved_config, op="compile update"
                 )
                 if _ro_refusal is not None:
                     log.warning("  Refused (read-only surface): %s", _ro_refusal)
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_root, path, content, index=index, config=resolved_config,
+                    wiki_dir,
+                    path,
+                    content,
+                    index=index,
+                    config=resolved_config,
                     source="batch-merge",
                 ):
                     _link_refused = True
@@ -2652,9 +2660,7 @@ def process_batch_run(
             # ``TestBatchSyncEquivalence::test_wiki_output_identical`` is that
             # contract -- so a write-boundary behaviour added to one belongs on
             # both or on neither.
-            stamp_related_edges(
-                new_entities, relatedness_run_index(wiki_root)
-            )
+            stamp_related_edges(new_entities, relatedness_run_index(wiki_dir))
             written_entities: list[WikiEntity] = []
             # Per-type target surface (athenaeum#2618), resolved up front so a
             # class mapped to a non-indexed surface raises before any write.
@@ -2664,14 +2670,14 @@ def process_batch_run(
             _create_vaults: list[str | None] = []
             for _e in new_entities:
                 try:
-                    _dest = destination_for_new_entity(_e, resolved_config, wiki_root.parent)
+                    _dest = destination_for_new_entity(_e, resolved_config, wiki_dir.parent)
                     _create_roots.append(_dest.root)
                     # athenaeum#3174: a name already held in the vault is an
                     # update there, not a second page; keep the raw.
                     if vault_page_exists(
                         _dest,
                         _e.name,
-                        reader=content_reader_for(wiki_root.parent, resolved_config),
+                        reader=content_reader_for(wiki_dir.parent, resolved_config),
                     ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
                         _link_refused = True
@@ -2699,7 +2705,7 @@ def process_batch_run(
                 # type outside declared ∪ KNOWN_TYPES regardless of whether
                 # an upstream clamp already should have caught it.
                 if not guard_entity_write_type(
-                    wiki_root,
+                    wiki_dir,
                     entity.filename,
                     rendered,
                     rendered_meta,
@@ -2709,7 +2715,7 @@ def process_batch_run(
                     continue
                 _ro_refusal = refuse_read_only_write(
                     _create_root / entity.filename,
-                    wiki_root.parent,
+                    wiki_dir.parent,
                     resolved_config,
                     op="compile create",
                 )
@@ -2718,8 +2724,12 @@ def process_batch_run(
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_root, _create_root / entity.filename, rendered, index=index,
-                    config=resolved_config, source="batch-create",
+                    wiki_dir,
+                    _create_root / entity.filename,
+                    rendered,
+                    index=index,
+                    config=resolved_config,
+                    source="batch-create",
                 ):
                     _link_refused = True
                     continue
@@ -2739,7 +2749,7 @@ def process_batch_run(
             if escalations:
                 tier4_escalate(
                     escalations,
-                    wiki_root / "_pending_questions.md",
+                    wiki_dir / "_pending_questions.md",
                     config=resolved_config,
                 )
 
@@ -2937,7 +2947,8 @@ def _states_for_classify_handle(
     out: "BatchCollectResult",
     reader: ContentReader,
     relevance_policy: RelevancePolicy | None = None,
-    knowledge_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``classify`` batch applies to.
 
@@ -2954,6 +2965,14 @@ def _states_for_classify_handle(
     passthrough file never gets a tier-2 request, so no ref in a classify
     handle can be one.
     """
+    knowledge_dir = (
+        None
+        if store is None and knowledge_root is None
+        else storage.legacy_path(
+            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+            "knowledge_root",
+        )
+    )
     states: list[_FileState] = []
     dropped: list[str] = []
     for custom_id, record in sorted(handle.refs.items()):
@@ -2963,10 +2982,10 @@ def _states_for_classify_handle(
             out._count(reason or "raw-missing")
             dropped.append(record.ref)
             continue
-        if knowledge_root is not None:
+        if knowledge_dir is not None:
             # athenaeum#3168: the raw is re-read from disk, so re-apply the
             # first-read screen the submitting run applied.
-            screen_raw_for_compile(raw, config=config, knowledge_root=knowledge_root)
+            screen_raw_for_compile(raw, config=config, knowledge_root=knowledge_dir)
         _discarded_types = discarded_page_types(config)
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             _rp_gate = gate_raw_content(
@@ -3111,12 +3130,13 @@ def _is_not_found(exc: BaseException) -> bool:
 
 def _retire_uncollected(
     cache_dir: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     handle: batch_state.PendingBatch,
     *,
     reason: str,
     out: "BatchCollectResult",
     reservation: "_SpendReservation | None" = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> None:
     """Retire a handle whose results were never applied, and RECORD it (AC8).
 
@@ -3136,7 +3156,8 @@ def _retire_uncollected(
         len(refs),
     )
     batch_state.record_reconciliation(
-        wiki_root,
+        store,
+        wiki_root=wiki_root,
         batch_id=handle.batch_id,
         knob=handle.knob,
         reason=reason,
@@ -3186,7 +3207,7 @@ def _keep_handle(
 
 def collect_pending_batches(
     index: EntityIndex,
-    wiki_root: Path,
+    store: storage.StoreArg,
     client: anthropic.Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
@@ -3204,6 +3225,7 @@ def collect_pending_batches(
     batch_classify: bool = True,
     batch_write: bool = True,
     person_registry: "PersonRegistry | None" = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> BatchCollectResult:
     """Collect every outstanding athenaeum#1143 handle, oldest first.
 
@@ -3233,11 +3255,14 @@ def collect_pending_batches(
     within the same run is supported and is the point: the resumed run reaches
     the normal tier-3 assembly, spend ceiling, and submit.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
     reservation = _SpendReservation(
-        wiki_root=wiki_root, config=config, cache_dir=effective_cache_dir
+        wiki_root=wiki_dir, config=config, cache_dir=effective_cache_dir
     )
     out = BatchCollectResult()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
@@ -3245,7 +3270,7 @@ def collect_pending_batches(
     if not handles:
         return out
     # The raw files a handle points at are re-read through the store (athenaeum#3486).
-    reader = content_reader_for(wiki_root.parent, config)
+    reader = content_reader_for(wiki_dir.parent, config)
 
     for batch_id, handle in sorted(
         handles.items(), key=lambda kv: (kv[1].submitted_at, kv[0])
@@ -3264,7 +3289,7 @@ def collect_pending_batches(
         if age is not None and age > BATCH_RETENTION_DAYS:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_root,
+                wiki_dir,
                 handle,
                 reason="retention-expired",
                 out=out,
@@ -3284,7 +3309,7 @@ def collect_pending_batches(
             if _is_not_found(exc):
                 _retire_uncollected(
                     effective_cache_dir,
-                    wiki_root,
+                    wiki_dir,
                     handle,
                     reason="unretrievable",
                     out=out,
@@ -3333,7 +3358,7 @@ def collect_pending_batches(
             if relevance_policy is None:
                 # Loaded once per collect pass, only when a classify handle
                 # needs it; an invalid policy raises (fail closed), as at submit.
-                relevance_policy = load_relevance_policy(wiki_root)
+                relevance_policy = load_relevance_policy(wiki_dir)
             states, dropped = _states_for_classify_handle(
                 handle,
                 index,
@@ -3341,7 +3366,7 @@ def collect_pending_batches(
                 out=out,
                 reader=reader,
                 relevance_policy=relevance_policy,
-                knowledge_root=wiki_root.parent,
+                store=wiki_dir.parent,
             )
         elif knob == "write":
             states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
@@ -3351,7 +3376,7 @@ def collect_pending_batches(
             )
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_root,
+                wiki_dir,
                 handle,
                 reason="unknown-knob",
                 out=out,
@@ -3363,7 +3388,7 @@ def collect_pending_batches(
         if not states:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_root,
+                wiki_dir,
                 handle,
                 reason="no-context",
                 out=out,
@@ -3429,7 +3454,7 @@ def collect_pending_batches(
         applied = process_batch_run(
             [],
             index,
-            wiki_root,
+            wiki_dir,
             client,
             valid_types,
             valid_tags,

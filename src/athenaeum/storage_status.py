@@ -32,7 +32,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.access import can
 from athenaeum.config import resolve_storage_history
 from athenaeum.raw_screening import (
@@ -95,10 +95,11 @@ DISCARDED = "discarded"
 
 
 def _readers(
-    name: str, root: Path, config: dict[str, Any] | None, knowledge_root: Path
+    name: str, root: Path, config: dict[str, Any] | None, store: storage.StoreArg
 ) -> dict[str, Any]:
     """Who holds read on the vault *name*, from its declaration and the predicate."""
     declaration = load_store_declaration(root)
+    knowledge_path = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
     if declaration is None or isinstance(declaration, StoreDeclarationInvalid):
         return {
             "declaration": "none" if declaration is None else "invalid",
@@ -123,7 +124,11 @@ def _readers(
             elif member.kind == "principal" and member.principal is not None:
                 key = list(member.principal.key)
                 if key not in principals and can(
-                    member.principal.key, name, "read", config=config, knowledge_root=knowledge_root
+                    member.principal.key,
+                    name,
+                    "read",
+                    config=config,
+                    knowledge_root=knowledge_path,
                 ):
                     principals.append(key)
     return {
@@ -135,16 +140,22 @@ def _readers(
     }
 
 
-def build_status(config: dict[str, Any] | None, knowledge_root: Path) -> dict[str, Any]:
+def build_status(
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> dict[str, Any]:
     """The whole report as a plain dict (the ``--json`` payload). Read-only."""
-    knowledge_root = Path(knowledge_root)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root_path = storage.legacy_path(res, "knowledge_root")
     adapters = available_adapters(config)
     warnings: list[str] = []
 
     locations: list[dict[str, Any]] = []
     vaults: list[dict[str, Any]] = []
     for name, adapter in sorted(adapters.items()):
-        root = adapter.resolve_root(knowledge_root)
+        root = adapter.resolve_root(root_path)
         in_git = inside_git_repository(root)
         declaration = load_store_declaration(root)
         locations.append(
@@ -164,7 +175,7 @@ def build_status(config: dict[str, Any] | None, knowledge_root: Path) -> dict[st
             vaults.append(
                 {
                     "name": name,
-                    "readers": _readers(name, root, config, knowledge_root),
+                    "readers": _readers(name, root, config, res.store),
                 }
             )
             if in_git:
@@ -202,7 +213,7 @@ def build_status(config: dict[str, Any] | None, knowledge_root: Path) -> dict[st
             }
         )
 
-    undeclared = undeclared_report(config, knowledge_root)
+    undeclared = undeclared_report(config, res.store)
     if undeclared["mappings"]:
         what = ", ".join(
             f"storage.mapping.{m['surface_class']} -> {m['location']} has no rule"
@@ -213,15 +224,15 @@ def build_status(config: dict[str, Any] | None, knowledge_root: Path) -> dict[st
         warnings.append(UNCOVERED_WARNING.format(count=len(undeclared["uncovered_fields"])))
 
     history = resolve_storage_history(config)
-    unscreened = unscreened_raw_files(knowledge_root, config)
-    in_tree = raw_in_git_tree(knowledge_root)
-    messages = hold_messages(config, knowledge_root)
+    unscreened = unscreened_raw_files(root_path, config)
+    in_tree = raw_in_git_tree(root_path)
+    messages = hold_messages(config, root_path)
     notices = [m.text for m in messages if m.kind == "notice"]
     warnings.extend(m.text for m in messages if m.kind == "warning" and m.text != REACH_TEXT)
     held = len(unscreened) if hold_active(config) else 0
     raw_intake = {
         "inside_git_working_tree": in_tree,
-        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(knowledge_root),
+        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(root_path),
         "hold_on": hold_active(config),
         "unscreened": len(unscreened),
         "held": held,

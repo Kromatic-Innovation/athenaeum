@@ -6927,14 +6927,16 @@ def write_default_config(knowledge_dir: Path, *, history: str = "git") -> Path:
 
     ``history="none"`` (``athenaeum init --no-history``, athenaeum#3160) also
     writes an active ``storage.history: none`` block into the file it creates.
-    An existing file is never touched.
+    An existing file is never touched, except the minimal marker a store opening writes
+    (:data:`athenaeum.storage.local.STORE_MARKER_CONFIG`), which is replaced.
     """
     config_path = knowledge_dir / "athenaeum.yaml"
     if not local.probe(knowledge_dir).is_dir:
         # ``write_config`` creates missing parents; this function never has
         # (it used ``Path.write_text``), so a missing root still fails loudly.
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(config_path))
-    if not local.probe(config_path).exists:
+    # The marker a store opening writes (athenaeum#3646) sets nothing: it is replaced.
+    if not local.probe(config_path).exists or local.is_config_marker(knowledge_dir):
         content = _DEFAULT_CONFIG_CONTENT.replace(
             "{{PRICING_YAML_BLOCK}}", _render_pricing_yaml_block()
         )

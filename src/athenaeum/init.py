@@ -266,7 +266,9 @@ def _scaffold(
     from athenaeum.config import write_default_config
 
     config_file = path / "athenaeum.yaml"
-    if not local.probe(config_file).exists:
+    if not local.probe(config_file).exists or local.is_config_marker(path):
+        # Opening the store wrote its marker (athenaeum#3646); the default replaces it,
+        # and a failed init takes the file away with the rest of what it made.
         undo.append(partial(store.delete, store.ref_for_path(config_file)))
     write_default_config(path, history=history)
 

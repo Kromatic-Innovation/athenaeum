@@ -20,9 +20,7 @@ from athenaeum.repair import (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_default_knowledge_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _isolate_default_knowledge_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue athenaeum#2452: the three ``--bounce-fold`` tests below that omit
     ``--knowledge-root`` (``test_cli_bounce_fold_dry_run_returns_2_and_does_not_write``,
     ``test_cli_bounce_fold_clean_store_returns_0``,
@@ -134,9 +132,7 @@ def _make_wiki(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 def test_tag_indent_dry_run_does_not_write(tmp_path: Path) -> None:
-    wiki = _make_wiki(
-        tmp_path, {"bob.md": TAG_INDENT_BROKEN, "alice.md": TAG_INDENT_CLEAN}
-    )
+    wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN, "alice.md": TAG_INDENT_CLEAN})
     before = (wiki / "bob.md").read_text()
 
     report = repair_tag_indent(wiki, apply=False)
@@ -229,7 +225,16 @@ def test_cli_dry_run_returns_2_when_fixes_pending(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN})
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--tag-indent", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--tag-indent",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 2
     out = buf.getvalue()
     assert "tag-indent" in out
@@ -243,7 +248,17 @@ def test_cli_apply_returns_0(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN})
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--tag-indent", "--apply", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--tag-indent",
+                "--apply",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 0
     assert "APPLY" in buf.getvalue()
 
@@ -252,7 +267,16 @@ def test_cli_clean_tree_returns_0(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"alice.md": TAG_INDENT_CLEAN})
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--tag-indent", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--tag-indent",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 0
 
 
@@ -263,7 +287,17 @@ def test_cli_all_runs_both_passes(tmp_path: Path) -> None:
     )
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--all", "--apply", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--all",
+                "--apply",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 0
     out = buf.getvalue()
     assert "tag-indent" in out
@@ -273,7 +307,17 @@ def test_cli_all_runs_both_passes(tmp_path: Path) -> None:
 def test_cli_mutex_flags_rejected(tmp_path: Path, capsys) -> None:
     wiki = _make_wiki(tmp_path, {})
     try:
-        cli.main(["repair", "--tag-indent", "--all", "--wiki-root", str(wiki)])
+        cli.main(
+            [
+                "repair",
+                "--tag-indent",
+                "--all",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     except SystemExit as e:
         assert e.code == 2
     else:
@@ -281,7 +325,16 @@ def test_cli_mutex_flags_rejected(tmp_path: Path, capsys) -> None:
 
 
 def test_cli_missing_wiki_returns_1(tmp_path: Path) -> None:
-    rc = cli.main(["repair", "--tag-indent", "--wiki-root", str(tmp_path / "nope")])
+    rc = cli.main(
+        [
+            "repair",
+            "--tag-indent",
+            "--knowledge-root",
+            str((tmp_path / "nope").parent),
+            "--wiki-root",
+            str(tmp_path / "nope"),
+        ]
+    )
     assert rc == 1
 
 
@@ -322,7 +375,17 @@ def test_pass2_runs_after_pass1_errors_on_other_file(tmp_path: Path) -> None:
     )
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--all", "--apply", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--all",
+                "--apply",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
 
     # Errors present from pass 1 → exit 1
     assert rc == 1
@@ -372,7 +435,16 @@ def test_unparseable_yaml_populates_errors_and_cli_exits_1(tmp_path: Path) -> No
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--tag-indent", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--tag-indent",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 1
 
 
@@ -622,7 +694,16 @@ def test_cli_legacy_slugs_dry_run_returns_2(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"gail.md": LEGACY_EXTENDED})
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli.main(["repair", "--legacy-source-slugs", "--wiki-root", str(wiki)])
+        rc = cli.main(
+            [
+                "repair",
+                "--legacy-source-slugs",
+                "--knowledge-root",
+                str(wiki.parent),
+                "--wiki-root",
+                str(wiki),
+            ]
+        )
     assert rc == 2
     out = buf.getvalue()
     assert "legacy-source-slugs" in out
@@ -641,6 +722,8 @@ def test_cli_legacy_slugs_apply_returns_0(tmp_path: Path) -> None:
                 "repair",
                 "--legacy-source-slugs",
                 "--apply",
+                "--knowledge-root",
+                str(wiki.parent),
                 "--wiki-root",
                 str(wiki),
             ]
@@ -657,6 +740,8 @@ def test_cli_legacy_slugs_unknown_slug_returns_1(tmp_path: Path, capsys) -> None
             "repair",
             "--legacy-source-slugs",
             "--apply",
+            "--knowledge-root",
+            str(wiki.parent),
             "--wiki-root",
             str(wiki),
         ]

@@ -15,13 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import pii_attribution
+from athenaeum import pii_attribution, storage
 from athenaeum.cli import main
 from athenaeum.librarian import reindex
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import PiiAllowlistEntry, is_service_address
 from athenaeum.search import query_fts5_index
-from athenaeum.storage import load_config, surface_root_for_class
+from athenaeum.storage import as_store, load_config, surface_root_for_class
 from athenaeum.storage_migrate import (
     INLINE_REDACTION_MARKER,
     apply_name_email_rename,
@@ -1657,9 +1657,7 @@ class TestBulkRenameNameEmailPages:
         )
         before = (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(
-            root / "wiki", EXCLUDED_CONFIG, root, apply=False
-        )
+        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=False)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1678,9 +1676,7 @@ class TestBulkRenameNameEmailPages:
         )
         before_info = info_page.read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(
-            root / "wiki", EXCLUDED_CONFIG, root, apply=True
-        )
+        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=True)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1695,12 +1691,65 @@ class TestBulkRenameNameEmailPages:
             root / "wiki", "jane.doe-at-acme.md", uid="b5", email="jane.doe@acme.example"
         )
 
-        first = bulk_rename_name_email_pages(root / "wiki", EXCLUDED_CONFIG, root, apply=True)
-        second = bulk_rename_name_email_pages(root / "wiki", EXCLUDED_CONFIG, root, apply=True)
+        store = as_store(root)
+        first = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
+        second = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
 
         assert first.renamed == 1
         assert second.renamed == 0  # already renamed; name: no longer email-shaped
         assert second.residual == 0
+
+    def test_legacy_keywords_walk_the_surface_given_as_wiki_root(self, tmp_path: Path) -> None:
+        # wiki_root names the surface that is walked and written; knowledge_root is only
+        # the root. A surface under the root must not widen to the main wiki.
+        root = tmp_path / "knowledge"
+        surface = root / "excluded"
+        _write_name_email_page(
+            root / "wiki", "jane.doe-at-acme.md", uid="s1", email="jane.doe@acme.example"
+        )
+        _write_name_email_page(
+            surface, "bob.x-at-acme.md", uid="s2", email="bob.x@acme.example"
+        )
+        wiki_before = (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8")
+
+        report = bulk_rename_name_email_pages(
+            None, EXCLUDED_CONFIG, wiki_root=surface, knowledge_root=root, apply=False
+        )
+
+        assert report.scanned == 1
+        assert (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8") == wiki_before
+
+    def test_surface_wiki_root_with_a_store_open_leaves_the_main_wiki_alone(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "knowledge"
+        surface = root / "excluded"
+        _write_name_email_page(
+            root / "wiki", "jane.doe-at-acme.md", uid="s4", email="jane.doe@acme.example"
+        )
+        _write_name_email_page(surface, "bob.x-at-acme.md", uid="s5", email="bob.x@acme.example")
+        wiki_before = (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8")
+
+        with storage.acting_as(storage.Caller.system("cli")):
+            held = storage.open_facade(EXCLUDED_CONFIG, root)
+            bulk_rename_name_email_pages(
+                None, EXCLUDED_CONFIG, wiki_root=surface, knowledge_root=root, apply=True
+            )
+            del held
+
+        assert (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8") == wiki_before
+        assert not (root / "wiki" / "jane-doe.md").exists()
+
+    def test_old_positional_call_still_works_without_a_store(self, tmp_path: Path) -> None:
+        root = tmp_path / "knowledge"
+        _write_name_email_page(
+            root / "wiki", "jane.doe-at-acme.md", uid="s3", email="jane.doe@acme.example"
+        )
+
+        report = bulk_rename_name_email_pages(root / "wiki", EXCLUDED_CONFIG, root, apply=True)
+
+        assert report.renamed == 1
+        assert (root / "wiki" / "jane-doe.md").is_file()
 
 
 class TestMigratePiiCliRenameNameEmail:

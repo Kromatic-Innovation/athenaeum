@@ -62,6 +62,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import observed_calls_per_file
 from athenaeum.intake import discover_raw_files
@@ -94,11 +95,12 @@ ClosureVerdict = Literal["closes", "does-not-close", "indeterminate"]
 
 
 def measure_files_per_day(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     window_days: int = DEFAULT_INTAKE_WINDOW_DAYS,
     now: datetime | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[float, int]:
     """Lower-bound files/day of ordinary intake over a trailing window.
 
@@ -113,10 +115,14 @@ def measure_files_per_day(
     Files with an unparseable/absent timestamp are excluded, never counted
     as "now".
     """
-    raw_root = knowledge_root / "raw"
-    resolved_config = config if config is not None else load_config(knowledge_root)
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    raw_root = knowledge_dir / "raw"
+    resolved_config = config if config is not None else load_config(knowledge_dir)
     files = discover_raw_files(
-        raw_root, resolved_config, reader=content_reader_for(knowledge_root, resolved_config)
+        raw_root, resolved_config, reader=content_reader_for(knowledge_dir, resolved_config)
     )
 
     reference = now if now is not None else datetime.now(timezone.utc)
@@ -289,7 +295,7 @@ class OrdinaryNightResult:
 
 
 def build_ordinary_night_table(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -303,6 +309,7 @@ def build_ordinary_night_table(
     calls_per_file: float | None = None,
     files_per_day: float | None = None,
     wall_clock_per_file_seconds: float | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> OrdinaryNightResult:
     """Build the ordinary-night steady-state table.
 
@@ -331,7 +338,11 @@ def build_ordinary_night_table(
             re-derives it from ``summary_log_records``, exactly as before
             this override existed.
     """
-    resolved_config = config if config is not None else load_config(knowledge_root)
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    resolved_config = config if config is not None else load_config(knowledge_dir)
 
     if files_per_day is not None:
         resolved_files_per_day = files_per_day
@@ -339,14 +350,12 @@ def build_ordinary_night_table(
         files_per_day_source = "operator-supplied"
     else:
         resolved_files_per_day, sample_count = measure_files_per_day(
-            knowledge_root, config=resolved_config, window_days=intake_window_days, now=now
+            knowledge_dir, config=resolved_config, window_days=intake_window_days, now=now
         )
         files_per_day_source = "measured (trailing window, lower bound)"
 
     ledger = read_ledger(
-        resolve_ledger_path(
-            resolved_config, cache_dir=cache_dir, wiki_root=knowledge_root / "wiki"
-        )
+        resolve_ledger_path(resolved_config, cache_dir=cache_dir, wiki_root=knowledge_dir / "wiki")
     )
     resolved_calls_per_file: float | None
     if calls_per_file is not None:
