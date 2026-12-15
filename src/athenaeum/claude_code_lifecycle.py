@@ -697,6 +697,20 @@ def index_freshness(
     return notes
 
 
+def raw_path_refusal() -> str | None:
+    """Why ``KNOWLEDGE_RAW_PATH`` is refused for the rebuild worker, or ``None`` (athenaeum#3919).
+
+    The rule and message are :func:`athenaeum._cli_shared.raw_root_refusal`'s, the ones
+    ``Rebuild`` applies; ``None`` when the variable is unset.
+    """
+    raw = os.environ.get("KNOWLEDGE_RAW_PATH")
+    if not raw:
+        return None
+    from athenaeum._cli_shared import raw_root_refusal
+
+    return raw_root_refusal("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), _knowledge_root())
+
+
 def cmd_index_check(_args: argparse.Namespace) -> int:
     warning = memory_link_warning()
     if warning:
@@ -705,6 +719,12 @@ def cmd_index_check(_args: argparse.Namespace) -> int:
     report = drift_report(store)
     if report:
         _err(report)
+    refused = raw_path_refusal()
+    if refused is not None:
+        # The rebuild worker runs detached with its output discarded, so this hook's
+        # stderr is where the operator sees why the index is not being rebuilt.
+        _err(f"[Knowledge] error: {refused} The index rebuild refuses to run until it is fixed.")
+        return 0
     if not local.probe(_wiki_root(store)).is_dir:
         return 0
     cache_dir = _cache_dir()
@@ -768,6 +788,11 @@ class Rebuild:
         self.knowledge_root = root
         self.wiki_root = _wiki_root(res.store)
         raw = os.environ.get("KNOWLEDGE_RAW_PATH")
+        if raw:
+            # athenaeum#3919: a store owns its raw intake; the same rule as ``--raw-root``.
+            from athenaeum._cli_shared import checked_raw_root
+
+            checked_raw_root("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), root)
         self.raw_root = Path(raw).expanduser() if raw else root.joinpath("raw")
         self.cache_dir = cache_dir
         self.timeout = _env_int("KNOWLEDGE_REBUILD_TIMEOUT", 900)
@@ -1116,13 +1141,26 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
         or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     )
     references = args.references_session or os.environ.get("KNOWLEDGE_REFERENCES_SESSION_ID", "")
-    run = Rebuild(
-        force=args.force,
-        session=session,
-        references_session=references,
-        store=storage.as_store(_knowledge_root()),
-        cache_dir=_cache_dir(),
-    )
+    from athenaeum._cli_shared import RawRootOutsideStore
+
+    try:
+        run = Rebuild(
+            force=args.force,
+            session=session,
+            references_session=references,
+            store=storage.as_store(_knowledge_root()),
+            cache_dir=_cache_dir(),
+        )
+    except RawRootOutsideStore as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        # The worker is spawned detached with its output discarded: the log is the
+        # only place this refusal can be read afterwards.
+        cache_dir = _cache_dir()
+        local.ensure_cache_root(cache_dir)
+        local.text("rebuild_log", cache_dir=cache_dir).append_line(
+            f"[{_utc()}] rebuild: REFUSED: {exc}"
+        )
+        return 1
     return run.execute()
 
 

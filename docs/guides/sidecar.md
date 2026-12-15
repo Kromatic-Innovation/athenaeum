@@ -239,7 +239,7 @@ The knobs these hooks read:
 |---|---|---|
 | `KNOWLEDGE_ROOT` | `~/knowledge` | all |
 | `KNOWLEDGE_WIKI_PATH` | `$KNOWLEDGE_ROOT/wiki` | `index-check`, `sidecar`, `rebuild` |
-| `KNOWLEDGE_RAW_PATH` | `$KNOWLEDGE_ROOT/raw` | `rebuild` change gate |
+| `KNOWLEDGE_RAW_PATH` | `$KNOWLEDGE_ROOT/raw` | `rebuild` change gate. Must be `$KNOWLEDGE_ROOT/raw` or a folder inside it: any other value is refused, and `index-check` prints the refusal at session start because the detached rebuild's own output is discarded (it is also logged to `rebuild.log`) |
 | `ATHENAEUM_CACHE_DIR` | `~/.cache/athenaeum` | `index-check`, `rebuild` |
 | `KNOWLEDGE_LOCK_PATH` | `$KNOWLEDGE_ROOT/.athenaeum.lock` | `drift-check` |
 | `KNOWLEDGE_DRIFT_TIMEOUT` | `10` (seconds) | `drift-check` |

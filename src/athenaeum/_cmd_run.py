@@ -22,6 +22,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _positive_int,
+    _refuse_external_raw_root,
     _refuse_external_wiki_root,
     refresh_index_after_run,
 )
@@ -44,7 +45,7 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--raw-root",
         type=Path,
         default=None,
-        help="Raw intake directory (default: ~/knowledge/raw)",
+        help="Raw intake directory: <knowledge-root>/raw or a folder inside it (the default)",
     )
     run_parser.add_argument(
         "--wiki-root",
@@ -333,6 +334,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("run", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
+    # athenaeum#3919: a store owns its raw intake as it owns its wiki.
+    refused_raw = _refuse_external_raw_root("run", args.raw_root, knowledge_root)
+    if refused_raw is not None:
+        return refused_raw
     _warn_removed_config_keys(knowledge_root)
     # athenaeum#3170: refuse undeclared vault data before the lock or any write.
     from athenaeum.storage import load_config as _load_config

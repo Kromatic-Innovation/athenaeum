@@ -6,7 +6,7 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`, `writers`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
@@ -192,6 +192,11 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum verdicts show-one-pair`](#athenaeum-verdicts-show-one-pair) (command) — Show the current live verdict for one pair.
 - [`athenaeum verdicts show-stale`](#athenaeum-verdicts-show-stale) (command) — List every live verdict currently flagged stale.
 - [`athenaeum viewer`](#athenaeum-viewer) (command) — Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-deliberately vs. overlap recall for one session.
+- [`athenaeum writers`](#athenaeum-writers) (group) — List, accept, remove or link the installations that write to a shared store. Accepting is a deliberate local act on a full fingerprint.
+- [`athenaeum writers accept`](#athenaeum-writers-accept) (command) — Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+- [`athenaeum writers link`](#athenaeum-writers-link) (command) — Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+- [`athenaeum writers list`](#athenaeum-writers-list) (command) — List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+- [`athenaeum writers remove`](#athenaeum-writers-remove) (command) — Remove a writer by its FULL fingerprint (a signed removal introduction).
 
 ## `athenaeum access`
 
@@ -1028,7 +1033,7 @@ Supervised API+batch drain of the raw-intake backlog (cost-guarded)
 | `--knowledge-root`, `--path` | — | — | Knowledge directory (default: ~/knowledge). |
 | `--max-files` | — | — | Intake window size — files compiled per window (default: librarian.max_files / 50). The drain loops windows until the backlog empties or the cost ceiling trips. |
 | `--max-usd` | — | — | Mandatory cost ceiling in USD applied CUMULATIVELY across the whole drain (not per window). Maps onto the spend.max_usd_per_run ceiling for each window as the remaining budget. The per-day dollar limit (spend.max_usd_per_day, default 20) still applies to every window, so a --max-usd above it stops at the per-day limit; the drain warns when that is so, and ATHENAEUM_SPEND_MAX_USD_PER_DAY raises it for this drain. |
-| `--raw-root` | — | — | Raw intake directory (default: <knowledge-root>/raw). |
+| `--raw-root` | — | — | Raw intake directory: <knowledge-root>/raw or a folder inside it (the default). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki). |
 | `--yes` | off (flag absent) | — | Proceed without the interactive cost confirmation (required to run non-interactively — the drain incurs real API spend). |
@@ -2045,7 +2050,7 @@ Run the librarian pipeline
 | `--no-retire` | off (flag absent) | — | Skip the move-then-retire pass: raw auto-memory is neither moved into the wiki nor deleted from git. Overrides the athenaeum.yaml librarian.retire toggle (default on). See https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/guides/upgrading.md. |
 | `--pull` | off (flag absent) | — | Before the run starts, invoke `git pull --ff-only --autostash` on the knowledge repo using the operator's ambient git credentials, so the run compiles against origin's latest. Overrides the athenaeum.yaml librarian.pull_before_run toggle (default off). No-op on --dry-run. A pull failure (e.g. diverged history that --ff-only rejects) is reported as a non-fatal warning; the run proceeds against the local tree. |
 | `--push` | off (flag absent) | — | After a successful run that produced at least one commit, invoke `git push` on the knowledge repo using the operator's ambient git credentials. Overrides the athenaeum.yaml librarian.push_after_run toggle (default off). No-op on --dry-run or when the run produced no commits. A push failure is reported as a non-fatal warning; commits remain local and the next run retries (`git push` is idempotent). |
-| `--raw-root` | — | — | Raw intake directory (default: ~/knowledge/raw) |
+| `--raw-root` | — | — | Raw intake directory: <knowledge-root>/raw or a folder inside it (the default) |
 | `--run-type` | — | — | Declare which caller invoked this run, for spend-ledger attribution: `athenaeum spend --by-provider` groups ledger rows by this value, so an operator can tell a scheduled nightly compile's burn apart from an interactive session's. Default: ATHENAEUM_RUN_TYPE env, then 'librarian'. The nightly wrapper — which lives in a different repo, not this one — is expected to set the env var rather than pass this flag, since an env var is easier for an external cron/launchd invocation to set; pass 'librarian-nightly' for that case. |
 | `--strict-budget` | off (flag absent) | — | Exit nonzero (1) when the run trips the API call budget (the DEGRADED path) instead of the default 0. Opt-in, for exit-code-based alerting; the warning summary and deferred-work manifest are written either way. Broader than a zero-progress refusal (fires on ANY deferral, not just a zero-files one) and wins if both this and --allow-degraded are set. |
 | `--verbose`, `-v` | off (flag absent) | — | Enable debug logging |
@@ -2121,7 +2126,7 @@ Start the MCP memory server
 | `--auth-scopes` | — | — | Rename the two OAuth scopes this server requires, as `read=<name>,write=<name>`. A read tool call must carry the read scope and a write tool call the write scope, where read/write is each tool's own readOnlyHint annotation. Both roles are required and must differ. Overrides ATHENAEUM_SERVE_AUTH_SCOPES and serve.auth.scopes in athenaeum.yaml. Unset = athenaeum:read / athenaeum:write. |
 | `--cache-dir` | — | — | Cache directory holding the compiled index (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). Point it at the directory the compiler writes to, so recall does not serve a stale or empty index. |
 | `--host` | — | — | Bind address for --transport http (default: 127.0.0.1). While no auth issuer is configured only a loopback address literal is accepted: any 127.0.0.0/8 address, the IPv6 loopback [::1] (brackets optional), or an IPv4-mapped IPv6 loopback. Every other address, and every hostname (names are never resolved), is refused with a non-zero exit before anything binds. Ignored under stdio. Overrides ATHENAEUM_SERVE_HOST and serve.host in athenaeum.yaml. |
-| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables override them individually (drop-in parity with the legacy knowledge-mcp server). KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it. |
 | `--path-prefix` | `/mcp` | — | URL path the streamable HTTP endpoint is mounted at (default: /mcp). Ignored under stdio. CLI-only: unlike --transport, --host and --port this knob has no environment variable and no athenaeum.yaml key. |
 | `--port` | — | — | TCP port for --transport http (default: 8000, FastMCP's own default). Ignored under stdio. Overrides ATHENAEUM_SERVE_PORT and serve.port in athenaeum.yaml. |
 | `--profile` | — | — | Apply a serve-time profile preset. 'remote' pins this server for exposure to a third-party host: the three owner-only decision-queue mutators (resolve_question, resolve_merge, review_audit_item) are not registered at all, while remember, raise_decision and set_capture_rule (which over HTTP only files a proposal into the decision queue) stay available, and sensitive fields are withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE and serve.profile in athenaeum.yaml. Unset = no preset = unchanged behaviour. |
@@ -2474,3 +2479,69 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
 | `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |
+
+## `athenaeum writers`
+
+List, accept, remove or link the installations that write to a shared store. Accepting is a deliberate local act on a full fingerprint.
+
+Subcommands:
+
+- `athenaeum writers accept` — Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+- `athenaeum writers link` — Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+- `athenaeum writers list` — List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+- `athenaeum writers remove` — Remove a writer by its FULL fingerprint (a signed removal introduction).
+
+## `athenaeum writers accept`
+
+Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+
+**Positional arguments:**
+
+- `fingerprint` — The full SHA256:<43 characters> fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--as` | — | — | The person this installation belongs to. |
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers link`
+
+Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+
+**Positional arguments:**
+
+- `fingerprint` — The other installation's full fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--as` | — | — | The person both installations belong to. |
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--countersign` | — | — | Add this installation's signature to link ID. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers list`
+
+List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers remove`
+
+Remove a writer by its FULL fingerprint (a signed removal introduction).
+
+**Positional arguments:**
+
+- `fingerprint` — The full SHA256:<43 characters> fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
