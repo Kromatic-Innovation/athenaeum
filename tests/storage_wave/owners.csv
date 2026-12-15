@@ -472,6 +472,7 @@ wl1-wl3-librarian,tests/test_librarian_intake_floor.py
 wl1-wl3-librarian,tests/test_librarian_interrupt.py
 wl1-wl3-librarian,tests/test_librarian_merge.py
 wl1-wl3-librarian,tests/test_librarian_per_file_compile_open_store.py
+wl1-wl3-librarian,tests/test_librarian_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
@@ -780,6 +781,7 @@ wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
 wb08-corrections,tests/test_store_reference_corrections.py
+wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
@@ -830,6 +832,7 @@ wb18-relevance-rules,tests/test_type_guidance_2590.py
 wa2-models,tests/test_uid_bind_1982.py
 wb11-fold-repair,tests/test_uid_collision_lint.py
 wx-shared,tests/test_uid_width_guard.py
+wb03-pii-attribution,tests/test_unbound_store_write_surfaces.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py

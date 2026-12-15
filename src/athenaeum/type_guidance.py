@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from pathlib import Path
 from typing import NamedTuple
 
 from athenaeum import storage
@@ -58,10 +57,13 @@ class TypeGuidance(NamedTuple):
 _NO_TYPE_GUIDANCE = TypeGuidance("", "")
 
 
-def _has_any_type_fragment(wiki_root: Path) -> bool:
+def _has_any_type_fragment(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> bool:
     """True when ``_schema/`` holds at least one per-type fragment file."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
-        found = storage.dir_view(wiki_root).schema.list()
+        found = storage.dir_view(storage.legacy_path(res, "wiki_root")).schema.list()
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise
     except OSError:
@@ -75,7 +77,12 @@ def _has_any_type_fragment(wiki_root: Path) -> bool:
     return False
 
 
-def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> TypeGuidance:
+def resolve_type_guidance(
+    store: storage.StoreArg | None,
+    entity_type: str | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> TypeGuidance:
     """Return the operator's guidance text and template override for *entity_type*.
 
     Issue athenaeum#2590. Reads ``wiki/_schema/_type-guidance-<type>.md`` and
@@ -92,10 +99,12 @@ def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> Ty
     empty without reading ``types.md`` or logging anything, so a wiki that
     never opted in pays nothing.
     """
-    if wiki_root is None or not entity_type:
+    if (store is None and wiki_root is None) or not entity_type:
         return _NO_TYPE_GUIDANCE
-    schema_dir = Path(wiki_root) / "_schema"
-    if not _has_any_type_fragment(Path(wiki_root)):
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    schema_dir = wiki_path / "_schema"
+    if not _has_any_type_fragment(wiki_path):
         return _NO_TYPE_GUIDANCE
     if not _TYPE_KEY_RE.match(entity_type):
         log.warning(
@@ -106,7 +115,7 @@ def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> Ty
     from athenaeum.storage import content_reader_for, load_schema_list
 
     if entity_type not in load_schema_list(
-        content_reader_for(Path(wiki_root).parent), schema_dir, "types.md"
+        content_reader_for(wiki_path.parent), schema_dir, "types.md"
     ):
         log.warning(
             "type-guidance: ignoring type %r: not declared in types.md (issue athenaeum#2590)",
@@ -114,12 +123,14 @@ def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> Ty
         )
         return _NO_TYPE_GUIDANCE
     return TypeGuidance(
-        guidance=_load_schema_text(wiki_root, f"{TYPE_GUIDANCE_PREFIX}{entity_type}.md"),
-        template=_load_schema_text(wiki_root, f"{TYPE_TEMPLATE_PREFIX}{entity_type}.md"),
+        guidance=_load_schema_text(wiki_path, f"{TYPE_GUIDANCE_PREFIX}{entity_type}.md"),
+        template=_load_schema_text(wiki_path, f"{TYPE_TEMPLATE_PREFIX}{entity_type}.md"),
     )
 
 
-def type_guidance_state(wiki_root: Path) -> dict[str, str]:
+def type_guidance_state(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> dict[str, str]:
     """Report ``{type: sha256_hex}`` for each declared type that has a per-type file.
 
     Issue athenaeum#2590: the input to the run summary's ``type_guidance=``
@@ -128,14 +139,16 @@ def type_guidance_state(wiki_root: Path) -> dict[str, str]:
     actually use (valid key, declared in ``types.md``) are reported, in
     sorted order. Empty when ``_schema/`` holds no per-type files.
     """
-    schema_dir = Path(wiki_root) / "_schema"
-    if not _has_any_type_fragment(Path(wiki_root)):
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    schema_dir = wiki_path / "_schema"
+    if not _has_any_type_fragment(wiki_path):
         return {}
-    schema = storage.dir_view(wiki_root).schema
+    schema = storage.dir_view(wiki_path).schema
     state: dict[str, str] = {}
     from athenaeum.storage import content_reader_for, load_schema_list
 
-    reader = content_reader_for(Path(wiki_root).parent)
+    reader = content_reader_for(wiki_path.parent)
     for entity_type in sorted(set(load_schema_list(reader, schema_dir, "types.md"))):
         if not _TYPE_KEY_RE.match(entity_type):
             continue

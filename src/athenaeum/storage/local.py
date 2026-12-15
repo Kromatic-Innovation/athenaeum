@@ -216,6 +216,15 @@ class LocalRefusal(Exception):
     """The local face refused a request (shell, file tool, store location)."""
 
 
+class UnboundStoreWrite(LocalRefusal):
+    """A write of store content that no open store owns was refused (athenaeum#3646).
+
+    Raised by a directory view (:mod:`athenaeum.storage.wiki_dir`). It names a writer
+    running outside its store, not a failure of the data written, so a caller that
+    turns other failures into a softer outcome lets this one surface.
+    """
+
+
 class KindError(LocalRefusal):
     """A kind was used in a way its registration does not allow."""
 

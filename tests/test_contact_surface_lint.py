@@ -459,3 +459,25 @@ class TestCollisionSummaryHint:
         assert records
         message = records[0].getMessage()
         assert "athenaeum contact-surface-lint" in message
+
+
+class TestRunsUnderAnOpenStore:
+    """athenaeum#3646: the command opens the store of the knowledge root, so the
+    attribution key it mints is written through it, not through an unbound view."""
+
+    def test_the_lint_mints_its_key_under_an_open_store(
+        self,
+        _knowledge: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from athenaeum.storage import wiki_dir
+
+        key = _knowledge / "excluded" / "_attribution" / "_key"
+        if key.exists():
+            key.unlink()
+        monkeypatch.setattr(wiki_dir, "_REFUSE_UNBOUND_STORE_WRITES", True)
+        code = _run("--path", str(_knowledge))
+        err = capsys.readouterr().err
+        assert code == 1, err  # findings, not EXIT_ERROR from a refused write
+        assert key.is_file()
