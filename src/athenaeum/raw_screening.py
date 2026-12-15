@@ -12,7 +12,7 @@ Two mechanisms, one module:
 * :func:`screen_raw_intake` is the screening phase. It runs at the very start of
   a run, before any commit. For every raw file not yet screened it applies the
   same screen ``remember`` applies at write time
-  (:func:`athenaeum.sensitivity_routing.screen_intake_content`: free-text value
+  (:func:`athenaeum.storage.value_routing.screen_note_for_intake`: free-text value
   routing, discard, declared-field rules). The vault record is written first,
   then the raw file is replaced atomically with the screened text, then the file
   is marked screened. A file that cannot be screened without being processed (no
@@ -575,9 +575,8 @@ def screen_raw_intake(
     whole = whole_page_types(config)
     excluded = _out_of_scope_sources(config)
     max_bytes = resolve_raw_file_max_bytes(config)
-    screen_intake_content = importlib.import_module(
-        "athenaeum.sensitivity_routing"
-    ).screen_intake_content
+    # athenaeum#3523: the storage package's intake screen, by this call's config.
+    screen_note_for_intake = storage.screen_note_for_intake
 
     present: set[str] = set()
     prefixes = _prefixes(knowledge_dir)
@@ -615,7 +614,7 @@ def screen_raw_intake(
             return False
         rewrite: RawRewrite | None = None
         try:
-            screened_text = screen_intake_content(
+            screened_text = screen_note_for_intake(
                 text, raw_ref=f"raw:{rel}", config=config, knowledge_root=knowledge_dir
             )
             if screened_text != text:

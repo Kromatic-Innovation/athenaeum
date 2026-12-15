@@ -3309,7 +3309,7 @@ def remember_write(
     Value routing / discard (athenaeum#3175): after the access-label screen and
     before the raw is written, the body and the declared frontmatter fields are
     screened with the same rules the compile run applies
-    (:func:`athenaeum.sensitivity_routing.screen_intake_content`). A routed value
+    (:func:`athenaeum.storage.value_routing.screen_note_for_intake`). A routed value
     goes to its vault first and the raw carries a pointer; a discarded value is
     replaced by the fixed marker. A vault failure returns an ``Error:`` string and
     writes nothing. *config* / *knowledge_root* (default: the parent of
@@ -3454,15 +3454,15 @@ def remember_write(
     # the handler's own lookup raised ``UnboundLocalError``, masking the real failure.
     # Fail closed: an unusable routing step writes nothing.
     try:
-        from athenaeum.sensitivity_routing import (
+        from athenaeum.storage import (
             SensitivityRoutingError,
-            screen_intake_content,
+            screen_note_for_intake,
         )
     except Exception as exc:  # noqa: BLE001 - any import-time failure must fail closed
         return f"Error: value routing unavailable, nothing was written: {exc}"
 
     try:
-        screened_content = screen_intake_content(
+        screened_content = screen_note_for_intake(
             content,
             config=config,
             knowledge_root=store_root,

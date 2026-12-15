@@ -332,7 +332,6 @@ from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.sensitivity_routing import (
     SensitivityRoutingError,
     refuse_unrouted_value_classes,
-    screen_raw_for_compile,
 )
 from athenaeum.storage import (
     BackendError,
@@ -3405,7 +3404,7 @@ def process_one(
     (issue athenaeum#1025, uncaught — the caller's existing generic
     exception handling covers it) when ``sensitivity.routing`` is enabled
     and a detected sensitive value in ``raw.content``'s body cannot be
-    safely routed/redacted. See :func:`athenaeum.sensitivity_routing.route_sensitive_values`.
+    safely routed/redacted. See :func:`athenaeum.storage.value_routing.screen_raw_for_read`.
 
     ``never_ingest_manifest`` (issue athenaeum#968) is the authority manifest
     loaded ONCE for the whole ``ctx.raw_files`` loop, same threading shape as
@@ -3464,8 +3463,9 @@ def process_one(
     if not dry_run:
         # athenaeum#3168: routes free-text values and drops fields a `to: []`
         # rule discards, in one helper shared with the batch transport. The raw
-        # file on disk is not touched.
-        raw_meta, raw_body = screen_raw_for_compile(
+        # file on disk is not touched, so a dropped file nobody adopted reaches the
+        # tiers screened too (athenaeum#3523: the storage package's read screen).
+        raw_meta, raw_body = _storage.screen_raw_for_read(
             raw, config=config, knowledge_root=wiki_root.parent
         )
         incoming_handles = collect_handles(raw_meta)
