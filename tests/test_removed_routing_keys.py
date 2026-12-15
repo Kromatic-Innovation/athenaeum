@@ -258,15 +258,15 @@ def test_the_write_time_raw_screen_refuses_and_writes_nothing(tmp_path: Path) ->
     The previous release routed these fields off the note; swallowing the
     refusal would write their values into raw intake instead.
     """
-    from athenaeum.sensitivity_routing import screen_intake_content
     from athenaeum.storage import RemovedRoutingKeysError, write_raw_intake_screened
+    from athenaeum.storage.value_routing import screen_note_for_intake
 
     root = tmp_path / "kb"
     raw = root / "raw" / "notes"
     raw.mkdir(parents=True)
     note = "---\ntype: person\nname: Alex Doe\nemails: [alex@example.org]\n---\n\nNote.\n"
     with pytest.raises(RemovedRoutingKeysError):
-        screen_intake_content(note, config=OLD, knowledge_root=root)
+        screen_note_for_intake(note, config=OLD, knowledge_root=root)
     with pytest.raises(RemovedRoutingKeysError):
         write_raw_intake_screened(raw, note, config=OLD, knowledge_root=root)
     assert not any(p.is_file() for p in root.rglob("*"))

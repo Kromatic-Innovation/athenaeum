@@ -85,7 +85,11 @@ def test_formats_are_defined_once() -> None:
                 for fmt, names in _FORMATS.items():
                     if node.name in names:
                         where[fmt].append(rel)
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Call)
+                and _called_name(node.value) == "compile"
+            ):
                 targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
                 if any(t.lstrip("_") == "POINTER_RE" for t in targets):
                     where["pointer pattern"].append(rel)

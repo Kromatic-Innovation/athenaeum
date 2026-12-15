@@ -391,11 +391,11 @@ def test_collision_probe_returns_none_when_every_candidate_is_taken(tmp_path: Pa
 
 def test_legacy_writer_fails_closed_when_the_probe_finds_no_id(tmp_path: Path) -> None:
     from athenaeum import sensitivity_routing
-    from athenaeum.storage import screen
+    from athenaeum.storage import screen, value_routing
 
     vault = tmp_path / "vault"
     base = "c" * 32
     for probe in range(screen._MAX_ID_PROBES):
         _put_record(vault, screen.next_record_id(base, probe), f"other-{probe}")
     with pytest.raises(sensitivity_routing.SensitivityRoutingError, match="failing closed"):
-        sensitivity_routing._collision_free_record_id(base, value="mine", vault=vault)
+        value_routing._collision_free_record_id(base, value="mine", vault=vault)
