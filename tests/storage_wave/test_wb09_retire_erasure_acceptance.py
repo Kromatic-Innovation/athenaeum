@@ -142,7 +142,7 @@ def test_quarantine_move_propagates_a_refusal_that_is_not_the_shared_view(
     import pytest
 
     from athenaeum.quarantine import _ViewOps
-    from athenaeum.storage import local
+    from athenaeum.storage import dir_view, local
     from athenaeum.storage.wiki_dir import _Files
 
     raw_root, wiki_root, raw = _quarantine_tree(tmp_path)
@@ -152,5 +152,7 @@ def test_quarantine_move_propagates_a_refusal_that_is_not_the_shared_view(
 
     monkeypatch.setattr(_Files, "move", refuse)
     with pytest.raises(local.LocalRefusal, match="another reason"):
-        _ViewOps(wiki_root, raw_root).hold("sessions/" + raw.path.name, "q.md")
+        _ViewOps(dir_view(wiki_root), dir_view(raw_root)).hold(
+            "sessions/" + raw.path.name, "q.md"
+        )
     assert raw.path.exists()

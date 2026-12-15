@@ -287,3 +287,32 @@ class TestVacuousQuantifierRegressionGuard:
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
+
+
+def test_retire_helpers_resolve_a_wiki_nested_in_a_store_opened_higher_up(tmp_path: Path) -> None:
+    """``run_retire_pass`` and its wiki-path helpers take a bare knowledge root in that shape.
+
+    A store is live at ``tmp_path``; none is on ``tmp_path/knowledge``, whose wiki is
+    ``tmp_path/knowledge/wiki`` (the shape the store-argument seam refused before
+    athenaeum#3956).
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+    from athenaeum.retire import _unresolved_pending_text, run_retire_pass
+    from athenaeum.retire_pages import resolve_uids
+
+    kr = tmp_path / "knowledge"
+    (kr / "wiki").mkdir(parents=True)
+    (kr / "raw").mkdir()
+    (kr / "wiki" / "p.md").write_text("---\nname: p\nuid: u1\n---\nbody\n", encoding="utf-8")
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+        try:
+            assert run_retire_pass([], kr, dry_run=True) is not None
+            assert _unresolved_pending_text(kr / "wiki").strip() == ""
+            candidates, errors = resolve_uids(None, ["u1"], wiki_root=kr / "wiki")
+            assert [c.path.name for c in candidates] == ["p.md"] and errors == []
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()

@@ -109,13 +109,18 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
 def cmd_drain(args: argparse.Namespace) -> int:
     """Handle ``athenaeum drain`` (issue athenaeum#470). Returns a process exit code."""
     from athenaeum import drain, drain_advisor, spend
-    from athenaeum._cli_shared import _acquire_or_exit
+    from athenaeum._cli_shared import _acquire_or_exit, _refuse_external_wiki_root
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import content_reader_for, load_config
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()
     wiki_root = (args.wiki_root or (knowledge_root / "wiki")).expanduser()
+
+    # athenaeum#3646: one store owns one wiki; refuse before any probe, lock or write.
+    refused_wiki = _refuse_external_wiki_root("drain", args.wiki_root, knowledge_root)
+    if refused_wiki is not None:
+        return refused_wiki
 
     if not _local_storage.probe(knowledge_root).exists:
         print(f"Knowledge directory not found: {knowledge_root}", file=sys.stderr)

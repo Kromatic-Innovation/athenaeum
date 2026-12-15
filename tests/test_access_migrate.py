@@ -1021,9 +1021,12 @@ def test_a_non_audience_install_notes_the_unseen_pin_assumption(tmp_path: Path) 
     assert any("ATHENAEUM_AUDIENCE set only in its own environment" in n for n in plan.notes)
 
 
-def test_rollback_removes_a_config_the_migration_created(
+def test_rollback_leaves_the_store_marker_where_the_migration_created_the_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The migration's config is taken back, but the store's marker stays: a store root
+    without its athenaeum.yaml would no longer refuse unbound writes (athenaeum#3646)."""
+    from athenaeum.storage import local
     from athenaeum.storage.filestore import FilesystemStore
 
     root = tmp_path / "kb"
@@ -1040,7 +1043,8 @@ def test_rollback_removes_a_config_the_migration_created(
     with pytest.raises(OSError, match="disk went away"):
         apply_migration(plan_migration(config, root), config, root, cache_dir=tmp_path / "cache")
     monkeypatch.setattr(FilesystemStore, "move", real_move)
-    assert not (root / "athenaeum.yaml").exists()
+    assert local.is_config_marker(root)
+    assert "access" not in (yaml.safe_load((root / "athenaeum.yaml").read_text()) or {})
 
 
 # -- identity links in force, declared stores under a pin, the record ----------------

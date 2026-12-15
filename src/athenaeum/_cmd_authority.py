@@ -32,6 +32,7 @@ import json
 import sys
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.authority import (
     AuthorityManifestError,
@@ -48,9 +49,15 @@ from athenaeum.storage import local as _local_storage
 _CONVERT_ATTEMPTS = 5
 
 
-def _load_manifest_or_exit(knowledge_root: Path):
-    config = load_config(knowledge_root)
-    manifest_path = resolve_authority_manifest_path(knowledge_root, config)
+def _load_manifest_or_exit(
+    store: storage.StoreArg, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+):
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    config = load_config(knowledge_dir)
+    manifest_path = resolve_authority_manifest_path(knowledge_dir, config)
     try:
         return load_authority_manifest(manifest_path)
     except AuthorityManifestError as exc:

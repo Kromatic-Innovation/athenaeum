@@ -82,6 +82,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.context_schema import SCHEMA_VERSION
 from athenaeum.recall_overflow import render_overflow_line
 from athenaeum.storage import BackendKeyError, dir_view, local
@@ -1021,7 +1022,12 @@ def _build_excerpt(
     return _render_excerpt(top.name, excerpt)
 
 
-def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -> None:
+def _resolve_parent_names(
+    candidates: list[Candidate],
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
     """Fill in each candidate's :attr:`Candidate.parent_name`, in place
     (issue athenaeum#2538 AC8).
 
@@ -1042,7 +1048,14 @@ def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -
     ``name:``) -- memoized per parent uid within this one call, so several
     siblings sharing a parent pay for that second read once.
     """
-    if wiki_root is None or not candidates:
+    if (store is None and wiki_root is None) or not candidates:
+        return
+    try:
+        wiki_dir = storage.legacy_path(
+            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        )
+    except TypeError:  # a root the store refuses reads as unreadable pages: no parent names
+        log.debug("context: parent names skipped, wiki root refused", exc_info=True)
         return
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import read_relations, resolve_page_meta_by_uid
@@ -1050,7 +1063,7 @@ def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -
     parent_name_cache: dict[str, str | None] = {}
     for c in candidates:
         try:
-            raw = dir_view(wiki_root).pages.read(c.filename)
+            raw = dir_view(wiki_dir).pages.read(c.filename)
             if raw is None:
                 continue
             text = raw.decode("utf-8")
@@ -1064,7 +1077,7 @@ def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -
             continue
         parent_uid = rel.parent.uid
         if parent_uid not in parent_name_cache:
-            parent_meta = resolve_page_meta_by_uid(wiki_root, parent_uid)
+            parent_meta = resolve_page_meta_by_uid(wiki_dir, parent_uid)
             name = parent_meta.get("name") if parent_meta else None
             parent_name_cache[parent_uid] = (
                 name.strip() if isinstance(name, str) and name.strip() else None
@@ -1124,10 +1137,11 @@ def _flat_description(raw: object) -> str:
 
 def _collect_neighbours(
     hits: Sequence[Candidate],
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     limit: int,
     lookup_limit: int = NEIGHBOUR_LOOKUP_LIMIT,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[_Neighbour]:
     """The pages the ``related`` edges of *hits* point to, at most *limit*.
 
@@ -1148,6 +1162,13 @@ def _collect_neighbours(
     """
     if limit <= 0 or not hits:
         return []
+    try:
+        wiki_dir = storage.legacy_path(
+            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        )
+    except TypeError:  # a root the store refuses reads as unreadable pages: no neighbours
+        log.debug("context: neighbours skipped, wiki root refused", exc_info=True)
+        return []
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import (
         is_inactive_relation_target,
@@ -1159,7 +1180,7 @@ def _collect_neighbours(
     edges: list[str] = []
     for c in hits:
         try:
-            raw = dir_view(wiki_root).pages.read(c.filename)
+            raw = dir_view(wiki_dir).pages.read(c.filename)
             if raw is None:
                 continue
             text = raw.decode("utf-8")
@@ -1189,7 +1210,7 @@ def _collect_neighbours(
         if uid in tried or _is_hit(uid):
             continue
         tried.add(uid)
-        target = resolve_page_meta_by_uid(wiki_root, uid)
+        target = resolve_page_meta_by_uid(wiki_dir, uid)
         if not target or is_inactive_relation_target(target):
             continue
         name = target.get("name")
@@ -1247,12 +1268,13 @@ def build_context(
     use_llm: bool = True,
     llm_timeout: float = 3.0,
     config: dict[str, Any] | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     trace: dict[str, Any] | None = None,
     relevance_floor: Mapping[str, float | None] | None = None,
     excerpt_chars: int = 0,
     neighbour_lines: int = 0,
     previous_turn: PreviousTurn | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Build one context envelope: ranked candidates plus rendered text.
 
@@ -1443,7 +1465,7 @@ def build_context(
     # Issue athenaeum#2538 (AC8): resolve parent names BEFORE the cap/budget
     # below -- a no-op when `wiki_root` is unset (see that parameter's own
     # docstring note above).
-    _resolve_parent_names(merged, wiki_root)
+    _resolve_parent_names(merged, store, wiki_root=wiki_root)
 
     # Issue athenaeum#1905: cap and budget both feed ONE withheld tally, and
     # the count is a LOWER BOUND ("at least N") when the widened fetch was
@@ -1480,11 +1502,11 @@ def build_context(
     # token budget and the hook output cap leave after the excerpt.
     neighbours = ""
     neighbour_count = 0
-    if neighbour_lines > 0 and packed and wiki_root is not None:
+    if neighbour_lines > 0 and packed and (store is not None or wiki_root is not None):
         so_far = "\n".join(t for t in (render_text(packed), overflow, excerpt) if t)
         used_tokens = estimate_tokens(PREAMBLE) + sum(c.token_cost for c in packed)
         neighbours, neighbour_count = _render_neighbours(
-            _collect_neighbours(packed, wiki_root, limit=neighbour_lines),
+            _collect_neighbours(packed, store, limit=neighbour_lines, wiki_root=wiki_root),
             tokens_left=budget - used_tokens,
             chars_left=HOOK_OUTPUT_CAP_CHARS - len(f"{PREAMBLE}\n{so_far}"),
         )
@@ -1585,9 +1607,10 @@ def record_context_push(
     envelope: dict[str, Any],
     *,
     cache_dir: Path,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     trace: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Route one rendered envelope's push into the durable push-metrics
     ledger, tagged ``"source": "sidecar"`` (issue athenaeum#1362,
@@ -1626,6 +1649,13 @@ def record_context_push(
     still never stored.
     """
     try:
+        wiki_dir = (
+            None
+            if store is None and wiki_root is None
+            else storage.legacy_path(
+                storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+            )
+        )
         candidates = envelope.get("candidates") or []
         session_id = envelope.get("session_id") or ""
         if not session_id or not candidates:
@@ -1720,7 +1750,7 @@ def record_context_push(
             ]
             record.withheld_total = len(all_withheld)
         return push_metrics.record_push(
-            record, cache_dir=cache_dir, wiki_root=wiki_root, config=config
+            record, cache_dir=cache_dir, wiki_root=wiki_dir, config=config
         )
     except Exception:  # must never break the turn this envelope serves
         log.debug("context: push-metrics instrumentation failed", exc_info=True)
@@ -1782,8 +1812,9 @@ def record_context_skip(
     reason: str,
     *,
     cache_dir: Path,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Write one skip row (no items, ``skip_reason`` set) to the push ledger.
 
@@ -1794,6 +1825,13 @@ def record_context_skip(
     Best-effort like :func:`record_context_push`: never raises.
     """
     try:
+        wiki_dir = (
+            None
+            if store is None and wiki_root is None
+            else storage.legacy_path(
+                storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+            )
+        )
         if not session_id:
             return False
         from athenaeum import push_metrics
@@ -1808,7 +1846,7 @@ def record_context_skip(
             skip_reason=reason,
         )
         return push_metrics.record_push(
-            record, cache_dir=cache_dir, wiki_root=wiki_root, config=config
+            record, cache_dir=cache_dir, wiki_root=wiki_dir, config=config
         )
     except Exception:  # must never break the turn
         log.debug("context: skip-row instrumentation failed", exc_info=True)
@@ -1964,11 +2002,12 @@ def build_context_for_turn(
     use_llm: bool = True,
     llm_timeout: float = 3.0,
     config: dict[str, Any] | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     injected_patterns: Sequence[str] = (),
     excerpt_chars: int | None = None,
     neighbour_lines: int = NEIGHBOUR_LINE_CAP,
     previous_turn: PreviousTurn | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """The full per-turn (Tier-1) sequence: session-dedup exclude-set read,
     :func:`build_context`, seen-list append, then push-telemetry recording
@@ -2045,6 +2084,7 @@ def build_context_for_turn(
                         session_id,
                         SKIP_REASON_HARNESS_INJECTED,
                         cache_dir=cache_dir,
+                        store=store,
                         wiki_root=wiki_root,
                         config=config,
                     )
@@ -2083,6 +2123,7 @@ def build_context_for_turn(
         use_llm=use_llm,
         llm_timeout=llm_timeout,
         config=config,
+        store=store,
         wiki_root=wiki_root,
         trace=trace,
         relevance_floor=relevance_floor,

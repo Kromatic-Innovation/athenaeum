@@ -289,9 +289,25 @@ injected (`open_store(..., authorizer=...)`); the default decides a read of a
 vault by who is asking. The entry points set the caller: the command line, each
 hook and each served MCP request (as that request's principal).
 
-**What is not covered.** A write made through a directory view over a path that no
-open store owns is accepted without screening. Do not rely on every write needing
-an open store.
+**Every write needs an open store.** Everything under a store's root is store
+content, whatever its name: pages, ledgers, queues, dot-files and internal files
+such as `_attribution/_key`. A write, append, move, delete or erasure of store
+content goes through an open store, which gates and screens it. A directory view
+(`storage.dir_view`) over a path that no open store owns has no configuration, no
+authorizer and no classifier, so it refuses to write under a store's root and writes
+nothing: the write raises `storage.local.UnboundStoreWrite`, a `LocalRefusal`. A
+store's root is a location a store has been opened on in the process, or the nearest
+directory holding the store's `athenaeum.yaml`. The path is judged where the kernel
+takes it (symlinks and `..` in its order), every directory up to the filesystem root is
+checked (a store may be rooted at the home directory), and a path that cannot be
+resolved counts as inside. A store writes a minimal `athenaeum.yaml` at its root when it
+has none, on its first allowed write (create-only; it sets nothing), so every store
+written through carries its marker and a store used only to read writes nothing;
+`athenaeum init` replaces that marker with the commented default configuration. The
+marker is never written at the home directory, the filesystem root or a directory that
+contains the home directory: a store rooted there refuses its first write. Open the store
+first (`storage.facade_for`, or a scoped open around the work). A view over a directory
+outside every store's root writes plain files.
 
 ### Screening
 

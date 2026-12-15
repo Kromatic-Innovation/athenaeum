@@ -580,3 +580,32 @@ def test_fold_migrate_apply_and_restore_refuse_while_the_run_lock_is_held(
         held.release()
     capsys.readouterr()
     assert {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()} == snapshot
+
+
+_SURFACE_STUB = "---\nname: {n}\nstatus: folded\nfolded_into: kept.md\n---\nbody of {n}\n"
+
+
+def test_surface_as_the_wiki_side_stays_that_surface_3918(tmp_path: Path) -> None:
+    """A live store's ``excluded/`` surface given as the wiki root is the only thing read
+    and written, across a round trip run twice (athenaeum#3918)."""
+    from athenaeum import storage
+
+    for d in ("wiki", "raw", "excluded"):
+        (tmp_path / d).mkdir()
+    surface = tmp_path / "excluded"
+    main_page = tmp_path / "wiki" / "main.md"
+    main_page.write_text(_SURFACE_STUB.format(n="main"), encoding="utf-8")
+    (surface / "surf.md").write_text(_SURFACE_STUB.format(n="surf"), encoding="utf-8")
+    before = main_page.read_bytes()
+    with storage.acting_as(storage.Caller.system("cli")):
+        storage.open_facade({"storage": {"history": "none"}}, tmp_path)
+        for _ in range(2):
+            plan = fold_migrate.plan_migration(surface)
+            assert plan.tombstones == ["surf.md"]
+            report = fold_migrate.apply_migration(surface, fingerprint=plan.fingerprint)
+            assert report.tombstones_stripped == 1
+            assert main_page.read_bytes() == before
+            assert "body of surf" not in (surface / "surf.md").read_text(encoding="utf-8")
+            assert fold_migrate.restore_migration(surface).tombstones_restored == 1
+            assert "body of surf" in (surface / "surf.md").read_text(encoding="utf-8")
+            assert main_page.read_bytes() == before

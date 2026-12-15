@@ -89,12 +89,18 @@ _HEADER_ROW_STORE = "| Verdict | Type | Tag | Subject | Store |"
 _SEPARATOR_ROW_STORE = "|---------|------|-----|---------|-------|"
 
 
-def audit_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / AUDIT_FILENAME
+def audit_path(
+    knowledge_store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    return storage.legacy_path(res, "wiki_root") / AUDIT_FILENAME
 
 
-def proposals_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / PROPOSALS_FILENAME
+def proposals_path(
+    knowledge_store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    return storage.legacy_path(res, "wiki_root") / PROPOSALS_FILENAME
 
 
 _POLICY_NAME = f"_schema/{POLICY_FILENAME}"
@@ -260,7 +266,10 @@ def _append_row(existing: str | None, row: str, *, with_store: bool = False) -> 
 
 
 def _plan_edit(
-    wiki_root: Path, key: RuleKey
+    knowledge_store: storage.StoreArg | None,
+    key: RuleKey,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[RelevancePolicy, RelevancePolicy | None, str, str | None]:
     """``(before, after, new_text, version)``; ``after`` is ``None`` for a no-op.
 
@@ -273,10 +282,12 @@ def _plan_edit(
     last). Raises :class:`RelevancePolicyError` on any invalid input,
     including a policy file that is already invalid.
     """
-    files = storage.dir_view(wiki_root).files
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    files = storage.dir_view(wiki_path).files
     found = files.meta(_POLICY_NAME)
     version = None if found is None else found.version
-    before = load_relevance_policy(wiki_root)
+    before = load_relevance_policy(wiki_path)
     old_keys = _keys(before)
     if old_keys and old_keys[-1] == key:
         return before, None, "", version
@@ -287,7 +298,7 @@ def _plan_edit(
         if problem:
             raise RelevancePolicyError(f"invalid {POLICY_FILENAME}: {problem}")
     new_text = _append_row(existing, _rule_row(key), with_store=key[4] is not None)
-    valid_types, valid_tags = policy_vocabulary(wiki_root)
+    valid_types, valid_tags = policy_vocabulary(wiki_path)
     after = parse_relevance_policy(new_text, valid_types, valid_tags)
     if _keys(after) != [*old_keys, key]:  # pragma: no cover - defensive round-trip check
         raise RelevancePolicyError("rule did not round-trip through the policy loader")
@@ -295,16 +306,19 @@ def _plan_edit(
 
 
 def validate_rule(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     verdict: str,
     type_: str | None,
     tag: str | None,
     subject: str | None,
     store: str | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RuleKey:
     """Normalize and validate a rule against the current policy file and vocabulary."""
     key = normalize_rule(verdict, type_, tag, subject, store)
-    _plan_edit(Path(wiki_root), key)
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    _plan_edit(storage.legacy_path(res, "wiki_root"), key)
     return key
 
 
@@ -320,12 +334,14 @@ class EditResult:
 
 
 def rule_edit_is_noop(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     verdict: str,
     type_: str | None = None,
     tag: str | None = None,
     subject: str | None = None,
     store: str | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """True when the rule is identical to the policy file's current last rule.
 
@@ -334,11 +350,12 @@ def rule_edit_is_noop(
     for an invalid rule, exactly as :func:`validate_rule` does.
     """
     key = normalize_rule(verdict, type_, tag, subject, store)
-    return _plan_edit(Path(wiki_root), key)[1] is None
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    return _plan_edit(storage.legacy_path(res, "wiki_root"), key)[1] is None
 
 
 def apply_rule_edit(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     verdict: str,
     type_: str | None = None,
     tag: str | None = None,
@@ -348,6 +365,7 @@ def apply_rule_edit(
     transport: str,
     proposal_id: str | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EditResult:
     """Append one validated rule to the policy file and record the audit entry.
 
@@ -355,18 +373,19 @@ def apply_rule_edit(
     written, no audit record). Raises :class:`RelevancePolicyError` for an
     invalid rule or an already-invalid policy file; nothing is written then.
     """
-    wiki_root = Path(wiki_root)
     key = normalize_rule(verdict, type_, tag, subject, store)
-    before, after, new_text, version = _plan_edit(wiki_root, key)
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    before, after, new_text, version = _plan_edit(wiki_path, key)
     if after is None:
         return EditResult(False, _rule_dict(key), _snapshot(before), _snapshot(before), before)
-    files = storage.dir_view(wiki_root).files
+    files = storage.dir_view(wiki_path).files
     for _attempt in range(_EDIT_ATTEMPTS):
         try:
             files.put(_POLICY_NAME, new_text.encode("utf-8"), expect=version)
         except storage.ConflictError:
             # The policy changed since it was read: plan the rule again from what is there now.
-            before, after, new_text, version = _plan_edit(wiki_root, key)
+            before, after, new_text, version = _plan_edit(wiki_path, key)
             if after is None:
                 return EditResult(
                     False, _rule_dict(key), _snapshot(before), _snapshot(before), before
@@ -375,7 +394,7 @@ def apply_rule_edit(
         break
     else:
         raise storage.ConflictError(
-            f"relevance policy under {wiki_root} kept changing; "
+            f"relevance policy under {wiki_path} kept changing; "
             f"gave up after {_EDIT_ATTEMPTS} attempts"
         )
     record = {
@@ -388,16 +407,17 @@ def apply_rule_edit(
         "after": _snapshot(after),
         "proposal_id": proposal_id,
     }
-    _append_record(audit_path(wiki_root), record)
+    _append_record(audit_path(wiki_path), record)
     return EditResult(True, _rule_dict(key), _snapshot(before), _snapshot(after), after)
 
 
 def record_override(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     overrides: "Sequence[Any]",
     *,
     transport: str,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """Append one ``override`` audit record per overridden item (athenaeum#2646).
 
@@ -408,6 +428,10 @@ def record_override(
     number of records written. Raises ``OSError`` if the ledger is unwritable;
     the caller decides whether that blocks the write.
     """
+    if not overrides:
+        return 0
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     for drop in overrides:
         record = {
             "v": LEDGER_VERSION,
@@ -418,16 +442,17 @@ def record_override(
             "rule_number": drop.rule.number,
             "rule_line": drop.rule.line,
         }
-        _append_record(audit_path(wiki_root), record)
+        _append_record(audit_path(wiki_path), record)
     return len(overrides)
 
 
 def record_removal_override(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     overrides: "Sequence[tuple[str, Any]]",
     *,
     command: str,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """Append one ``removal-override`` record per ``(uid, rule)`` forced past protection.
 
@@ -435,6 +460,10 @@ def record_removal_override(
     page uid, the ``always`` rule that protected it, the command and the time.
     Raises ``OSError`` if the ledger is unwritable.
     """
+    if not overrides:
+        return 0
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     for uid, rule in overrides:
         record = {
             "v": LEDGER_VERSION,
@@ -446,7 +475,7 @@ def record_removal_override(
             "rule_number": rule.number,
             "rule_line": rule.line,
         }
-        _append_record(audit_path(wiki_root), record)
+        _append_record(audit_path(wiki_path), record)
     return len(overrides)
 
 
@@ -459,9 +488,12 @@ def _rule_dict_from(rule: Any) -> dict[str, str | None]:
     }
 
 
-def read_audit(wiki_root: Path) -> list[dict[str, Any]]:
+def read_audit(
+    knowledge_store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[dict[str, Any]]:
     """Every well-formed audit record, oldest first (torn trailing line tolerated)."""
-    return _read_jsonl(audit_path(wiki_root))
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    return _read_jsonl(audit_path(storage.legacy_path(res, "wiki_root")))
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -493,13 +525,19 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def read_proposals_ledger(wiki_root: Path) -> list[dict[str, Any]]:
-    return _read_jsonl(proposals_path(wiki_root))
+def read_proposals_ledger(
+    knowledge_store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[dict[str, Any]]:
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    return _read_jsonl(proposals_path(storage.legacy_path(res, "wiki_root")))
 
 
-def list_pending_proposals(wiki_root: Path) -> list[dict[str, Any]]:
+def list_pending_proposals(
+    knowledge_store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[dict[str, Any]]:
     """Filed ``relevance-policy-edit`` proposals awaiting approval."""
-    records = read_proposals_ledger(wiki_root)
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    records = read_proposals_ledger(storage.legacy_path(res, "wiki_root"))
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
@@ -512,7 +550,7 @@ def _proposal_id(key: RuleKey, created_at: str) -> str:
 
 
 def file_rule_edit_proposal(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     verdict: str,
     type_: str | None = None,
     tag: str | None = None,
@@ -522,6 +560,7 @@ def file_rule_edit_proposal(
     rationale: str = "",
     transport: str = "http",
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[dict[str, Any], bool]:
     """File a proposal; ``(record, created)``.
 
@@ -529,9 +568,10 @@ def file_rule_edit_proposal(
     A second request for a rule that already has a pending proposal returns
     that proposal (``created=False``). The policy file is NOT touched.
     """
-    wiki_root = Path(wiki_root)
-    key = validate_rule(wiki_root, verdict, type_, tag, subject, store)
-    for rec in list_pending_proposals(wiki_root):
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    key = validate_rule(wiki_path, verdict, type_, tag, subject, store)
+    for rec in list_pending_proposals(wiki_path):
         # A record filed before the Store column has a four-element key.
         if (tuple(rec.get("rule_key") or ()) + (None,) * 5)[:5] == key:
             return rec, False
@@ -546,7 +586,7 @@ def file_rule_edit_proposal(
         "rule_key": list(key),
         "rationale": rationale,
     }
-    _append_record(proposals_path(wiki_root), record)
+    _append_record(proposals_path(wiki_path), record)
     return record, True
 
 
@@ -558,16 +598,18 @@ class ResolveResult:
 
 
 def resolve_rule_edit_proposal(
-    wiki_root: Path,
+    knowledge_store: storage.StoreArg | None,
     proposal_id: str,
     *,
     approve: bool,
     note: str = "",
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ResolveResult:
     """Approve (apply the edit, audited) or reject a pending proposal."""
-    wiki_root = Path(wiki_root)
-    records = read_proposals_ledger(wiki_root)
+    res = storage.merge_legacy(knowledge_store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    records = read_proposals_ledger(wiki_path)
     proposal = next(
         (r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) == proposal_id),
         None,
@@ -580,7 +622,7 @@ def resolve_rule_edit_proposal(
         return ResolveResult(
             False, "already_resolved", f"relevance-policy-edit {proposal_id} already resolved"
         )
-    ledger = proposals_path(wiki_root)
+    ledger = proposals_path(wiki_path)
 
     def _record(kind: str) -> None:
         rec = {
@@ -598,11 +640,11 @@ def resolve_rule_edit_proposal(
         return ResolveResult(True, None, "relevance-policy edit rejected; the policy is unchanged")
 
     rule = proposal.get("rule") or {}
-    already_applied = any(a.get("proposal_id") == proposal_id for a in read_audit(wiki_root))
+    already_applied = any(a.get("proposal_id") == proposal_id for a in read_audit(wiki_path))
     if not already_applied:  # crash-between-writes guard: edit first, ledger second
         try:
             apply_rule_edit(
-                wiki_root,
+                wiki_path,
                 str(rule.get("verdict") or ""),
                 rule.get("type"),
                 rule.get("tag"),

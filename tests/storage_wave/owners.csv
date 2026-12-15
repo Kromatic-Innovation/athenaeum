@@ -240,6 +240,7 @@ wx-shared,tests/test_claude_code_readme_hook_count.py
 wx-shared,tests/test_claude_entry_paths_plumbing.py
 wx-shared,tests/test_clean_venv_ci_wiring.py
 wb27-cli-ledgers,tests/test_cli.py
+wb27-cli-ledgers,tests/test_cli_external_wiki_root.py
 wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
@@ -461,6 +462,7 @@ wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py
 wl1-wl3-librarian,tests/test_librarian_auto_memory.py
+wl1-wl3-librarian,tests/test_librarian_auto_memory_open_store.py
 wl1-wl3-librarian,tests/test_librarian_clusters.py
 wl1-wl3-librarian,tests/test_librarian_corrections.py
 wl1-wl3-librarian,tests/test_librarian_deadline.py
@@ -470,6 +472,7 @@ wl1-wl3-librarian,tests/test_librarian_intake_floor.py
 wl1-wl3-librarian,tests/test_librarian_interrupt.py
 wl1-wl3-librarian,tests/test_librarian_merge.py
 wl1-wl3-librarian,tests/test_librarian_per_file_compile_open_store.py
+wl1-wl3-librarian,tests/test_librarian_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
@@ -779,6 +782,7 @@ wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
 wb08-corrections,tests/test_store_reference_corrections.py
+wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
@@ -795,7 +799,7 @@ wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
 wb22-subjects-owner,tests/test_surface_divergence.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
-wb07-decisions-verdicts,tests/test_sync_held_decision.py
+wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py
 wb19-sync-federation,tests/test_sync_integrate_e2e.py
 wb19-sync-federation,tests/test_sync_lease.py
@@ -829,6 +833,7 @@ wb18-relevance-rules,tests/test_type_guidance_2590.py
 wa2-models,tests/test_uid_bind_1982.py
 wb11-fold-repair,tests/test_uid_collision_lint.py
 wx-shared,tests/test_uid_width_guard.py
+wb03-pii-attribution,tests/test_unbound_store_write_surfaces.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py

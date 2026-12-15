@@ -4577,15 +4577,20 @@ def _compile_auto_memory(
     # takes no client, usage, call-budget or heartbeat argument any more.
     # When ``only_cluster_ids`` is set (delta path), only the affected entries
     # are merged + written; every unaffected wiki page is left untouched.
-    return merge_clusters_to_wiki(
-        knowledge_root,
-        auto_memory_files=auto_memory_files,
-        config=config,
-        dry_run=dry_run,
-        only_cluster_ids=only_cluster_ids,
-        deadline=deadline,
-        out_stats=out_merge_stats,
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The merged pages are gated by the open store (athenaeum#3861); a dry run writes
+    # nothing, so it opens nothing.
+    with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
+        return merge_clusters_to_wiki(
+            knowledge_root,
+            auto_memory_files=auto_memory_files,
+            config=config,
+            dry_run=dry_run,
+            only_cluster_ids=only_cluster_ids,
+            deadline=deadline,
+            out_stats=out_merge_stats,
+        )
 
 
 def _run_retire(
@@ -8026,9 +8031,14 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         return
     raw_screening.emit_hold_messages(config, ctx.knowledge_root)
     try:
-        report = raw_screening.screen_raw_intake(
-            ctx.knowledge_root, config, raw_root=ctx.raw_root
-        )
+        from athenaeum.store_decisions import open_store_scope
+
+        # The screened rewrites and the vault records they route are gated by the open
+        # store (athenaeum#3861).
+        with open_store_scope(ctx.knowledge_root, config):
+            report = raw_screening.screen_raw_intake(
+                ctx.knowledge_root, config, raw_root=ctx.raw_root
+            )
         ctx.raw_screen = report
         _rekey_content_records(ctx.wiki_root, report.rewritten, config=ctx.config)
     except Exception as exc:  # noqa: BLE001 - the run goes on; the hold keeps values out
@@ -8343,14 +8353,23 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
     deterministic phase's "compute and report counts, write and log
     nothing" dry-run contract.
     """
-    summary = run_intake_audit(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        config=ctx.config,
-        dry_run=ctx.dry_run,
-        now=ctx.now,
-    )
+    from athenaeum.store_decisions import open_store_scope
+
+    # The pending-decision writes are gated by the open store; a dry run writes nothing
+    # and opens nothing (athenaeum#3646).
+    with (
+        contextlib.nullcontext()
+        if ctx.dry_run
+        else open_store_scope(ctx.knowledge_root, ctx.config)
+    ):
+        summary = run_intake_audit(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            config=ctx.config,
+            dry_run=ctx.dry_run,
+            now=ctx.now,
+        )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
         log.info(
@@ -9192,36 +9211,46 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
         allowed_providers=ctx.allowed_providers,
     )
 
+    from athenaeum.store_decisions import open_store_scope
+
     try:
-        context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
-        cap = resolve_attribution_max_escalations_per_run(ctx.config)
-        summary = pii_attribution.escalate_shadow_suspects(
-            context,
-            client=client,
-            config=ctx.config,
-            usage=ctx.usage,
-            limit=cap,
-        )
-        enforce_summary = pii_attribution.escalate_enforced_suspects(
-            context,
-            client=client,
-            config=ctx.config,
-            usage=ctx.usage,
-            limit=cap,
-        )
-        if enforce_summary.queue_items:
-            # Issue athenaeum#2220 (handoff note on the issue, from
-            # athenaeum#2212's shadow-only phase): the items already exist,
-            # tested end-to-end through the real tier4_escalate
-            # (tests/test_attribution_escalation.py::
-            # TestRawValueNeverReachesPendingQuestions) -- this is the one
-            # caller on this path that hands them over.
-            tier4_escalate(
-                list(enforce_summary.queue_items),
-                ctx.wiki_root / "_pending_questions.md",
+        # The memo and log appends, the judgements, the placements and the queued
+        # questions are gated and screened by the open store; a dry run opens nothing,
+        # as the intake audit's does (athenaeum#3646).
+        with (
+            contextlib.nullcontext()
+            if ctx.dry_run
+            else open_store_scope(ctx.knowledge_root, ctx.config)
+        ):
+            context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
+            cap = resolve_attribution_max_escalations_per_run(ctx.config)
+            summary = pii_attribution.escalate_shadow_suspects(
+                context,
+                client=client,
                 config=ctx.config,
-                projects_root=ctx.projects_root,
+                usage=ctx.usage,
+                limit=cap,
             )
+            enforce_summary = pii_attribution.escalate_enforced_suspects(
+                context,
+                client=client,
+                config=ctx.config,
+                usage=ctx.usage,
+                limit=cap,
+            )
+            if enforce_summary.queue_items:
+                # Issue athenaeum#2220 (handoff note on the issue, from
+                # athenaeum#2212's shadow-only phase): the items already exist,
+                # tested end-to-end through the real tier4_escalate
+                # (tests/test_attribution_escalation.py::
+                # TestRawValueNeverReachesPendingQuestions) -- this is the one
+                # caller on this path that hands them over.
+                tier4_escalate(
+                    list(enforce_summary.queue_items),
+                    ctx.wiki_root / "_pending_questions.md",
+                    config=ctx.config,
+                    projects_root=ctx.projects_root,
+                )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
         ctx.attribution_shadow_summary = {"skipped_failed": True}
@@ -9873,6 +9902,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
     # run).
     assert ctx.max_api_calls is not None
     assert ctx.push_after_run is not None
+    from athenaeum.store_decisions import open_store_scope
+
     _merge_only_stats: dict = {}
     _merge_only_start = time.monotonic()
     try:
@@ -9880,14 +9911,21 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # per-knob client, token-usage accumulator or API-call budget — it
         # makes no LLM call. The ``classify``/``resolve``/T1/T2 knobs on
         # ``ctx`` are still routed to the phases that do.
-        ctx.merged_entries = merge_clusters_to_wiki(
-            ctx.knowledge_root,
-            config=ctx.config,
-            dry_run=ctx.dry_run,
-            deadline=ctx.run_deadline,  # issue athenaeum#396
-            out_stats=_merge_only_stats,  # issue athenaeum#464
-            projects_root=ctx.projects_root,  # issue athenaeum#1452
-        )
+        # The merged pages are gated by the open store (athenaeum#3861); a dry run
+        # writes nothing, so it opens nothing.
+        with (
+            contextlib.nullcontext()
+            if ctx.dry_run
+            else open_store_scope(ctx.knowledge_root, ctx.config)
+        ):
+            ctx.merged_entries = merge_clusters_to_wiki(
+                ctx.knowledge_root,
+                config=ctx.config,
+                dry_run=ctx.dry_run,
+                deadline=ctx.run_deadline,  # issue athenaeum#396
+                out_stats=_merge_only_stats,  # issue athenaeum#464
+                projects_root=ctx.projects_root,  # issue athenaeum#1452
+            )
     except RunDeadlineExceeded as exc:
         return ctx.stop_on_deadline(exc.phase)
     # Issue athenaeum#1102 (AC1): a ``RunDeadlineExceeded`` above returns before
@@ -12233,20 +12271,34 @@ def _stamp_unclassified_claim_kinds(
     # particular this must NEVER be imported at athenaeum.librarian module
     # scope, since librarian is reachable (indirectly) from CLI startup.
     from athenaeum.claim_kind import stamp_claim_kind
+    from athenaeum.store_decisions import open_store_scope
 
     stamped = 0
-    for am in auto_memory_files:
-        if getattr(am, "claim_kind", ""):
-            continue
-        path = getattr(am, "path", None)
-        if path is None:
-            continue
-        kind = stamp_claim_kind(
-            path, client, config=config, usage=usage, wiki_root=wiki_root
-        )
-        if kind:
-            am.claim_kind = kind
-            stamped += 1
+    with contextlib.ExitStack() as scope:
+        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
+        # With no wiki root there is no store to name and the pass runs as it did.
+        if wiki_root is not None:
+            try:
+                scope.enter_context(open_store_scope(wiki_root.parent, config))
+            except Exception as exc:  # noqa: BLE001 - this pass never raises
+                log.warning("claim_kind: the store could not be opened (%s); nothing stamped", exc)
+                return
+        for am in auto_memory_files:
+            if getattr(am, "claim_kind", ""):
+                continue
+            path = getattr(am, "path", None)
+            if path is None:
+                continue
+            try:
+                kind = stamp_claim_kind(
+                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                )
+            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
+                log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
+                continue
+            if kind:
+                am.claim_kind = kind
+                stamped += 1
     if stamped:
         log.info(
             "claim_kind: stamped %d previously-unclassified auto-memory file(s)",
@@ -12314,20 +12366,36 @@ def _stamp_unbucketed_auto_memory(
     # scope, since librarian is reachable (indirectly) from CLI startup and
     # from the ~3s recall hot path.
     from athenaeum.decay_bucket import stamp_decay_bucket
+    from athenaeum.store_decisions import open_store_scope
 
     stamped = 0
-    for am in auto_memory_files:
-        if getattr(am, "bucket", ""):
-            continue
-        path = getattr(am, "path", None)
-        if path is None:
-            continue
-        bucket = stamp_decay_bucket(
-            path, client, config=config, usage=usage, wiki_root=wiki_root
-        )
-        if bucket:
-            am.bucket = bucket
-            stamped += 1
+    with contextlib.ExitStack() as scope:
+        # The stamps are gated by the open store of the wiki's parent (athenaeum#3861).
+        # With no wiki root there is no store to name and the pass runs as it did.
+        if wiki_root is not None:
+            try:
+                scope.enter_context(open_store_scope(wiki_root.parent, config))
+            except Exception as exc:  # noqa: BLE001 - this pass never raises
+                log.warning(
+                    "decay_bucket: the store could not be opened (%s); nothing stamped", exc
+                )
+                return
+        for am in auto_memory_files:
+            if getattr(am, "bucket", ""):
+                continue
+            path = getattr(am, "path", None)
+            if path is None:
+                continue
+            try:
+                bucket = stamp_decay_bucket(
+                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                )
+            except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
+                log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
+                continue
+            if bucket:
+                am.bucket = bucket
+                stamped += 1
     if stamped:
         log.info(
             "decay_bucket: stamped %d previously-unbucketed auto-memory file(s)",
