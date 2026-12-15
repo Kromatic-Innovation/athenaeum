@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.intake_decision import (
     PERSONAL,
     REASON_MAPPING,
@@ -116,7 +117,9 @@ def resolve_destination(
     decision: IntakeDecision,
     entity_type: str | None,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """The write root for *decision*'s store.
 
@@ -124,21 +127,25 @@ def resolve_destination(
     retains the raw, as before). A store named any other way that this install
     does not hold or cannot write falls back to personal, reported.
     """
-    store = decision.store or PERSONAL
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    store_id = decision.store or PERSONAL
     try:
         return Destination(
-            page_write_root_for_store(store, entity_type, config, knowledge_root),
-            store,
-            opaque_filenames=store_opaque_filenames(store, config),
-            vault=store if vault_route_for_page_type(entity_type, config) == store else None,
+            page_write_root_for_store(store_id, entity_type, config, knowledge_dir),
+            store_id,
+            opaque_filenames=store_opaque_filenames(store_id, config),
+            vault=store_id if vault_route_for_page_type(entity_type, config) == store_id else None,
         )
     except (ReadOnlySurfaceError, SurfaceNotIndexedError, StorageConfigError) as exc:
-        if store == PERSONAL or decision.reason == REASON_MAPPING:
+        if store_id == PERSONAL or decision.reason == REASON_MAPPING:
             raise
-        reason = f"store {store!r} not writable here ({exc}); wrote to the personal store"
+        reason = f"store {store_id!r} not writable here ({exc}); wrote to the personal store"
         log.warning("  Intake destination fail-closed: %s", reason)
         return Destination(
-            page_write_root_for_store(PERSONAL, entity_type, config, knowledge_root),
+            page_write_root_for_store(PERSONAL, entity_type, config, knowledge_dir),
             PERSONAL,
             reason,
             store_opaque_filenames(PERSONAL, config),
@@ -148,23 +155,30 @@ def resolve_destination(
 def destination_for_entity(
     entity_type: str | None,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     decision: IntakeDecision | None = None,
     tags: tuple[str, ...] = (),
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """The compile write path's one call: *decision* when handed, else decided here."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     if decision is None:
         decision = decide_destination(entity_type, tags, config)
-    return resolve_destination(decision, entity_type, config, knowledge_root)
+    return resolve_destination(decision, entity_type, config, knowledge_dir)
 
 
 def destination_for_new_entity(
     entity: WikiEntity,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     entity_type: str | None = None,
     decision: IntakeDecision | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """Resolve *entity*'s destination AND apply its file-name policy to it.
 
@@ -175,10 +189,14 @@ def destination_for_new_entity(
     ``entity.type`` when the caller routes by a different type. Raises exactly
     what :func:`destination_for_entity` raises, before touching *entity*.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     dest = destination_for_entity(
         entity_type if entity_type is not None else entity.type,
         config,
-        knowledge_root,
+        knowledge_dir,
         decision,
         tags=tuple(entity.tags),
     )

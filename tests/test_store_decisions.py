@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def _page(root: Path, uid: str, title: str, desc: str) -> Path:
 
 
 @pytest.fixture
-def kr(tmp_path: Path) -> Path:
+def kr(tmp_path: Path) -> Iterator[Path]:
     """Knowledge root with three declared surfaces: alpha (answer), bravo (answer), charlie."""
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
@@ -63,7 +64,10 @@ def kr(tmp_path: Path) -> Path:
     _declare(root / "bravo", BRAVO, _roles(["read", "compile", "answer"]))
     # The owner holds read and compile but NOT answer on charlie.
     _declare(root / "charlie", CHARLIE, _roles(["read", "compile"]))
-    return root
+    # The queues are store content of the knowledge root: the tests file and read them
+    # the way the commands do, under its open store (athenaeum#3646).
+    with sd.open_store_scope(root):
+        yield root
 
 
 def _mounts(kr: Path) -> dict[str, Path]:

@@ -147,9 +147,16 @@ REJECT_KIND = "reject"
 _WIDENING_TIER = "T1"
 
 
-def default_auto_apply_proposals_ledger_path(wiki_root: Path) -> Path:
+def default_auto_apply_proposals_ledger_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default ledger path: ``<wiki_root>/_auto_apply_proposals.jsonl``."""
-    return Path(wiki_root) / AUTO_APPLY_PROPOSALS_LEDGER_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / AUTO_APPLY_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(action: str, current_threshold: float, proposed_threshold: float) -> str:
@@ -176,7 +183,10 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_auto_apply_proposals_ledger(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
@@ -186,7 +196,7 @@ def read_auto_apply_proposals_ledger(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_root)
+        else default_auto_apply_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -210,10 +220,13 @@ def read_auto_apply_proposals_ledger(
 
 
 def list_pending_auto_apply_threshold_proposals(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Drafted auto-apply-threshold proposals awaiting ratification."""
-    records = read_auto_apply_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
@@ -225,7 +238,12 @@ def list_pending_auto_apply_threshold_proposals(
 # ---------------------------------------------------------------------------
 
 
-def disagreement_rate(wiki_root: Path, *, tier: str = _WIDENING_TIER) -> float | None:
+def disagreement_rate(
+    store: storage.StoreArg | None = None,
+    *,
+    tier: str = _WIDENING_TIER,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> float | None:
     """The reviewed-but-overturned rate for *tier* (default ``"T1"``).
 
     ``None`` when nothing has been reviewed yet for *tier* — an unreviewed
@@ -233,7 +251,7 @@ def disagreement_rate(wiki_root: Path, *, tier: str = _WIDENING_TIER) -> float |
     :func:`athenaeum.calibration.default_acceptance_rubber_stamp_rate`'s
     own ``None``-until-reviewed contract.
     """
-    bucket = calibration_summary(Path(wiki_root)).get(tier)
+    bucket = calibration_summary(store, wiki_root=wiki_root).get(tier)
     if not bucket or bucket.get("reviewed", 0) <= 0:
         return None
     return bucket["overturned"] / bucket["reviewed"]
@@ -277,9 +295,10 @@ class AutoApplyThresholdProposalDraft:
 def draft_auto_apply_threshold_proposal(
     action: str,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     tier: str = _WIDENING_TIER,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> AutoApplyThresholdProposalDraft | None:
     """Draft one widen proposal for *action*, or ``None`` if not warranted.
 
@@ -290,12 +309,15 @@ def draft_auto_apply_threshold_proposal(
     step would not actually widen the floor (clamped to ``0.0`` and
     already at or below it) — see module docstring's "Never narrows".
     """
-    rate = disagreement_rate(wiki_root, tier=tier)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    rate = disagreement_rate(wiki_dir, tier=tier)
     trigger = resolve_auto_apply_proposals_disagreement_trigger(config)
     if rate is None or rate < trigger:
         return None
 
-    current = resolve_auto_apply_threshold_for(config, action, wiki_root=Path(wiki_root))
+    current = resolve_auto_apply_threshold_for(config, action, wiki_root=Path(wiki_dir))
     if current is None:
         return None
 
@@ -304,7 +326,7 @@ def draft_auto_apply_threshold_proposal(
     if proposed >= current:
         return None
 
-    bucket = calibration_summary(Path(wiki_root)).get(tier, {})
+    bucket = calibration_summary(Path(wiki_dir)).get(tier, {})
     item_id = proposal_item_id(action, current, proposed)
     return AutoApplyThresholdProposalDraft(
         id=item_id,
@@ -356,12 +378,13 @@ class AutoApplyProposalRunSummary:
 def run_auto_apply_proposal_detection(
     actions: list[str],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     tier: str = _WIDENING_TIER,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> AutoApplyProposalRunSummary:
     """Detect + draft: for each resolver action in *actions*, draft a widen
     proposal if warranted.
@@ -373,13 +396,15 @@ def run_auto_apply_proposal_detection(
     *dry_run* (default ``False``): when true, drafts are computed and
     returned in the summary but NOT appended to the ledger.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     summary = AutoApplyProposalRunSummary()
-    wiki_root = Path(wiki_root)
     summary.actions_seen = len(actions)
     if not actions:
         return summary
 
-    records = read_auto_apply_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(wiki_dir, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -391,12 +416,12 @@ def run_auto_apply_proposal_detection(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_root)
+        else default_auto_apply_proposals_ledger_path(wiki_dir)
     )
 
     for action in actions:
         draft = draft_auto_apply_threshold_proposal(
-            action, wiki_root=wiki_root, config=config, tier=tier
+            action, store=wiki_dir, config=config, tier=tier
         )
         if draft is None:
             summary.not_warranted += 1
@@ -436,7 +461,12 @@ def run_auto_apply_proposal_detection(
 # :func:`draft_attribution_threshold_proposal`.
 
 
-def attribution_overturn_rate(wiki_root: Path, question_class: str) -> float | None:
+def attribution_overturn_rate(
+    store: storage.StoreArg,
+    question_class: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> float | None:
     """The reviewed-but-overturned rate for one attribution *question_class*.
 
     Reads :func:`athenaeum.calibration.calibration_summary`'s
@@ -447,7 +477,7 @@ def attribution_overturn_rate(wiki_root: Path, question_class: str) -> float | N
     about accuracy).
     """
     bucket = (
-        calibration_summary(Path(wiki_root))
+        calibration_summary(store, wiki_root=wiki_root)
         .get(ATTRIBUTION_TIER_NAME, {})
         .get("by_class", {})
         .get(question_class)
@@ -524,8 +554,9 @@ def _attribution_threshold_is_pinned_by_config(
 def draft_attribution_threshold_proposal(
     question_class: str,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> AttributionThresholdProposalDraft | None:
     """Draft one widen-or-narrow proposal for *question_class*, or ``None``.
 
@@ -552,12 +583,15 @@ def draft_attribution_threshold_proposal(
     second step knob; design §8.3 names only the rate/direction logic, not
     a distinct magnitude.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     if _attribution_threshold_is_pinned_by_config(question_class, config):
         return None
-    rate = attribution_overturn_rate(wiki_root, question_class)
+    rate = attribution_overturn_rate(wiki_dir, question_class)
     if rate is None:
         return None
-    current = threshold_for_class(question_class, config, wiki_root=Path(wiki_root))
+    current = threshold_for_class(question_class, config, wiki_root=Path(wiki_dir))
     if current is None:
         return None
 
@@ -577,7 +611,7 @@ def draft_attribution_threshold_proposal(
         return None  # exactly at the target: no change warranted
 
     bucket = (
-        calibration_summary(Path(wiki_root))
+        calibration_summary(Path(wiki_dir))
         .get(ATTRIBUTION_TIER_NAME, {})
         .get("by_class", {})
         .get(question_class, {})
@@ -603,11 +637,12 @@ def draft_attribution_threshold_proposal(
 def run_attribution_threshold_proposal_detection(
     question_classes: list[str],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> AutoApplyProposalRunSummary:
     """Detect + draft: for each question class in *question_classes*, draft
     a widen-or-narrow attribution-threshold proposal if warranted.
@@ -628,13 +663,15 @@ def run_attribution_threshold_proposal_detection(
     distinct from ``not_warranted`` (which means "no signal yet", not
     "the signal is structurally unactionable").
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     summary = AutoApplyProposalRunSummary()
-    wiki_root = Path(wiki_root)
     summary.actions_seen = len(question_classes)
     if not question_classes:
         return summary
 
-    records = read_auto_apply_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(wiki_dir, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -646,7 +683,7 @@ def run_attribution_threshold_proposal_detection(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_root)
+        else default_auto_apply_proposals_ledger_path(wiki_dir)
     )
 
     for question_class in question_classes:
@@ -655,7 +692,7 @@ def run_attribution_threshold_proposal_detection(
             continue
 
         draft = draft_attribution_threshold_proposal(
-            question_class, wiki_root=wiki_root, config=config
+            question_class, store=wiki_dir, config=config
         )
         if draft is None:
             summary.not_warranted += 1
@@ -687,12 +724,13 @@ def run_attribution_threshold_proposal_detection(
 
 
 def approve_auto_apply_threshold_proposal(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     proposal_id: str,
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Approve one pending proposal.
 
@@ -708,8 +746,7 @@ def approve_auto_apply_threshold_proposal(
     Raises :class:`ValueError` for an unknown or already-resolved
     *proposal_id*.
     """
-    wiki_root = Path(wiki_root)
-    records = read_auto_apply_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     proposal = next(
         (r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) == proposal_id),
         None,
@@ -732,7 +769,7 @@ def approve_auto_apply_threshold_proposal(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_root)
+        else default_auto_apply_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     _append_jsonl_line(target, json.dumps(record, sort_keys=True) + "\n")
     log.info(
@@ -745,12 +782,13 @@ def approve_auto_apply_threshold_proposal(
 
 
 def reject_auto_apply_threshold_proposal(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     proposal_id: str,
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Reject one pending proposal: records the rejection, which permanently
     suppresses the underlying ``(action, current, proposed)`` triple.
@@ -758,8 +796,7 @@ def reject_auto_apply_threshold_proposal(
     Raises :class:`ValueError` for an unknown or already-resolved
     *proposal_id*.
     """
-    wiki_root = Path(wiki_root)
-    records = read_auto_apply_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
     proposal = next(
         (r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) == proposal_id),
         None,
@@ -780,7 +817,7 @@ def reject_auto_apply_threshold_proposal(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_root)
+        else default_auto_apply_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     _append_jsonl_line(target, json.dumps(record, sort_keys=True) + "\n")
     log.info("athenaeum#2018: rejected auto-apply-threshold proposal %s", proposal_id)

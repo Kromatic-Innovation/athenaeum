@@ -50,7 +50,6 @@ module reached UP into the L4 ``tiers`` hub for it, forming the
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from athenaeum import storage
@@ -295,7 +294,8 @@ def _parse_response(
     text: str,
     members: list[AutoMemoryFile],
     *,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ContradictionResult:
     """Parse the detector's JSON output into a :class:`ContradictionResult`.
 
@@ -306,6 +306,12 @@ def _parse_response(
     - ``conflict_type`` values outside the allowed literal -- falls back to
       ``detected=False`` with a warning.
     """
+    res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
+    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
     payload = extract_json_object(text)
     if payload is None:
         log.warning(
@@ -321,7 +327,7 @@ def _parse_response(
             contract="contradictions",
             call_site="contradictions._parse_response",
             detail="detector-returned-no-json",
-            wiki_root=wiki_root,
+            wiki_root=wiki_path,
         )
         return ContradictionResult(
             detected=False,
@@ -334,7 +340,7 @@ def _parse_response(
     from athenaeum.llm_schemas import observe_contradictions
 
     observe_contradictions(
-        payload, call_site="contradictions._parse_response", wiki_root=wiki_root
+        payload, call_site="contradictions._parse_response", wiki_root=wiki_path
     )
 
     detected = bool(payload.get("detected"))
@@ -393,7 +399,8 @@ def detect_contradictions(
     config: dict[str, object] | None = None,
     usage: TokenUsage | None = None,
     *,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ContradictionResult:
     """Run one detector call against a cluster; return the structured result.
 
@@ -551,4 +558,4 @@ def detect_contradictions(
             rationale="detector-malformed-response",
         )
 
-    return _parse_response(text, cluster_members, wiki_root=wiki_root)
+    return _parse_response(text, cluster_members, store=store, wiki_root=wiki_root)
