@@ -1013,18 +1013,91 @@ def test_a_shallow_clone_refuses_to_order_a_removal(
     _push(shared, cache_x, "accept", fp_y, "yan")
     _push(shared, cache_s, "remove", fp_x)
     _push(shared, cache_x, "accept", fp_z, "zed")
-    assert fp_x not in _members(shared, fp_s) and fp_z not in _members(shared, fp_s)
-    clone = tmp_path / "shallow-clone"
-    subprocess.run(
-        ["git", "clone", "-q", "--depth", "1", f"file://{shared}", str(clone)], check=True
-    )
+    full = _members(shared, fp_s)
+    assert fp_x not in full and fp_z not in full
+    assert full[fp_y] == "yan", "what x pushed before its removal stays honoured"
+    clone = _shallow_clone(shared, tmp_path)
     with pytest.raises(writers.WritersRefused, match="shallow"):
         _members(clone, fp_s)
     with pytest.raises(writers.WritersRefused, match="shallow"):
         _remove(cache_s, clone, fp_y)
     assert len(list((clone / "_store" / "introductions").glob("*.json"))) == 4
     subprocess.run(["git", "-C", str(clone), "fetch", "-q", "--unshallow"], check=True)
-    assert _members(clone, fp_s) == _members(shared, fp_s)
+    assert _members(clone, fp_s) == full
+
+
+def _shallow_clone(shared: Path, tmp_path: Path) -> Path:
+    clone = tmp_path / "shallow-clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{shared}", str(clone)], check=True
+    )
+    _git_config(clone)
+    return clone
+
+
+def _git_config(root: Path) -> None:
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "t@example.org"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "T"], check=True)
+
+
+def _head(root: Path) -> str:
+    out = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    )
+    return out.stdout.strip()
+
+
+def test_an_accept_on_a_shallow_clone_holding_a_removal_refuses_before_writing(
+    install: Any, shared: Path, tmp_path: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    cache_x, fp_x = install("x")
+    _, fp_y = install("y")
+    _, fp_n = install("n")
+    _push(shared, cache_s, "accept", fp_x, "xan")
+    _push(shared, cache_x, "accept", fp_y, "yan")
+    _push(shared, cache_s, "remove", fp_x)
+    clone = _shallow_clone(shared, tmp_path)
+    intros = clone / "_store" / "introductions"
+    before = sorted(p.name for p in intros.glob("*.json"))
+    head = _head(clone)
+    with pytest.raises(writers.WritersRefused, match="shallow") as exc:
+        _accept(cache_s, clone, fp_n, "nan")
+    assert "nothing was written" in str(exc.value)
+    assert sorted(p.name for p in intros.glob("*.json")) == before, "no record written"
+    assert _head(clone) == head, "nothing committed"
+    # a shallow clone that holds no removal can still accept
+    assert fp_n in {_accept(cache_s, shared, fp_n, "nan").fingerprint}
+
+
+def test_removing_a_writer_that_is_not_a_member_says_so_and_drops_its_queued_accepts(
+    install: Any, shared: Path
+) -> None:
+    cache_s, fp_s = install("s")
+    cache_w, fp_w = install("w")
+    _, fp_x = install("x")
+    _push(shared, cache_w, "accept", fp_x, "xan")  # w is not a member yet: queued
+    gone = writers.remove(
+        fp_x,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_s,
+    )
+    assert gone.was_member is False
+    _accept(cache_s, shared, fp_w, "wes")  # releases w's queued accept of x
+    assert fp_x not in _members(shared, fp_s), "the removal discarded the queued accept"
+    _accept(cache_s, shared, fp_x, "xan")
+    member = writers.remove(
+        fp_x,
+        store_id=STORE,
+        store_root=shared,
+        context=access.context.cli(),
+        config={},
+        cache_dir=cache_s,
+    )
+    assert member.was_member is True
 
 
 def test_a_vote_cast_before_the_voters_removal_still_counts_toward_a_quorum(
@@ -1044,3 +1117,68 @@ def test_a_vote_cast_before_the_voters_removal_still_counts_toward_a_quorum(
     assert fp_x not in _members(shared, fp_a, quorum, seed)
     _push(shared, cache_b, "accept", fp_x, "xan")  # the second voter: earlier vote stands
     assert _members(shared, fp_a, quorum, seed)[fp_x] == "xan"
+
+
+def test_the_status_notice_names_the_store_in_the_accept_command(
+    knowledge: Path, install: Any, tmp_path: Path
+) -> None:
+    _, fp = install("c")
+    cache = tmp_path / "cache"
+    writers.note_writer(
+        "other-store", fp, label="c", introducer="dan", cache_dir=cache, at="2026-12-01T10:00:00Z"
+    )
+    text = format_status(status(knowledge))
+    assert f"`athenaeum writers accept {fp} --store other-store --as <person>`" in text
+
+
+def _shallow_store_with_removal(
+    install: Any, shared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, str]:
+    cache_s, fp_s = install("s")
+    cache_x, fp_x = install("x")
+    _push(shared, cache_s, "accept", fp_x, "xan")
+    _push(shared, cache_s, "remove", fp_x)
+    clone = _shallow_clone(shared, tmp_path)
+    monkeypatch.setattr(writers, "store_root_for", lambda *a, **k: clone)
+    return clone, fp_x
+
+
+def test_writers_list_shows_the_shallow_refusal_instead_of_a_wrong_list(
+    knowledge: Path,
+    install: Any,
+    shared: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, fp_x = _shallow_store_with_removal(install, shared, tmp_path, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "s"))
+    capsys.readouterr()
+    rc = cli.main(["writers", "list", "--path", str(knowledge)])
+    captured = capsys.readouterr()
+    assert rc == 1 and "shallow" in captured.err
+    assert "not accepted" not in captured.out
+
+
+def test_status_shows_the_shallow_refusal_and_does_not_invite_acceptance(
+    knowledge: Path,
+    install: Any,
+    shared: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, fp_x = _shallow_store_with_removal(install, shared, tmp_path, monkeypatch)
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    writers.note_writer(STORE, fp_x, label="x", introducer="dan", cache_dir=cache)
+    text = format_status(status(knowledge))
+    assert "shallow" in text and STORE in text
+    assert "New writer" not in text
+
+
+def test_writers_remove_cli_says_when_the_writer_was_not_a_member(
+    knowledge: Path, install: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, fp = install("c")
+    assert cli.main(["writers", "remove", fp, "--path", str(knowledge)]) == 0
+    assert "was not a member" in capsys.readouterr().out

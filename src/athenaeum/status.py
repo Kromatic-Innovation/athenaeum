@@ -324,6 +324,9 @@ class StatusInfo(TypedDict):
     # ``fingerprint``, ``writer_seq``, ``at``). Both empty on an install that has seen none.
     new_writers: list[dict[str, Any]]
     writer_clone_flags: list[dict[str, Any]]
+    # Stores this clone cannot evaluate (``store_id``, ``reason``): shallow history that
+    # holds a removal. Shown as a warning; their writers are not listed as new.
+    writer_refusals: list[dict[str, Any]]
 
 
 #: Printed for a :data:`StatusInfo` ``page_recompile`` field whose producer
@@ -1085,12 +1088,14 @@ def status(
     # Issue athenaeum#3301: new writers and clone flags. Best-effort, same discipline as above.
     new_writers: list[dict[str, Any]] = []
     writer_clone_flags: list[dict[str, Any]] = []
+    writer_refusals: list[dict[str, Any]] = []
     try:
         from athenaeum import access
 
-        _writers = access.writers.notices(knowledge_root, config, cache_dir=resolve_cache_dir())
+        _writers = access.writers.notices(knowledge_dir, config, cache_dir=resolve_cache_dir())
         new_writers = _writers["new_writers"]
         writer_clone_flags = _writers["clone_flags"]
+        writer_refusals = _writers["refused"]
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: writer notices skipped (%s): %s", type(exc).__name__, exc)
 
@@ -1128,6 +1133,7 @@ def status(
         "contact_details": _contact_details_line(config),
         "new_writers": new_writers,
         "writer_clone_flags": writer_clone_flags,
+        "writer_refusals": writer_refusals,
     }
 
 
@@ -1460,8 +1466,11 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
             f"New writer in store {row['store_id']}: {row['fingerprint']} first seen "
             f"{str(row['first_seen'])[:10]}, label {row['label'] or '-'} (unverified), "
             f"introduced by {row['introducer'] or '-'}. Accept it with "
-            f"`athenaeum writers accept {row['fingerprint']} --as <person>`."
+            f"`athenaeum writers accept {row['fingerprint']} --store {row['store_id']} "
+            "--as <person>`."
         )
+    for row in info.get("writer_refusals") or []:
+        lines.append(f"[warn] Writers of store {row['store_id']} not evaluated: {row['reason']}")
     for row in info.get("writer_clone_flags") or []:
         lines.append(
             f"[warn] Key in use in two places: {row['fingerprint']} in store {row['store_id']} "

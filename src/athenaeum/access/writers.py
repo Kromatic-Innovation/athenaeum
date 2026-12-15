@@ -556,6 +556,10 @@ class Introduction:
     #: ``remove`` is out of it). ``False`` only for an ``accept`` under ``{quorum: k}``,
     #: which may need more signers.
     effective: bool = True
+    #: For a ``remove`` just written: whether the fingerprint was honoured before it. A
+    #: removal of a writer that was not a member yet still counts, and drops the accepts
+    #: of it that are waiting for their signers.
+    was_member: bool = True
     #: Place of the commit that added the record to the store's history; ``None`` when it
     #: is not in the history (yet). Set when records are read, never by the signer.
     seq: int | None = None
@@ -627,6 +631,13 @@ def _commit_record(
         )
 
 
+_SHALLOW_REFUSAL = (
+    "refused: this clone of the store has shallow history, so a removal cannot be "
+    "ordered against the records pushed before it; fetch full history "
+    "(`git fetch --unshallow`) and try again"
+)
+
+
 def _write_introduction(
     action: str,
     act: str,
@@ -669,11 +680,20 @@ def _write_introduction(
             "refused: this store has no git history, so a removal cannot be ordered against "
             "the records the removed writer pushed before it; nothing was written"
         )
-    if action == "remove" and repo is not None and repo.is_shallow():
-        raise WritersRefused(
-            "refused: this clone of the store has shallow history, so a removal cannot be "
-            "ordered against the records pushed before it; fetch full history "
-            "(`git fetch --unshallow`) and try again; nothing was written"
+    if repo is not None and repo.is_shallow():
+        # a removal cannot be ordered here; and an accept written to a clone that holds
+        # one would be signed and committed, then reported as refused when re-evaluated
+        held, _ = _read_introductions(store_root, store_id)
+        if action == "remove" or any(i.action == "remove" for i in held):
+            raise WritersRefused(f"{_SHALLOW_REFUSAL}; nothing was written")
+    was_member = True
+    if action == "remove":
+        was_member = fingerprint in accepted_writers(
+            store_root,
+            store_id=store_id,
+            own_fingerprint=own,
+            acceptance=acceptance,
+            local_members=seeds,
         )
     when = at or _at_now()
     payload = _introduction_payload(action, store_id, fingerprint, person, own, when)
@@ -715,7 +735,9 @@ def _write_introduction(
             f"refused: the {action} introduction {rid} was written, but re-evaluating the "
             f"store {outcome}; inspect `athenaeum writers list`"
         )
-    return Introduction(rid, action, store_id, fingerprint, person, own, when, effective)
+    return Introduction(
+        rid, action, store_id, fingerprint, person, own, when, effective, was_member
+    )
 
 
 def accept(
@@ -903,11 +925,7 @@ def evaluate_introductions(
     repo = _history(store_root)
     has_history = repo is not None
     if repo is not None and repo.is_shallow() and any(i.action == "remove" for i in intros):
-        raise WritersRefused(
-            "refused: this clone of the store has shallow history, so a removal cannot be "
-            "ordered against the records pushed before it; fetch full history "
-            "(`git fetch --unshallow`) and try again"
-        )
+        raise WritersRefused(_SHALLOW_REFUSAL)
     if not has_history:
         dropped = [i for i in intros if i.action == "remove"]
         ignored.extend(Ignored(i.id, "no-history") for i in dropped)
@@ -1433,7 +1451,11 @@ def _members_for(
     knowledge_root: Path | str,
     cache_dir: Path | str | None,
 ) -> tuple[dict[str, str], str | None]:
-    """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read."""
+    """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read.
+
+    A :class:`WritersRefused` (a shallow clone holding a removal) is not swallowed: it
+    propagates, so the caller shows it rather than a list that is wrong.
+    """
     own_id = install_key.installation_id_if_present(cache_dir)
     own = own_id[1] if own_id else None
     seed = registry_members(knowledge_root, config)
@@ -1446,6 +1468,8 @@ def _members_for(
             acceptance=acceptance_from_config(config),
             local_members=seed,
         )
+    except WritersRefused:
+        raise
     except WritersError as exc:
         log.debug("writers: introductions of %s not read (%s)", store_id, exc)
         members = dict(seed)
@@ -1465,6 +1489,8 @@ def writer_rows(
 
     Keys: ``fingerprint``, ``first_seen``, ``label`` (a self-given claim), ``introducer``,
     ``accepted_as`` (a person or ``None``), ``held`` (new items are held) and ``clone_flag``.
+    Raises :class:`WritersRefused` when this clone cannot evaluate the store (shallow
+    history holding a removal).
     """
     members, _ = _members_for(store_id, config, knowledge_root, cache_dir)
     seen = {s.fingerprint: s for s in sightings(store_id, cache_dir=cache_dir)}
@@ -1494,20 +1520,30 @@ def notices(
     *,
     cache_dir: Path | str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """What ``athenaeum status`` shows about writers: ``new_writers`` and ``clone_flags``.
+    """What ``athenaeum status`` shows about writers: ``new_writers``, ``clone_flags``, ``refused``.
 
     ``new_writers`` has a row (store, full fingerprint, first-seen date, label, introducer)
     for each sighting not honoured as a member. Both are empty on an install that has
-    seen no writer, so a zero-config install shows nothing.
+    seen no writer, so a zero-config install shows nothing. ``refused`` has a row
+    (``store_id``, ``reason``) for each store this clone cannot evaluate; no writer of it
+    is listed as new, because accepting it would be refused too.
     """
     new: list[dict[str, Any]] = []
+    refused: dict[str, str] = {}
     members_by_store: dict[str, dict[str, str]] = {}
     for s in sightings(cache_dir=cache_dir):
+        if s.store_id in refused:
+            continue
         members = members_by_store.get(s.store_id)
         if members is None:
-            members = members_by_store[s.store_id] = _members_for(
-                s.store_id, config, knowledge_root, cache_dir
-            )[0]
+            try:
+                members = members_by_store[s.store_id] = _members_for(
+                    s.store_id, config, knowledge_root, cache_dir
+                )[0]
+            except WritersRefused as exc:
+                log.warning("writers: store %s not evaluated (%s)", s.store_id, exc)
+                refused[s.store_id] = str(exc)
+                continue
         if s.fingerprint not in members:
             new.append(
                 {
@@ -1518,4 +1554,8 @@ def notices(
                     "introducer": s.introducer,
                 }
             )
-    return {"new_writers": new, "clone_flags": clone_flags(cache_dir=cache_dir)}
+    return {
+        "new_writers": new,
+        "clone_flags": clone_flags(cache_dir=cache_dir),
+        "refused": [{"store_id": k, "reason": v} for k, v in refused.items()],
+    }

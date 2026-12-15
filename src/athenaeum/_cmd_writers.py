@@ -97,6 +97,11 @@ def cmd_writers(args: argparse.Namespace) -> int:
         if action == "remove":
             intro = w.remove(args.fingerprint, **common)
             print(f"Removed {intro.fingerprint} from store {store_id} (introduction {intro.id}).")
+            if not intro.was_member:
+                print(
+                    "It was not a member of this store; the removal still counts, and drops "
+                    "any acceptance of it that was waiting for its signer."
+                )
             print(
                 "Records it pushed before this removal stay honoured; later ones are not. "
                 "Revoke its push access where the store is hosted, ideally before running "
