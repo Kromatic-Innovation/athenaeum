@@ -233,6 +233,47 @@ def test_rebuild_refuses_a_knowledge_raw_path_not_under_raw(
     err = capsys.readouterr().err
     assert _MESSAGE in err
     assert "`rebuild` KNOWLEDGE_RAW_PATH" in err
+    # The worker runs detached with its output discarded: the log carries the refusal.
+    log = (lc._cache_path("rebuild_log", _cache(tmp_path))).read_text(encoding="utf-8")
+    assert "rebuild: REFUSED:" in log
+    assert _MESSAGE in log
+
+
+@pytest.mark.parametrize("where", ["outside", "wiki", "root"])
+def test_session_start_surfaces_the_rebuild_refusal_and_starts_no_build(
+    where: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SessionStart's stderr reaches the user; the detached rebuild's does not."""
+    root, _raw, outside = _layout(tmp_path)
+    monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(_refused_places(root, outside)[where]))
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+    spawned: list[tuple[str, ...]] = []
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: spawned.append(a))
+
+    assert lc.main(["index-check"]) == 0
+
+    err = capsys.readouterr().err
+    assert "[Knowledge] error:" in err
+    assert _MESSAGE in err
+    assert "building in background" not in err
+    assert spawned == []
+
+
+def test_session_start_without_the_variable_says_nothing_about_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, raw, _outside = _layout(tmp_path)
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    assert lc.raw_path_refusal() is None
+    monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(raw / "sub"))
+    assert lc.raw_path_refusal() is None
+
+    assert lc.main(["index-check"]) == 0
+    assert _MESSAGE not in capsys.readouterr().err
 
 
 def test_rebuild_accepts_a_knowledge_raw_path_inside_raw(

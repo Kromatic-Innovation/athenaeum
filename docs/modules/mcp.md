@@ -370,11 +370,14 @@ the tool's own docstring).
 
 The raw and wiki roots default to `<path>/raw` and `<path>/wiki`. `KNOWLEDGE_RAW_PATH` and
 `KNOWLEDGE_WIKI_PATH` override each root individually, while `--path` remains where
-`athenaeum.yaml` and extra intake roots resolve:
+`athenaeum.yaml` and extra intake roots resolve. A store owns its raw intake, so
+`KNOWLEDGE_RAW_PATH` must be `<path>/raw` or a folder inside it; any other value makes
+`serve` exit 1 before the server starts (athenaeum#3919). To read intake kept elsewhere,
+link it under `<path>/raw` and list it in `storage.intake_roots`.
 
 ```bash
-KNOWLEDGE_RAW_PATH=/data/knowledge/raw \
-KNOWLEDGE_WIKI_PATH=/data/knowledge/wiki \
+KNOWLEDGE_RAW_PATH=~/knowledge/raw/claude-session \
+KNOWLEDGE_WIKI_PATH=~/knowledge/wiki \
   athenaeum serve --path ~/knowledge
 ```
 

@@ -51,7 +51,8 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_KNOWLEDGE_ROOT,
         help="Knowledge directory (default: ~/knowledge). The raw/wiki roots default to <path>/raw "
         "and <path>/wiki; the KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH environment variables "
-        "override them individually (drop-in parity with the legacy knowledge-mcp server).",
+        "override them individually (drop-in parity with the legacy knowledge-mcp server). "
+        "KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it.",
     )
     serve_parser.add_argument(
         "--audience",
