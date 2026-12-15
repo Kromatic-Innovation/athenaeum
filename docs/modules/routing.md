@@ -23,7 +23,7 @@ is a bare email address is resolved to its owning entity or declined outright,
 never minted as an address-named page.
 
 **Sensitivity routing** decides whether a matched sensitive value is written into
-the wiki at all. `route_sensitive_values` (`sensitivity_routing.py`) runs at the top
+the wiki at all. `screen_raw_for_read` (`storage/value_routing.py`) runs at the top
 of `librarian.process_one`, before Tier 0's passthrough write and before Tier 1/2/3
 ever read `raw.content` — so a routed value never reaches an LLM prompt and never
 lands in a compiled page. It scans the raw file's body against
@@ -149,7 +149,7 @@ storage:
 
 ## What it refuses
 
-Sensitivity routing fails closed — `route_sensitive_values` raises
+Sensitivity routing fails closed — `storage/value_routing.py` raises
 `SensitivityRoutingError` rather than ever returning a partially redacted or
 silently unredacted string:
 

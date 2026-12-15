@@ -83,6 +83,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Removed
 
+- Storage: `athenaeum.sensitivity_routing` no longer has `route_sensitive_values`,
+  `screen_intake_content` or `screen_raw_for_compile`, nor its own copies of the
+  pointer, discard marker and vault record formats. Value routing on intake and the
+  compile run's in-memory read screen are now the storage package's
+  `athenaeum.storage.screen_note_for_intake` and `athenaeum.storage.screen_raw_for_read`,
+  which take the same arguments and write the same bytes; every format is defined once,
+  in `athenaeum.storage.markers`. `sensitivity_routing` keeps the classifier,
+  `routed_classes_in`, `class_read_authorized`, `refuse_unrouted_value_classes` and
+  `SensitivityRoutingError`. None of the removed names was in `athenaeum.__all__`
+  (athenaeum#3523).
 - `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
   `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
   `attestation_tiebreak`. Nothing called them once attestation stopped

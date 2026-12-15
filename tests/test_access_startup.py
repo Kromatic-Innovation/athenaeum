@@ -25,12 +25,10 @@ from athenaeum.config import (
     resolve_sensitivity_routing,
 )
 from athenaeum.sensitivity import available_classes
-from athenaeum.sensitivity_routing import (
-    class_read_authorized,
-    route_sensitive_values,
-)
+from athenaeum.sensitivity_routing import class_read_authorized
 from athenaeum.status import format_status, status
 from athenaeum.storage import StorageConfigError, available_adapters, route_for_sensitivity_class
+from athenaeum.storage.value_routing import _route_values
 
 ISSUER = "https://issuer.example.test/"
 RESOURCE = "https://kb.example.test/mcp"
@@ -346,7 +344,7 @@ class TestProtectRoutesContactDetails:
         routing = resolve_sensitivity_routing(config)
         assert routing["enabled"] is True
         assert routing["classes"][CONTACT_DETAILS_CLASS] == {"action": "off"}
-        text = route_sensitive_values(
+        text = _route_values(
             raw_ref="raw/note.md",
             text=CONTACT_TEXT,
             frontmatter=None,
@@ -365,7 +363,7 @@ class TestProtectRoutesContactDetails:
         assert resolve_sensitivity_routing(config)["classes"][CONTACT_DETAILS_CLASS] == {
             "action": "route"
         }
-        text = route_sensitive_values(
+        text = _route_values(
             raw_ref="raw/note.md",
             text=CONTACT_TEXT,
             frontmatter=None,
@@ -383,7 +381,7 @@ class TestProtectRoutesContactDetails:
 
     def test_contact_spans_land_in_the_vault(self, tmp_path: Path) -> None:
         config = _protect()
-        redacted = route_sensitive_values(
+        redacted = _route_values(
             raw_ref="raw/note.md",
             text=CONTACT_TEXT,
             frontmatter=None,
@@ -438,7 +436,7 @@ class TestSingleUserUpgrade:
     def test_contact_details_stay_where_they_are(self, tmp_path: Path) -> None:
         # No choice and routing off: the text is not touched, exactly as before.
         assert (
-            route_sensitive_values(
+            _route_values(
                 raw_ref="raw/note.md",
                 text=CONTACT_TEXT,
                 frontmatter=None,

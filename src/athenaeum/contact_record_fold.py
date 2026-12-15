@@ -81,7 +81,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii, pii_attribution
+from athenaeum import pii, pii_attribution, storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import (
     ConflictError,
@@ -910,7 +910,12 @@ def fold_absorbed_contact_records(
     return summary
 
 
-def resolve_contacts_root(knowledge_root: Path, config: dict[str, Any] | None) -> Path | None:
+def resolve_contacts_root(
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Path | None:
     """The configured contacts surface, or ``None`` when ``pii`` is not excluded.
 
     :func:`athenaeum.pii.contacts_surface_root` resolves an UNMAPPED ``pii``
@@ -918,9 +923,10 @@ def resolve_contacts_root(knowledge_root: Path, config: dict[str, Any] | None) -
     A fold that scanned the wiki as if it were the contacts surface would
     retire wiki pages, so every caller here goes through this gate instead.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if not pii.is_pii_class_excluded(config):
         return None
-    return pii.contacts_surface_root(Path(knowledge_root), config)
+    return pii.contacts_surface_root(storage.legacy_path(res, "knowledge_root"), config)
 
 
 def _joins_contact_surface(page_type: str, config: dict[str, Any] | None) -> bool:
@@ -941,11 +947,12 @@ def _joins_contact_surface(page_type: str, config: dict[str, Any] | None) -> boo
 
 
 def fold_contact_records_after_merge(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     absorbed_to_canonical: Iterable[tuple[str, str]],
     *,
     config: dict[str, Any] | None = None,
     absorbed_page_types: Mapping[str, str] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ContactFoldSummary:
     """Best-effort wrapper the merge paths call: resolve the surface, fold, never raise.
 
@@ -965,10 +972,12 @@ def fold_contact_records_after_merge(
     if not pairs:
         return ContactFoldSummary()
     try:
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        kpath = storage.legacy_path(res, "knowledge_root")
         if config is None:
             from athenaeum.storage import load_config
 
-            config = load_config(knowledge_root)
+            config = load_config(kpath)
         if absorbed_page_types is not None:
             pairs = [
                 (absorbed, canonical)
@@ -977,7 +986,7 @@ def fold_contact_records_after_merge(
             ]
             if not pairs:
                 return ContactFoldSummary()
-        root = resolve_contacts_root(Path(knowledge_root), config)
+        root = resolve_contacts_root(kpath, config)
         if root is None:
             return ContactFoldSummary()
         # Issue athenaeum#2210: this IS the real production entry point every
@@ -985,9 +994,7 @@ def fold_contact_records_after_merge(
         # attribution context is built HERE rather than threaded as a new
         # parameter through every merge caller — those callers already
         # have no attribution concept and should not need one.
-        attribution_context = pii_attribution.build_attribution_context(
-            Path(knowledge_root), config
-        )
+        attribution_context = pii_attribution.build_attribution_context(kpath, config)
         summary = fold_absorbed_contact_records(
             root, pairs, attribution_context=attribution_context
         )
@@ -1105,13 +1112,14 @@ def settle_removed_uid_records(
 
 
 def settle_removed_uid_records_after_removal(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     uid: str,
     *,
     successor_uid: str | None,
     reason: str,
     config: dict[str, Any] | None = None,
     dry_run: bool = False,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> SettleSummary:
     """Best-effort wrapper the page-removal paths call: resolve the surface,
     settle, never raise.
@@ -1129,11 +1137,13 @@ def settle_removed_uid_records_after_removal(
     if not wanted:
         return SettleSummary()
     try:
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        kpath = storage.legacy_path(res, "knowledge_root")
         if config is None:
             from athenaeum.storage import load_config
 
-            config = load_config(knowledge_root)
-        root = resolve_contacts_root(Path(knowledge_root), config)
+            config = load_config(kpath)
+        root = resolve_contacts_root(kpath, config)
         if root is None:
             return SettleSummary()
         summary = settle_removed_uid_records(

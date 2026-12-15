@@ -49,6 +49,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
     is_tombstone,
@@ -103,7 +104,7 @@ class FoldTargetRepairReport:
 
 
 def _rewrite_ledger_canonical_slugs(
-    wiki_root: Path, rewrites: dict[str, str], *, apply: bool
+    store: storage.StoreArg, rewrites: dict[str, str], *, apply: bool
 ) -> int:
     """Rewrite ``_merge_provenance.jsonl``'s ``canonical_slug`` for every
     record whose current value is a key of *rewrites*, to the matching
@@ -115,6 +116,7 @@ def _rewrite_ledger_canonical_slugs(
     """
     if not rewrites:
         return 0
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     files = dir_view(wiki_root).files
     ledger_name = default_merge_provenance_path(wiki_root).name
     for attempt in range(_MAX_RETRIES):
@@ -165,9 +167,12 @@ def _rewrite_ledger_canonical_slugs(
 
 
 def repair_dangling_fold_targets(
-    wiki_root: Path, *, apply: bool = False
+    store: storage.StoreArg | None = None,
+    *,
+    apply: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> FoldTargetRepairReport:
-    """Scan every tombstone under *wiki_root* for a dangling ``folded_into``
+    """Scan every tombstone under the store's wiki for a dangling ``folded_into``
     and rewrite it to the resolved live page's filename stem.
 
     A value is "dangling" when ``<value>.md`` does not exist directly —
@@ -192,8 +197,9 @@ def repair_dangling_fold_targets(
     own fold-path fix had to preserve.
     """
     report = FoldTargetRepairReport()
-    wiki_root = Path(wiki_root)
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return report
     names = sorted(
@@ -202,25 +208,25 @@ def repair_dangling_fold_targets(
         if "/" not in m.key.name and not m.key.name.startswith("_")
     )
     for name in names:
-        path = wiki_root / name
+        path = wiki_path / name
         report.pages_scanned += 1
-        _repair_one(view, wiki_root, name, path, report, apply=apply)
+        _repair_one(view, wiki_path, name, path, report, apply=apply)
 
     rewrites = {old: new for _path, old, new in report.changes}
     try:
         report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-            wiki_root, rewrites, apply=apply
+            wiki_path, rewrites, apply=apply
         )
     except _REFUSALS:
         raise
     except (OSError, ConflictError) as exc:
-        report.errors.append((default_merge_provenance_path(wiki_root), str(exc)))
+        report.errors.append((default_merge_provenance_path(wiki_path), str(exc)))
     return report
 
 
 def _repair_one(
     view: DirView,
-    wiki_root: Path,
+    store: storage.StoreArg,
     name: str,
     path: Path,
     report: FoldTargetRepairReport,
@@ -234,6 +240,7 @@ def _repair_one(
     stale plan is never replayed), up to ``_MAX_RETRIES`` times. A page that stopped
     needing a rewrite meanwhile is simply left alone.
     """
+    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
     dangling_counted = False
     for attempt in range(_MAX_RETRIES):
         try:

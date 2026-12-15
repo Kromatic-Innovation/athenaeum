@@ -452,10 +452,11 @@ class TestRoutedValuePointer:
     """A routed value's pointer resolves only when the gate grants its vault."""
 
     def _routed(self, tmp_path: Path) -> tuple[str, str, str]:
-        from athenaeum.sensitivity_routing import _POINTER_RE, route_sensitive_values
+        from athenaeum.sensitivity_routing import _POINTER_RE
+        from athenaeum.storage.value_routing import _route_values
 
         email = "sentinel-routed-5z@example.org"
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=f"Reach {email} please.",
             frontmatter={},

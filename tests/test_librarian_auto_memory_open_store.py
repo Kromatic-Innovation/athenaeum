@@ -87,7 +87,7 @@ _ROWS = frozenset(
         ("merge.py", "merge_clusters_to_wiki"),
         ("owner_memory_bridge.py", "_stamp_routed"),
         ("raw_screening.py", "atomic_write_text"),
-        ("sensitivity_routing.py", "atomic_write_text"),
+        ("storage/value_routing.py", "atomic_write_text"),
     }
 )
 
@@ -406,10 +406,10 @@ _EXPECTED_ROWS = {
     "compile_as_of": {("merge.py", "compile_as_of"), ("merge.py", "_route_merged_entry_write")},
     "_run_raw_screen_phase": {
         ("raw_screening.py", "atomic_write_text"),
-        ("sensitivity_routing.py", "atomic_write_text"),
+        ("storage/value_routing.py", "atomic_write_text"),
     },
     "cmd_compile_as_of": {("merge.py", "compile_as_of"), ("merge.py", "_route_merged_entry_write")},
-    "remember_write": {("sensitivity_routing.py", "atomic_write_text")},
+    "remember_write": {("storage/value_routing.py", "atomic_write_text")},
 }
 
 

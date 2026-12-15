@@ -2655,7 +2655,7 @@ def write_raw_intake_screened(
     first and the note carries a pointer; a discarded value is replaced by the
     fixed marker (or the field is dropped). Only then is the raw note written
     through :func:`write_raw_intake`. A failed vault write raises
-    :class:`athenaeum.sensitivity_routing.SensitivityRoutingError` and writes
+    :class:`athenaeum.storage.value_routing.SensitivityRoutingError` and writes
     nothing. *raw_ref* is a stable reference to the note (the same value on a
     retry), used to derive the deterministic vault record ids.
 
@@ -2663,14 +2663,12 @@ def write_raw_intake_screened(
     :func:`write_raw_intake` would write. :func:`write_raw_intake` stays for
     content that was already screened.
     """
-    # sensitivity_routing imports this module at module scope and the import
-    # graph is pinned acyclic (tests/test_import_graph_acyclic.py), so it is
-    # resolved by name at call time, as :func:`_pii_policy` does for pii.
-    screen_intake_content = importlib.import_module(
-        "athenaeum.sensitivity_routing"
-    ).screen_intake_content
+    # value_routing imports this module at module scope and the import graph is
+    # pinned acyclic (tests/test_import_graph_acyclic.py), so the screen is looked up
+    # on the package at call time (athenaeum#3523).
+    screen_note_for_intake = importlib.import_module("athenaeum.storage").screen_note_for_intake
 
-    screened = screen_intake_content(
+    screened = screen_note_for_intake(
         content, raw_ref=raw_ref, config=config, knowledge_root=knowledge_root
     )
     return write_raw_intake(target_dir, screened)
