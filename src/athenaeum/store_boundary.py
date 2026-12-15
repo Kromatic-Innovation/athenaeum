@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.storage import (
     PageLocator,
     content_reader_for,
@@ -48,15 +49,22 @@ class StoreBoundaryLinkError(StoreBoundaryError):
     """A link from a more widely shared page to a more private page."""
 
 
-def locator_for(wiki_root: Path, config: dict[str, Any] | None = None) -> PageLocator:
-    """The multi-surface :class:`PageLocator` for the knowledge root holding *wiki_root*."""
-    knowledge_root = Path(wiki_root).parent
+def locator_for(
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> PageLocator:
+    """The multi-surface :class:`PageLocator` for the store holding the wiki *store* names."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    knowledge_path = wiki_path.parent
     if config is None:
-        config = load_config(knowledge_root)
+        config = load_config(knowledge_path)
     return PageLocator(
-        wiki_root,
-        resolve_locator_surfaces(knowledge_root, config),
-        reader=content_reader_for(knowledge_root, config),
+        wiki_path,
+        resolve_locator_surfaces(knowledge_path, config),
+        reader=content_reader_for(knowledge_path, config),
     )
 
 
@@ -64,9 +72,14 @@ def locator_for(wiki_root: Path, config: dict[str, Any] | None = None) -> PageLo
 UNPLACED_SURFACE = "(unplaced)"
 
 
-def extra_surface_roots(wiki_root: Path, config: dict[str, Any] | None = None) -> list[Path]:
-    """The roots of the extra page surfaces beside *wiki_root* (``[]`` when none)."""
-    return [Path(root) for _, root in locator_for(wiki_root, config).surfaces]
+def extra_surface_roots(
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[Path]:
+    """The roots of the extra page surfaces beside the wiki (``[]`` when none)."""
+    return [Path(root) for _, root in locator_for(store, config, wiki_root=wiki_root).surfaces]
 
 
 def surface_name_of(locator: PageLocator, path: Path) -> str:

@@ -3,8 +3,7 @@
 
 ``docs/design/federation-raise-retract.md`` §4.4, "What happens around an acceptance
 with no person looking", rule 1. Once a raised copy in the target
-store has been replaced by a supersede
-(:func:`athenaeum.raise_supersede.apply_supersede`), the accepting install runs the
+store has been published or replaced, the accepting install runs the
 deterministic filing checks of ``docs/north-star.md`` §2.12 on the copy, against the
 target's own pages, and opens a ``filing-check`` item in the target's decision queue
 naming the copy for each failure.
@@ -212,7 +211,7 @@ _PREAMBLE = (
 
 
 def run_after_publish(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     *,
     target_store_id: str,
     target_root: Path,
@@ -222,6 +221,7 @@ def run_after_publish(
     created: bool = False,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RaiseFilingResult:
     """The step after a copy is published. Never raises, holds nothing, changes no page.
 
@@ -232,8 +232,9 @@ def run_after_publish(
     try:
         result = run_filing_checks(target_root, copy_path, commit, created=created)
         if result.findings:
+            res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
             file_findings(
-                knowledge_root,
+                storage.legacy_path(res, "knowledge_root"),
                 target_store_id,
                 result.findings,
                 result,

@@ -6526,3 +6526,140 @@ class TestReresolveConflict:
         assert count == 0
         assert "- [x]" in pending.read_text(encoding="utf-8")
         assert not (tmp_path / "wiki" / "_pending_questions_archive.md").exists()
+
+
+# --- store-form calls of the functions converted for athenaeum#3899 ---------------------------
+from athenaeum import entity_schema as _es  # noqa: E402
+from athenaeum import init as _in  # noqa: E402
+from athenaeum import schema_migrate as _sm  # noqa: E402
+from athenaeum import schema_text as _stx  # noqa: E402
+from athenaeum import tiers as _ti  # noqa: E402
+
+
+def _seed_3899(tmp_path: Path) -> Path:
+    wiki = tmp_path / "wiki"
+    (wiki / "_schema").mkdir(parents=True)
+    (wiki / "_schema" / "types.md").write_text("- person\n- widget\n", encoding="utf-8")
+    (wiki / "_schema" / "observation-filter.md").write_text("keep it short", encoding="utf-8")
+    (wiki / "a.md").write_text("---\nname: A\ntype: widget\n---\nbody\n", encoding="utf-8")
+    return wiki
+
+
+def test_3899_entity_schema_store_form(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    assert _es.declared_entity_classes(store) == _es.declared_entity_classes(
+        wiki
+    )
+    assert _es.resolve_entity_classes(store) == _es.resolve_entity_classes(wiki)
+    _es.clear_entity_class_cache()
+    assert _es.resolve_entity_classes_cached(
+        store
+    ) == _es.resolve_entity_classes_cached(wiki_root=wiki)
+    _es.clear_entity_class_cache()
+
+
+def test_3899_schema_text_and_fragment_state_store_form(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    assert _stx._load_schema_text(store, "observation-filter.md") == "keep it short"
+    assert _ti.schema_fragment_state(store) == _ti.schema_fragment_state(wiki)
+
+
+def test_3899_schema_migrate_store_form(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    assert _sm.discover_wiki_pages(store) == _sm.discover_wiki_pages(wiki)
+    by_store = _sm.build_migrate_report(store)
+    by_path = _sm.build_migrate_report(wiki)
+    assert by_store.counts_by_reason() == by_path.counts_by_reason()
+    assert by_store.scanned == by_path.scanned == 1
+    assert _sm.apply_migrations(by_store, store) == len(by_store.migrations)
+
+
+def test_3899_check_copy_destination_store_form(store: Any, tmp_path: Path) -> None:
+    _in.check_copy_destination(tmp_path.parent / "elsewhere", store)
+    with pytest.raises(SystemExit):
+        _in.check_copy_destination(tmp_path / "my-templates", store)
+
+
+def test_3899_check_copy_destination_keyword_and_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "kb"
+    root.mkdir()
+    _in.check_copy_destination(tmp_path / "elsewhere", knowledge_root=root)
+    _in.check_copy_destination(dest=tmp_path / "elsewhere", knowledge_root=root)
+    _in.check_copy_destination(tmp_path / "elsewhere", root)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    _in.check_copy_destination(tmp_path / "elsewhere", knowledge_root=Path("~/kb"))
+    with pytest.raises(SystemExit):
+        _in.check_copy_destination(Path("~/kb/my-templates"), knowledge_root=Path("~/kb"))
+
+
+def test_3899_retired_names_store_form(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    record = _ti.RetiredNameRecord("u-1", "Old Name", ("alias",), "log/old.md", "2026-01-01")
+    _ti._record_retired_name(store, record)
+    assert _ti._load_retired_names(store) == _ti._load_retired_names(wiki)
+    assert "old name" in _ti._load_retired_names(store)
+    assert _ti._retired_names_path(store) == _ti._retired_names_path(wiki)
+
+
+def test_3899_prompt_builders_store_form(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    (wiki / "_schema" / "_type-guidance-widget.md").write_text(
+        "widgets are small", encoding="utf-8"
+    )
+    by_store = _ti._merge_type_guidance_section(store, "widget")
+    assert by_store == _ti._merge_type_guidance_section(wiki, "widget")
+    assert by_store == _ti._merge_type_guidance_section(None, "widget", wiki_root=wiki)
+
+
+def test_3899_legacy_keyword_and_store_together_is_refused(store: Any, tmp_path: Path) -> None:
+    wiki = _seed_3899(tmp_path)
+    with pytest.raises(TypeError):
+        _sm.discover_wiki_pages(store, wiki_root=wiki)
+    with pytest.raises(TypeError):
+        _sm.discover_wiki_pages()
+
+
+def test_3899_prompt_builders_and_gate_store_form(store: Any, tmp_path: Path) -> None:
+    from athenaeum.tiers import (
+        EntityAction,
+        check_page_size_gate,
+        tier2_request_params,
+        tier3_create_params,
+    )
+
+    wiki = _seed_3899(tmp_path)
+    raw = _make_raw("raw text", MagicMock())
+    valid = ["person"], ["tag"], ["internal"]
+    assert tier2_request_params(raw, [], *valid, store) == tier2_request_params(
+        raw, [], *valid, wiki
+    )
+    assert "keep it short" in str(tier2_request_params(raw, [], *valid, store))
+    assert tier2_request_params(raw, [], *valid) == tier2_request_params(
+        raw, [], *valid, None
+    )
+    action = EntityAction(
+        kind="create",
+        name="X",
+        entity_type="widget",
+        tags=[],
+        access="internal",
+        existing_uid=None,
+        observations="o",
+    )
+    assert tier3_create_params(action, "ref", store) == tier3_create_params(
+        action, "ref", wiki_root=wiki
+    )
+    assert check_page_size_gate(action, "short", "ref", None, existing_meta={}, store=store) is None
+
+
+def test_3899_store_open_with_nested_wiki_and_no_store(store: Any, tmp_path: Path) -> None:
+    nested = tmp_path / "knowledge" / "wiki"
+    (nested / "_schema").mkdir(parents=True)
+    (nested / "_schema" / "observation-filter.md").write_text("nested", encoding="utf-8")
+    assert _ti.schema_fragment_state(wiki_root=nested)["observation-filter.md"][1] is False
+    assert _stx._load_schema_text(None, "observation-filter.md", wiki_root=nested) == "nested"

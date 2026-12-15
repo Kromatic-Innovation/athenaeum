@@ -302,7 +302,6 @@ raise_messages 0 foundation
 raise_projection 0 foundation
 raise_provenance 4 records
 raise_retract 6 routines
-raise_supersede 6 routines
 raw_screening 6 routines
 reasoning_screens 6 routines
 reasoning_tiers 6 routines

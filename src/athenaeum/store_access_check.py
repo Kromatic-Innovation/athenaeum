@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.storage import HistoryError, available_adapters, local, repository
 from athenaeum.store_access import (
     RIGHTS,
@@ -230,15 +231,19 @@ def _differences(rights: list[str], read_only: bool, pages: LocationRow | None) 
 
 
 def check_access(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     asserter: Mapping[str, object] | None,
     evidence: Mapping[str, Mapping[str, Any]],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> AccessReport:
     """Build the report for every mounted store that has a declaration."""
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root_path = storage.legacy_path(res, "knowledge_root")
     by_root: dict[Path, list[tuple[str, bool]]] = {}
     for name, adapter in sorted(available_adapters(config).items()):
-        root = local.probe(adapter.resolve_root(knowledge_root)).resolved
+        root = local.probe(adapter.resolve_root(root_path)).resolved
         by_root.setdefault(root, []).append((name, adapter.read_only))
     report = AccessReport()
     for root, members in by_root.items():

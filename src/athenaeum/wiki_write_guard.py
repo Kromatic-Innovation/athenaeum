@@ -59,7 +59,6 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
@@ -85,23 +84,32 @@ TYPE_REJECTED_DIR_NAME = "_type_rejected"
 TYPE_REJECTED_LEDGER_NAME = "_type_rejected.jsonl"
 
 
-def resolve_admitted_wiki_types(wiki_root: Path) -> frozenset[str]:
+def resolve_admitted_wiki_types(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> frozenset[str]:
     """The write-boundary admitted ``type`` set for *wiki_root*.
 
     ``declared_entity_classes(wiki_root) | KNOWN_TYPES`` — see this module's
     docstring for why the union (not either set alone) is the correct
     boundary-guard admission rule.
     """
-    return declared_entity_classes(wiki_root) | KNOWN_TYPES
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    return declared_entity_classes(wiki_dir) | KNOWN_TYPES
 
 
 def guard_entity_write_type(
-    wiki_root: Path,
+    store: storage.StoreArg,
     filename: str,
     rendered: str,
     meta: dict[str, Any],
     *,
     source: str = "unknown",
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Admit or refuse one NEW entity page write, by its ``type``.
 
@@ -124,12 +132,16 @@ def guard_entity_write_type(
     overwrites its own prior parked copy — nothing else can collide with
     it), so there is no data-loss risk here even on a repeated run.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     etype = str(meta.get("type", "") or "").strip()
-    admitted = resolve_admitted_wiki_types(wiki_root)
+    admitted = resolve_admitted_wiki_types(wiki_dir)
     if etype in admitted:
         return True
 
-    view = storage.dir_view(wiki_root)
+    view = storage.dir_view(wiki_dir)
     view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     record = {
@@ -148,7 +160,7 @@ def guard_entity_write_type(
         "wiki write REJECTED (issue athenaeum#1196): type=%r not in declared "
         "∪ KNOWN_TYPES for %s -- parked at %s/%s, recorded in %s",
         etype,
-        wiki_root,
+        wiki_dir,
         TYPE_REJECTED_DIR_NAME,
         filename,
         TYPE_REJECTED_LEDGER_NAME,
@@ -156,7 +168,11 @@ def guard_entity_write_type(
     return False
 
 
-def list_type_rejected(wiki_root: Path) -> list[dict[str, Any]]:
+def list_type_rejected(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[dict[str, Any]]:
     """Read every well-formed record from the type-rejected ledger.
 
     Returns ``[]`` when the ledger does not exist. Tolerates a torn trailing
@@ -164,7 +180,11 @@ def list_type_rejected(wiki_root: Path) -> list[dict[str, Any]]:
     convention every other ledger in this codebase follows (see e.g.
     ``athenaeum.calibration.read_calibration_ledger``).
     """
-    raw = storage.dir_view(wiki_root).files.read(TYPE_REJECTED_LEDGER_NAME)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    raw = storage.dir_view(wiki_dir).files.read(TYPE_REJECTED_LEDGER_NAME)
     if raw is None:
         return []
     records: list[dict[str, Any]] = []

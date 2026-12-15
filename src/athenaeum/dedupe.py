@@ -45,6 +45,7 @@ from typing import Any, Iterable
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import (
     AccessDenied,
@@ -361,7 +362,7 @@ def owner_signal(meta: dict[str, Any], owner: dict[str, Any] | None) -> str | No
 # --- Wiki loading ---
 
 
-def _load_persons(wiki_root: Path, identifier_key: str | None) -> list[dict[str, Any]]:
+def _load_persons(store: storage.StoreArg, identifier_key: str | None) -> list[dict[str, Any]]:
     """Load person pages under *wiki_root*.
 
     ``identifier_key`` is the configured strong-identifier frontmatter field
@@ -370,6 +371,8 @@ def _load_persons(wiki_root: Path, identifier_key: str | None) -> list[dict[str,
     :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`). Its value lands on
     ``"strong_id"`` for :func:`find_duplicate_persons` to group on.
     """
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     persons: list[dict[str, Any]] = []
     view = dir_view(wiki_root)
     names = sorted(
@@ -440,9 +443,11 @@ def _pick_canonical(
 
 
 def find_duplicate_persons(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     owner: dict[str, Any] | None = None,
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[DuplicatePair]:
     """Surface HIGH-confidence duplicate-person pairs.
 
@@ -480,10 +485,12 @@ def find_duplicate_persons(
     not surfaced through this API — that path requires human triage via
     the CSV worksheet workflow which lives in the cwc scripts.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     keys = tuple(strong_identifier_keys)
     identifier_key = keys[0] if keys else None
-    persons = _load_persons(wiki_root, identifier_key)
-    locator = locator_for(wiki_root)
+    persons = _load_persons(wiki_path, identifier_key)
+    locator = locator_for(wiki_path)
     seen: dict[tuple[str, str], DuplicatePair] = {}
 
     def record(
@@ -879,8 +886,16 @@ def _perform_merge(
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     owner: dict[str, Any] | None = None,
     dropped: dict[str, int] | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
+    res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
+    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
     canonical_pages = dir_view(canonical_path.parent).pages
     absorbed_pages = dir_view(absorbed_path.parent).pages
     # The canonical as it stood before this call wrote anything, and the version of what
@@ -923,8 +938,8 @@ def _perform_merge(
             _add_counts(dropped, plan_dropped)
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
-        if wiki_root is not None and not admit_page_write(
-            wiki_root, canonical_path, new_text, source="dedupe-merge"
+        if wiki_path is not None and not admit_page_write(
+            wiki_path, canonical_path, new_text, source="dedupe-merge"
         ):
             _add_counts(dropped, plan_dropped)
             return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
@@ -1033,11 +1048,13 @@ def rewrite_references(
 def merge_duplicate_persons(
     pairs: Iterable[DuplicatePair],
     apply: bool = False,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
     google_contact_keys: Iterable[str] = (),
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     owner: dict[str, Any] | None = None,
     contacts_root: Path | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> MergeReport:
     """Merge a list of duplicate pairs.
 
@@ -1076,6 +1093,12 @@ def merge_duplicate_persons(
     in the same run — see :mod:`athenaeum.contact_record_fold`. ``None`` (the
     default) leaves the contacts surface untouched.
     """
+    res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
+    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
     gc_keys = tuple(google_contact_keys)
     si_keys = tuple(strong_identifier_keys)
     report = MergeReport(dry_run=not apply)
@@ -1102,12 +1125,12 @@ def merge_duplicate_persons(
         from athenaeum.storage import content_reader_for, load_entity_index
 
         entity_index = (
-            load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
-            if wiki_root is not None
+            load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
+            if wiki_path is not None
             else None
         )
         attribution_context = pii_attribution.build_attribution_context(
-            wiki_root.parent if wiki_root is not None else Path(contacts_root).parent,
+            wiki_path.parent if wiki_path is not None else Path(contacts_root).parent,
             None,
             excluded_index=contact_index,
             entity_index=entity_index,
@@ -1116,15 +1139,15 @@ def merge_duplicate_persons(
         )
 
     pair_list = list(pairs)
-    if wiki_root is not None:
+    if wiki_path is not None:
         # athenaeum#2619: refuse BEFORE any write if any pair spans two surfaces.
-        guard_locator = locator_for(wiki_root)
+        guard_locator = locator_for(wiki_path)
         if guard_locator.surfaces:
             for pair in pair_list:
                 assert_same_surface(
                     guard_locator,
                     [
-                        p if p.is_absolute() else wiki_root / p
+                        p if p.is_absolute() else wiki_path / p
                         for p in (Path(pair.canonical_path), Path(pair.absorbed_path))
                     ],
                 )
@@ -1132,10 +1155,10 @@ def merge_duplicate_persons(
     for pair in pair_list:
         cpath = Path(pair.canonical_path)
         apath = Path(pair.absorbed_path)
-        if not cpath.is_absolute() and wiki_root is not None:
-            cpath = wiki_root / cpath
-        if not apath.is_absolute() and wiki_root is not None:
-            apath = wiki_root / apath
+        if not cpath.is_absolute() and wiki_path is not None:
+            cpath = wiki_path / cpath
+        if not apath.is_absolute() and wiki_path is not None:
+            apath = wiki_path / apath
         if not local.probe(cpath).exists:
             report.missing_canonical += 1
             continue
@@ -1144,7 +1167,7 @@ def merge_duplicate_persons(
             continue
         pair_dropped: dict[str, int] = {}
         # Issue athenaeum#2621: never merge into or out of a page on a read-only mount.
-        _ro_root = wiki_root.parent if wiki_root is not None else cpath.parent.parent
+        _ro_root = wiki_path.parent if wiki_path is not None else cpath.parent.parent
         _ro_refusal = refuse_read_only_write(
             cpath, _ro_root, op="person merge"
         ) or refuse_read_only_write(apath, _ro_root, op="person merge")
@@ -1160,7 +1183,7 @@ def merge_duplicate_persons(
                 strong_identifier_keys=si_keys,
                 owner=owner,
                 dropped=pair_dropped,
-                wiki_root=wiki_root,
+                wiki_root=wiki_path,
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
             raise
@@ -1197,7 +1220,7 @@ def merge_duplicate_persons(
             # Use the directory the canonical lives in as the wiki dir
             # (matches the existing absolute-path-first contract on
             # DuplicatePair).
-            sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_root
+            sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_path
             if sweep_dir is not None:
                 try:
                     report.references_rewritten += rewrite_references(

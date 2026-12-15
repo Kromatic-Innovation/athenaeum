@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -165,7 +166,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
             lock.release()
 
 
-def _cmd_audit_stale(args: argparse.Namespace, wiki_root: Path) -> int:
+def _cmd_audit_stale(
+    args: argparse.Namespace,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> int:
     """``athenaeum audit --stale`` — the read-only stale-page review report
     (issue athenaeum#1630 Plan item 1).
 
@@ -182,13 +188,17 @@ def _cmd_audit_stale(args: argparse.Namespace, wiki_root: Path) -> int:
     Read-only: never builds an LLM client, never acquires the run lock,
     never touches ``--apply``/``--batch``/``--sample``/``--seed``/``--uids``.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     from athenaeum.audit_queue import compute_stale_pages, render_stale_table
     from athenaeum.config import resolve_audit_stale_after_days
     from athenaeum.storage import load_config
 
     config = load_config(_resolve_knowledge_root(args))
     stale_after_days = resolve_audit_stale_after_days(config)
-    entries = compute_stale_pages(wiki_root, stale_after_days=stale_after_days)
+    entries = compute_stale_pages(wiki_dir, stale_after_days=stale_after_days)
     if args.limit is not None:
         entries = entries[: args.limit]
 

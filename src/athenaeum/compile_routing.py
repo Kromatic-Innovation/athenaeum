@@ -77,6 +77,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import BackendKeyError, local, read_file
 
@@ -175,9 +176,10 @@ def resolve_correspondent_page(
     ref: CorrespondentRef,
     *,
     index: "EntityIndex",
-    knowledge_root: Path | None,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None,
     excluded_index: Any | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
     """The person page *ref*'s address resolves to, or ``None``.
 
@@ -207,6 +209,7 @@ def resolve_correspondent_page(
             {"type": PERSON_ENTITY_TYPE, "handle": {EMAIL_HANDLE_KEY: ref.address}},
             index=index,
             registry_entities={},
+            store=store,
             knowledge_root=knowledge_root,
             config=config,
             excluded_index=excluded_index,
@@ -244,9 +247,10 @@ def resolved_correspondent_uid(
     raw: "RawFile | None",
     *,
     index: "EntityIndex",
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None,
     excluded_index: Any | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """The uid *raw*'s named correspondent resolves to, or ``""``.
 
@@ -264,7 +268,7 @@ def resolved_correspondent_uid(
     this can answer -- and guessing would reintroduce the misroute from the
     other side.
 
-    ``wiki_root.parent`` is the knowledge root, the same derivation every
+    The wiki's parent is the knowledge root, the same derivation every
     other contacts-surface caller on the compile path already uses.
     """
     if raw is None:
@@ -272,10 +276,11 @@ def resolved_correspondent_uid(
     ref = correspondent_from_raw(raw)
     if not ref.address:
         return ""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     resolved = resolve_correspondent_page(
         ref,
         index=index,
-        knowledge_root=wiki_root.parent,
+        knowledge_root=storage.legacy_path(res, "wiki_root").parent,
         config=config,
         excluded_index=excluded_index,
     )

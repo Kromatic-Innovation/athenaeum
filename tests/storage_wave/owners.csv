@@ -242,6 +242,7 @@ wx-shared,tests/test_claude_code_readme_hook_count.py
 wx-shared,tests/test_claude_entry_paths_plumbing.py
 wx-shared,tests/test_clean_venv_ci_wiring.py
 wb27-cli-ledgers,tests/test_cli.py
+wb27-cli-ledgers,tests/test_cli_external_wiki_root.py
 wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
@@ -463,8 +464,10 @@ wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
 wl1-wl3-librarian,tests/test_librarian_audit_on_touch_client.py
 wl1-wl3-librarian,tests/test_librarian_auto_memory.py
+wl1-wl3-librarian,tests/test_librarian_auto_memory_open_store.py
 wl1-wl3-librarian,tests/test_librarian_clusters.py
 wl1-wl3-librarian,tests/test_librarian_corrections.py
+wl1-wl3-librarian,tests/test_librarian_corrections_shape_rules_open_store.py
 wl1-wl3-librarian,tests/test_librarian_deadline.py
 wl1-wl3-librarian,tests/test_librarian_entity_share.py
 wl1-wl3-librarian,tests/test_librarian_heartbeat.py
@@ -472,6 +475,7 @@ wl1-wl3-librarian,tests/test_librarian_intake_floor.py
 wl1-wl3-librarian,tests/test_librarian_interrupt.py
 wl1-wl3-librarian,tests/test_librarian_merge.py
 wl1-wl3-librarian,tests/test_librarian_per_file_compile_open_store.py
+wl1-wl3-librarian,tests/test_librarian_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_proposal_phases_open_store.py
 wl1-wl3-librarian,tests/test_librarian_pull.py
 wl1-wl3-librarian,tests/test_librarian_push.py
@@ -584,6 +588,7 @@ wb27-cli-ledgers,tests/test_policy_pack_edit_proposals.py
 wb07-decisions-verdicts,tests/test_precedence.py
 wl1-wl3-librarian,tests/test_pricing_config.py
 wb29-uncovered-modules,tests/test_prior_rulings_2077.py
+wx-shared,tests/test_privacy_seam_inventory.py
 wa1-config,tests/test_progress.py
 wb01-tiers,tests/test_prompt_fragments.py
 wb25-ops-host,tests/test_prompt_goldens.py
@@ -620,13 +625,11 @@ wb26-ops-health,tests/test_quiesce_single_writer.py
 wb20-raise-witness,tests/test_raise_acceptance.py
 wb20-raise-witness,tests/test_raise_acceptance_ledger.py
 wb06-answers,tests/test_raise_decision.py
-wb20-raise-witness,tests/test_raise_filing_checks.py
 wb20-raise-witness,tests/test_raise_ledger.py
 wb08-corrections,tests/test_raise_messages.py
 wa2-models,tests/test_raise_projection.py
 wb20-raise-witness,tests/test_raise_provenance.py
 wb20-raise-witness,tests/test_raise_retract.py
-wb20-raise-witness,tests/test_raise_supersede.py
 wa2-models,tests/test_raw_member_subject_population.py
 wa1-config,tests/test_raw_retention.py
 wx-shared,tests/test_read_blob_callers.py
@@ -770,6 +773,7 @@ wb19-sync-federation,tests/test_store_access.py
 wb19-sync-federation,tests/test_store_access_check.py
 wb19-sync-federation,tests/test_store_access_mount.py
 wb19-sync-federation,tests/test_store_access_write_guard.py
+wb10-merge-dedupe,tests/test_store_arg_merge_family.py
 wx-shared,tests/test_store_backend_registry.py
 wb19-sync-federation,tests/test_store_boundary.py
 wx-shared,tests/test_store_conformance.py
@@ -780,6 +784,8 @@ wb19-sync-federation,tests/test_store_intake.py
 wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
+wb08-corrections,tests/test_store_reference_corrections.py
+wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
@@ -796,7 +802,7 @@ wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
 wb22-subjects-owner,tests/test_surface_divergence.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
-wb07-decisions-verdicts,tests/test_sync_held_decision.py
+wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py
 wb19-sync-federation,tests/test_sync_integrate_e2e.py
 wb19-sync-federation,tests/test_sync_lease.py
@@ -830,6 +836,7 @@ wb18-relevance-rules,tests/test_type_guidance_2590.py
 wa2-models,tests/test_uid_bind_1982.py
 wb11-fold-repair,tests/test_uid_collision_lint.py
 wx-shared,tests/test_uid_width_guard.py
+wb03-pii-attribution,tests/test_unbound_store_write_surfaces.py
 wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py

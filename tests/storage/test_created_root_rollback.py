@@ -107,6 +107,7 @@ def test_a_directory_already_gone_is_fine(tmp_path: Path, as_cli: None) -> None:
     root = tmp_path / "a" / "kb"
     store = _open(root)
     store.history("wiki-markdown-embedded").discard_created_repository()
+    (root / "athenaeum.yaml").unlink()  # the store's marker (athenaeum#3646) goes too
     root.rmdir()
     store.discard_created_root()
     assert not (tmp_path / "a").exists()
@@ -120,6 +121,7 @@ def test_a_symlinked_created_directory_is_never_followed_or_removed(
     store.history("wiki-markdown-embedded").discard_created_repository()
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "kb").mkdir(parents=True)
+    (root / "athenaeum.yaml").unlink()  # the store's marker (athenaeum#3646) goes too
     root.rmdir()
     (tmp_path / "a").rmdir()
     (tmp_path / "a").symlink_to(elsewhere)  # `a` swapped for a symlink
@@ -309,6 +311,7 @@ def test_a_file_swapped_in_for_a_created_directory_is_a_conflict(
 ) -> None:
     store = _open(tmp_path / "a" / "kb")
     store.history("wiki-markdown-embedded").discard_created_repository()
+    (tmp_path / "a" / "kb" / "athenaeum.yaml").unlink()  # the store's marker (athenaeum#3646)
     (tmp_path / "a" / "kb").rmdir()
     (tmp_path / "a").rmdir()
     (tmp_path / "a").write_text("a file now")

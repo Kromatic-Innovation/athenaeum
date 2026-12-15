@@ -97,3 +97,21 @@ def record_unbound_writes() -> Iterator[UnboundWrites]:
         yield seen
     finally:
         wiki_dir.DirView._access = original  # type: ignore[method-assign]
+
+
+@contextlib.contextmanager
+def refusal_off() -> Iterator[None]:
+    """Turn the unbound-write refusal off, for a negative control only (athenaeum#3646).
+
+    A negative control hides every store from the views and must then see each row of
+    its entry point written unbound, so the positive test beside it can fail. With the
+    refusal live the run would stop at its first write and the control could no longer
+    see the later rows; this switches the refusal off for that block alone, in the test
+    process, and puts it back. Never use it outside a negative control.
+    """
+    original = wiki_dir._refuse_unbound_store_write
+    wiki_dir._refuse_unbound_store_write = lambda _view, _access, _name: None
+    try:
+        yield
+    finally:
+        wiki_dir._refuse_unbound_store_write = original

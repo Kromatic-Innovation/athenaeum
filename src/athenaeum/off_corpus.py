@@ -88,6 +88,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_off_corpus_adapter_name,
     resolve_off_corpus_enabled,
@@ -155,7 +156,12 @@ def off_corpus_adapter(config: dict[str, Any] | None) -> StorageAdapter | None:
     return adapter
 
 
-def off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path | None:
+def off_corpus_root(
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Path | None:
     """Resolve and validate the off-corpus surface's on-disk root.
 
     ``None`` when off-corpus is disabled. Raises :class:`OffCorpusConfigError`
@@ -164,10 +170,14 @@ def off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path
     docstring's "why a genuine erasure needs a separate root" for why this is
     enforced rather than merely documented.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     adapter = off_corpus_adapter(config)
     if adapter is None:
         return None
-    resolved_knowledge_root = local.probe(Path(knowledge_root)).resolved
+    resolved_knowledge_root = local.probe(Path(knowledge_dir)).resolved
     root = local.probe(adapter.resolve_root(resolved_knowledge_root)).resolved
     if root == resolved_knowledge_root or resolved_knowledge_root in root.parents:
         raise OffCorpusConfigError(
@@ -181,7 +191,12 @@ def off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path
     return root
 
 
-def off_corpus_store(config: dict[str, Any] | None, knowledge_root: Path) -> Store | None:
+def off_corpus_store(
+    config: dict[str, Any] | None,
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Store | None:
     """Build the off-corpus :class:`~athenaeum.storage.filestore.Store`. ``None`` when disabled.
 
     Constructed with the off-corpus root itself as the ``knowledge_root``
@@ -190,10 +205,14 @@ def off_corpus_store(config: dict[str, Any] | None, knowledge_root: Path) -> Sto
     ``False`` and ``capabilities.purgeable`` read ``True`` for a genuinely
     correct reason rather than a declared-but-unverified one.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     adapter = off_corpus_adapter(config)
     if adapter is None:
         return None
-    root = off_corpus_root(config, knowledge_root)
+    root = off_corpus_root(config, knowledge_dir)
     assert root is not None  # off_corpus_adapter already returned non-None
     return FilesystemStore(root, {adapter.name: root})
 
@@ -205,10 +224,11 @@ def off_corpus_cache_dir(cache_dir: Path) -> Path:
 
 def build_off_corpus_index(
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     *,
     incremental: bool = True,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int] | None:
     """Build the off-corpus FTS5 AND vector index shards — both, always, so
     the federated recall merge (:mod:`athenaeum.mcp_server`) stays hybrid
@@ -228,7 +248,11 @@ def build_off_corpus_index(
     ``None`` here is the same pattern the main corpus build already uses for
     the same reason.
     """
-    root = off_corpus_root(config, knowledge_root)
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    root = off_corpus_root(config, knowledge_dir)
     if root is None:
         return None
 
@@ -251,7 +275,7 @@ def build_off_corpus_index(
 
 def query_off_corpus(
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     query: str,
     *,
@@ -259,6 +283,7 @@ def query_off_corpus(
     top_k: int,
     caller_audience: set[str] | None = None,
     type_filter: Any = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[list[tuple[str, str, float]], Path] | None:
     """Query the off-corpus index shard. ``None`` when off-corpus is disabled.
 
@@ -271,7 +296,11 @@ def query_off_corpus(
     its own; a bad off-corpus index must never fail an otherwise-good
     corpus recall.
     """
-    root = off_corpus_root(config, knowledge_root)
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    root = off_corpus_root(config, knowledge_dir)
     if root is None:
         return None
 
@@ -287,7 +316,7 @@ def query_off_corpus(
             query,
             oc_cache,
             n=top_k,
-            wiki_root=root,
+            wiki_store=root,
             caller_audience=caller_audience,
             type_filter=type_filter,
         )
@@ -325,11 +354,12 @@ def merge_ranked_hits(
 
 def erase_off_corpus_record(
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    knowledge_store: storage.StoreArg,
     cache_dir: Path,
     relpath: str,
     *,
     store: Any = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Single-store erasure delete (issue athenaeum#984 AC2): content + both
     index shards + pointers, in one call.
@@ -354,37 +384,42 @@ def erase_off_corpus_record(
     its objects the ``pages`` of that location at the same on-disk paths
     (athenaeum#3239) -- and is authorized for the ambient caller.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
     if store is not None:
-        off_corpus_root(config, knowledge_root)  # still refuses a root inside the knowledge root
+        off_corpus_root(config, knowledge_dir)  # still refuses a root inside the knowledge root
         deleted = store.pages.delete(relpath, location=adapter.name)
         # An erasure: the delete's undo copy must not outlive it (athenaeum#3790).
         store.forget_undo(store.pages.ref(relpath, location=adapter.name))
     else:
-        legacy = off_corpus_store(config, knowledge_root)
+        legacy = off_corpus_store(config, knowledge_dir)
         assert legacy is not None
         deleted = legacy.delete(StoreKey(surface=adapter.name, key=relpath))
         # An erasure: no undo copy an earlier replace filed may outlive it (athenaeum#3790).
         # Matched by reference and by path: a copy filed by path alone has no reference.
-        surface = off_corpus_root(config, knowledge_root)
+        surface = off_corpus_root(config, knowledge_dir)
         forget_undo(
             Ref("pages", relpath, None, adapter.name),
             cache_dir=cache_dir,
             path=None if surface is None else surface / relpath,
         )
-    build_off_corpus_index(config, knowledge_root, cache_dir, incremental=True)
+    build_off_corpus_index(config, knowledge_dir, cache_dir, incremental=True)
     return deleted
 
 
 def append_verdict_off_corpus(
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    knowledge_store: storage.StoreArg,
     entry_dict: dict[str, Any],
     *,
     at: str,
     store: Any = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """Append one verdict entry (already ``VerdictEntry.to_dict()``-shaped)
     to the off-corpus ledger shard — the SAME purgeable store as the
@@ -409,21 +444,25 @@ def append_verdict_off_corpus(
     enabled/configured. With *store* (a :class:`athenaeum.storage.StorageFacade`)
     the append goes through the facade at the same path (athenaeum#3239).
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
     month = (at or date.today().isoformat())[:7]
     line = json.dumps(entry_dict, separators=(",", ":")) + "\n"
     if store is not None:
-        off_corpus_root(config, knowledge_root)
+        off_corpus_root(config, knowledge_dir)
         store.pages.append(
             f"{LEDGER_DIRNAME}/{month}.jsonl", line.encode("utf-8"), location=adapter.name
         )
     else:
-        legacy = off_corpus_store(config, knowledge_root)
+        legacy = off_corpus_store(config, knowledge_dir)
         assert legacy is not None
         key = StoreKey(surface=adapter.name, key=f"{LEDGER_DIRNAME}/{month}.jsonl")
         legacy.append(key, line.encode("utf-8"))
-    root = off_corpus_root(config, knowledge_root)
+    root = off_corpus_root(config, knowledge_dir)
     assert root is not None
     return root / LEDGER_DIRNAME / f"{month}.jsonl"

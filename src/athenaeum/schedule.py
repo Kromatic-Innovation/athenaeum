@@ -99,6 +99,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from athenaeum import storage
 from athenaeum.config import parse_config_env
 from athenaeum.storage import local
 
@@ -420,12 +421,13 @@ def _systemd_quote(value: str) -> str:
 
 def generate_launchd_plist(
     athenaeum_bin: Path,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     key_source: KeySource,
     *,
     hour: int,
     minute: int,
     log_path: Path,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Launchd plist, same shape as
     ``examples/claude-code/com.athenaeum.run.plist`` (this issue's own Plan
@@ -438,6 +440,10 @@ def generate_launchd_plist(
     Finding athenaeum#2408 review, MEDIUM; see
     ``test_launchd_plist_survives_a_space_in_every_path``).
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     env_entries = "".join(
         f"    <key>{name}</key>\n    <string>{value}</string>\n"
         for name, value in key_source.env.items()
@@ -461,7 +467,7 @@ def generate_launchd_plist(
         f"    <string>{athenaeum_bin}</string>\n"
         "    <string>run</string>\n"
         "    <string>--path</string>\n"
-        f"    <string>{knowledge_root}</string>\n"
+        f"    <string>{knowledge_dir}</string>\n"
         "  </array>\n"
         "  <key>EnvironmentVariables</key>\n"
         "  <dict>\n"
@@ -484,13 +490,22 @@ def generate_launchd_plist(
 
 
 def generate_systemd_service(
-    athenaeum_bin: Path, knowledge_root: Path, key_source: KeySource, *, log_path: Path
+    athenaeum_bin: Path,
+    store: storage.StoreArg,
+    key_source: KeySource,
+    *,
+    log_path: Path,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     # Per systemd.exec(5) `Environment=`: "If you need to assign a value
     # containing spaces ... put quotes around the WHOLE ASSIGNMENT" -- a
     # quote mark may only open an item at its start (systemd.syntax(7)), so
     # `NAME="value with space"` is NOT recognized the way shell quoting
     # would read it; only `"NAME=value with space"` is.
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     env_lines = "".join(
         f"Environment={_systemd_quote(f'{name}={value}')}\n"
         for name, value in key_source.env.items()
@@ -503,7 +518,7 @@ def generate_systemd_service(
         "Type=oneshot\n"
         f"{env_lines}"
         f"ExecStart={_systemd_quote(str(athenaeum_bin))} run --path "
-        f"{_systemd_quote(str(knowledge_root))}\n"
+        f"{_systemd_quote(str(knowledge_dir))}\n"
         # StandardOutput=/StandardError= take the ENTIRE rest of the line
         # verbatim as a single path (systemd.exec(5) -- unlike ExecStart=/
         # Environment= above, this setting is not word-split), so a space
@@ -529,22 +544,27 @@ def generate_systemd_timer(*, hour: int, minute: int) -> str:
 
 def generate_cron_line(
     athenaeum_bin: Path,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     key_source: KeySource,
     *,
     hour: int,
     minute: int,
     log_path: Path,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     # Unlike the systemd generator above, this line is handed to `/bin/sh`
     # by cron -- POSIX shell quoting applies, so `shlex.quote` (not
     # `_systemd_quote`) is correct here. `shlex.quote` only adds quotes when
     # a token isn't already shell-safe, so a plain path with no spaces
     # renders unchanged.
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     env_prefix = "".join(f"{name}={shlex.quote(value)} " for name, value in key_source.env.items())
     return (
         f"{minute} {hour} * * * {env_prefix}{shlex.quote(str(athenaeum_bin))} run "
-        f"--path {shlex.quote(str(knowledge_root))} >> {shlex.quote(str(log_path))} 2>&1 "
+        f"--path {shlex.quote(str(knowledge_dir))} >> {shlex.quote(str(log_path))} 2>&1 "
         f"# {CRON_TAG}"
     )
 
@@ -616,7 +636,7 @@ def _clear_orphaned_systemd_stamp(
 
 
 def install(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -626,6 +646,7 @@ def install(
     loader: LoaderFn | None = None,
     platform_override: Platform | None = None,
     athenaeum_bin: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> InstallResult:
     """Generate the platform's unit, write it, and invoke the loader (issue
     athenaeum#2304 AC1). Raises :class:`NoKeySourceError` (AC3) before
@@ -636,6 +657,10 @@ def install(
     ``remove``) is deleted before the timer is enabled, so the fresh schedule
     does not fire a stale catch-up run. The deleted path is reported as
     :attr:`InstallResult.cleared_stamp`."""
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or _default_loader
@@ -651,7 +676,7 @@ def install(
         )
     plat = platform_override or detect_platform()
     bin_path = athenaeum_bin or resolve_athenaeum_binary()
-    resolved_knowledge_root = local.probe(Path(knowledge_root).expanduser()).resolved
+    resolved_knowledge_root = local.probe(Path(knowledge_dir).expanduser()).resolved
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)

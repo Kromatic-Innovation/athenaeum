@@ -35,7 +35,7 @@ from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
 from tests.test_decision_answers import _seed_audit_item, _write_merge, _write_question_block
 from tests.test_decisions_cli import _RAISE_ARGV
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The modules of the group's write sites.
 _GROUP = (
@@ -265,7 +265,7 @@ def test_negative_control_the_run_reaches_the_rows_unbound(
     """With no owner visible, the same run is seen writing each named row unbound."""
     root = _kb(tmp_path)
     argv, rows = _SCENARIOS[name](root)
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         _run(argv)
     missing = rows - _sites(writes)
     assert not missing, f"{name} never reached {sorted(missing)}:\n{writes.describe()}"
@@ -421,7 +421,7 @@ def test_mcp_negative_control_reaches_the_rows_unbound(
     qid = _write_question_block(wiki / "_pending_questions.md")
     audit_id = _seed_audit_item(wiki, pid="unbound-proposal")
     server = _server(root)
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         _call_tool(server, "resolve_question", qid, "Series B.")
         _call_tool(server, "review_audit_item", audit_id, "approve")
         _call_tool(server, "list_pending_decisions")

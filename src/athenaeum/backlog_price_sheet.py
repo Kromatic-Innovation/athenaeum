@@ -61,6 +61,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import (
     DEFAULT_AVG_INPUT_TOKENS_PER_FILE,
@@ -213,7 +214,7 @@ class PriceSheetResult:
 
 
 def build_price_sheet(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -226,6 +227,7 @@ def build_price_sheet(
     backlog_count: int | None = None,
     calls_per_file: float | None = None,
     wall_clock_per_file_seconds: float | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> PriceSheetResult:
     """Build the backlog price sheet.
 
@@ -261,10 +263,14 @@ def build_price_sheet(
             this override existed. When supplied, recorded as
             ``wall_clock_source == "operator-supplied"``.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.tiers import DEFAULT_WRITE_MODEL
 
-    raw_root = knowledge_root / "raw"
-    resolved_config = config if config is not None else load_config(knowledge_root)
+    raw_root = knowledge_dir / "raw"
+    resolved_config = config if config is not None else load_config(knowledge_dir)
 
     if backlog_count is not None:
         backlog = backlog_count
@@ -274,15 +280,13 @@ def build_price_sheet(
             discover_raw_files(
                 raw_root,
                 resolved_config,
-                reader=content_reader_for(knowledge_root, resolved_config),
+                reader=content_reader_for(knowledge_dir, resolved_config),
             )
         )
         backlog_source = "re-counted, not copied"
 
     ledger = read_ledger(
-        resolve_ledger_path(
-            resolved_config, cache_dir=cache_dir, wiki_root=knowledge_root / "wiki"
-        )
+        resolve_ledger_path(resolved_config, cache_dir=cache_dir, wiki_root=knowledge_dir / "wiki")
     )
     resolved_calls_per_file: float | None
     if calls_per_file is not None:

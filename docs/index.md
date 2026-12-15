@@ -157,6 +157,8 @@ does not answer.
 - [Prompts](design/prompts.md)
 - [Sensitivity class vocabulary](design/sensitivity-class-vocabulary.md)
 - [Sensitivity value routing](design/sensitivity-value-routing.md)
+- [Privacy seam inventory](design/privacy-seam-inventory.md) — every function outside the storage
+  package that detects, redacts, scrubs or routes a private value, and what replaces it.
 - [Security posture](design/security-posture.md)
 - [Bounce surface convergence](design/bounce-surface-convergence.md)
 - [Contact-index writer coherence](design/contact-index-writer-coherence.md) — how a

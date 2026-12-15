@@ -34,7 +34,7 @@ from tests.test_storage_migrate_pii import (
     _seed_knowledge_root,
     _write_name_email_page,
 )
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 
 def _schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
@@ -245,7 +245,7 @@ def test_negative_control_unbound_without_the_store(
     monkeypatch.setattr(facade, "_described", lambda: [])
     monkeypatch.setattr(facade, "_view_roots", lambda: [])
     monkeypatch.setattr(local, "store_locations", lambda: [])
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         sites = scenario(tmp_path, monkeypatch)
     # Every row of the entry point is seen, not just one of them.
     assert _hit(writes, sites) == set(sites), writes.describe()
