@@ -699,7 +699,7 @@ class TestAC8SchemaObservation:
         monkeypatch.setattr(
             llm_schemas,
             "observe_decay_bucket",
-            lambda payload, *, call_site, wiki_root=None: seen.append(
+            lambda payload, *, call_site: seen.append(
                 (payload, call_site)
             ),
         )

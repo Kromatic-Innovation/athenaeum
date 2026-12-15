@@ -703,9 +703,7 @@ def observe_parse_failure(
         )
 
 
-def observe_query_topics(
-    payload: Any, *, call_site: str
-) -> None:
+def observe_query_topics(payload: Any, *, call_site: str) -> None:
     observe(
         QueryTopicsResponse,
         payload,
@@ -715,9 +713,7 @@ def observe_query_topics(
 
 
 def observe_claim_kind(payload: Any, *, call_site: str) -> None:
-    observe(
-        ClaimKindResponse, payload, contract="claim_kind", call_site=call_site
-    )
+    observe(ClaimKindResponse, payload, contract="claim_kind", call_site=call_site)
 
 
 def observe_decay_bucket(payload: Any, *, call_site: str) -> None:
@@ -729,9 +725,7 @@ def observe_decay_bucket(payload: Any, *, call_site: str) -> None:
     )
 
 
-def observe_contradictions(
-    payload: Any, *, call_site: str
-) -> None:
+def observe_contradictions(payload: Any, *, call_site: str) -> None:
     observe(
         ContradictionResponse,
         payload,
@@ -749,9 +743,7 @@ def observe_resolutions(payload: Any, *, call_site: str) -> None:
     )
 
 
-def observe_tier2_classify(
-    payload: Any, *, call_site: str
-) -> None:
+def observe_tier2_classify(payload: Any, *, call_site: str) -> None:
     observe(
         Tier2ClassifyResponse,
         payload,
@@ -760,9 +752,7 @@ def observe_tier2_classify(
     )
 
 
-def observe_tier3_merge_ops(
-    payload: Any, *, call_site: str
-) -> None:
+def observe_tier3_merge_ops(payload: Any, *, call_site: str) -> None:
     observe(
         Tier3MergeOpsResponse,
         payload,
