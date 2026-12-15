@@ -487,8 +487,10 @@ def test_retract_consults_the_shared_helper(
 ) -> None:
     seen: list[Any] = []
 
-    def fake(knowledge_root: Path, candidates: list[Any], config: Any = None) -> list[Any]:
-        seen.append((knowledge_root, [c.uid for c in candidates]))
+    def fake(
+        store: Any, candidates: list[Any], config: Any = None, *, knowledge_root: Any = None
+    ) -> list[Any]:
+        seen.append((store, [c.uid for c in candidates]))
         return []
 
     monkeypatch.setattr(rr, "find_policy_protected", fake)
@@ -577,3 +579,14 @@ def test_the_retract_handler_is_called_from_a_stores_raw_intake(
     rows = list(sid._ledger_rows(kb.cache))
     assert rows[-1]["kind"] == "retract" and rows[-1]["outcome"] == "handled"
     assert sid.DEFAULT_REGISTRY.get(KIND_RAISE) is not None
+
+
+def test_apply_retract_and_submit_raise_without_a_record_raise_type_error(
+    env: RetractEnv,
+) -> None:
+    with pytest.raises(TypeError, match="record"):
+        rr.apply_retract(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+                         location="install_raw")
+    with pytest.raises(TypeError, match="record"):
+        submit_raise(env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
+                     location="install_raw")

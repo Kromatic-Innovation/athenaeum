@@ -202,6 +202,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from athenaeum import storage
 from athenaeum.config import resolve_sensitivity_routing
 from athenaeum.models import is_page_authorized, parse_frontmatter, render_frontmatter
 from athenaeum.sensitivity import (
@@ -318,7 +319,7 @@ def refuse_unrouted_value_classes(config: dict[str, Any] | None) -> None:
 def _vault_targets_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
 ) -> list[tuple[str, Path]]:
     """Resolve ``(name, vault root)`` for every target of *sensitivity_class* — fail closed.
 
@@ -351,7 +352,11 @@ def _vault_targets_for_class(
                 "corpus — refusing to write a routed sensitive value there "
                 "(fail closed)"
             )
-        vault = adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
+        vault = (
+            adapter.resolve_root(storage.legacy_path(storage.merge_legacy(store), "knowledge_root"))
+            / "sensitivity"
+            / sensitivity_class
+        )
         roots.append((name, vault))
     return roots
 
@@ -359,17 +364,18 @@ def _vault_targets_for_class(
 def _vault_root_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
 ) -> Path:
     """The primary target's vault root."""
-    return _vault_targets_for_class(sensitivity_class, config, knowledge_root)[0][1]
+    return _vault_targets_for_class(sensitivity_class, config, store)[0][1]
 
 
 def screen_raw_for_compile(
     raw: Any,
     *,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[dict[str, Any], str]:
     """The compile run's first read of a raw: route free-text values, drop discarded fields.
 
@@ -393,6 +399,7 @@ def screen_raw_for_compile(
         text=raw_body,
         frontmatter=raw_meta,
         config=config,
+        store=store,
         knowledge_root=knowledge_root,
     )
     if redacted_body != raw_body:
@@ -476,9 +483,12 @@ def _route_one_field(
     value: Any,
     targets: tuple[str, ...],
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Write one routed frontmatter field's value to its vault(s); return the pointer."""
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root_path = storage.legacy_path(res, "knowledge_root")
     sensitivity_class = _field_class_name(page_type)
     text = _field_text(value)
     record_id = _record_id_for(raw_ref, sensitivity_class, 0, 0)
@@ -494,7 +504,7 @@ def _route_one_field(
                     f"adapter {adapter.name!r}, which participates in the corpus — "
                     "refusing to write a routed value there (fail closed)"
                 )
-            vaults[name] = adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
+            vaults[name] = adapter.resolve_root(root_path) / "sensitivity" / sensitivity_class
     except (StorageConfigError, KeyError) as exc:
         raise SensitivityRoutingError(
             f"field {key!r} of page type {page_type!r}: storage configuration is invalid"
@@ -560,7 +570,8 @@ def screen_intake_content(
     *,
     raw_ref: str | None = None,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Screen one raw note's text at write time: route or discard, return what to write.
 
@@ -622,6 +633,7 @@ def screen_intake_content(
         text=body,
         frontmatter=meta,
         config=config,
+        store=store,
         knowledge_root=knowledge_root,
         probe_collisions=True,
     )
@@ -647,6 +659,7 @@ def screen_intake_content(
                 value=value,
                 targets=routed[k],
                 config=config,
+                store=store,
                 knowledge_root=knowledge_root,
             )
             continue
@@ -816,8 +829,9 @@ def _route_one(
     end: int,
     value: str,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     probe_collisions: bool = False,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     decision = _class_decision(sensitivity_class, config)
     if decision.discarded:
@@ -825,12 +839,13 @@ def _route_one(
         # discarded class writes no record. Only the rule's counter moves.
         note_discard(decision.rule)
         return _discard_marker(sensitivity_class)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     record_id = _record_id_for(raw_ref, sensitivity_class, start, end)
     if probe_collisions:
         record_id = _collision_free_record_id(
             record_id,
             value=value,
-            vault=_vault_root_for_class(sensitivity_class, config, knowledge_root),
+            vault=_vault_root_for_class(sensitivity_class, config, res.store),
         )
     # Every target in order, each write idempotent (the record id is derived from
     # the span, the file is replaced whole); a failure names the target and
@@ -841,7 +856,7 @@ def _route_one(
         source_ref=raw_ref,
         value=value,
     )
-    vaults = dict(_vault_targets_for_class(sensitivity_class, config, knowledge_root))
+    vaults = dict(_vault_targets_for_class(sensitivity_class, config, res.store))
 
     def _write(name: str) -> None:
         atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
@@ -859,8 +874,9 @@ def route_sensitive_values(
     text: str,
     frontmatter: dict[str, Any] | None,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     probe_collisions: bool = False,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Scan *text*, route every matching, routable value, return redacted text.
 
@@ -951,8 +967,11 @@ def route_sensitive_values(
     # through never leaves some values pointered and others still embedded
     # in a half-redacted string (AC10/AC11).
     pointers: dict[tuple[int, int], str] = {}
+    res: storage.Resolved | None = None
     for start, end, m in kept:
         value = text[start:end]
+        if res is None:
+            res = storage.merge_legacy(store, knowledge_root=knowledge_root)
         try:
             pointer = _route_one(
                 raw_ref=raw_ref,
@@ -961,7 +980,7 @@ def route_sensitive_values(
                 end=end,
                 value=value,
                 config=config,
-                knowledge_root=knowledge_root,
+                store=res.store,
                 probe_collisions=probe_collisions,
             )
         except SensitivityRoutingError:
