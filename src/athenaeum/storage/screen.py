@@ -65,7 +65,6 @@ from athenaeum.storage.markers import (  # the facade reads these names from her
 )
 from athenaeum.storage.markers import (
     POINTER_RE,
-    RECORD_ID_NAMESPACE,
     discard_marker,
     field_class_name,
     field_record_id_for,
@@ -138,7 +137,6 @@ STATE_PROCESSED = "processed"
 
 #: The formats are defined once, in :mod:`athenaeum.storage.markers` (athenaeum#3523);
 #: these names are the ones this module and the facade have always read.
-_RECORD_ID_NAMESPACE = RECORD_ID_NAMESPACE
 _POINTER_RE = POINTER_RE
 RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 CLASS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -520,9 +518,7 @@ def _string_leaves(value: Any, path: list[str | int]) -> list[tuple[list[str | i
     if isinstance(value, list):
         return [leaf for i, item in enumerate(value) for leaf in _string_leaves(item, [*path, i])]
     if isinstance(value, dict):
-        return [
-            leaf for k, item in value.items() for leaf in _string_leaves(item, [*path, str(k)])
-        ]
+        return [leaf for k, item in value.items() for leaf in _string_leaves(item, [*path, str(k)])]
     return []
 
 

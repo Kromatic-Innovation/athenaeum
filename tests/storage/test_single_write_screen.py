@@ -4,7 +4,7 @@
 The legacy screen in :mod:`athenaeum.sensitivity_routing` is gone. Value routing
 on intake and the compile run's in-memory read screen live in
 :mod:`athenaeum.storage.value_routing`; the pointer, discard marker and vault record
-formats are defined once, in :mod:`athenaeum.storage.screen`. All values are
+formats are defined once, in :mod:`athenaeum.storage.markers`. All values are
 synthetic markers.
 """
 
@@ -99,12 +99,14 @@ def test_formats_are_defined_once() -> None:
     found = {
         path.relative_to(SRC).as_posix(): hits
         for path, tree in _modules()
-        if path != MARKERS and (hits := _format_content(tree))
+        if path != MARKERS
+        and (hits := _format_content(tree, allow_namespace=path == VAULT_RECORDS))
     }
     assert found == {}, f"a routed-value format is spelled outside storage/markers.py: {found}"
 
 
 MARKERS = SRC / "storage" / "markers.py"
+VAULT_RECORDS = SRC / "storage" / "vault_records.py"
 
 #: Text only a routed-value format contains: the pointer, the discard marker, the vault
 #: record body and the field record-id derivation.
@@ -116,6 +118,16 @@ _FORMAT_PHRASES = (
     "|field|",
 )
 _NAMESPACE = "6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a"
+#: The re functions that take a pattern first.
+_RE_CALLS = frozenset(
+    {"compile", "fullmatch", "match", "search", "findall", "finditer", "sub", "subn", "split"}
+)
+
+
+def test_the_scanned_formats_are_still_in_markers() -> None:
+    source = MARKERS.read_text(encoding="utf-8")
+    stale = [p for p in (*_FORMAT_PHRASES, _NAMESPACE) if p not in source]
+    assert stale == [], f"the scan looks for text storage/markers.py no longer holds: {stale}"
 
 
 def _strings(node: ast.AST) -> list[str]:
@@ -135,9 +147,23 @@ def _names_pointer_prefix(node: ast.AST) -> bool:
     )
 
 
-def _format_content(tree: ast.AST) -> list[str]:
+def _is_re_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return isinstance(func.value, ast.Name) and func.value.id == "re" and func.attr in _RE_CALLS
+    return isinstance(func, ast.Name) and func.id == "compile"
+
+
+def _names_namespace(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id.lstrip("_") == "RECORD_ID_NAMESPACE") or (
+        isinstance(node, ast.Attribute) and node.attr.lstrip("_") == "RECORD_ID_NAMESPACE"
+    )
+
+
+def _format_content(tree: ast.AST, *, allow_namespace: bool = False) -> list[str]:
     """Where *tree* spells a routed-value format out: pointer or marker text, the vault
-    record body, the record-id namespace, the field id derivation, or a pointer regex."""
+    record body, the record-id namespace (its literal, or a use of its name unless
+    *allow_namespace*), the field id derivation, or a pointer regex in any ``re`` call."""
     docstrings = {
         id(n.value)
         for n in ast.walk(tree)
@@ -150,7 +176,9 @@ def _format_content(tree: ast.AST) -> list[str]:
                 hits += [f"{node.lineno}: {p!r}" for p in _FORMAT_PHRASES if p in text]
                 if _NAMESPACE in text:
                     hits.append(f"{node.lineno}: record-id namespace")
-        if isinstance(node, ast.Call) and _called_name(node) == "compile" and node.args:
+        if _names_namespace(node) and not allow_namespace:
+            hits.append(f"{node.lineno}: record-id namespace")
+        if isinstance(node, ast.Call) and _is_re_call(node) and node.args:
             pattern = node.args[0]
             if any("sensitive:" in s for s in _strings(pattern)) or _names_pointer_prefix(pattern):
                 hits.append(f"{node.lineno}: pointer regex")
@@ -164,6 +192,9 @@ def _format_content(tree: ast.AST) -> list[str]:
         'import uuid\nNS = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")\n',
         'import re\nOTHER = re.compile(r"\\[sensitive:([a-z]+)")\n',
         'import re\nP = "x"\nOTHER = re.compile(rf"\\[{POINTER_PREFIX}:x")\n',
+        'import re\nOTHER = re.fullmatch(r"\\[sensitive:([a-z]+)", "x")\n',
+        'import re\nOTHER = re.sub(rf"\\[{POINTER_PREFIX}:x", "", "y")\n',
+        "import uuid\nimport m\nX = uuid.uuid5(m.RECORD_ID_NAMESPACE, 'a')\n",
         'def f(b, k):\n    return f"{b}|field|{k}"\n',
         'M = "[x — value not stored (discarded)]"\n',
     ],
