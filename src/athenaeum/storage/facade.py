@@ -1748,6 +1748,47 @@ class StorageFacade:
             self._legacy = legacy_open_store(self._config, self._knowledge_root)
         return self._legacy
 
+    # -- the folder of a location, for code that still needs a path ---------------
+
+    def directory(
+        self, namespace: Literal["wiki", "raw"] | None = None, *, location: str | None = None
+    ) -> Path:
+        """The folder a file path names this store's *namespace* by (athenaeum#3919).
+
+        For code that genuinely needs a file path; its call sites are counted by their own
+        census (``tests/storage_wave/path_params.py``), which may only shrink. Read and
+        write store content through the store, not through this path.
+
+        - ``namespace=None``: the knowledge root (*location* must be ``None``).
+        - ``"wiki"`` / ``"raw"`` with no *location* (or the default one): ``<root>/wiki``
+          or ``<root>/raw``.
+        - With another *location* (a surface): that location's root, whatever the
+          namespace, because a surface holds its names at its top.
+        - A detached transitional store: its directory, or ``<directory>/<namespace>``
+          when it carries the whole knowledge-root layout.
+
+        A location kept in memory (athenaeum#3517) has no folder on disk: its path is the
+        token directory views classify to it, and nothing exists there. The answer is the
+        one :func:`athenaeum.storage.legacy_path` gives for the same store and location.
+        """
+        if namespace not in (None, "wiki", "raw"):
+            raise ValueError(f"namespace must be None, 'wiki' or 'raw', not {namespace!r}")
+        root = Path(self._knowledge_root)
+        if namespace is None:
+            if location is not None:
+                raise ValueError("a location names a namespace's folder: pass namespace too")
+            return root
+        if self._detached is not None:
+            only = self._locations[DEFAULT_ADAPTER_NAME]
+            return root / namespace if only.layout is KNOWLEDGE_ROOT_LAYOUT else root
+        if location is None or location == DEFAULT_ADAPTER_NAME:
+            return root / namespace
+        try:
+            loc = self._locations[location]
+        except KeyError:
+            raise ValueError(f"this store has no location {location!r}") from None
+        return Path(loc.root if loc.root is not None else str(loc.token))
+
     # -- the caller, the check, the audit -----------------------------------------
 
     def _caller(self) -> RequestContext:
