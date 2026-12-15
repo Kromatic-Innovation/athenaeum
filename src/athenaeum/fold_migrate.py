@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.fold_bodies import (
     FOLD_BODY_MIGRATED_FIELD,
     FOLD_BODY_UNDO_FIELD,
@@ -108,8 +109,12 @@ def _is_fold_tombstone(meta: dict[str, Any]) -> bool:
     return is_tombstone(meta) and not is_retired(meta)
 
 
-def _page_names(wiki_root: Path) -> list[str]:
-    view = dir_view(wiki_root)
+def _page_names(
+    store: storage.StoreArg, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[str]:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return []
     return sorted(
@@ -119,8 +124,12 @@ def _page_names(wiki_root: Path) -> list[str]:
     )
 
 
-def _read_page(wiki_root: Path, name: str) -> tuple[str, str | None] | None:
-    view = dir_view(wiki_root)
+def _read_page(
+    store: storage.StoreArg, name: str, *, wiki_root: storage.LegacyWikiRoot = None
+) -> tuple[str, str | None] | None:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     try:
         found = view.pages.meta(name)
         raw = view.pages.read(name)
@@ -131,8 +140,12 @@ def _read_page(wiki_root: Path, name: str) -> tuple[str, str | None] | None:
         return None
 
 
-def _read_archive(wiki_root: Path) -> tuple[str, str | None] | None:
-    view = dir_view(wiki_root)
+def _read_archive(
+    store: storage.StoreArg, *, wiki_root: storage.LegacyWikiRoot = None
+) -> tuple[str, str | None] | None:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     try:
         found = view.files.meta(ARCHIVE_NAME)
         raw = view.files.read(ARCHIVE_NAME)
@@ -143,11 +156,15 @@ def _read_archive(wiki_root: Path) -> tuple[str, str | None] | None:
         return None
 
 
-def _scan(wiki_root: Path) -> tuple[list[tuple[str, str, str | None]], str | None, str | None]:
+def _scan(
+    store: storage.StoreArg, *, wiki_root: storage.LegacyWikiRoot = None
+) -> tuple[list[tuple[str, str, str | None]], str | None, str | None]:
     """``([(name, text, version) of tombstones with a body], archive text, version)``."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     stubs: list[tuple[str, str, str | None]] = []
-    for name in _page_names(wiki_root):
-        page = _read_page(wiki_root, name)
+    for name in _page_names(wiki_path):
+        page = _read_page(wiki_path, name)
         if page is None:
             continue
         text, version = page
@@ -157,7 +174,7 @@ def _scan(wiki_root: Path) -> tuple[list[tuple[str, str, str | None]], str | Non
         if not body.strip():
             continue  # already a stub (or never had a body)
         stubs.append((name, text, version))
-    archive = _read_archive(wiki_root)
+    archive = _read_archive(wiki_path)
     return stubs, (archive[0] if archive else None), (archive[1] if archive else None)
 
 
@@ -166,10 +183,16 @@ def _draft_blocks(archive_text: str) -> list[str]:
 
 
 def _fingerprint(
-    wiki_root: Path, stubs: list[tuple[str, str, str | None]], archive: str | None
+    store: storage.StoreArg,
+    stubs: list[tuple[str, str, str | None]],
+    archive: str | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     digest = hashlib.sha256()
-    digest.update(str(local.probe(Path(wiki_root)).resolved).encode("utf-8") + b"\0")
+    digest.update(str(local.probe(wiki_path).resolved).encode("utf-8") + b"\0")
     for name, text, _version in sorted(stubs):
         digest.update(b"tomb\0" + name.encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(text.encode("utf-8")).digest())
@@ -178,9 +201,13 @@ def _fingerprint(
     return digest.hexdigest()[:32]
 
 
-def plan_migration(wiki_root: Path) -> Plan:
+def plan_migration(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Plan:
     """Dry run: what a migration would change. Reads only."""
-    stubs, archive, _version = _scan(Path(wiki_root))
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    stubs, archive, _version = _scan(wiki_path)
     blocks: list[str] = []
     if archive is not None:
         for block in _draft_blocks(archive):
@@ -188,7 +215,7 @@ def plan_migration(wiki_root: Path) -> Plan:
     return Plan(
         tombstones=[name for name, _t, _v in stubs],
         archive_blocks=blocks,
-        fingerprint=_fingerprint(Path(wiki_root), stubs, archive),
+        fingerprint=_fingerprint(wiki_path, stubs, archive),
     )
 
 
@@ -196,18 +223,23 @@ def plan_migration(wiki_root: Path) -> Plan:
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
 def apply_migration(
-    wiki_root: Path, *, fingerprint: str | None, cache_dir: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    fingerprint: str | None,
+    cache_dir: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ApplyReport:
     """Copy each body to the undo area, then strip it. See the module docstring."""
-    wiki_root = Path(wiki_root)
-    stubs, archive, archive_version = _scan(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    stubs, archive, archive_version = _scan(wiki_path)
     if not fingerprint:
         raise MigrationRefused(
             "refusing to apply without a dry run of this store first: run "
             "`athenaeum fold-migrate --dry-run`, then pass its fingerprint with "
             "`--apply --fingerprint <fingerprint>`."
         )
-    current = _fingerprint(wiki_root, stubs, archive)
+    current = _fingerprint(wiki_path, stubs, archive)
     if fingerprint != current:
         raise MigrationRefused(
             "refusing to apply: the fingerprint is not that of a dry run of this store as it "
@@ -221,9 +253,9 @@ def apply_migration(
     archive_id: str | None = None
     try:
         for name, _text, _version in stubs:
-            page_ids[name] = stash_page(wiki_root, wiki_root / name, cache_dir)
+            page_ids[name] = stash_page(wiki_path, wiki_path / name, cache_dir)
         if archive is not None and _draft_blocks(archive):
-            archive_id = stash_page(wiki_root, wiki_root / ARCHIVE_NAME, cache_dir)
+            archive_id = stash_page(wiki_path, wiki_path / ARCHIVE_NAME, cache_dir)
     except FoldBodyUndoError as exc:
         raise MigrationRefused(
             f"refusing to migrate: the undo area cannot be written ({exc}). Nothing was changed."
@@ -231,7 +263,7 @@ def apply_migration(
 
     # Phase 2: strip. Each write replaces only the version that was planned.
     report = ApplyReport()
-    view = dir_view(wiki_root)
+    view = dir_view(wiki_path)
     for name, text, version in stubs:
         meta, _body = parse_frontmatter(text)
         assert isinstance(meta, dict)
@@ -254,40 +286,55 @@ def apply_migration(
     return report
 
 
-def _restore_archive(wiki_root: Path, cache_dir: Path | None, report: RestoreReport) -> None:
-    current = _read_archive(wiki_root)
+def _restore_archive(
+    store: storage.StoreArg,
+    cache_dir: Path | None,
+    report: RestoreReport,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    current = _read_archive(wiki_path)
     if current is None:
         return
     text, _version = current
     ids = sorted(set(_MARKER_RE.findall(text)))
     for undo_id in ids:
-        now = _read_archive(wiki_root)
+        now = _read_archive(wiki_path)
         if now is None:
             return
         before = now[0]
         try:
-            restore_page(wiki_root, undo_id, cache_dir)
+            restore_page(wiki_path, undo_id, cache_dir)
         except FoldBodyAgedOut:
             report.aged_out.append(f"{ARCHIVE_NAME} (undo {undo_id})")
             continue
         try:
-            _merge_restored_archive(wiki_root, before, undo_id, report)
+            _merge_restored_archive(wiki_path, before, undo_id, report)
         except BaseException:
             # The snapshot just overwrote the archive. Put back what it held, so blocks
             # archived after the migration are never lost to an interrupted restore.
-            dir_view(wiki_root).files.put(ARCHIVE_NAME, before.encode("utf-8"))
+            dir_view(wiki_path).files.put(ARCHIVE_NAME, before.encode("utf-8"))
             raise
 
 
 def _merge_restored_archive(
-    wiki_root: Path, before: str, undo_id: str, report: RestoreReport
+    store: storage.StoreArg,
+    before: str,
+    undo_id: str,
+    report: RestoreReport,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> None:
     """Rebuild the archive: *before*, with each block stripped under *undo_id* put back.
 
     The archive file now holds the pre-migration snapshot. The rewrite is guarded by that
     snapshot's version, so a concurrent writer is never overwritten silently.
     """
-    after = _read_archive(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    after = _read_archive(wiki_path)
     pre_text = after[0] if after else ""
     after_version = after[1] if after else None
     originals: dict[str, list[str]] = {}
@@ -306,17 +353,23 @@ def _merge_restored_archive(
                 report.unmatched_blocks += 1
             merged.append(block)
     rebuilt = "# Archived Merges\n\n" + "\n\n---\n\n".join(merged) + "\n"
-    dir_view(wiki_root).files.put(
+    dir_view(wiki_path).files.put(
         ARCHIVE_NAME, rebuilt.encode("utf-8"), expect=after_version
     )
 
 
-def restore_migration(wiki_root: Path, *, cache_dir: Path | None = None) -> RestoreReport:
+def restore_migration(
+    store: storage.StoreArg | None = None,
+    *,
+    cache_dir: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> RestoreReport:
     """Write every body the migration stripped back from the undo area."""
-    wiki_root = Path(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     report = RestoreReport()
-    for name in _page_names(wiki_root):
-        page = _read_page(wiki_root, name)
+    for name in _page_names(wiki_path):
+        page = _read_page(wiki_path, name)
         if page is None:
             continue
         meta, body = parse_frontmatter(page[0])
@@ -326,27 +379,27 @@ def restore_migration(wiki_root: Path, *, cache_dir: Path | None = None) -> Rest
         if not isinstance(undo_id, str) or body.strip():
             continue
         try:
-            restore_page(wiki_root, undo_id, cache_dir)
+            restore_page(wiki_path, undo_id, cache_dir)
         except FoldBodyAgedOut:
             report.aged_out.append(f"{name} (undo {undo_id})")
             continue
         # Only the body comes back from the undo area. The stub's frontmatter as it is
         # now wins, so a repair made after the migration (a re-pointed ``folded_into``)
         # is kept rather than reverted to the pre-migration value.
-        restored = _read_page(wiki_root, name)
+        restored = _read_page(wiki_path, name)
         undo_fields = (FOLD_BODY_UNDO_FIELD, FOLD_BODY_MIGRATED_FIELD)
         kept = {k: v for k, v in meta.items() if k not in undo_fields}
         restored_meta, restored_body = (
             parse_frontmatter(restored[0]) if restored is not None else ({}, "")
         )
         if restored is not None and restored_meta != kept:
-            dir_view(wiki_root).pages.put(
+            dir_view(wiki_path).pages.put(
                 name,
                 (render_frontmatter(kept) + restored_body).encode("utf-8"),
                 expect=restored[1],
             )
         report.tombstones_restored += 1
-    _restore_archive(wiki_root, cache_dir, report)
+    _restore_archive(wiki_path, cache_dir, report)
     return report
 
 

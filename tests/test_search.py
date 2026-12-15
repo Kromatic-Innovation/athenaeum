@@ -3422,3 +3422,21 @@ class TestFts5IndexAvailable:
         cache = tmp_path / "cache"
         FTS5Backend().build_index(wiki_with_pages, cache)
         assert fts5_index_available(cache) is True
+
+
+class TestStoreOpenedAboveTheWiki:
+    """A store open at the root and a wiki at ``<root>/knowledge/wiki`` (athenaeum#3910)."""
+
+    def test_build_and_query_keep_working(
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, store: object
+    ) -> None:
+        wiki = tmp_path / "knowledge" / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "lean-startup.md").write_text(
+            "---\nname: Lean Startup\ndescription: Build-measure-learn\n---\n\nLearning.\n"
+        )
+        cache = tmp_path_factory.mktemp("cache")
+        assert FTS5Backend().build_index(wiki, cache) == 1
+        assert [h[0] for h in FTS5Backend().query("lean", cache)] == ["lean-startup.md"]
+        hits = KeywordBackend().query("lean", cache, wiki_root=wiki)
+        assert [h[0] for h in hits] == ["lean-startup.md"]

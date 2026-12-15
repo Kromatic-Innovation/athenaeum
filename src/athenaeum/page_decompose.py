@@ -87,6 +87,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from athenaeum import storage
 from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
@@ -718,12 +719,13 @@ class _PendingUnit:
 
 
 def build_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     source_uid: str,
     *,
     subject_until: str,
     index: EntityIndex | None = None,
     split_clauses: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DecomposeReport:
     """Classify every bullet on the page *source_uid* names. Writes nothing.
 
@@ -738,11 +740,12 @@ def build_report(
     as it would be without the flag. The report is
     :data:`DECOMPOSE_REPORT_VERSION_2`.
     """
-    idx = (
-        index
-        if index is not None
-        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
-    )
+    if index is not None:
+        idx = index
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
+        idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
     source_path = idx.get_by_uid(source_uid)
     if source_path is None:
         raise DecomposeError(f"{source_uid}: no wiki page carries this uid")
@@ -1106,13 +1109,14 @@ def validate_rewrite(
 
 def apply_report(
     report: DecomposeReport,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     resolutions: dict[str, str],
     rewrite_body: str,
     description: str,
     index: EntityIndex | None = None,
     today: str | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ApplyResult:
     """Attach every ruled-and-resolved fact, then rewrite the source page.
 
@@ -1122,11 +1126,12 @@ def apply_report(
     :func:`validate_rewrite`. Checking everything up front is what makes
     "nothing was written" a true statement after a refusal.
     """
-    idx = (
-        index
-        if index is not None
-        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
-    )
+    if index is not None:
+        idx = index
+    else:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
+        idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
     stamp = today if today is not None else date.today().isoformat()
 
     # A page with no bullets left is already decomposed: there is nothing to
