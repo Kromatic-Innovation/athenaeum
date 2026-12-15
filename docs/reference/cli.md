@@ -6,7 +6,7 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s real `argparse` tre
 python scripts/gen_cli_reference.py
 ```
 
-The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+The `athenaeum-witness` console script is not documented here: it comes from the separate `athenaeum-witness` distribution (the `witness` extra), which documents its own commands. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`access`, `access`, `access`, `attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `keys`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`, `writers`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
@@ -192,6 +192,11 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum verdicts show-one-pair`](#athenaeum-verdicts-show-one-pair) (command) — Show the current live verdict for one pair.
 - [`athenaeum verdicts show-stale`](#athenaeum-verdicts-show-stale) (command) — List every live verdict currently flagged stale.
 - [`athenaeum viewer`](#athenaeum-viewer) (command) — Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-deliberately vs. overlap recall for one session.
+- [`athenaeum writers`](#athenaeum-writers) (group) — List, accept, remove or link the installations that write to a shared store. Accepting is a deliberate local act on a full fingerprint.
+- [`athenaeum writers accept`](#athenaeum-writers-accept) (command) — Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+- [`athenaeum writers link`](#athenaeum-writers-link) (command) — Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+- [`athenaeum writers list`](#athenaeum-writers-list) (command) — List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+- [`athenaeum writers remove`](#athenaeum-writers-remove) (command) — Remove a writer by its FULL fingerprint (a signed removal introduction).
 
 ## `athenaeum access`
 
@@ -2474,3 +2479,69 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |
 | `--recent-sessions` | `20` | — | How many of the most recent ended sessions the --json payload's `recent_precision` trend lists (default: 20; 0 gives an empty list). Only the end of the reference ledger is read. |
 | `--session` | — | — | Scope the view to one consuming session id. Strongly recommended: without it, the view includes every session in the ledger, and if the viewer's own process ever triggers a recall call its own activity would appear mixed in. |
+
+## `athenaeum writers`
+
+List, accept, remove or link the installations that write to a shared store. Accepting is a deliberate local act on a full fingerprint.
+
+Subcommands:
+
+- `athenaeum writers accept` — Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+- `athenaeum writers link` — Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+- `athenaeum writers list` — List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+- `athenaeum writers remove` — Remove a writer by its FULL fingerprint (a signed removal introduction).
+
+## `athenaeum writers accept`
+
+Accept a writer by its FULL fingerprint (SHA256:...); writes a signed introduction to the store. Needs the manage-identities right on a local channel.
+
+**Positional arguments:**
+
+- `fingerprint` — The full SHA256:<43 characters> fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--as` | — | — | The person this installation belongs to. |
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers link`
+
+Tie two installations of one person with a countersigned statement: run it here with the other's full fingerprint, then with --countersign there.
+
+**Positional arguments:**
+
+- `fingerprint` — The other installation's full fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--as` | — | — | The person both installations belong to. |
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--countersign` | — | — | Add this installation's signature to link ID. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers list`
+
+List the writers seen in a store: full fingerprint, first-seen date, self-given label (unverified), introducer and state.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
+
+## `athenaeum writers remove`
+
+Remove a writer by its FULL fingerprint (a signed removal introduction).
+
+**Positional arguments:**
+
+- `fingerprint` — The full SHA256:<43 characters> fingerprint.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--cache-dir` | — | — | Machine-local cache directory. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--store` | `wiki-markdown-embedded` | — | Store id (default: wiki-markdown-embedded); its location comes from the access policy's stores block. |
