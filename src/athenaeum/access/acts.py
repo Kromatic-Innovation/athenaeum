@@ -9,11 +9,11 @@ when the actor holds the right and the channel is local** (``cli``, ``stdio``,
 under any profile or audience.
 
 The registry (:data:`ACTS`) names each act this install has, the right it needs and
-the surface it arrives by. A surface that has no act today (``erase``,
-``manage-identities``) has no entry; the rights exist in the vocabulary and no surface
-yet carries them. ``manage-policy`` has ``set_capture_rule`` (and answering a
-``relevance-policy-edit`` item), ``break-glass`` has ``athenaeum access break-glass``,
-and ``approve`` has the queue answers.
+the surface it arrives by. A surface that has no act today (``erase``) has no entry; the
+right exists in the vocabulary and no surface yet carries it. ``manage-identities`` has
+the ``writers_*`` acts (``athenaeum writers``). ``manage-policy`` has
+``set_capture_rule`` (and answering a ``relevance-policy-edit`` item), ``break-glass`` has
+``athenaeum access break-glass``, and ``approve`` has the queue answers.
 
 Attribution
 -----------
@@ -143,6 +143,24 @@ ACTS: Mapping[str, Act] = _acts(
         by_decision_type=True,
     ),
     Act("ingest-merges", Right.APPROVE, "ingest", "apply merge answers recorded in a sidecar"),
+    Act(
+        "writers_accept",
+        Right.MANAGE_IDENTITIES,
+        "cli",
+        "accept a writer installation in a shared store (athenaeum writers accept)",
+    ),
+    Act(
+        "writers_remove",
+        Right.MANAGE_IDENTITIES,
+        "cli",
+        "remove a writer installation from a shared store (athenaeum writers remove)",
+    ),
+    Act(
+        "writers_link",
+        Right.MANAGE_IDENTITIES,
+        "cli",
+        "link two installations of one person (athenaeum writers link)",
+    ),
 )
 
 #: The MCP tools that are acts over every channel. No HTTP process lists or accepts one.

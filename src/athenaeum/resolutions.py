@@ -1814,9 +1814,7 @@ def _parse_response(
     # handling below. Lazy import keeps pydantic off the import graph until use.
     from athenaeum.llm_schemas import observe_resolutions
 
-    observe_resolutions(
-        payload, call_site="resolutions._parse_response", wiki_root=wiki_root
-    )
+    observe_resolutions(payload, call_site="resolutions._parse_response")
 
     action = str(payload.get("action", "")).strip()
     if action not in _VALID_ACTIONS:

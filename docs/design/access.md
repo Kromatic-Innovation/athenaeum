@@ -476,10 +476,78 @@ writer_seq)` flag "key in use in two places", and new items from that key are
 held. Out-of-order arrival, which folder sync produces routinely, is never
 flagged.
 
+**First-seen writers and clone detection, as built (athenaeum#3301).** The
+first-seen registry and the clone ledger are machine-local; neither is read as
+authority. `writers accept`, `remove` and `link` are `manage-identities` acts on
+a local channel, checked against the store's own location in the policy. An
+introduction is `{v, action, store_id, fingerprint, person, introducer, at}`
+signed by the introducing installation's key under its own domain prefix and
+kept as `_store/introductions/<id>.json`; the id is a hash of the signed
+payload, so a record renamed or edited is ignored. The honoured set starts from
+this installation and the installations its principals registry lists, and no
+introduction removes those.
+
+*Removal follows the store's history.* Removing a writer means revoking its push
+access where the store is hosted. Athenaeum then stops honouring that key for
+records the store received after the removal and keeps honouring what the key
+pushed before, the way losing access to a shared folder works: earlier
+contributions stand. The order comes from the store's own git history, never
+from a date a signer chose. `writers remove` signs a `remove` introduction and
+commits it, alone, to the store's history; a store with no git history (a plain
+synced folder) refuses, and so does a shallow clone, because neither can say which
+records came before: fetch full history first. Introductions are replayed
+in the order of the commits that added them (parents before children; a record
+not yet committed comes after every committed one). Records that arrived in one
+commit are applied together, every `remove` first, and a removal wins over any
+accept of the same fingerprint in its own commit, so a record that arrives in the
+same commit as its signer's removal is not honoured. A push of two commits, the
+writer's record first and the removal second, honours the record. A record counts only if
+its signer is in the honoured set at that point: under `any-member` the signer
+is a member, under `self-only` it is this installation, under `{quorum: k}` k
+distinct member signers named the same fingerprint and person. A `remove` drops
+its fingerprint and forgets the votes cast for it; what that writer introduced
+earlier stands. Whatever the removed key signs afterwards, accept or remove,
+is ignored, whatever `at` it carries; a current member can accept it again, and
+its later records count again. An accept whose signer is not a member yet waits
+for the signer's acceptance, because introductions can arrive in any order; a
+`remove` whose signer is not a member is dropped, not queued. An accept placed
+before the latest removal of its fingerprint never re-admits it, whether it waited
+or not; only an accept after the removal does. A vote a writer cast before its own
+removal still counts toward a later quorum: earlier contributions stand. A
+`remove` does not need other members' consent and members do not resolve
+removals among themselves: whoever holds `manage-identities` here removes, the
+host decides who can push. `at` is informational; it only names the person when
+several accepts arrive in one commit. A `remove` is not revoked: re-admitting a
+key is a new `accept` after it. `_store/members.yaml` is rewritten after each accept or
+remove from the honoured set, for people to read; nothing reads it back. After
+writing, the store is re-evaluated, including the person an `accept` names: a
+result that is not the intended one is reported as a refusal, not as success.
+An `access:` policy must describe the store in `stores:` with a `location`, and
+that one location is used both to authorize the act and to find the store's
+directory; an undescribed store is refused. A held key stays held until its
+installation is replaced: no command clears a flag. A peer answer is applied
+only when the principals registry names the person behind the peer installation
+and the policy grants that person `approve` on the store. A link is two
+signatures over one statement; it ties installations to a person and accepts
+neither as a writer.
+
 **What this does not protect against.** A copied key signs as its owner until
 the clone is noticed. An accepted member can write false statements under their
 own key. A member whose installation holds a store can read every record in it.
 Signing proves which installation wrote a record, not that a person meant it.
+**Removing a writer here does not stop it pushing.** Revoke its push access at
+the host first, then run `writers remove`: a key that can still push can merge its
+own branch under the removal commit (concurrent commits are ordered by merge
+parent, first parent first), and a force-push can reorder anything. Until the host
+stops it, the key keeps writing to the store and later records are merely not
+honoured by installations that follow this rule. Order is the
+order of the history an installation holds: a record pushed concurrently with a
+removal, before the removing installation had fetched it, is ordered by git's
+topological walk and may fall either side of the removal, so fetch before
+removing. A store held in a plain synced folder has no history; there accepts
+work, removals are refused, and a `remove` record that arrives there is listed
+as ignored (`no-history`). A shallow clone cannot order a removal either, so it
+refuses to evaluate a store that holds one.
 
 ## 10. Cross-store contradictions: visible only to readers of both stores
 

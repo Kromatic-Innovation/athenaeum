@@ -538,6 +538,18 @@ register_kind(
 )
 # Serialises rotate / revoke; creation needs no lock (it is exclusive).
 register_kind("install_key_lock", private=True, relpath="install-key.lock", apis=("lock",))
+# First-seen writers of shared stores (athenaeum#3301): per store, each fingerprint's first
+# sighting, its self-given label and who introduced it. Machine-local; never read as authority.
+register_kind(
+    "writers_first_seen", private=True, relpath="writers-first-seen.json", apis=("state",)
+)
+# Clone detection (athenaeum#3301): the digest first seen under each (store, fingerprint,
+# writer_seq) and the "key in use in two places" flags. Digests and counters, no content.
+register_kind(
+    "writers_clone_ledger", private=True, relpath="writers-clone-ledger.jsonl", apis=("ledger",)
+)
+# Serialises the read-modify-write of the two kinds above.
+register_kind("writers_lock", private=True, relpath="writers.lock", apis=("lock",))
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
 )

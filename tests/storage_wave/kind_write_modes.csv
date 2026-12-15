@@ -85,3 +85,6 @@ authority_manifest,umask,athenaeum.authority.load_authority_manifest (athenaeum#
 install_key,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)
 install_key_ledger,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)
 install_key_lock,private,athenaeum.access.install_key (athenaeum#3290: born private; no pre-storage writer)
+writers_first_seen,private,athenaeum.access.writers (athenaeum#3301: born private; no pre-storage writer)
+writers_clone_ledger,private,athenaeum.access.writers (athenaeum#3301: born private; no pre-storage writer)
+writers_lock,private,athenaeum.access.writers (athenaeum#3301: born private; no pre-storage writer)

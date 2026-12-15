@@ -105,6 +105,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
     print(f"  routed off-corpus: {len(report.routed_off_corpus)}")
     print(f"  retained:        {len(report.retained)}")
     print(f"  protected by policy: {len(report.protected)}")
+    print(f"  refused (no off-corpus surface): {len(report.refused)}")
 
     if report.kill:
         print("\n  KILL-LIST:")
@@ -117,6 +118,10 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
     if report.protected:
         print("\n  PROTECTED BY POLICY (skipped):")
         for path, why in report.protected:
+            print(f"    {path.name}: {why}")
+    if report.refused:
+        print("\n  REFUSED (erasure-class, no off-corpus surface configured; left in place):")
+        for path, why in report.refused:
             print(f"    {path.name}: {why}")
     if report.retained:
         print("\n  RETAINED:")

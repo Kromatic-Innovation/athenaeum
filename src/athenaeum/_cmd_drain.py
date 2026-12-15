@@ -93,7 +93,7 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--raw-root",
         type=Path,
         default=None,
-        help="Raw intake directory (default: <knowledge-root>/raw).",
+        help="Raw intake directory: <knowledge-root>/raw or a folder inside it (the default).",
     )
     parser.add_argument(
         "--wiki-root",
@@ -109,7 +109,11 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
 def cmd_drain(args: argparse.Namespace) -> int:
     """Handle ``athenaeum drain`` (issue athenaeum#470). Returns a process exit code."""
     from athenaeum import drain, drain_advisor, spend
-    from athenaeum._cli_shared import _acquire_or_exit, _refuse_external_wiki_root
+    from athenaeum._cli_shared import (
+        _acquire_or_exit,
+        _refuse_external_raw_root,
+        _refuse_external_wiki_root,
+    )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import content_reader_for, load_config
 
@@ -121,6 +125,10 @@ def cmd_drain(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("drain", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
+    # athenaeum#3919: a store owns its raw intake as it owns its wiki.
+    refused_raw = _refuse_external_raw_root("drain", args.raw_root, knowledge_root)
+    if refused_raw is not None:
+        return refused_raw
 
     if not _local_storage.probe(knowledge_root).exists:
         print(f"Knowledge directory not found: {knowledge_root}", file=sys.stderr)
