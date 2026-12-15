@@ -63,6 +63,12 @@ __all__ = [
     "configured_excluded_fields",
     "configured_excluded_read_mapping",
     "configured_routes",
+    "compile_placement",
+    "placement_for",
+    "Placement",
+    "PlacementConflictError",
+    "PlacementEntry",
+    "PlacementTable",
     "corpus_policy_for_class",
     "declared_compile_refusal",
     "declared_compile_refusal_of",
@@ -358,6 +364,11 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3775: the legacy routed-value writer's collision probe.
     "free_or_matching_record_id": ("athenaeum.storage.vault_records", "free_or_matching_record_id"),
     "value_from_vault_body": ("athenaeum.storage.vault_records", "value_from_vault_body"),
+    # athenaeum#3526: the placement table's types.
+    **dict.fromkeys(
+        ("PlacementConflictError", "PlacementEntry"),
+        ("athenaeum.storage.placement", ""),
+    ),
     # athenaeum#3523: value routing for intake and the compile read, by the caller's
     # configuration. Named by a variable: the classifier module imports it from here.
     **dict.fromkeys(

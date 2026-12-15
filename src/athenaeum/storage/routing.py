@@ -94,6 +94,11 @@ from athenaeum.storage.filestore import (
     Store,
     atomic_write_text,
 )
+from athenaeum.storage.placement import (
+    Placement,
+    PlacementTable,
+    build_placement_table,
+)
 
 # One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
@@ -1218,6 +1223,8 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
     refuse_removed_routing_keys(config)
     raw = resolve_storage_routes(config)
     if not raw:
+        # No rules, but the other settings can still disagree with each other.
+        build_placement_table((), config)
         return ()
     if not isinstance(raw, list):
         raise StorageConfigError(
@@ -1274,7 +1281,38 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
                 f"storage.routes sends fields of {route.page_type!r} to more than one "
                 "location; a page type's field rules share one target"
             )
+    # Last, so every older refusal keeps its message: two settings placing one thing apart.
+    build_placement_table(routes, config)
     return routes
+
+
+def compile_placement(config: dict[str, Any] | None) -> PlacementTable:
+    """Every placement setting compiled into one table, one destination per key.
+
+    Raises :class:`PlacementConflictError` (a :class:`StorageConfigError`) when two
+    settings place the same information in different locations, and whatever
+    :func:`configured_routes` raises for a malformed rule (athenaeum#3526).
+    """
+    return build_placement_table(configured_routes(config), config)
+
+
+def placement_for(
+    config: dict[str, Any] | None,
+    *,
+    page_type: str | None = None,
+    field: str | None = None,
+    value_class: str | None = None,
+    erasure: bool = False,
+) -> Placement:
+    """Where a record, field, class of value or erasure-class record goes (athenaeum#3526).
+
+    Resolution order for field ``F`` of page type ``T``: the ``(T, F)`` rule, the rule for
+    ``F`` on every page type, the rule for the whole of ``T``, then the value stays on the
+    page. Pure; see :meth:`PlacementTable.placement_for`.
+    """
+    return compile_placement(config).placement_for(
+        page_type=page_type, field=field, value_class=value_class, erasure=erasure
+    )
 
 
 def _route_surface_class(page_type: str) -> str:

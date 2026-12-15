@@ -6523,6 +6523,22 @@ routes were removed; for one release ``athenaeum doctor``
 still reads such a config and lists the copies it left on the other
 destinations, marking any the kept one lacks.
 
+**One place per thing.** ``storage.mapping``, ``storage.routes``,
+``access.contact_details: {protect: <location>}`` and ``off_corpus.adapter`` are
+compiled into one placement table keyed by what is placed: a whole page type, a
+field (of one page type, or of every page type with ``page_type: "*"`` and
+``fields``), a class of value, or erasure-class records. Two settings that place
+the same thing in different locations are refused at load, naming both settings
+and both locations and saying nothing was moved. The same
+location from two settings is fine, except a page type named in both
+``storage.routes`` and ``storage.mapping``. **A field rule wins over its page
+type's rule for that field.** The order for field ``F`` of page type ``T`` is the
+``(T, F)`` rule, the rule for ``F`` on every page type, the rule for the whole of
+``T``, then the value stays on the page. With the contact class mapped in
+``storage.mapping``, the contact writers' fields are placed at that location for
+every page type by a default rule, as they have been; the field list is in
+``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``.
+
 **A class with no rule is refused.** With ``sensitivity.routing.enabled`` on,
 every sensitivity class that has a recogniser and is not switched ``off``
 needs a ``sensitivity_class`` rule (or a ``storage.mapping`` entry), written
