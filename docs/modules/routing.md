@@ -85,37 +85,29 @@ stored back.
   demoted-name re-mint attempt) so the underlying observation is not silently lost
   when its page is not.
 
-## Several targets
+## One destination per rule
 
-A `storage.routes` rule's `to` list may name more than one location, for a
-sensitive value that has to live in two places under different custody (a working
-vault and an archive vault).
+A `storage.routes` rule names exactly one location in `to`, written `to: vault` or
+`to: [vault]`; `to: []` discards. One piece of information has one place, so the
+same value is never copied to several stores; backups are the storage medium's job.
 
-- **Every target must be a vault**: `sensitive: true`, outside the index, and not
-  `read_only`. A list that includes a location in the index is refused at load,
-  because two writable indexed copies of a page have no rule for which one wins;
-  a `read_only` target raises `StorageConfigError`.
-- **Order is significant.** The first target is the primary and the only one read.
-- **A write goes to each target in order and succeeds only if all accept it.** A
-  failure raises, naming the target (`StorageTargetError`; for a routed free-text
-  value, `SensitivityRoutingError`); it is never logged and skipped. Each write
-  is idempotent per target, so running the same write again completes the
-  targets that were missed and leaves all of them holding the same value.
-- **A divergence is reported, not served.** A record or field value on a later
-  target that the primary lacks is reported by `athenaeum doctor`
-  (`multi_target_divergence`).
-- **Removing a value and `athenaeum retire` apply to every target.** A target
-  that cannot be reached is named and the command exits non-zero.
-- **`athenaeum status`** shows the number of targets per rule and names any target
-  inside a git repository, where an erasure does not reach history.
-
-Nothing keeps the targets in step after an out-of-band edit, and every target
-holds the same fields.
+- **A `to` that lists two or more locations is refused at load.** The error names the
+  rule (`storage.routes[2]`) and prints the fix: keep one, `to: [<first>]`. Reads
+  already used the first, so keeping it changes no read.
+- **Multi-destination routes were removed in 0.36.0.** Nothing relied on them. Every
+  write now goes to the one destination.
+- **`athenaeum doctor` still reads an old multi-destination config for one release**
+  (`multi_target_divergence`): it fails, names the rule, and lists by path each record
+  left on the other destinations. A record, or a value of a named field, that the
+  kept destination lacks is marked `only on '<location>'`: copy it into the kept
+  destination before deleting the leftover.
+- **`athenaeum status`** shows the destination of each rule and warns when it is inside
+  a git repository, where an erasure does not reach history.
 
 ## Whole pages in a vault
 
-A `storage.routes` rule with a `page_type`, no `fields`, and a vault as its first
-`to` target sends every page of that type to the vault: compile (entity creation,
+A `storage.routes` rule with a `page_type`, no `fields`, and a vault as its
+`to` destination sends every page of that type to the vault: compile (entity creation,
 batch apply and page recompile) writes the new page there, not under `wiki/`.
 Some records are sensitive as a whole, not field by field.
 

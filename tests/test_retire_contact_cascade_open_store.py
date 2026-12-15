@@ -4,9 +4,9 @@
 Group G11 of the unbound-view inventory
 (``docs/measurements/unbound-view-writes-2026-12-11.md``) is the retire and
 contact-record cascade: the tombstone page edits, the contact-record retirement and
-its ledger, the later-target erasure and the attribution ledger and key. Each test
-below drives one entry point that reaches them (``retire`` in its delete, page-less,
-tombstone and multi-target forms, ``attribution ack-observe-report`` and
+its ledger, and the attribution ledger and key. Each test
+below drives one entry point that reaches them (``retire`` in its delete, page-less
+and tombstone forms, ``attribution ack-observe-report`` and
 ``attribution place``) on a fresh knowledge root inside ``record_unbound_writes``,
 asserts the write happened, and asserts no write site in the group's modules took the
 unbound branch.
@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
@@ -143,39 +142,10 @@ def _retire_tombstone(root: Path) -> Scenario:
     return argv, {("retire_tombstone.py", "_edit_page")}, _check
 
 
-def _retire_multi_target(root: Path) -> Scenario:
-    """A field rule with a later target: the retirement erases the record there too."""
-    uid = "eeee5555"
-    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
-    vault = {"backing_store": "markdown", "corpus_policy": {"embedded": False,
-             "recallable": False, "merge_eligible": False}, "sensitive": True}  # fmt: skip
-    config["storage"]["adapters"]["vault_a"] = {**vault, "surface_root": "vault_a"}
-    config["storage"]["adapters"]["vault_b"] = {**vault, "surface_root": "vault_b"}
-    config["storage"]["routes"] = [
-        {"page_type": "person", "fields": ["emails"], "to": ["vault_a", "vault_b"]}
-    ]
-    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-    (root / "wiki" / f"{uid}-erin.md").write_text(
-        f"---\nuid: {uid}\nname: Erin\ntype: person\n---\n\nErin body.\n", encoding="utf-8"
-    )
-    for name in ("vault_a", "vault_b"):
-        (root / name).mkdir()
-        (root / name / f"{uid}.md").write_text(f"---\nuid: {uid}\n---\n", encoding="utf-8")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "multi-target")
-
-    def _check() -> None:
-        assert not (root / "vault_b" / f"{uid}.md").exists()
-
-    argv = _retire_argv(root, "--uids", uid, "--apply")
-    return argv, {("retire_targets.py", "_erase_secondary_targets")}, _check
-
-
 _SCENARIOS: dict[str, Callable[[Path], Scenario]] = {
     "retire-page-and-contact": _retire_page_and_contact,
     "retire-pageless": _retire_pageless,
     "retire-tombstone": _retire_tombstone,
-    "retire-multi-target": _retire_multi_target,
 }
 
 
