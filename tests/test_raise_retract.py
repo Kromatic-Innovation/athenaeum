@@ -295,7 +295,8 @@ def test_ac2_nothing_at_the_uid_after_an_accepted_raise_is_recorded_and_stops(
     out = env.retract()
     assert out.status == rr.IGNORED and out.reason == "copy_removed"
     assert disposition_of(env.store, _mid(3)).reason == "copy_removed"  # type: ignore[union-attr]
-    assert load_queue(env.store, TARGET) == [] or env.kinds() == []
+    # An empty queue also has no pending kind, so this is the one outcome both old operands allowed.
+    assert env.kinds() == []
 
 
 def test_ac2_a_waiting_raise_is_withdrawn_and_both_messages_are_consumed(
