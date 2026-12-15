@@ -1889,60 +1889,70 @@ def check_multi_target_divergence(
     *,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> CheckResult:
-    """FAIL when a later target holds what the primary lacks (athenaeum#3169).
+    """FAIL for a config that still lists several destinations, naming the copies left.
 
-    Reads resolve from the primary, so a record or field value present only on a
-    later target is never served; it is reported here instead. Compared: a record
-    (a file) missing from the primary, and, for a rule that names fields, a value
-    of a named field missing from the primary's copy of the record. Read-only.
+    A route has one destination (athenaeum#3526); a config listing several is refused
+    at load. This check still reads such a config, for one release, so the copies it
+    left can be found: reads used the first destination, and a record on any later one
+    is a leftover. Each is listed by path (never a value); one the first destination
+    lacks, or a value of a named field it lacks, is marked ``only on`` that location,
+    because removing that copy would lose it. Read-only.
     """
     knowledge_dir = storage.legacy_path(
         storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
         "knowledge_root",
     )
-    from athenaeum.storage import StorageConfigError, configured_routes, target_root
+    from athenaeum.storage import (
+        StorageConfigError,
+        legacy_multi_destination_routes,
+        target_root,
+    )
 
     try:
-        routes = [r for r in configured_routes(config) if len(r.to) > 1]
+        routes = legacy_multi_destination_routes(config)
     except StorageConfigError as exc:
         return CheckResult("multi_target_divergence", "skip", f"storage config invalid: {exc}")
     if not routes:
-        return CheckResult("multi_target_divergence", "ok", "no rule has more than one target")
+        return CheckResult(
+            "multi_target_divergence", "ok", "no rule names more than one destination"
+        )
     problems: list[str] = []
     for route in routes:
+        kept = route.to[0]
+        problems.append(
+            f"{route.rule_name} names {len(route.to)} destinations {list(route.to)}; keep {kept!r}"
+        )
         klass = route.sensitivity_class
 
-        def records_of(location: str) -> dict[str, dict[str, Any]]:
+        def records_of(location: str, klass: str | None = klass) -> dict[str, dict[str, Any]]:
             root = target_root(location, config, knowledge_dir)
             return _vault_class_records(root, klass) if klass else _vault_records(root, None)
 
-        primary = records_of(route.to[0])
-        for name in route.to[1:]:
-            later = records_of(name)
-            for rel, meta in later.items():
-                if rel not in primary:
-                    problems.append(
-                        f"{route.rule_name}: record {rel} is on {name!r} but not on the "
-                        f"primary {route.to[0]!r}"
-                    )
-                    continue
-                for field in route.fields or ():
-                    missing = _held(meta, field) - _held(primary[rel], field)
-                    if missing:
+        try:
+            primary = records_of(kept)
+            for name in dict.fromkeys(n for n in route.to[1:] if n != kept):
+                for rel, meta in records_of(name).items():
+                    if rel not in primary:
+                        problems.append(f"{rel} is only on {name!r}, not on {kept!r}")
+                        continue
+                    lacking = [
+                        f for f in route.fields or () if _held(meta, f) - _held(primary[rel], f)
+                    ]
+                    for field in lacking:
                         problems.append(
-                            f"{route.rule_name}: {len(missing)} value(s) of {field!r} in "
-                            f"{rel} are on {name!r} but not on the primary {route.to[0]!r}"
+                            f"{rel} has value(s) of {field!r} only on {name!r}, not on {kept!r}"
                         )
-    if not problems:
-        return CheckResult(
-            "multi_target_divergence", "ok", "every later target holds only what its primary holds"
-        )
+                    if not lacking:
+                        problems.append(f"{rel} is a leftover copy on {name!r}")
+        except StorageConfigError as exc:
+            problems.append(f"{route.rule_name}: {exc}")
+    kept_names = ", ".join(f"`to: [{r.to[0]}]`" for r in routes)
     return CheckResult(
         "multi_target_divergence",
         "fail",
         "; ".join(problems),
-        fix="re-run the write (it is idempotent per target) or repair the primary; reads "
-        "serve the primary only",
+        fix=f"set one destination per rule ({kept_names}), copy anything marked 'only on' into "
+        "it first, then delete the leftover copies on the other destinations",
     )
 
 

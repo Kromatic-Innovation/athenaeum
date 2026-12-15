@@ -769,7 +769,7 @@ wa1-config,tests/test_storage_history.py
 wa2-models,tests/test_storage_loading.py
 wb21-storage-ops,tests/test_storage_migrate_pii.py
 wb21-storage-ops,tests/test_storage_move_type.py
-wb09-retire-erasure,tests/test_storage_multi_target.py
+wb26-ops-health,tests/test_storage_multi_target.py
 wx-shared,tests/test_storage_package.py
 wb21-storage-ops,tests/test_storage_routes.py
 wb02-pii,tests/test_storage_sensitive.py

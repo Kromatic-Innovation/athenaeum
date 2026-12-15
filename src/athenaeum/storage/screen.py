@@ -246,6 +246,11 @@ def hold_active(config: dict[str, Any] | None) -> bool:
     return hold_requested(config) and rules_configured(config)
 
 
+#: What :func:`whole_page_types` returns for rules that cannot be read: every raw file is held.
+#: Not a possible page type (those start with a letter).
+HOLD_ALL = "*"
+
+
 def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
     """Page types a rule routes or discards whole (so a raw of that type cannot be screened)."""
     types: set[str] = set()
@@ -253,16 +258,14 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
         for route in configured_routes(config):
             if route.page_type is not None and route.fields is None:
                 types.add(route.page_type)
-    except StorageConfigError:
-        pass
-    try:
         adapters = available_adapters(config)
         for page_type, adapter_name in resolve_storage_mapping(config).items():
             adapter = adapters.get(adapter_name)
             if adapter is not None and not adapter.corpus_policy.in_corpus:
                 types.add(page_type)
     except StorageConfigError:
-        pass
+        # Rules that cannot be read: hold every raw file (``HOLD_ALL`` is no page type).
+        return frozenset({HOLD_ALL})
     return frozenset(types)
 
 
@@ -274,6 +277,8 @@ def needs_processing(meta: Mapping[str, Any], whole: frozenset[str]) -> bool:
     """
     if not whole:
         return False
+    if HOLD_ALL in whole:
+        return True
     declared = str(meta.get("type") or "").strip()
     return not declared or declared in whole
 
@@ -510,8 +515,9 @@ def build_job(
                         job.fields.append(_FieldItem(str(key), meta[key], targets, False, None))
         except RemovedRoutingKeysError:
             raise  # writing the note unscreened would put values on disk (athenaeum#3173)
-        except StorageConfigError:
-            job.fields.clear()
+        except StorageConfigError as exc:
+            # Not "no rule": the note would keep its routed values. Fail closed.
+            raise ScreeningError(f"storage.routes is invalid: {exc}") from exc
 
     if classifier is not None:
         extra: dict[str, Any] = {}
