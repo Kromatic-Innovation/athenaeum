@@ -47,7 +47,13 @@ def _argv(command: str, root: Path, wiki: Path) -> list[str]:
         return ["drain", "--max-usd", "1", "--knowledge-root", str(root), "--wiki-root", str(wiki)]
     if command == "dedupe-persons":
         return [
-            "dedupe", "persons", "--find", "--knowledge-root", str(root), "--wiki-root", str(wiki)
+            "dedupe",
+            "persons",
+            "--find",
+            "--knowledge-root",
+            str(root),
+            "--wiki-root",
+            str(wiki),
         ]
     if command == "repair":
         return ["repair", "--tag-indent", "--knowledge-root", str(root), "--wiki-root", str(wiki)]
@@ -55,7 +61,13 @@ def _argv(command: str, root: Path, wiki: Path) -> list[str]:
         return ["pii-restore", "--knowledge-root", str(root), "--wiki-root", str(wiki)]
     assert command == "surface-divergence"
     return [
-        "surface-divergence", "--field", "bounced", "--path", str(root), "--wiki-root", str(wiki)
+        "surface-divergence",
+        "--field",
+        "bounced",
+        "--path",
+        str(root),
+        "--wiki-root",
+        str(wiki),
     ]
 
 
@@ -109,6 +121,7 @@ def test_tilde_is_expanded_on_both_sides(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_no_explicit_wiki_root_is_never_refused() -> None:
     assert _refuse_external_wiki_root("run", None, Path("/nowhere")) is None
+    assert _refuse_external_wiki_root("repair", None, None, requires_store=True) is None
 
 
 def test_symlink_loop_wiki_root_gets_a_clean_refusal(
@@ -123,10 +136,11 @@ def test_symlink_loop_wiki_root_gets_a_clean_refusal(
 
 
 @pytest.mark.parametrize("command", ["repair", "dedupe-persons"])
-def test_wiki_root_alone_is_not_refused_for_repair_and_dedupe(
+def test_wiki_root_alone_is_refused_for_repair_and_dedupe(
     command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """These open the store owning ``<wiki-root>/..``, so no knowledge root means no check."""
+    """One store owns one wiki: without --knowledge-root these would treat
+    ``<wiki-root>/..`` as the store and mark it, so they refuse before any work."""
     _root, _wiki, outside = _layout(tmp_path)
     argv = (
         ["repair", "--tag-indent", "--wiki-root", str(outside)]
@@ -134,6 +148,6 @@ def test_wiki_root_alone_is_not_refused_for_repair_and_dedupe(
         else ["dedupe", "persons", "--find", "--wiki-root", str(outside)]
     )
 
-    main(argv)
-
-    assert _MESSAGE not in capsys.readouterr().err
+    assert main(argv) == 1
+    assert "--wiki-root needs --knowledge-root" in capsys.readouterr().err
+    assert not (outside.parent / "athenaeum.yaml").exists()

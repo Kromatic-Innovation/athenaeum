@@ -3,10 +3,10 @@
 store (athenaeum#3646).
 
 Each test seeds a knowledge root that no store has ever been opened on in this process
-(a facade once opened would be revived and bind the writes anyway, athenaeum#3513),
-then runs the phase with the unbound-write refusal switched on. A write the phase
-made outside an open store would be refused; the attribution phase turns any failure
-into ``skipped_failed``, so the filed and queued counts are what pin the binding.
+(a facade once opened would be revived and bind the writes anyway, athenaeum#3513) and
+only then marks it as a store's root, so the seeding itself is not refused. A write the
+phase made outside an open store would then be refused; the attribution phase turns any
+failure into ``skipped_failed``, so the filed and queued counts are what pin the binding.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from athenaeum import librarian, pii_attribution, storage
-from athenaeum.storage import wiki_dir
 from tests.test_attribution_escalation import (
     _TARGET_NAME,
     _TARGET_UID,
@@ -35,21 +34,24 @@ from tests.test_attribution_escalation import (
 from tests.test_librarian_run_phases import _make_ctx
 
 
-def _store_marked_root(tmp_path: Path) -> Path:
-    """A knowledge root marked by its ``athenaeum.yaml``, with no store opened on it."""
+def _unmarked_root(tmp_path: Path) -> Path:
+    """A knowledge root with no store opened on it and no marker yet: seeding is allowed."""
     knowledge = tmp_path / "knowledge"
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
-    (knowledge / "athenaeum.yaml").write_text("storage: {history: none}\n")
     return knowledge
 
 
-@pytest.mark.parametrize("refuse", [False, True])
+def _mark(knowledge: Path) -> None:
+    """Make *knowledge* a store's root on disk, so an unbound write under it is refused."""
+    (knowledge / "athenaeum.yaml").write_text("storage: {history: none}\n")
+
+
 def test_attribution_phase_files_and_queues_under_an_open_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refuse: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_record(monkeypatch, _entry(threshold=0.90))
-    knowledge = _store_marked_root(tmp_path)
+    knowledge = _unmarked_root(tmp_path)
     with storage.acting_as(storage.Caller.system("librarian")):
         _write_page(knowledge / "wiki", uid=_TARGET_UID, name=_TARGET_NAME)
         context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
@@ -69,7 +71,7 @@ def test_attribution_phase_files_and_queues_under_an_open_store(
             )
     del context
     gc.collect()
-    monkeypatch.setattr(wiki_dir, "_REFUSE_UNBOUND_STORE_WRITES", refuse)
+    _mark(knowledge)
 
     def _responder(**kwargs: Any) -> str:
         content = str((kwargs.get("messages") or [{}])[0].get("content", ""))
@@ -92,14 +94,11 @@ def test_attribution_phase_files_and_queues_under_an_open_store(
     assert (knowledge / "wiki" / "_pending_questions.md").is_file()
 
 
-@pytest.mark.parametrize("refuse", [False, True])
-def test_intake_audit_phase_raises_its_question_under_an_open_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refuse: bool
-) -> None:
-    knowledge = _store_marked_root(tmp_path)
+def test_intake_audit_phase_raises_its_question_under_an_open_store(tmp_path: Path) -> None:
+    knowledge = _unmarked_root(tmp_path)
     (knowledge / "raw" / "daily-activity").mkdir()
     (knowledge / "raw" / "daily-activity" / "events.bak").write_text("{}\n")
-    monkeypatch.setattr(wiki_dir, "_REFUSE_UNBOUND_STORE_WRITES", refuse)
+    _mark(knowledge)
     ctx = _make_ctx(tmp_path, knowledge_root=knowledge)
     with storage.acting_as(storage.Caller.system("librarian")):
         librarian._run_intake_audit_phase(ctx)
@@ -118,7 +117,8 @@ def test_a_dry_run_of_either_phase_opens_no_store(
     monkeypatch.setattr(
         store_decisions, "open_store_scope", lambda root, config=None: opened.append(root)
     )
-    knowledge = _store_marked_root(tmp_path)
+    knowledge = _unmarked_root(tmp_path)
+    _mark(knowledge)
     ctx = _make_ctx(tmp_path, knowledge_root=knowledge, dry_run=True)
     ctx.config = {**EXCLUDED_CONFIG, "librarian": {"attribution": {"escalate": True}}}
     monkeypatch.setattr(librarian, "build_llm_client", lambda *a, **k: FakeLLMClient())

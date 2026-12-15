@@ -59,7 +59,14 @@ def test_any_other_escalation_failure_still_fails_closed_to_the_queue(
                 tier="t1", verdict="pass_up", reason="r", model=None, proposal_id="p"
             ),
         ),
+        (
+            reasoning_tiers.record_reasoning_tier_t2_decision,
+            reasoning_tiers.ReasoningTierT2Decision(
+                tier="T2", verdict="escalate", reason="r", model=None, proposal_id="p"
+            ),
+        ),
     ],
+    ids=["t1", "t2"],
 )
 def test_a_refused_decision_log_write_is_warned_and_counted_never_raised(
     tmp_path: Path,
