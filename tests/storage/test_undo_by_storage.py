@@ -146,6 +146,8 @@ def test_a_row_that_contradicts_the_tables_is_refused() -> None:
         ("pages", "sensitivity/private/" + "0" * 32 + ".md", UNDO_EXEMPT),
         ("", "vault/sensitivity/private/" + "0" * 32 + ".md", UNDO_EXEMPT),
         ("pages", "records/person/uid-1/" + "ab" * 32, UNDO_EXEMPT),
+        ("pages", "records/person/0123456789abcdef/" + "ab" * 16 + ".md", UNDO_EXEMPT),
+        ("", "vault/records/person/01234567/" + "ab" * 16 + ".md", UNDO_EXEMPT),
     ],
 )
 def test_the_treatment_is_decided_by_what_the_object_is(

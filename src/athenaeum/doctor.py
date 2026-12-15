@@ -84,7 +84,7 @@ from typing import Any, Callable, Literal
 from athenaeum import storage
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
-from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
+from athenaeum.storage import BackendKeyError, dir_view, has_repository, is_vault_record_name, local
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
@@ -1830,8 +1830,13 @@ def check_intake_roots(
     )
 
 
-def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
-    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory)."""
+def _vault_records(
+    root: Path, scope: str | None, *, only: Callable[[str], bool] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
+
+    With *only*, a name that does not match it is never read or parsed.
+    """
     from athenaeum.models import parse_frontmatter
 
     base = root / scope if scope else root
@@ -1841,6 +1846,8 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
         return records
     for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
         name = path.relative_to(base).as_posix()
+        if only is not None and not only(path.relative_to(root).as_posix()):
+            continue
         try:
             # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
             head, _, rest = name.partition("/")
@@ -1852,6 +1859,21 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
             continue
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
+
+
+def _vault_class_records(root: Path, sensitivity_class: str) -> dict[str, dict[str, Any]]:
+    """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
+
+    An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
+    (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
+    by the ``sensitivity_class`` field of its own frontmatter.
+    """
+    found = _vault_records(root, f"sensitivity/{sensitivity_class}")
+    for rel, meta in _vault_records(root, "records", only=is_vault_record_name).items():
+        held = str(meta.get("sensitivity_class", "")).strip()
+        if rel.endswith(".md") and held == sensitivity_class:
+            found[rel] = meta
+    return found
 
 
 def _held(meta: dict[str, Any], field: str) -> set[str]:
@@ -1888,10 +1910,15 @@ def check_multi_target_divergence(
         return CheckResult("multi_target_divergence", "ok", "no rule has more than one target")
     problems: list[str] = []
     for route in routes:
-        scope = f"sensitivity/{route.sensitivity_class}" if route.sensitivity_class else None
-        primary = _vault_records(target_root(route.to[0], config, knowledge_dir), scope)
+        klass = route.sensitivity_class
+
+        def records_of(location: str) -> dict[str, dict[str, Any]]:
+            root = target_root(location, config, knowledge_dir)
+            return _vault_class_records(root, klass) if klass else _vault_records(root, None)
+
+        primary = records_of(route.to[0])
         for name in route.to[1:]:
-            later = _vault_records(target_root(name, config, knowledge_dir), scope)
+            later = records_of(name)
             for rel, meta in later.items():
                 if rel not in primary:
                     problems.append(

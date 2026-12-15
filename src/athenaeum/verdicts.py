@@ -1288,7 +1288,7 @@ def record_pair_decision(
     and must never reach the in-git ledger. *config* and *knowledge_root*
     (both optional, ``None`` by default) are what let this function route
     such a pair to the off-corpus ledger shard
-    (:func:`athenaeum.off_corpus.append_verdict_off_corpus`) instead of
+    (:func:`athenaeum.storage.append_erasure_class_verdict`) instead of
     refusing it outright: when both are supplied AND
     ``off_corpus.enabled`` resolves true with a valid ``off_corpus.adapter``,
     the pair is written there. Any caller that omits *config*/*knowledge_root*
@@ -1322,13 +1322,9 @@ def record_pair_decision(
         write_off_corpus = False
         if erasure_class_sources:
             if config is not None and knowledge_root is not None:
-                from athenaeum import off_corpus
-
                 try:
-                    write_off_corpus = (
-                        off_corpus.off_corpus_adapter(config) is not None
-                    )
-                except off_corpus.OffCorpusConfigError as exc:
+                    write_off_corpus = storage.off_corpus_configured(config)
+                except storage.OffCorpusConfigError as exc:
                     log.warning(
                         "verdicts: off_corpus is enabled but misconfigured (%s) — "
                         "refusing pair write instead of risking a misrouted write",
@@ -1385,10 +1381,8 @@ def record_pair_decision(
         )
 
         if write_off_corpus:
-            from athenaeum import off_corpus
-
             assert knowledge_root is not None  # write_off_corpus implies both were given
-            off_corpus.append_verdict_off_corpus(
+            storage.append_erasure_class_verdict(
                 config, knowledge_root, entry.to_dict(), at=entry.at
             )
             return {"ok": True, "error_code": None, "pair": entry.pair, "ledger": "off-corpus"}

@@ -120,6 +120,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **BREAKING:** an erasure-class write with no off-corpus location configured is now refused, and nothing lands in the ordinary corpus (operator ruling on athenaeum#3526). Three writers used to keep the content with an `erasure-taint-not-routed` warning, and each now refuses it: `athenaeum.merge` for a compiled page derived from erasure-class basis (the page is skipped, logged at error level, and counted as `erasure_refused` in the run stats), `athenaeum.answers.ingest_answers` for an answer that re-ingests an off-corpus recall (the answered block stays in the pending file and is retried on the next run; `IngestAnswersReport.erasure_refused` counts it), and the decay sweep (`build_sweep_report` no longer falls back to the `valid_until` sweep for a page whose `memory_class` and `data_class` the retention pack calls erasure-class: the page is left in place, listed under `REFUSED` in `athenaeum decay-sweep` output and in `report.refused`, and never archived into git history; it does not change the command's exit code or skip the recall-index rebuild). Under the default `us-default` pack every page carrying both `memory_class` and `data_class` counts as erasure-class, but no writer stamps `data_class` today, so nothing changes for an existing store. The compile run summary names refused pages as `erasure_refused=N` and `athenaeum ingest-answers` prints the refused count. A compiled page refused or routed off-corpus is no longer handed to the retire pass, so its raw files are kept. Which location a write goes to is now decided in `athenaeum.storage.off_corpus_route`, not by the writer; `athenaeum.off_corpus` keeps its public names and delegates there. To keep such content, set `off_corpus.enabled: true` and `off_corpus.adapter` to a `storage.adapters` surface whose root lies outside the knowledge root (`docs/reference/configuration.md`, "Off-corpus store"). A deployment that stamps no `data_class` and re-ingests no off-corpus recall is unaffected (athenaeum#3526).
+- The check that an off-corpus `surface_root` lies outside the knowledge root now compares file identity (symlinks and case aliases included) instead of resolved path strings, so a root that reaches the knowledge root through a symlink or a case-insensitive alias is refused as `OffCorpusConfigError`, and a path the kernel cannot resolve is refused rather than assumed outside (athenaeum#3526).
 - **BREAKING:** `athenaeum repair` and `athenaeum dedupe persons` now refuse a `--wiki-root` given without `--knowledge-root` (exit 1, before any work), as `run`, `drain`, `pii-restore` and `surface-divergence` already refuse a `--wiki-root` outside the knowledge root. Without it they treated `<wiki-root>/..` as the store and would mark that directory, which can be a shared one; one store owns one wiki (athenaeum#3646).
 - **BREAKING:** `athenaeum run`, `drain`, `dedupe persons`, `repair`, `pii-restore` and `surface-divergence` now exit 1 before any work when `--wiki-root` is outside the knowledge root (`--knowledge-root` / `--path`), naming both paths: one store owns one wiki, so nothing is written to a wiki the store does not own. Both paths are expanded and resolved (symlinks included) before the comparison, and a path that cannot be resolved is refused. Only an explicit `--wiki-root` is checked; the default wiki is inside the root. `repair` and `dedupe persons` also refuse a `--wiki-root` given without `--knowledge-root` (`dedupe persons` gains `--knowledge-root` / `--path` for this). To use another wiki, point `--knowledge-root` at the store that owns it (athenaeum#3646).
 - **BREAKING:** `athenaeum run` and `athenaeum drain` now exit 1 before any work when `--raw-root` is not `<knowledge-root>/raw` or a folder inside it, naming both paths: a store owns its raw intake as it owns its wiki. The wiki folder, the knowledge root itself, anything else in the store outside `raw/` and anything outside the store are refused. Both paths are expanded and resolved (symlinks included) before the comparison, and a path that cannot be resolved is refused. Only an explicit `--raw-root` is checked; the default `<knowledge-root>/raw` passes. To read intake kept elsewhere, link it under `<knowledge-root>/raw` and list it in `storage.intake_roots` (read, never written) (athenaeum#3919).
@@ -365,6 +367,35 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Added
 
 - `athenaeum.pending_merges.write_pending_merge` takes an optional `store` keyword: the store whose wiki holds the ledger. With it, the write-kind classification reads the wiki through the store; without it, the call is as before (athenaeum#3919).
+- Separately held stores sign what they write and check what arrives
+  (`athenaeum.access.arrival`, athenaeum#3300). Only a store whose block in the local `access:`
+  policy says `held: true` is affected. Such a store gets a `signed` block on every raw item it
+  writes: a core of `store_id`, `signed_at`, `content_digest`, the full installation fingerprint, a
+  per-store `writer_seq` and `request_id`, signed with the installation key. `sync.mode: integrate`
+  checks each raw item that arrives from the remote: an unsigned or tampered one is `quarantined`,
+  one signed for another store or repeating a `request_id` is `refused`, one from an installation
+  that is not known is `unrecognised`; each is reported as a held `arrival` item and recorded in a
+  machine-local ledger, and the file still lands in the tree. A signer is known when the principals
+  registry lists it, when it is this installation, or when a signed introduction in the store is
+  honoured (athenaeum#3301); a key flagged as in use in two places holds its items as
+  `unrecognised`. With `access.arrival.raw_retention: keep-signed-cores`, a citation of another
+  person's statement is kept only when a retained signed core backs it, and is otherwise downgraded
+  to the page signer's `agent-inference` at `declared`. Holding such items out of compile is not
+  part of this change.
+- A store's `_store/access.yaml` that arrived by sync is no longer the declaration the sync reads
+  (its mode, and the rights it answers held pages with), for every store, held or not, and with or
+  without an `access:` block (athenaeum#3300). Those reads use a machine-local pin instead; other
+  readers of the file (store-rights and raise paths outside the sync) still read the file in the
+  tree. The pin: a working-tree file that is not a recorded arrival becomes
+  the pin. An arriving deletion of the file is recorded as an arrival and keeps the pin, and every
+  version in a pulled range is recorded, not only the last. A declaration both sides changed is
+  never text-merged: the remote's file is taken whole and stays an arrival. Arrivals are recorded
+  by `sync.mode: integrate` and by the plain `git pull --ff-only`
+  before a run, which now fetches first and does not pull when the fetch fails, when an incoming
+  declaration cannot be recorded, or when an incoming declaration has uncommitted local changes.
+  Upgrading: a declaration already in the working tree is pinned as this install's own on first
+  load; one that first arrives by sync afterwards is not authority until it is edited locally, and
+  resolves as no declaration (`fast_forward`, read-only) until then.
 - First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is rewritten after each accept or remove as a derived view that is never read back. `writers remove` commits the removal to the store's git history (a store without history refuses): records the removed key pushed before it stay honoured, later ones are not, by commit order and never by a signer's date; revoke its push access at the host as well. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter

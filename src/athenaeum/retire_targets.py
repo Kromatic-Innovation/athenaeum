@@ -87,9 +87,7 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.off_corpus import (
     OffCorpusConfigError,
     erase_off_corpus_record,
-    off_corpus_adapter,
     off_corpus_root,
-    off_corpus_store,
 )
 from athenaeum.retire_pages import (
     RetireCandidate,
@@ -103,7 +101,6 @@ from athenaeum.storage import (
     HistoryError,
     StorageAdapter,
     StorageConfigError,
-    StoreKey,
     available_adapters,
     configured_routes,
     dir_view,
@@ -913,9 +910,7 @@ def _apply_off_corpus(
     report: RetireRunReport,
 ) -> None:
     root = off_corpus_root(config, kdir)
-    adapter = off_corpus_adapter(config)
-    store = off_corpus_store(config, kdir)
-    if root is None or adapter is None or store is None:
+    if root is None:
         report.errors.append("off-corpus store is not enabled - nothing erased")
         return
     for target in targets:
@@ -934,9 +929,12 @@ def _apply_off_corpus(
             "reason": reason,
         }
         try:
-            store.append(
-                StoreKey(surface=adapter.name, key=OFF_CORPUS_RETIREMENT_LEDGER),
+            storage.append_erasure_class_ledger(
+                config,
+                kdir,
+                OFF_CORPUS_RETIREMENT_LEDGER,
                 (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
+                subject="the off-corpus retirement ledger",
             )
         except OSError as exc:
             report.errors.append(

@@ -677,6 +677,14 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    # athenaeum#3526: an answer that re-ingests an off-corpus recall is refused, and left
+    # pending, while no off-corpus surface is configured. Said here, not only in the log.
+    if report.erasure_refused:
+        print(
+            f"{report.erasure_refused} answer(s) refused and left pending: they re-ingest an "
+            "off-corpus recall and no off-corpus surface is configured "
+            "(set off_corpus.enabled and off_corpus.adapter)."
+        )
     return 0
 
 

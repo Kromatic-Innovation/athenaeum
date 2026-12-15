@@ -438,7 +438,9 @@ signs a human's approval, which is out of scope.
 
 ## 9. Separately held stores: installation keys, arrival checks, first-seen writers
 
-*Planned* (athenaeum#3300 arrival, athenaeum#3301 writers).
+*Shipped* (athenaeum#3300 arrival, athenaeum#3301 writers). What is not built: holding
+`unrecognised`, `quarantined` and `refused` items out of compile, which the arrival ledger
+only makes available to ask.
 
 In this topology the place that holds a store enforces who may fetch and push.
 The engine adds what that place cannot: who authored each record.
@@ -452,15 +454,73 @@ installation key under a domain-separation prefix.
 
 - Unsigned: quarantined.
 - Unknown signer: `unrecognised`, held out of compile.
-- A core for another store, or a repeated `request_id`: refused.
+- A core for another store, or a `request_id` an accepted item already used at another path or with other content: refused. An `unrecognised` item reserves no `request_id`, so a stranger cannot get a recognised writer's item refused.
 - A citation of another person's statement is verified against that person's
   retained signed raw core (kept under `raw_retention: keep-signed-cores`). If
   it is missing or invalid, the citation is downgraded to the page signer's own
   `agent-inference` at `declared`.
 - There are no time windows.
 
+As built: a store is "separately held" when its block in the local `access:`
+policy says `held: true`. Signing and the arrival checks apply only to such
+stores. The declaration pin described below is not limited to them. The stamper
+adds the `signed` block (core, public key, signature) to each raw item written
+to such a store; `writer_seq` is a counter per installation and store kept in a
+machine-local file, and a revoked key writes the item unsigned, which a
+receiver quarantines. `sync.mode: integrate` runs the arrival check on each raw
+item (`.md` or `.jsonl`, not a page, record or engine file) that the remote
+changed, fetch or merge alike. The verdict goes into a machine-local envelope
+ledger (`first_seen` is the first time this install saw the `request_id`), and
+a non-accepted item is reported as a held `arrival` item. The arriving file is
+never rewritten and stays in the tree; keeping it out of compile is separate
+work. Citations are checked at arrival against signed cores retained under
+`access.arrival.raw_retention: keep-signed-cores`; with retention off there are
+no cores and every cross-person citation downgrades.
+
 The receiver no longer treats a store's own `_store/access.yaml` as authority,
-so a pusher cannot grant themselves rights.
+so a pusher cannot grant themselves rights. As built, this applies to the
+declaration of every store, held or not, and to installs with no `access:`
+block. The sync records, by digest in a machine-local ledger, every version of
+the file that arrives from the remote before it can reach the tree, every version
+in the pulled range (each commit that touches it, side branches included, so a
+version the range later changed again or reverted is recorded too), and a
+deletion as an arrival of its own; the
+declaration this install reads for the sync mode and for answering held pages is
+its pin. When the declaration is loaded, a working-tree file that is not a
+recorded arrival becomes the pin and is used; a file that is a recorded arrival
+never replaces the pin, and with no pin yet it reads as no declaration
+(`fast_forward`, read-only rights). An arrived deletion keeps the pin: the
+absence is an arrival, not a local edit, so the sync mode does not fall back to
+`fast_forward`; a deletion this install makes itself, with none recorded as
+arrived, drops the pin. A declaration both sides changed is never text-merged:
+the integrate takes the remote's file whole, as it does for every `_store` file,
+so the result is a recorded arrival and the local pin still decides. A local edit that leaves the bytes
+identical to an arrived version is itself read as arrived. Upgrade effect: a
+declaration already in the working tree is pinned as this install's own the
+first time it is loaded, and one that first arrives by sync after the upgrade
+is not authority until it is edited locally. Arrivals are recorded by
+`sync.mode: integrate` and by the plain `git pull --ff-only` before a run. That
+pull fetches first and does not pull when the fetch fails, when an incoming
+declaration cannot be recorded, or when an incoming declaration has uncommitted
+local changes (the autostash would merge bytes nobody recorded). After the pull
+it records every declaration version between the old and new `HEAD` (the same
+range walk; a repository with no commit yet walks the whole incoming history) as a
+check. The pull merges the tip that was fetched and recorded, with no second fetch,
+so a push that lands after the fetch is not in the tree until the next run records
+it; if the post-pull check fails the call logs an error and reports a failed pull.
+What is recorded is the blob's bytes, so the clone is told, through its own
+`info/attributes` (which outranks an in-tree `.gitattributes`), to check the
+declaration out unchanged (no `ident`, filter, eol or encoding); this is written
+before the guard's early return as well as before any record. The declaration path
+is matched without regard to ASCII case in the history, and a log line is a commit
+header only when it is `@@` and a full object id. The declaration is read only
+through real, byte-exact directory entries (`_store`, then `access.yaml`), each
+opened with `O_NOFOLLOW`: a symlinked file or directory, or a sibling entry a
+volume could fold to the same name (another case or normalisation form, a Unicode
+alias such as `_ſtore`), makes the declaration invalid rather than absent, so the
+pin is neither replaced nor dropped. Other readers of the declaration
+(rights checks outside the sync, the librarian's decision filer) still read the
+file in the tree.
 
 **First-seen writers.** A new fingerprint is announced in status with its full
 fingerprint, first-seen date, self-given label (marked unverified) and who
@@ -530,6 +590,18 @@ only when the principals registry names the person behind the peer installation
 and the policy grants that person `approve` on the store. A link is two
 signatures over one statement; it ties installations to a person and accepts
 neither as a writer.
+
+**How arrival uses the writers registry, as built.** The default resolver of the
+arrival check knows an installation when the principals registry lists it, when it is
+this installation, or when a signed introduction in the store is honoured under the
+local `access.arrival.acceptance` rule; it reads the introductions in the tree when each
+item is checked, so on a merge it does not yet see introductions arriving in that same
+merge. Every validly signed item notes its writer's first sighting (a `writer_label` key
+in its label, if present, is kept as an unverified claim) and records its
+`(writer_seq, content_digest)`; a key already flagged, or flagged by that item, makes the
+item `unrecognised` with reason `key-in-two-places`, and unreadable writer state does the
+same with `writer-state-unreadable`. When this installation signs, `writer_seq` is above
+both its own counter and every number observed under its own key in that store.
 
 **What this does not protect against.** A copied key signs as its owner until
 the clone is noticed. An accepted member can write false statements under their

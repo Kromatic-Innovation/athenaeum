@@ -304,6 +304,32 @@ def test_doctor_reports_a_value_on_a_later_target_missing_from_the_primary(
     assert "not on the primary" in doctor.check_multi_target_divergence(cfg, root).detail
 
 
+def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> None:
+    """A class's record at ``records/<type>/<uid>/<id>.md`` is compared by its class field
+    (athenaeum#3664): the path no longer carries the class."""
+    cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]}])
+    rid = "ab" * 16
+    other = "cd" * 16
+    owned = f"records/person/0123456789abcdef/{rid}.md"
+    foreign = f"records/person/0123456789abcdef/{other}.md"
+
+    def record(vault: str, name: str, klass: str) -> None:
+        path = tmp_path / vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nsensitivity_class: {klass}\n---\nvalue\n", encoding="utf-8")
+
+    record("vault_a", owned, "secret")
+    record("vault_b", owned, "secret")
+    record("vault_b", foreign, "other-class")  # another class: not this route's concern
+    assert doctor.check_multi_target_divergence(cfg, tmp_path).status == "ok"
+
+    (tmp_path / "vault_a" / owned).unlink()
+    result = doctor.check_multi_target_divergence(cfg, tmp_path)
+    assert result.status == "fail"
+    assert owned in result.detail and "not on the primary" in result.detail
+    assert foreign not in result.detail
+
+
 def test_doctor_divergence_is_ok_without_a_multi_target_rule(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])
     assert doctor.check_multi_target_divergence(cfg, tmp_path).status == "ok"

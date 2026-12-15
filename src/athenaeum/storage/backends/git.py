@@ -36,6 +36,7 @@ and :mod:`athenaeum.storage.backends.files` only; it must not import
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -425,6 +426,61 @@ def merge_commits_between(repo: Path, rev_a: str, rev_b: str) -> list[str]:
     return [line for line in raw.decode().split("\n") if line.strip()]
 
 
+#: A ``git log --format=@@%H`` header: ``@@`` and one full object id (SHA-1 or SHA-256).
+_LOG_HEADER = re.compile(r"@@([0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def commits_touching_between(
+    repo: Path, rev_a: str | None, rev_b: str, pathspec: str
+) -> list[tuple[str, str]]:
+    """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching *pathspec*.
+
+    *pathspec* is a git glob (``**/_store/access.yaml``), matched without regard to case.
+    With *rev_a* ``None`` the range is the whole history of *rev_b*. The history is not
+    simplified (``--full-history``) and a merge is compared with each parent (``-m``), so
+    every side branch is walked and every version a path took in the range is reachable
+    from some pair, including one the range later reverted. Oldest commit first.
+
+    A header is read only when it is ``@@`` and a full object id: a path that merely
+    starts with ``@@`` is a path.
+    """
+    rev_range = rev_b if rev_a is None else f"{rev_a}..{rev_b}"
+    tokens = _git_z(
+        repo,
+        "log", "--full-history", "-m", "--no-renames", "--reverse", "--format=@@%H",
+        "--name-only", "-z", rev_range, "--", f":(glob,icase){pathspec}",
+    )
+    found: list[tuple[str, str]] = []
+    rev: str | None = None
+    for raw in tokens:
+        token = raw.lstrip("\n")  # ``-z`` leaves a newline before the first name of a commit
+        header = _LOG_HEADER.fullmatch(token)
+        if header is not None:
+            rev = header.group(1)
+        elif rev is not None and token and (rev, token) not in found:
+            found.append((rev, token))
+    return found
+
+
+def pin_checkout_bytes(repo: Path, pathspec: str) -> None:
+    """Make a checkout write the blob's bytes for paths matching *pathspec*.
+
+    Adds a line to the repository's own ``info/attributes``, which outranks every
+    ``.gitattributes`` in the tree, unsetting the attributes that rewrite a file on
+    checkout (``ident``, ``filter``, ``text``/``eol``, ``working-tree-encoding``), so a
+    pushed ``.gitattributes`` cannot make the file on disk differ from the blob that was
+    recorded (athenaeum#3300). Idempotent; local to this clone, never pushed.
+    """
+    where = _git_out(repo, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes")
+    target = Path(where.decode().strip())
+    line = f"{pathspec} -text -ident -filter !eol !working-tree-encoding"
+    text = target.read_text() if target.exists() else ""
+    if line in text.splitlines():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text + ("" if not text or text.endswith("\n") else "\n") + line + "\n")
+
+
 def remote_history_rewritten(repo: Path, last_seen: str | None, fetched_tip: str) -> bool:
     """Whether the fetched remote tip no longer contains the commit last seen there.
 
@@ -669,8 +725,13 @@ def pull_branch(
     *,
     ff_only: bool = True,
     autostash: bool = True,
+    rev: str | None = None,
 ) -> PullResult:
     """``git pull [--ff-only] [--autostash] <remote> [branch]`` (athenaeum#3519).
+
+    With *rev* (a full object id already fetched) nothing is fetched again: the pull
+    merges that commit from this repository (``git pull . <rev>``), so what lands is
+    exactly what the caller looked at, and *remote* and *branch* are not used.
 
     With no *branch* git pulls the checkout's configured upstream. A non-zero exit is
     never raised: the result carries it (a diverged history under ``--ff-only``, an
@@ -683,9 +744,14 @@ def pull_branch(
         argv.append("--ff-only")
     if autostash:
         argv.append("--autostash")
-    argv.append(_checked_remote(remote))
-    if branch is not None:
-        argv.append(_checked_branch(branch))
+    if rev is not None:
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rev) is None:
+            raise ValueError("pull: rev must be a full object id")
+        argv += [".", rev]
+    else:
+        argv.append(_checked_remote(remote))
+        if branch is not None:
+            argv.append(_checked_branch(branch))
     result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
     detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
     return PullResult(result.returncode == 0, result.returncode, detail)
@@ -1318,7 +1384,12 @@ class GitSync:
         return self._fetched
 
     def pull(
-        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+        self,
+        *,
+        ff_only: bool = True,
+        autostash: bool = True,
+        branch: str | None = None,
+        rev: str | None = None,
     ) -> PullResult:
         """``git pull`` from the remote; see :func:`pull_branch`. Never raises for a failed pull.
 
@@ -1326,7 +1397,12 @@ class GitSync:
         checkout's configured upstream.
         """
         return pull_branch(
-            self._repo, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+            self._repo,
+            self._remote,
+            branch or self._branch,
+            ff_only=ff_only,
+            autostash=autostash,
+            rev=rev,
         )
 
     def integrate(
@@ -1875,6 +1951,20 @@ class Repository:
         self._ask("history.read")
         return merge_commits_between(self.root, rev_a, rev_b)
 
+    def commits_touching(
+        self, rev_a: str | None, rev_b: str, pathspec: str
+    ) -> list[tuple[str, str]]:
+        """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching the glob
+        *pathspec* (any case), side branches included, oldest first; *rev_a* ``None`` is the whole
+        history of *rev_b* (athenaeum#3300)."""
+        self._ask("history.read")
+        return commits_touching_between(self.root, rev_a, rev_b, pathspec)
+
+    def pin_checkout_bytes(self, pathspec: str) -> None:
+        """Make a checkout write the blob's bytes, unchanged, for paths matching *pathspec*."""
+        self._ask("sync.fetch")
+        pin_checkout_bytes(self.root, pathspec)
+
     def changed_paths(self, rev_a: str, rev_b: str) -> list[str]:
         """Sorted paths that differ between two revisions, whoever owns them.
 
@@ -2214,18 +2304,29 @@ class Repository:
             ) from exc
 
     def pull(
-        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+        self,
+        *,
+        ff_only: bool = True,
+        autostash: bool = True,
+        branch: str | None = None,
+        rev: str | None = None,
     ) -> PullResult:
         """``git pull [--ff-only] [--autostash] <remote> [branch]``.
 
         With no *branch* (and none named for the handle) git pulls the checkout's
         configured upstream. A failed pull is never raised: the result carries git's
         exit status and what it reported. Runs under the store's git policy like every
-        other command (no hook exception).
+        other command (no hook exception). With *rev*, a full object id already fetched,
+        that commit is merged without a second fetch.
         """
         self._ask("sync.fetch")
         return pull_branch(
-            self.root, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+            self.root,
+            self._remote,
+            branch or self._branch,
+            ff_only=ff_only,
+            autostash=autostash,
+            rev=rev,
         )
 
     def integrate(

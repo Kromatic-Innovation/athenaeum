@@ -66,6 +66,9 @@ Exported:
 * :mod:`athenaeum.access.admin`, break-glass: the time-boxed, audited, read-only
   emergency grant, and the four administration rights, as ``athenaeum.access.admin``
   (athenaeum#3298).
+* :mod:`athenaeum.access.arrival`, signing on write and checking on arrival in a
+  separately held store (a store with ``held: true`` in the local policy), as
+  ``athenaeum.access.arrival`` (athenaeum#3300).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
 * :func:`startup_refusal`, :func:`shared_reasons`, :func:`contact_details_choice`,
@@ -81,7 +84,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from athenaeum.access import acts, admin, context, install_key, source, writers, xqueue
+    from athenaeum.access import (
+        acts,
+        admin,
+        arrival,
+        context,
+        install_key,
+        source,
+        writers,
+        xqueue,
+    )
     from athenaeum.access.audit import (
         AuditRefused,
         AuditUnwritable,
@@ -203,6 +215,7 @@ __all__ = [
     "load_policy",
     "acts",
     "admin",
+    "arrival",
     "install_key",
     "source",
     "writers",
@@ -322,6 +335,10 @@ def __getattr__(name: str) -> Any:
         import importlib
 
         return importlib.import_module("athenaeum.access.admin")
+    if name == "arrival":
+        import importlib
+
+        return importlib.import_module("athenaeum.access.arrival")
     if name == "install_key":
         import importlib
 

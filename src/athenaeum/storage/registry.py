@@ -286,13 +286,26 @@ def canonical_ledger(name: str) -> str:
     return name
 
 
-#: The name of a vault record: ``sensitivity/<class>/<record id>.md`` at any depth, the
-#: layout the value-routing writers use (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`).
-#: A record is a private value by design and is never screened when a declared vault
-#: location holds it; one written where no namespace owns it (a vault directory that is
-#: not a declared location of the store that owns the tree) gets the same treatment
-#: instead of the undeclared ``verify`` that would refuse every record (athenaeum#3225).
-VAULT_RECORD_NAME = re.compile(r"(?:^|/)sensitivity/[A-Za-z0-9_-]+/[0-9a-f]{32}\.md$")
+#: The name of a vault record, at any depth, in either of its two layouts: the unowned
+#: ``sensitivity/<class>/<record id>.md`` the value-routing writers use
+#: (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`), and the page-owned
+#: ``records/<page type>/<uid>/<record id>.md``
+#: (:func:`athenaeum.storage.screen.owner_record_key`, athenaeum#3664). The owned form ends
+#: in ``.md``, which a transaction vault version (``records/<type>/<uid>/<content hash>``,
+#: no suffix) never does, so the two never match each other. A record is a private value by
+#: design and is never screened when a declared vault location holds it; one written where
+#: no namespace owns it (a vault directory that is not a declared location of the store
+#: that owns the tree) gets the same treatment instead of the undeclared ``verify`` that
+#: would refuse every record (athenaeum#3225).
+VAULT_RECORD_NAME = re.compile(
+    r"(?:^|/)(?:sensitivity/[A-Za-z0-9_-]+|records/[A-Za-z0-9_-]+/(?:[0-9a-f]{8}|[0-9a-f]{16}))"
+    r"/[0-9a-f]{32}\.md$"
+)
+
+
+def is_vault_record_name(name: str) -> bool:
+    """Whether *name* is a vault record in either layout (:data:`VAULT_RECORD_NAME`)."""
+    return VAULT_RECORD_NAME.search(name) is not None
 
 
 def privacy_treatment(namespace: str, name: str) -> str:
@@ -1446,7 +1459,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=(),
         private=True,
         owners=(
-            "off_corpus.py:LEDGER_DIRNAME",
+            "storage/off_corpus_route.py:LEDGER_DIRNAME",
         ),
     ),
     ArtifactDeclaration(
@@ -2483,6 +2496,90 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="install_key_lock",
         anchor="cache",
         path="install-key.lock",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-writer-seq",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_writer_seq (athenaeum#3300): the per-(installation, store) writer counter of signed records; no content",
+        face="local",
+        kind="access_writer_seq",
+        anchor="cache",
+        path="access-writer-seq.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-writer-seq-lock",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_writer_seq_lock (athenaeum#3300)",
+        face="local",
+        kind="access_writer_seq_lock",
+        anchor="cache",
+        path="access-writer-seq.lock",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-arrival-ledger",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_arrival_ledger (athenaeum#3300): what this install saw arrive in a held store: one envelope row per verdict, no item text",
+        face="local",
+        kind="access_arrival_ledger",
+        anchor="cache",
+        path="access-arrival.jsonl",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-arrival-cores",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_arrival_cores (athenaeum#3300): signed cores retained under access.arrival.raw_retention (public keys and signatures only)",
+        face="local",
+        kind="access_arrival_cores",
+        anchor="cache",
+        path="access-arrival-cores.jsonl",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-arrival-lock",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_arrival_lock (athenaeum#3300)",
+        face="local",
+        kind="access_arrival_lock",
+        anchor="cache",
+        path="access-arrival.lock",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-declaration-pins",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_declaration_pins (athenaeum#3300): the store declaration this install trusts for each surface (a pin)",
+        face="local",
+        kind="access_declaration_pins",
+        anchor="cache",
+        path="access-declaration-pins.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="access-declaration-arrivals",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_declaration_arrivals (athenaeum#3300): digests of store declarations that arrived by sync",
+        face="local",
+        kind="access_declaration_arrivals",
+        anchor="cache",
+        path="access-declaration-arrivals.jsonl",
         private=True,
     ),
     ArtifactDeclaration(
