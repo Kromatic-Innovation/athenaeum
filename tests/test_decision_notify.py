@@ -404,3 +404,13 @@ def test_save_state_overwrites_a_malformed_state_file(wiki: Path, env: Path) -> 
     state_file.write_text("{not json", encoding="utf-8")
     decision_notify._save_state(wiki, {"last_sent": "mine"})
     assert decision_notify._load_state(wiki) == {"last_sent": "mine"}
+
+
+def test_maybe_notify_returns_under_a_store_opened_above_the_wiki(
+    tmp_path: Path, store: object
+) -> None:
+    """A store open at the root and a wiki at ``<root>/knowledge/wiki``: never raises."""
+    wiki_root = tmp_path / "knowledge" / "wiki"
+    wiki_root.mkdir(parents=True)
+    res = maybe_notify(wiki_root, None, settings=NotifySettings(attention="off"), now=NOW)
+    assert res.status

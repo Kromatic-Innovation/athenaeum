@@ -36,6 +36,7 @@ from athenaeum.tiers import (
     _render_person_candidates_section,
     tier3_merge_params,
 )
+from tests.reader_support import reader_over
 
 OWNER_UID = "own00001"
 VALID_TYPES = ["person", "company"]
@@ -79,8 +80,9 @@ class _Queued:
 
 
 def _corpus(tmp_path: Path, content_reader) -> tuple[Path, Path, EntityIndex, PersonRegistry]:
-    knowledge = tmp_path / "knowledge"
-    wiki = knowledge / "wiki"
+    # The wiki is ``<tmp_path>/wiki``: the shared reader's store (a directory it owns)
+    # names that directory as its wiki, which a converted function resolves a path by.
+    wiki = tmp_path / "wiki"
     owner_page = _write_person(wiki, OWNER_UID, "Riley Quill", "The owner.\n")
     return wiki, owner_page, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
 
@@ -399,6 +401,8 @@ class TestParityAcrossTransports:
         outcomes = []
         for transport, fn in (("sync", _run_sync), ("batch", _run_batch)):
             root = tmp_path / transport
+            # Each transport's wiki sits in its own store, so a path resolves to that store.
+            content_reader = reader_over(root)
             wiki, owner_page, _, registry = _corpus(root, content_reader=content_reader)
             _write_person(wiki, "alice001", "Alice Zhang")
             registry = PersonRegistry(wiki)

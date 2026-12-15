@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.config import resolve_owner, write_owner_config
 from athenaeum.models import (
     WikiEntity,
@@ -62,14 +63,21 @@ def single_word_alias_warning(alias: str) -> str:
     )
 
 
-def _find_page(wiki_root: Path, uid: str) -> Path | None:
+def _find_page(
+    store: storage.StoreArg | None,
+    uid: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path | None:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     # Direct children only: the nested pages of a ``wiki/`` sub-directory are not matches.
     names = sorted(
         meta.key.name
-        for meta in dir_view(wiki_root).pages.list(f"{uid}-", hidden=True)
+        for meta in dir_view(wiki).pages.list(f"{uid}-", hidden=True)
         if "/" not in meta.key.name
     )
-    return wiki_root / names[0] if names else None
+    return wiki / names[0] if names else None
 
 
 def _read_versioned(path: Path) -> tuple[str, str]:
@@ -86,9 +94,15 @@ def _read_versioned(path: Path) -> tuple[str, str]:
 
 
 def set_owner(
-    knowledge_root: Path, name: str, aliases: list[str] | None = None
+    store: storage.StoreArg | None,
+    name: str,
+    aliases: list[str] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> OwnerSetResult:
     """Create/refresh the owner page and ``owner:`` config block. Idempotent."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
     name = " ".join(name.split())
     if not name:
         raise ValueError("owner name must not be empty")
@@ -98,14 +112,14 @@ def set_owner(
         if a and a != name and a not in extra:
             extra.append(a)
 
-    wiki_root = Path(knowledge_root) / "wiki"
+    wiki_root = root / "wiki"
     dir_view(wiki_root).ensure_dir()
 
     # ``load_config`` tolerates a malformed ``athenaeum.yaml`` (it falls back to
     # defaults), which here would read as "no owner yet" and mint a fresh uid
     # and person page on every run, orphaning the previous one. Refuse before
     # writing anything instead (Seer review on PR athenaeum#2677).
-    config_path = Path(knowledge_root) / "athenaeum.yaml"
+    config_path = root / "athenaeum.yaml"
     config_bytes = read_file(config_path)
     if config_bytes is not None:
         import yaml
@@ -117,7 +131,7 @@ def set_owner(
                 f"{config_path} is not valid YAML ({exc.__class__.__name__}); "
                 "fix it before running `athenaeum owner set` -- nothing was written"
             ) from exc
-    owner = resolve_owner(load_config(Path(knowledge_root)))
+    owner = resolve_owner(load_config(root))
     uid = (owner or {}).get("uid") or generate_uid()
     warnings = [single_word_alias_warning(a) for a in [name, *extra] if len(a.split()) < 2]
 
@@ -172,7 +186,5 @@ def set_owner(
     else:
         raise ConflictError(f"the owner page for {uid} kept changing; nothing more was written")
 
-    result.config_changed = write_owner_config(
-        Path(knowledge_root), uid=uid, aliases=[name, *extra]
-    )
+    result.config_changed = write_owner_config(root, uid=uid, aliases=[name, *extra])
     return result

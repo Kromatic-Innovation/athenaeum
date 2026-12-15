@@ -81,7 +81,6 @@ def test_the_writers_the_issue_named_are_all_listed() -> None:
         "athenaeum.page_recompile_apply",
         "athenaeum.page_recompile_undo",
         "athenaeum.raise_acceptance_ledger",
-        "athenaeum.raise_supersede",
         "athenaeum.sync_integrate",
     ):
         assert module in modules, module

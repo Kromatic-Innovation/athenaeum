@@ -544,6 +544,143 @@ def test_a_vault_record_outside_a_declared_vault_is_stored_untouched(tmp_path: P
     del store
 
 
+def _unbound_knowledge_root(tmp_path: Path) -> Path:
+    """A knowledge root no store has been opened on in this process: its ``athenaeum.yaml``,
+    ``wiki/`` and ``raw/``."""
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw").mkdir()
+    (root / "athenaeum.yaml").write_text("storage: {history: none}\n")
+    return root
+
+
+def test_an_unbound_move_out_of_a_store_is_refused(tmp_path: Path) -> None:
+    """athenaeum#3646: a move removes its source, so moving a file out of a store's root
+    through a view no store owns is refused even though the destination is outside it."""
+    root = _unbound_knowledge_root(tmp_path)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    above = storage.dir_view(tmp_path)
+    with pytest.raises(local.UnboundStoreWrite, match="no open store owns it"):
+        above.files.move("knowledge/wiki/a.md", "outside/a.md")
+    assert (root / "wiki" / "a.md").read_bytes() == b"a"
+    assert not (tmp_path / "outside" / "a.md").exists()
+
+
+def test_a_dotdot_after_a_symlink_is_judged_where_the_kernel_goes(tmp_path: Path) -> None:
+    """athenaeum#3646: ``link/..`` is the parent of where the link leads, not the directory
+    the link sits in; a lexical collapse would put the write outside the store."""
+    root = _unbound_knowledge_root(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "to-wiki").symlink_to(root / "wiki")
+    spelled = os.path.join(str(outside / "to-wiki"), "..")  # the kernel: root, not outside
+    assert wiki_dir._store_root_of(os.path.join(spelled, "x.md")) is not None
+    with pytest.raises(local.UnboundStoreWrite):
+        storage.dir_view(spelled).files.put("x.md", b"x")
+    assert not (root / "x.md").exists()
+    assert not (outside / "x.md").exists()
+
+
+def test_a_store_rooted_at_the_home_directory_is_detected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / "wiki").mkdir(parents=True)
+    (home / "athenaeum.yaml").write_text("storage: {history: none}\n")
+    monkeypatch.setenv("HOME", str(home))
+    assert wiki_dir._store_root_of(str(home / "wiki" / "a.md")) is not None
+    with pytest.raises(local.UnboundStoreWrite):
+        storage.dir_view(home / "wiki").pages.put("a.md", b"x")
+
+
+def test_store_root_detection_resolves_symlinks_and_fails_closed(tmp_path: Path) -> None:
+    """athenaeum#3646: a store's root is found by the store's own ``athenaeum.yaml`` (or a
+    location a store was opened on), judged where symlinks lead; a path the kernel cannot
+    resolve counts as store content; a directory with only ``wiki/`` or ``raw/`` does not."""
+    root = _unbound_knowledge_root(tmp_path)
+    assert wiki_dir._store_root_of(str(root / "wiki" / "deep" / "a.md")) == str(
+        Path(os.path.realpath(root))
+    )
+    (tmp_path / "to-wiki").symlink_to(root / "wiki")
+    # Judged where the link leads (the decision is by identity; the returned name is
+    # only for the refusal's message).
+    assert wiki_dir._store_root_of(str(tmp_path / "to-wiki" / "a.md")) is not None
+    bare = tmp_path / "bare"
+    (bare / "wiki").mkdir(parents=True)
+    (bare / "raw").mkdir()
+    assert wiki_dir._store_root_of(str(bare / "wiki" / "a.md")) is None
+    (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
+    (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+    assert wiki_dir._store_root_of(str(tmp_path / "loop-a" / "x" / "a.md")) is not None
+
+
+def test_unbound_view_cannot_write_store_content(tmp_path: Path) -> None:
+    """athenaeum#3646: a view no open store owns refuses a write of store content (anything
+    under a store's root, whatever its name) and writes nothing."""
+    root = _unbound_knowledge_root(tmp_path)
+    view = storage.dir_view(root / "wiki")
+    assert view._access("put", "a.md").facade is None  # no store owns it
+    with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+        view.pages.put("a.md", b"x")
+    assert not (root / "wiki" / "a.md").exists()
+    with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+        storage.write_file(root / "wiki" / "_attribution" / "_key", b"k")
+    assert not (root / "wiki" / "_attribution" / "_key").exists()
+
+
+def test_the_unbound_store_write_refusal_covers_every_write_under_a_store_root(
+    tmp_path: Path,
+) -> None:
+    """athenaeum#3646: a write, append, move, delete or erase
+    under a store's root that no open store owns is refused and changes nothing, a name
+    with no namespace included; a write outside every store's root, or one an open store
+    owns, lands."""
+    root = _unbound_knowledge_root(tmp_path)
+    wiki = storage.dir_view(root / "wiki")
+    (root / "wiki" / "old.md").write_bytes(b"old")
+    refusals = [
+        lambda: wiki.pages.put("a.md", b"x"),
+        lambda: wiki.files.put("_attribution/_key", b"k"),  # no namespace: still store content
+        lambda: wiki.files.append("_log.jsonl", b"{}\n"),
+        lambda: wiki.files.move("old.md", "new.md"),
+        lambda: wiki.pages.delete("old.md"),
+        lambda: storage.dir_view(root).files.put(".dot", b"d"),  # the root itself
+        lambda: storage.dir_view(root / "raw" / "deep").files.put("n.md", b"n"),
+        lambda: storage.erase_file(root / "wiki" / "old.md"),
+        lambda: storage.redact_file(root / "wiki" / "old.md", b"r"),
+    ]
+    for refused in refusals:
+        with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+            refused()
+    assert sorted(p.name for p in (root / "wiki").rglob("*")) == ["old.md"]
+    assert (root / "wiki" / "old.md").read_bytes() == b"old"
+    assert not (root / ".dot").exists()
+    assert not (root / "raw" / "deep").exists()
+
+    loose = tmp_path / "loose"  # no athenaeum.yaml above it: no store's content
+    storage.dir_view(loose).pages.put("fresh.md", b"x")
+    assert (loose / "fresh.md").read_bytes() == b"x"
+    photos = tmp_path / "photos"  # a camera raw/ folder is not a store
+    (photos / "raw").mkdir(parents=True)
+    storage.dir_view(photos / "raw").files.put("a.cr2", b"x")
+    assert (photos / "raw" / "a.cr2").read_bytes() == b"x"
+    linked = tmp_path / "linked"  # a symlinked view is judged where it leads
+    linked.symlink_to(root / "wiki")
+    with pytest.raises(local.LocalRefusal, match="no open store owns it"):
+        storage.dir_view(linked).pages.put("via-link.md", b"x")
+    assert not (root / "wiki" / "via-link.md").exists()
+
+    store = storage.open_facade(
+        {"storage": {"history": "none"}}, root, cache_dir=tmp_path / "cache"
+    )
+    with acting_as(Caller.system("cli")):
+        wiki.pages.put("a.md", b"x")
+        wiki.files.put("_attribution/_key", b"k")
+    assert (root / "wiki" / "a.md").read_bytes() == b"x"
+    assert (root / "wiki" / "_attribution" / "_key").read_bytes() == b"k"
+    del store
+
+
 def test_a_note_under_an_extra_intake_root_gets_the_raw_treatment(tmp_path: Path) -> None:
     """athenaeum#3225 (athenaeum#3522 audit group ``intake/<source>/*.md``): a note below a
     relative ``recall.extra_intake_roots`` entry is a raw note, so a private value in it
@@ -848,19 +985,19 @@ def test_a_view_above_a_nested_location_asks_that_locations_authorizer(tmp_path:
         assert rows and {r["location"] for r in rows} == {"excluded"}
         assert {r["outcome"] for r in rows} == {"denied"} and "secret" not in str(rows)
         # a listing from above leaves the vault out and still lists the rest
-        assert names(view.files.list()) == ["wiki/a.md"]
+        assert names(view.files.list()) == ["athenaeum.yaml", "wiki/a.md"]  # + marker
         assert names(view.pages.list(hidden=True)) == ["wiki/a.md"]
         assert view.files.read("wiki/a.md") == b"a"
         # a symlinked file is gated where it leads
         (root / "wiki" / "link.md").symlink_to(root / "excluded" / "contacts" / "ada.md")
         with pytest.raises(AccessDenied):
             view.files.read("wiki/link.md")
-        assert names(view.files.list()) == ["wiki/a.md"]  # nor is it listed
+        assert names(view.files.list()) == ["athenaeum.yaml", "wiki/a.md"]  # nor is it listed
 
     authorizer.deny = set()
     with acting_as(Caller.system("cli")):
         assert view.files.read(secret) == b"secret"
-        assert names(view.files.list()) == [secret, "wiki/a.md", "wiki/link.md"]
+        assert names(view.files.list()) == ["athenaeum.yaml", secret, "wiki/a.md", "wiki/link.md"]
         with pytest.raises(ValueError, match="one location"):
             view.files.move(secret, "wiki/leak.md")  # never across locations
         view.files.put("excluded/made/new.md", b"x", mode=0o644)

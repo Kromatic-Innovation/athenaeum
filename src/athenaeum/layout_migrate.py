@@ -87,6 +87,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
 
 #: The ``state`` object that records the store's layout version (``wiki/_storage_layout.json``).
@@ -156,22 +157,32 @@ def current_layout_version() -> int:
     return max((s.version for s in registered_steps()), default=0)
 
 
-def open_context(knowledge_root: Path, cache_dir: Path | None = None) -> MigrateContext:
-    """The store of *knowledge_root* (a live one, or one opened and kept) and its settings."""
-    from athenaeum import storage
+def open_context(
+    store: storage.StoreArg | None = None,
+    cache_dir: Path | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> MigrateContext:
+    """The store (a live one, or one opened and kept) and its settings."""
     from athenaeum.config import resolve_cache_dir
 
-    config = storage.load_config(knowledge_root)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    config = storage.load_config(root)
     return MigrateContext(
-        store=storage.facade_for(knowledge_root, config),
-        knowledge_root=knowledge_root,
+        store=storage.facade_for(root, config),
+        knowledge_root=root,
         config=config,
         cache_dir=resolve_cache_dir(cache_dir),
     )
 
 
-def cache_dir_inside_store_message(knowledge_root: Path) -> str | None:
-    """The one-line error when the cache dir lies inside *knowledge_root*, else ``None``.
+def cache_dir_inside_store_message(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
+    """The one-line error when the cache dir lies inside the store, else ``None``.
 
     The machine-local ledgers a step reads live in the cache dir, and the storage
     layer refuses a machine-local kind inside a store (a raw ``LocalRefusal``
@@ -181,15 +192,17 @@ def cache_dir_inside_store_message(knowledge_root: Path) -> str | None:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import local
 
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
     cache_dir = resolve_cache_dir()
     try:
-        inside = local.is_within(cache_dir, knowledge_root)
+        inside = local.is_within(cache_dir, root)
     except local.LocalRefusal:
         inside = True  # not provably outside the store
     if not inside:
         return None
     return (
-        f"error: the cache dir {cache_dir} is inside the knowledge root {knowledge_root}; "
+        f"error: the cache dir {cache_dir} is inside the knowledge root {root}; "
         "the cache dir must be outside the knowledge root "
         "(set ATHENAEUM_CACHE_DIR to a directory elsewhere)."
     )
@@ -276,7 +289,11 @@ def apply(
     return Plan(stamped, target, tuple(done))
 
 
-def refuse_if_migration_pending(knowledge_root: Path) -> int | None:
+def refuse_if_migration_pending(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> int | None:
     """For ``athenaeum run``: print the refusal and return its exit status, or ``None``.
 
     Returns ``None`` without opening a store when no step is registered, and
@@ -285,11 +302,12 @@ def refuse_if_migration_pending(knowledge_root: Path) -> int | None:
     """
     if not registered_steps():
         return None
-    misplaced = cache_dir_inside_store_message(knowledge_root)
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    misplaced = cache_dir_inside_store_message(res.store)
     if misplaced is not None:
         print(misplaced, file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    ctx = open_context(knowledge_root)
+    ctx = open_context(res.store)
     try:
         stamped = read_stamp(ctx.store)
     except LayoutStampError as exc:
@@ -301,8 +319,9 @@ def refuse_if_migration_pending(knowledge_root: Path) -> int | None:
     if not pending.moves:
         return None
     names = ", ".join(step.name for step, _ in pending.steps)
+    root = storage.legacy_path(res, "knowledge_root")
     print(
-        f"error: the store at {knowledge_root} still holds data in a form this release "
+        f"error: the store at {root} still holds data in a form this release "
         f"no longer reads ({pending.moves} location(s) to move: {names}). Run "
         f"`{MIGRATE_COMMAND}` to see what would move, then `{MIGRATE_COMMAND} --apply`.",
         file=sys.stderr,

@@ -125,6 +125,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
+
 log = logging.getLogger(__name__)
 
 #: ``role`` stamped on every edge this module proposes (issue athenaeum#1576
@@ -424,13 +426,14 @@ def propose_related_edges(
 
 
 def build_index_from_wiki(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     max_pages: int = DEFAULT_MAX_INDEX_PAGES,
     max_terms: int = DEFAULT_MAX_TERMS,
     max_body_chars: int = DEFAULT_MAX_BODY_CHARS,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RelatednessIndex | None:
-    """Index every entity page under *wiki_root*, or ``None`` if too large.
+    """Index every entity page under the store's wiki, or ``None`` if too large.
 
     Returns ``None`` -- meaning "propose no edges" -- above *max_pages*,
     rather than raising or building an unbounded index. Sidecars
@@ -440,10 +443,12 @@ def build_index_from_wiki(
     from athenaeum.models import parse_frontmatter
     from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     # Direct children only (``glob("*.md")``): nested pages are not indexed.
     paths = [
-        wiki_root / meta.key.name
-        for meta in dir_view(wiki_root).pages.list(hidden=True)
+        wiki / meta.key.name
+        for meta in dir_view(wiki).pages.list(hidden=True)
         if "/" not in meta.key.name and not meta.key.name.startswith("auto-")
     ]
     if len(paths) > max_pages:
@@ -560,8 +565,10 @@ def stamp_related_edges(
 _RUN_INDEX: dict[Path, RelatednessIndex | None] = {}
 
 
-def run_index(wiki_root: Path) -> RelatednessIndex | None:
-    """The index for this run, built on first use for *wiki_root*.
+def run_index(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> RelatednessIndex | None:
+    """The index for this run, built on first use for the store's wiki.
 
     ``None`` means "propose no edges" -- the wiki is larger than
     :data:`DEFAULT_MAX_INDEX_PAGES`. ``None`` is cached too, so an over-size
@@ -569,9 +576,11 @@ def run_index(wiki_root: Path) -> RelatednessIndex | None:
     """
     from athenaeum.storage import local
 
-    key = local.probe(wiki_root).resolved
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    key = local.probe(wiki).resolved
     if key not in _RUN_INDEX:
-        _RUN_INDEX[key] = build_index_from_wiki(wiki_root)
+        _RUN_INDEX[key] = build_index_from_wiki(wiki)
     return _RUN_INDEX[key]
 
 

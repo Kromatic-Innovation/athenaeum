@@ -1471,6 +1471,7 @@ class TestDedupeApplyCliWiresTheOwner:
         args = argparse.Namespace(
             dedupe_target="persons",
             wiki_root=knowledge_root / "wiki",
+            knowledge_root=knowledge_root,
             find=False,
             apply=True,
             out=None,
@@ -1605,11 +1606,11 @@ class TestConfigDrivenStrongIdentifierKeys:
             )
             _write_person(root, uid="aaaa2222", name="Alice S.", apollo_id="apo-1")
 
-        root_default = tmp_path / "wiki_default"
-        root_default.mkdir()
+        root_default = tmp_path / "default" / "wiki"
+        root_default.mkdir(parents=True)
         _build(root_default)
-        root_explicit = tmp_path / "wiki_explicit"
-        root_explicit.mkdir()
+        root_explicit = tmp_path / "explicit" / "wiki"
+        root_explicit.mkdir(parents=True)
         _build(root_explicit)
 
         pairs_default = find_duplicate_persons(root_default)
@@ -1641,11 +1642,11 @@ class TestConfigDrivenStrongIdentifierKeys:
             )
             return c, a
 
-        root_default = tmp_path / "wiki_default"
-        root_default.mkdir()
+        root_default = tmp_path / "default" / "wiki"
+        root_default.mkdir(parents=True)
         c_default, a_default = _build(root_default)
-        root_explicit = tmp_path / "wiki_explicit"
-        root_explicit.mkdir()
+        root_explicit = tmp_path / "explicit" / "wiki"
+        root_explicit.mkdir(parents=True)
         c_explicit, a_explicit = _build(root_explicit)
 
         pair = DuplicatePair(
@@ -1772,6 +1773,7 @@ class TestDedupeCliWiresTheStrongIdentifierKeys:
             argparse.Namespace(
                 dedupe_target="persons",
                 wiki_root=knowledge_root / "wiki",
+                knowledge_root=knowledge_root,
                 find=True,
                 apply=False,
                 out=out,

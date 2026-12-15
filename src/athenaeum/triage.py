@@ -447,13 +447,14 @@ class TriageSubmission:
 
 
 def submit_answer(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     decision_id: str,
     decision_type: str,
     answer: dict[str, Any],
     config: dict[str, Any] | None = None,
     shown_fingerprint: str = "",
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TriageSubmission:
     """Validate + write one decision answer — the SAME sequence
     ``athenaeum decisions answer`` runs (:func:`athenaeum._cmd_decisions._cmd_answer`),
@@ -494,6 +495,10 @@ def submit_answer(
     applied refuses it as ``stale`` rather than taking a verdict reached on
     the old item.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     applier_type = answerable_as(decision_type)
     if applier_type is None:
         return TriageSubmission(
@@ -514,8 +519,8 @@ def submit_answer(
         from athenaeum.decision_answers import check_pending_conflicts
 
         conflicts = check_pending_conflicts(
-            knowledge_root / "raw",
-            knowledge_root / "wiki",
+            knowledge_dir / "raw",
+            knowledge_dir / "wiki",
             decision_id=decision_id,
             decision_type=applier_type,
         )
@@ -532,7 +537,7 @@ def submit_answer(
 
     try:
         path = write_decision_answer(
-            knowledge_root / "raw",
+            knowledge_dir / "raw",
             decision_id=decision_id,
             decision_type=applier_type,
             verdict=str(answer["verdict"]),
@@ -548,7 +553,7 @@ def submit_answer(
                 None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
             ),
             config=config,
-            wiki_root=knowledge_root / "wiki",
+            wiki_root=knowledge_dir / "wiki",
         )
     except CoordinateAnswerRefused as exc:
         return TriageSubmission(ok=False, error_code=exc.error_code, message=exc.message)
@@ -686,11 +691,12 @@ class TriageReport:
 
 
 def run_triage(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     researcher: TriageResearcher | None = None,
     dry_run: bool = False,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TriageReport:
     """Walk the unified decision queue once; prepare authority items, offer
     competence ``question``/``coordinate`` items to *researcher*, submit
@@ -707,7 +713,11 @@ def run_triage(
     one), falling back to :func:`athenaeum.decision_framing.routing_for`
     for a hand-built item dict in a test that omits it.
     """
-    wiki_root = knowledge_root / "wiki"
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    wiki_root = knowledge_dir / "wiki"
     active_researcher = researcher or coordinate_request_researcher
     items = list_pending_decisions(wiki_root)
     report = TriageReport()
@@ -755,7 +765,7 @@ def run_triage(
             continue
 
         submission = submit_answer(
-            knowledge_root,
+            knowledge_dir,
             decision_id=decision_id,
             decision_type=decision_type,
             answer={"verdict": verdict_to_submit},

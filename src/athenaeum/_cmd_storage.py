@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii_attribution
+from athenaeum import pii_attribution, storage
 from athenaeum._cli_shared import (
     DOCS_URL,
     EXIT_PII_FOUND,
@@ -630,8 +630,9 @@ def _print_layout_plan(plan: Any) -> None:
     print(f"{plan.moves} location(s) to move. Run with --apply to move them.")
 
 
-def _reindex_after_move(knowledge_root: Path, config: dict[str, Any] | None) -> None:
+def _reindex_after_move(store: storage.StoreArg, config: dict[str, Any] | None) -> None:
     """Refresh the search index: page names in it change with the surface."""
+    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
     try:
         from athenaeum.librarian import reindex as _reindex
 
@@ -728,13 +729,14 @@ def _print_move_plan(plan: "Any") -> None:
 
 
 def _apply_move_plan(
-    plan: "Any", config: dict[str, Any] | None, knowledge_root: Path, cache_dir: Path | None
+    plan: "Any", config: dict[str, Any] | None, store: storage.StoreArg, cache_dir: Path | None
 ) -> int:
     from athenaeum import storage_move
 
+    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
     if not plan.can_apply:
         _print_move_plan(plan)
-    record = storage_move.apply_move(plan, config, knowledge_root, cache_dir=cache_dir)
+    record = storage_move.apply_move(plan, config, store, cache_dir=cache_dir)
     print(
         f"moved {len(record.moved)} page(s) of type {record.entity_type!r} to "
         f"{record.target_name!r}; both repositories committed."
@@ -756,7 +758,7 @@ def _apply_move_plan(
             f"next: add `{plan.entity_type}: {plan.target_name}` under storage.mapping so "
             "new pages of the type are written to the store."
         )
-    _reindex_after_move(knowledge_root, config)
+    _reindex_after_move(store, config)
     return 0
 
 
@@ -847,9 +849,7 @@ def _print_excluded_record_conflicts(plan: PiiMigrationPlan, *, refusing: bool) 
         )
 
 
-def _scrub_merge_sidecar(
-    knowledge_root: Path, values: list[str], *, apply: bool
-) -> None:
+def _scrub_merge_sidecar(store: storage.StoreArg, values: list[str], *, apply: bool) -> None:
     """Redact just-migrated values out of ``_pending_merges.md`` (issue athenaeum#1276).
 
     A merge proposal stores its ``draft_merged_body`` verbatim, so a page whose
@@ -867,7 +867,9 @@ def _scrub_merge_sidecar(
     """
     if not values:
         return
-    merges_path = knowledge_root / "wiki" / "_pending_merges.md"
+    merges_path = (
+        storage.legacy_path(storage.merge_legacy(store), "wiki_root") / "_pending_merges.md"
+    )
     try:
         result = scrub_pending_merges(merges_path, values=values, apply=apply)
     except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
@@ -898,7 +900,7 @@ def _scrub_merge_sidecar(
 
 
 def _post_apply_index_step(
-    args: argparse.Namespace, knowledge_root: Path, config: dict | None
+    args: argparse.Namespace, store: storage.StoreArg, config: dict | None
 ) -> None:
     """Reindex (if --reindex) and/or emit the required-follow-up notice (athenaeum#502).
 
@@ -915,6 +917,7 @@ def _post_apply_index_step(
     changes, so the differ evicts its stale index entry and re-embeds the
     scrubbed text (a ``--full`` rebuild is not required).
     """
+    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
     if not args.reindex:
         print(
             "NOTE: the search index still carries the pre-migration page text — "
@@ -956,9 +959,8 @@ def _post_apply_index_step(
 
 def _run_rename_slice(
     args: argparse.Namespace,
-    wiki_root: Path,
+    store: storage.StoreArg,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
     pages: list[Path] | None,
 ) -> NameEmailRenameReport:
     """Run + report the name-is-an-email rename slice over *pages* (athenaeum#745).
@@ -969,9 +971,8 @@ def _run_rename_slice(
     corpus-wide body migration would do in the same run.
     """
     report = bulk_rename_name_email_pages(
-        wiki_root,
+        storage.merge_legacy(store).store,
         config,
-        knowledge_root,
         apply=args.apply,
         pages=pages,
         display_name_override=getattr(args, "rename_to", None),
@@ -1015,7 +1016,7 @@ def _cmd_storage_migrate_pii(args: argparse.Namespace) -> int:
     return _cmd_storage_migrate_pii_single(args)
 
 
-def _load_migrate_pii_allowlist(wiki_root: Path) -> list[PiiAllowlistEntry] | None:
+def _load_migrate_pii_allowlist(store: storage.StoreArg) -> list[PiiAllowlistEntry] | None:
     """Load the adjudicated allowlist ``migrate-pii`` must never override (issue athenaeum#1275).
 
     Reuses :func:`athenaeum.pii.load_pii_allowlist` — the exact reader
@@ -1044,6 +1045,7 @@ def _load_migrate_pii_allowlist(wiki_root: Path) -> list[PiiAllowlistEntry] | No
     function's own :func:`~athenaeum.pii.coerce_pii_allowlist` call accepts
     it directly.
     """
+    wiki_root = storage.legacy_path(storage.merge_legacy(store), "wiki_root")
     allowlist_path = wiki_root / PII_ALLOWLIST_FILENAME
     entries, errors = load_pii_allowlist(allowlist_path)
     if errors:
@@ -1082,6 +1084,8 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
+    # The knowledge root; an apply opens its store below, a dry run opens none.
+    store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
@@ -1097,7 +1101,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     # anything, so a value the operator has already ruled is not PII is never
     # migrated. See _load_migrate_pii_allowlist for the missing-vs-malformed
     # distinction.
-    allowlist = _load_migrate_pii_allowlist(wiki_root)
+    allowlist = _load_migrate_pii_allowlist(store)
     if allowlist is None:
         return 1
 
@@ -1131,12 +1135,10 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     # path the rename is about to invalidate would be reading a stale target.
     renamed_this_run = False
     if getattr(args, "rename_name_email", False):
-        rename_report = _run_rename_slice(
-            args, wiki_root, config, knowledge_root, [page_path]
-        )
+        rename_report = _run_rename_slice(args, store, config, [page_path])
         if getattr(args, "rename_only", False):
             if args.apply and rename_report.renamed:
-                _post_apply_index_step(args, knowledge_root, config)
+                _post_apply_index_step(args, store, config)
             return 0
         if args.apply and rename_report.renamed:
             # The page MOVED. Retarget the body migration at its new path
@@ -1153,14 +1155,14 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     # `plan_pii_migration` never calls the seam at all and writes nothing
     # (not even a log row) for a preview that is never written to disk.
     attribution_context = (
-        pii_attribution.build_attribution_context(knowledge_root, config)
+        pii_attribution.build_attribution_context(store, config)
         if args.apply
         else None
     )
     plan = plan_pii_migration(
         page_path,
         config,
-        knowledge_root,
+        store,
         allowlist=allowlist,
         attribution_context=attribution_context,
     )
@@ -1175,7 +1177,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
         if renamed_this_run:
             # The rename still wrote; its index step is owed regardless of
             # whether the body pass found anything.
-            _post_apply_index_step(args, knowledge_root, config)
+            _post_apply_index_step(args, store, config)
         return 0
 
     # athenaeum#1108: a record already at plan.excluded_page_path means this run
@@ -1197,7 +1199,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
         sys.stdout.write(plan.rewritten_page_text or "")
         print(f"\n--- {record_label} excluded contact record ---")
         sys.stdout.write(plan.excluded_page_text or "")
-        _scrub_merge_sidecar(knowledge_root, plan.emails + plan.phones, apply=False)
+        _scrub_merge_sidecar(store, plan.emails + plan.phones, apply=False)
         return 0
 
     if plan.excluded_record_conflicts:
@@ -1206,16 +1208,17 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     _apply_plan(plan, attribution_context=attribution_context)
     print(f"migrated PII off {page_path}\n{summary}")
-    _scrub_merge_sidecar(knowledge_root, plan.emails + plan.phones, apply=True)
-    _post_apply_index_step(args, knowledge_root, config)
+    _scrub_merge_sidecar(store, plan.emails + plan.phones, apply=True)
+    _post_apply_index_step(args, store, config)
     return 0
 
 
-def _resolve_bulk_pages(args: argparse.Namespace, wiki_root: Path) -> list[Path]:
+def _resolve_bulk_pages(args: argparse.Namespace, store: storage.StoreArg) -> list[Path]:
     """Resolve the target page set for --all / --glob (materialized for a total)."""
+    knowledge_store = storage.merge_legacy(store).store
     if args.glob is not None:
-        return list(iter_glob_pages(wiki_root, args.glob))
-    return list(iter_entity_pages(wiki_root))
+        return list(iter_glob_pages(knowledge_store, args.glob))
+    return list(iter_entity_pages(knowledge_store))
 
 
 def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
@@ -1230,6 +1233,8 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
+    # The knowledge root; an apply opens its store below, a dry run opens none.
+    store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
@@ -1243,7 +1248,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
 
     # issue athenaeum#1275: same allowlist consultation as the single-page path —
     # see _load_migrate_pii_allowlist for the missing-vs-malformed distinction.
-    allowlist = _load_migrate_pii_allowlist(wiki_root)
+    allowlist = _load_migrate_pii_allowlist(store)
     if allowlist is None:
         return 1
 
@@ -1267,7 +1272,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    pages = _resolve_bulk_pages(args, wiki_root)
+    pages = _resolve_bulk_pages(args, store)
 
     # athenaeum#745: --rename-only runs the rename slice over the SAME target set and
     # skips the body-text migration entirely. This is the whole point of the
@@ -1275,9 +1280,9 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     # body migration would redact real prose (the athenaeum#691 failure mode), so the
     # rename must be applicable without it.
     if getattr(args, "rename_only", False):
-        report = _run_rename_slice(args, wiki_root, config, knowledge_root, pages)
+        report = _run_rename_slice(args, store, config, pages)
         if args.apply and report.renamed:
-            _post_apply_index_step(args, knowledge_root, config)
+            _post_apply_index_step(args, store, config)
         return 0
 
     total = len(pages)
@@ -1293,7 +1298,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     # per-deployment HMAC key file and re-scan the entity index per page
     # over an 11.5k-page sweep.
     attribution_context = (
-        pii_attribution.build_attribution_context(knowledge_root, config)
+        pii_attribution.build_attribution_context(store, config)
         if args.apply
         else None
     )
@@ -1315,7 +1320,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             plan = plan_pii_migration(
                 page_path,
                 config,
-                knowledge_root,
+                store,
                 allowlist=allowlist,
                 attribution_context=attribution_context,
             )
@@ -1358,7 +1363,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         f"{records} excluded contact record(s) to create; "
         f"{total_emails} email(s), {total_phones} phone(s)."
     )
-    _scrub_merge_sidecar(knowledge_root, migrated_values, apply=args.apply)
+    _scrub_merge_sidecar(store, migrated_values, apply=args.apply)
     if name_pii_excluded and not getattr(args, "rename_name_email", False):
         # The name-is-an-email population (athenaeum#502): EXCLUDED from this automatic
         # path (renaming breaks slugs/edges) and handled in a separate slice
@@ -1406,14 +1411,12 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
         # athenaeum#505's name-is-an-email carve-out, scoped to the same target set as
         # the body migration above (athenaeum#745 — previously this was skipped
         # entirely under --glob and always ran corpus-wide under --all).
-        rename_report = _run_rename_slice(
-            args, wiki_root, config, knowledge_root, pages
-        )
+        rename_report = _run_rename_slice(args, store, config, pages)
 
     if not args.apply and affected:
         print("re-run with --apply to write the changes.")
     if args.apply and (affected or (rename_report and rename_report.renamed)):
-        _post_apply_index_step(args, knowledge_root, config)
+        _post_apply_index_step(args, store, config)
     return 1 if conflicted else 0
 
 

@@ -97,6 +97,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
@@ -110,7 +111,6 @@ from athenaeum.storage import (
     Repository,
     StoreKey,
     dir_view,
-    facade_for,
     has_repository,
     local,
     put_undo_for_path,
@@ -156,10 +156,12 @@ def _repository_at(root: Path) -> Repository | None:
 
 
 def _put_undo_copies(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     rel_paths: list[str],
     config: dict[str, Any] | None,
     cache_dir: Path | str | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """Copy each of *rel_paths* into the shared undo area; an error message on failure.
 
@@ -173,13 +175,14 @@ def _put_undo_copies(
     """
     from athenaeum.storage import load_config, open_facade
 
-    base = os.path.abspath(knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    base = os.path.abspath(storage.legacy_path(res, "knowledge_root"))
     error: str | None = None
-    store = open_facade(config if config is not None else load_config(Path(base)), Path(base))
+    opened = open_facade(config if config is not None else load_config(Path(base)), Path(base))
     try:
         for rel in rel_paths:
             try:
-                put_undo_for_path(store, os.path.join(base, rel), cache_dir=cache_dir)
+                put_undo_for_path(opened, os.path.join(base, rel), cache_dir=cache_dir)
             except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the page
                 error = (
                     f"{rel}: undo copy could not be written ({type(exc).__name__}): {exc} "
@@ -187,7 +190,7 @@ def _put_undo_copies(
                 )
                 break
     finally:
-        del store
+        del opened
         gc.collect()
     return error
 
@@ -260,19 +263,23 @@ class SweepLedgerRecord:
         }
 
 
-def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
+def discover_daily_bucket_pages(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[Path]:
     """Return sorted wiki pages carrying ``bucket: daily`` in frontmatter.
 
     Shallow scan (mirrors :mod:`athenaeum.auto_memory_prune`'s ``wiki/*.md``
     convention) — the underscore-prefixed operational subtree
     (``_pending_questions.md`` etc.) is never a candidate.
     """
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return []
     candidates: list[Path] = []
     for found in view.files.list("", recursive=False, pattern="*.md"):
-        path = wiki_root / found.key.name
+        path = wiki_path / found.key.name
         if path.name.startswith("_"):
             continue
         try:
@@ -286,10 +293,11 @@ def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
 
 
 def build_sweep_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     as_of: date | None = None,
-    knowledge_root: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
     config: dict[str, Any] | None = None,
 ) -> SweepReport:
     """Classify every ``bucket: daily`` page into kill vs retained (issue athenaeum#904, AC6).
@@ -323,7 +331,7 @@ def build_sweep_report(
 
     Requires a real off-corpus surface to route to
     (:func:`athenaeum.off_corpus.off_corpus_store` against *knowledge_root*,
-    default ``wiki_root.parent``, and *config*) — when none is configured
+    default the parent of the wiki directory, and *config*) — when none is configured
     (the common case today), pack consultation is skipped entirely and this
     function's behavior is BYTE-IDENTICAL to before this issue: no existing
     write path stamps ``data_class`` yet, so this gate does not fire on any
@@ -334,19 +342,25 @@ def build_sweep_report(
     """
     from athenaeum.off_corpus import off_corpus_store
 
-    kroot = knowledge_root if knowledge_root is not None else wiki_root.parent
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    if knowledge_root is not None:
+        kres = storage.merge_legacy(None, knowledge_root=knowledge_root)
+        kroot = storage.legacy_path(kres, "knowledge_root")
+    else:
+        kroot = wiki_path.parent
     off_corpus_configured = off_corpus_store(config, kroot) is not None
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
     report = SweepReport()
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(wiki_path)
     except RelevancePolicyError as exc:
         # Fail closed: with an unreadable policy nothing may be proposed for removal.
         report.errors.append(f"relevance policy invalid - nothing swept: {exc}")
         return report
-    for path in discover_daily_bucket_pages(wiki_root):
+    for path in discover_daily_bucket_pages(wiki_path):
         report.scanned += 1
         try:
             text = _read_text(path)
@@ -481,9 +495,10 @@ class TwoCommitArchiveResult:
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
 def archive_via_two_commit_git_rm(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     rel_paths: list[str],
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     snapshot_message: str,
     archive_message: str,
     before_remove: Callable[[str], str | None] | None = None,
@@ -528,11 +543,13 @@ def archive_via_two_commit_git_rm(
     result = TwoCommitArchiveResult()
     if not rel_paths:
         return result
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
 
     # The undo copy first, on every medium (athenaeum#3618): nothing is snapshotted,
     # ledgered or removed until every page has a copy in the shared undo area, and a
     # copy that cannot be written leaves every page where it is.
-    undo_error = _put_undo_copies(knowledge_root, rel_paths, config, cache_dir)
+    undo_error = _put_undo_copies(res.store, rel_paths, config, cache_dir)
     if undo_error is not None:
         log.error("archive: %s", undo_error)
         result.errors.append(undo_error)
@@ -540,7 +557,7 @@ def archive_via_two_commit_git_rm(
 
     # A git store keeps its own history as well (the medium's backup); it is no longer
     # the gate. A store with no repository has no snapshot and no recovering commit.
-    repo = _repository_at(knowledge_root)
+    repo = _repository_at(knowledge_path)
     recovering_sha = ""
     if repo is not None:
         try:
@@ -588,7 +605,7 @@ def archive_via_two_commit_git_rm(
     # snapshot does not hold (a held raw file) is still removed: the undo copy above
     # holds it, so history is not what makes the removal safe.
     removed = 0
-    view = dir_view(knowledge_root)
+    view = dir_view(knowledge_path)
     try:
         for rel in rel_paths:
             view.files.delete(rel)
@@ -627,9 +644,10 @@ def archive_via_two_commit_git_rm(
 
 
 def _apply_off_corpus_routing(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     report: SweepReport,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, Any] | None = None,
 ) -> None:
     """Move each ``report.routed_off_corpus`` candidate off-corpus, then
@@ -651,8 +669,10 @@ def _apply_off_corpus_routing(
 
     from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
 
-    store = off_corpus_store(config, knowledge_root)
-    if store is None:
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    off_store = off_corpus_store(config, knowledge_path)
+    if off_store is None:
         # Config changed between build_sweep_report and apply_sweep (or a
         # caller built the report by hand) — refuse rather than doing
         # anything destructive with nowhere to route to.
@@ -663,17 +683,17 @@ def _apply_off_corpus_routing(
     adapter = off_corpus_adapter(config)
     assert adapter is not None  # off_corpus_store already returned non-None
 
-    repo = _repository_at(knowledge_root)
+    repo = _repository_at(knowledge_path)
     if repo is None:
         msg = (
-            f"no .git in {knowledge_root} - refusing to sweep (archival is "
+            f"no .git in {knowledge_path} - refusing to sweep (archival is "
             "git-only for recoverability, issue athenaeum#904 AC7)"
         )
         log.warning("decay-sweep: %s", msg)
         report.errors.append(msg)
         return
 
-    kr = local.probe(knowledge_root).resolved
+    kr = local.probe(knowledge_path).resolved
     pairs: list[tuple[SweepCandidate, str]] = []
     for cand in report.routed_off_corpus:
         try:
@@ -729,7 +749,7 @@ def _apply_off_corpus_routing(
         return
     rel_paths = [rel for _, rel in pairs]
     for rel in rel_paths:
-        store.put(StoreKey(surface=adapter.name, key=rel), contents[rel])
+        off_store.put(StoreKey(surface=adapter.name, key=rel), contents[rel])
 
     # Ledger write BEFORE removal from the ordinary corpus (same fail-closed
     # ordering as the kill-list flow's issue athenaeum#969 AC1 discipline).
@@ -745,7 +765,7 @@ def _apply_off_corpus_routing(
         for cand, rel in pairs
     ]
     try:
-        write_sweep_ledger(ledger_records, store=facade_for(knowledge_root, config))
+        write_sweep_ledger(ledger_records, store=res.store)
     except Exception as exc:  # noqa: BLE001 — must abort routing, never proceed past it
         msg = (
             f"sweep-ledger write failed ({type(exc).__name__}): {exc} - "
@@ -776,9 +796,10 @@ def _apply_off_corpus_routing(
 
 
 def apply_sweep(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     report: SweepReport,
     *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | str | None = None,
 ) -> SweepReport:
@@ -795,8 +816,7 @@ def apply_sweep(
 
     Issue athenaeum#969 AC1: between Commit A and Commit B, this function
     writes one durable ledger record per kill-list page
-    (:func:`write_sweep_ledger`, into the store of *knowledge_root*, opened with
-    *config* by :func:`athenaeum.storage.facade_for`) and REFUSES to run Commit B —
+    (:func:`write_sweep_ledger`, into the *store* the sweep was given) and REFUSES to run Commit B —
     the actual removal — when that write fails. On a store with no repository the
     record's ``recovering_commit`` is the empty string (the row format is unchanged).
 
@@ -809,16 +829,16 @@ def apply_sweep(
     through to that routing only; the kill-list archive below does not
     consult retention packs at all (see :func:`build_sweep_report`).
     """
-    _apply_off_corpus_routing(knowledge_root, report, config=config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    _apply_off_corpus_routing(res.store, report, config=config)
 
     if not report.kill:
         log.info("decay-sweep: kill-list empty - nothing to archive")
         return report
 
-    kr = local.probe(knowledge_root).resolved
-    from athenaeum.storage import content_reader_for
-
-    reader = content_reader_for(knowledge_root, config)
+    kr = local.probe(knowledge_path).resolved
+    reader = res.store.content_reader()
     pairs: list[tuple[SweepCandidate, str]] = []
     # Issue athenaeum#2217: a swept page's uid must be read from its OWN
     # frontmatter BEFORE it is removed — it is gone afterwards, and
@@ -862,7 +882,7 @@ def apply_sweep(
             for cand, rel in pairs
         ]
         try:
-            write_sweep_ledger(ledger_records, store=facade_for(knowledge_root, config))
+            write_sweep_ledger(ledger_records, store=res.store)
         except Exception as exc:  # noqa: BLE001 — must abort archival, never proceed past it
             msg = (
                 f"sweep-ledger write failed ({type(exc).__name__}): {exc} - "
@@ -873,7 +893,7 @@ def apply_sweep(
         return None
 
     archive_result = archive_via_two_commit_git_rm(
-        knowledge_root,
+        res.store,
         rel_paths,
         snapshot_message=(
             f"chore(decay-sweep): provenance snapshot before archiving "
@@ -903,7 +923,7 @@ def apply_sweep(
             swept_uid = uid_by_path.get(cand.path)
             if swept_uid:
                 settle_removed_uid_records_after_removal(
-                    knowledge_root,
+                    knowledge_path,
                     swept_uid,
                     successor_uid=None,
                     reason=REASON_PAGE_REMOVED,

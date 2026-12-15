@@ -130,7 +130,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from athenaeum import schema_migrations
+from athenaeum import schema_migrations, storage
 from athenaeum.clock import now_iso
 from athenaeum.models import TokenUsage, cache_usage_counts, parse_frontmatter, render_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
@@ -779,11 +779,19 @@ def audit_pages_via_batch(
 # --------------------------------------------------------------------------- #
 
 
-def discover_wiki_pages(wiki_root: Path) -> list[Path]:
+def discover_wiki_pages(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[Path]:
     """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded."""
-    listed = dir_view(wiki_root).pages.list(hidden=True)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    listed = dir_view(wiki_dir).pages.list(hidden=True)
     return sorted(
-        wiki_root / m.key.name for m in listed if not m.key.name.rpartition("/")[2].startswith("_")
+        wiki_dir / m.key.name for m in listed if not m.key.name.rpartition("/")[2].startswith("_")
     )
 
 
@@ -881,7 +889,13 @@ def _stratified_sample(
     return selected
 
 
-def identity_key(path: Path, meta: dict[str, Any], wiki_root: Path) -> str:
+def identity_key(
+    path: Path,
+    meta: dict[str, Any],
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str:
     """The audit identity for one page (issue athenaeum#1667 Decision 3).
 
     ``uid`` when present and non-blank; otherwise the page's
@@ -891,11 +905,15 @@ def identity_key(path: Path, meta: dict[str, Any], wiki_root: Path) -> str:
     auto-memory pages) and NOT ``cluster_id`` (shared by every member of a
     cluster) — see the issue's own "why not the obvious alternatives".
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     uid_value = meta.get("uid")
     if isinstance(uid_value, str) and uid_value.strip():
         return uid_value.strip()
     try:
-        return local.probe(path).resolved.relative_to(local.probe(wiki_root).resolved).as_posix()
+        return local.probe(path).resolved.relative_to(local.probe(wiki_dir).resolved).as_posix()
     except ValueError:  # pragma: no cover - defensive: path outside wiki_root
         return path.name
 
@@ -912,12 +930,20 @@ def _is_auto_memory_eligible(meta: dict[str, Any]) -> bool:
     return meta.get("type") == "auto-memory" and not _is_retired(meta)
 
 
-def _collect_eligible_pages(wiki_root: Path) -> list[tuple[Path, dict[str, Any], str]]:
+def _collect_eligible_pages(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[tuple[Path, dict[str, Any], str]]:
     """Every page under *wiki_root* eligible for audit: a ``uid:`` page, or
     a non-retired ``type: auto-memory`` page (issue athenaeum#1667 Decision 3).
     Frontmatter-less/unparseable pages are silently excluded."""
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     pages: list[tuple[Path, dict[str, Any], str]] = []
-    for path in discover_wiki_pages(wiki_root):
+    for path in discover_wiki_pages(wiki_dir):
         text = _read(path)
         if text is None:
             continue
@@ -939,7 +965,9 @@ def _normalize_body(body: str) -> str:
 def _find_duplicate_reasons(
     selected: list[tuple[Path, dict[str, Any], str]],
     all_eligible: list[tuple[Path, dict[str, Any], str]],
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, str]:
     """identity -> "duplicate of <other identity>" for a *selected* page
     whose whitespace-normalised body exactly matches another ELIGIBLE page
@@ -950,19 +978,23 @@ def _find_duplicate_reasons(
     duplicates. With more than one peer, the lexicographically smallest
     identity is named, for seed-independent determinism.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     by_norm: dict[str, list[str]] = {}
     for path, meta, body in all_eligible:
         norm = _normalize_body(body)
         if not norm:
             continue
-        by_norm.setdefault(norm, []).append(identity_key(path, meta, wiki_root))
+        by_norm.setdefault(norm, []).append(identity_key(path, meta, wiki_dir))
 
     reasons: dict[str, str] = {}
     for path, meta, body in selected:
         norm = _normalize_body(body)
         if not norm:
             continue
-        own = identity_key(path, meta, wiki_root)
+        own = identity_key(path, meta, wiki_dir)
         peers = sorted(k for k in by_norm.get(norm, []) if k != own)
         if peers:
             reasons[own] = f"duplicate of {peers[0]}"
@@ -1120,12 +1152,13 @@ def _apply_transitory_class(
 
 
 def select_audit_pages(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     limit: int | None = None,
     sample: int | None = None,
     seed: int = 0,
     uids: list[str] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[tuple[Path, dict[str, Any], str]]:
     """Return ``[(path, meta, body), ...]`` for pages eligible for audit.
 
@@ -1140,12 +1173,16 @@ def select_audit_pages(
     ``type: auto-memory`` page (issue athenaeum#1667 Decision 3) — *uids*
     matches either kind of page via :func:`identity_key`.
     """
-    all_pages = _collect_eligible_pages(wiki_root)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    all_pages = _collect_eligible_pages(wiki_dir)
 
     if uids is not None:
         wanted = set(uids)
         candidates = [
-            item for item in all_pages if identity_key(item[0], item[1], wiki_root) in wanted
+            item for item in all_pages if identity_key(item[0], item[1], wiki_dir) in wanted
         ]
     elif sample is not None:
         pairs = _stratified_sample([(p, m) for p, m, _b in all_pages], sample, seed)
@@ -1260,7 +1297,7 @@ class AuditReport:
 
 
 def build_audit_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     client: Any = None,
     model: str,
@@ -1274,6 +1311,7 @@ def build_audit_report(
     max_tokens: int = _AUDIT_MAX_TOKENS,
     run_usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> AuditReport:
     """Scan *wiki_root* and audit every selected page. Writes nothing.
 
@@ -1281,25 +1319,29 @@ def build_audit_report(
     run is exactly "call this function and print the report" — no code
     path unique to dry-run exists to drift from what apply sees.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     from athenaeum.config import resolve_audit_date_fill
 
     date_fill = resolve_audit_date_fill(config)
 
     report = AuditReport(used_batch=use_batch)
-    candidates = select_audit_pages(wiki_root, limit=limit, sample=sample, seed=seed, uids=uids)
+    candidates = select_audit_pages(wiki_dir, limit=limit, sample=sample, seed=seed, uids=uids)
     report.scanned = len(candidates)
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(wiki_dir)
     except RelevancePolicyError as exc:
         # The audit only recommends; retire-pages fails closed on a bad policy.
         log.warning("audit: relevance policy invalid, no pages treated as protected: %s", exc)
         policy = None
 
-    all_eligible = _collect_eligible_pages(wiki_root)
-    duplicate_reasons = _find_duplicate_reasons(candidates, all_eligible, wiki_root)
+    all_eligible = _collect_eligible_pages(wiki_dir)
+    duplicate_reasons = _find_duplicate_reasons(candidates, all_eligible, wiki_dir)
 
     def _finalize(verdict: AuditVerdict, meta: dict[str, Any], body: str) -> AuditVerdict:
         uid_value = meta.get("uid")
@@ -1361,7 +1403,7 @@ def build_audit_report(
 
     if use_batch:
         pages = [
-            (identity_key(path, meta, wiki_root), path, meta, body)
+            (identity_key(path, meta, wiki_dir), path, meta, body)
             for path, meta, body in candidates
         ]
         meta_by_identity = {identity: (meta, body) for identity, _p, meta, body in pages}
@@ -1372,7 +1414,7 @@ def build_audit_report(
             # `usage` alone. The per-page branch below omits it, matching
             # every pre-athenaeum#1147 / non-batch call site.
             _ceiling = spend.ceiling_tripped(
-                usage, provider=resolved_provider, config=config, wiki_root=wiki_root
+                usage, provider=resolved_provider, config=config, wiki_root=wiki_dir
             )
             if _ceiling is not None:
                 log.error(
@@ -1404,7 +1446,7 @@ def build_audit_report(
                 break
             verdict = audit_page(
                 client,
-                uid=identity_key(path, meta, wiki_root),
+                uid=identity_key(path, meta, wiki_dir),
                 path=path,
                 meta=meta,
                 body=body,
@@ -1431,7 +1473,7 @@ def build_audit_report(
             provider=resolved_provider,
             files_processed=len(report.audited),
             config=config,
-            wiki_root=wiki_root,
+            wiki_root=wiki_dir,
         )
 
     return report
@@ -1538,7 +1580,12 @@ def apply_verdict_to_meta(meta: dict[str, Any], verdict: AuditVerdict) -> tuple[
     return filled, undeterminable
 
 
-def apply_audit_report(report: AuditReport, wiki_root: Path) -> int:
+def apply_audit_report(
+    report: AuditReport,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> int:
     """Write every successful verdict in *report*. Returns files-changed count.
 
     Re-reads each page at write time (not trusting the scan) and re-checks
@@ -1551,9 +1598,13 @@ def apply_audit_report(report: AuditReport, wiki_root: Path) -> int:
     by another writer between scan and apply is silently skipped, never
     clobbered.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     changed = 0
     for verdict in report.audited:
-        if _apply_verdict(verdict, wiki_root):
+        if _apply_verdict(verdict, wiki_dir):
             changed += 1
     return changed
 
@@ -1562,13 +1613,22 @@ def apply_audit_report(report: AuditReport, wiki_root: Path) -> int:
 _APPLY_ATTEMPTS = 3
 
 
-def _apply_verdict(verdict: AuditVerdict, wiki_root: Path) -> bool:
+def _apply_verdict(
+    verdict: AuditVerdict,
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> bool:
     """Write one verdict; ``True`` only when a write landed.
 
     The page is read at a version and written back only at that version. When
     another writer replaced it in between, the plan is rebuilt from a fresh
     read (every check re-run against what is on disk now) rather than replayed.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     for _ in range(_APPLY_ATTEMPTS):
         read = _read_page(verdict.path)
         if read is None:
@@ -1578,7 +1638,7 @@ def _apply_verdict(verdict: AuditVerdict, wiki_root: Path) -> bool:
         if not meta:
             return False
 
-        current_identity = identity_key(verdict.path, meta, wiki_root)
+        current_identity = identity_key(verdict.path, meta, wiki_dir)
         if current_identity != verdict.uid:
             return False
 

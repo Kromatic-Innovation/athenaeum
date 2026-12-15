@@ -247,6 +247,9 @@ def run_checks(
 
 #: What a storage call on a file can raise short of a bug: the filesystem, a refusal by the
 #: local face or a backend, and a name the view will not take.
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
 _STORAGE_ERRORS = (
     OSError,
     storage.local.LocalRefusal,
@@ -267,15 +270,17 @@ def _read_text(path: Path | str) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _write_text(path: Path, text: str) -> None:
-    """Replace the file at *path* with *text* (an existing file keeps its mode)."""
-    storage.write_file(path, text.encode("utf-8"))
-
-
-def _pages_at_uid(root: Path, uid: str) -> list[Path]:
+def _pages_at_uid(
+    store: storage.StoreArg | None,
+    uid: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[Path]:
     """Every page of the store whose file stem is the uid or ``<uid>-<slug>``."""
     found: list[Path] = []
     try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        root = storage.legacy_path(res, "wiki_root")
         for meta in storage.dir_view(root).pages.list(hidden=True):
             name = meta.key.name
             parts = name.split("/")
@@ -283,7 +288,7 @@ def _pages_at_uid(root: Path, uid: str) -> list[Path]:
                 continue
             stem = parts[-1][: -len(".md")]
             if stem == uid or stem.startswith(uid + "-"):
-                found.append(Path(root) / name)
+                found.append(root / name)
     except _STORAGE_ERRORS:
         return found
     return found
@@ -343,7 +348,7 @@ def _show(msg: RaiseMessage, intake_note: str) -> str:
 
 
 def _file_held(
-    knowledge_root: Path,
+    queue_store: storage.StoreArg | None,
     target_store_id: str,
     *,
     reason: str,
@@ -352,6 +357,7 @@ def _file_held(
     asserter: Any,
     uid: str | None = None,
     location: str = "",
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict:
     """File a ``raise_held`` decision: the reason, and (when the message parsed)
     the uid, the ids and the waiting message itself, so the decision can be
@@ -371,13 +377,14 @@ def _file_held(
             "uid is free."
         )
     return file_decision(
-        knowledge_root,
+        queue_store,
         store_id=target_store_id,
         question=question,
         kind=DECISION_KIND_HELD,
         mounts=mounts,
         asserter=asserter,
         detail=detail,
+        knowledge_root=knowledge_root,
     )
 
 
@@ -396,8 +403,8 @@ def _intake_note(declaration: Any, msg: RaiseMessage) -> tuple[bool, str]:
 
 
 def submit_raise(
-    knowledge_root: Path,
-    record: object,
+    queue_store: storage.StoreArg | None = None,
+    record: object = _MISSING,
     *,
     target_store_id: str,
     target_root: Path,
@@ -405,6 +412,7 @@ def submit_raise(
     location: str,
     mounts: Any = None,
     asserter: Any = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Outcome:
     """Run the rule checks on a waiting ``raise`` message and file the decision.
 
@@ -416,6 +424,8 @@ def submit_raise(
     A message (of any kind) for a ``raise_id`` that is already rejected is
     dropped by rule: recorded, no decision (status ``dropped``).
     """
+    if record is _MISSING:
+        raise TypeError("submit_raise() missing the required argument: 'record'")
     parsed = parse_message(record)
     if isinstance(parsed, Fallthrough) or (
         parsed.kind != KIND_RAISE
@@ -423,8 +433,8 @@ def submit_raise(
     ):
         # No ids to record against: it goes up the ladder as a decision alone.
         decision = _file_held(
-            knowledge_root, target_store_id, reason="unparseable", msg=None,
-            mounts=mounts, asserter=asserter,
+            queue_store, target_store_id, reason="unparseable", msg=None,
+            mounts=mounts, asserter=asserter, knowledge_root=knowledge_root,
         )
         return Outcome(HELD, "unparseable", decision)
     msg = parsed
@@ -461,14 +471,15 @@ def submit_raise(
             disposition=DISPOSITION_HELD, reason=reason,
         )
         decision = _file_held(
-            knowledge_root, target_store_id, reason=reason, msg=msg,
+            queue_store, target_store_id, reason=reason, msg=msg,
             mounts=mounts, asserter=asserter, uid=uid, location=location,
+            knowledge_root=knowledge_root,
         )
         return Outcome(HELD, reason, decision, row, uid)
 
     _, note = _intake_note(declaration, msg)
     decision = file_decision(
-        knowledge_root,
+        queue_store,
         store_id=target_store_id,
         question=_show(msg, note),
         kind=DECISION_KIND_RAISE,
@@ -478,6 +489,7 @@ def submit_raise(
             "message": _message_dict(msg),
             "location": location,
         },
+        knowledge_root=knowledge_root,
     )
     row = _record(
         store, msg, target_store_id, location,

@@ -70,9 +70,9 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
-from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, cast
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_cache_dir,
     resolve_drop_log,
@@ -388,12 +388,13 @@ def _clamped_flag_bytes(warn_bytes: int, flag_bytes: int) -> int:
 
 
 def scan_page_backlog(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     warn_bytes: int | None = None,
     flag_bytes: int | None = None,
     threshold_chars: int,
     ceiling_chars: int,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> PageSizeWalk:
     """ONE walk of ``wiki/*.md`` producing BOTH page-size reports (issue
     athenaeum#2536 AC3).
@@ -415,6 +416,10 @@ def scan_page_backlog(
     :func:`athenaeum.page_recompile.sort_candidates`, identical to the
     standalone scan's.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     bucket_bytes = warn_bytes is not None and flag_bytes is not None
     if warn_bytes is not None and flag_bytes is not None:
         flag_bytes = _clamped_flag_bytes(warn_bytes, flag_bytes)
@@ -422,12 +427,12 @@ def scan_page_backlog(
     pages_flag: list[tuple[str, int]] = []
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
-    if not dir_view(wiki_root).present():
+    if not dir_view(wiki_dir).present():
         return PageSizeWalk(pages_warn, pages_flag, CandidateScan((), ()))
-    for page_name in _top_level_page_names(wiki_root):
-        fpath = wiki_root / page_name
+    for page_name in _top_level_page_names(wiki_dir):
+        fpath = wiki_dir / page_name
         try:
-            text = _top_level_page_text(wiki_root, page_name)
+            text = _top_level_page_text(wiki_dir, page_name)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             # The candidate scan REPORTS an unreadable page (athenaeum#2534
             # AC2) where the byte buckets silently skip it; preserve both
@@ -463,7 +468,8 @@ def build_page_recompile_backlog(
     *,
     threshold_chars: int,
     ceiling_chars: int,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, object]:
     """The issue athenaeum#2536 backlog block, as one JSON-native dict.
 
@@ -520,7 +526,7 @@ def build_page_recompile_backlog(
     }
     for field in PAGE_RECOMPILE_PENDING_FIELDS:
         block[field] = None
-    if wiki_root is not None:
+    if store is not None or wiki_root is not None:
         # Issue athenaeum#2547 AC9. Wrapped: the backlog block is a status
         # read, and a torn or unreadable ledger must degrade to "not
         # available" rather than break `athenaeum status`.
@@ -531,17 +537,23 @@ def build_page_recompile_backlog(
                 plans_awaiting_approval,
             )
 
-            block["plans_awaiting_approval"] = plans_awaiting_approval(wiki_root)
-            block["nights_since_progress"] = nights_since_progress(wiki_root)
-            block["applied_last_7_days"] = applied_last_7_days(wiki_root)
+            wiki_dir = storage.legacy_path(
+                storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+                "wiki_root",
+            )
+            block["plans_awaiting_approval"] = plans_awaiting_approval(wiki_dir)
+            block["nights_since_progress"] = nights_since_progress(wiki_dir)
+            block["applied_last_7_days"] = applied_last_7_days(wiki_dir)
         except Exception as exc:  # noqa: BLE001 - status must never raise
             log.debug("page-recompile queue counts unavailable: %s", exc)
     return block
 
 
 def scan_unmarked_sentences(
-    wiki_root: Path,
+    store: storage.StoreArg,
     max_ratio: float,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[tuple[str, int, int]]:
     """Wiki pages whose uncited-prose ratio exceeds *max_ratio* (issue athenaeum#1730).
 
@@ -557,13 +569,17 @@ def scan_unmarked_sentences(
     prose sentences at all is never flagged: nothing to cite is not the same
     condition as cited nothing.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
     out: list[tuple[str, int, int]] = []
-    if not dir_view(wiki_root).present():
+    if not dir_view(wiki_dir).present():
         return out
-    for page_name in _top_level_page_names(wiki_root):
-        fpath = wiki_root / page_name
+    for page_name in _top_level_page_names(wiki_dir):
+        fpath = wiki_dir / page_name
         try:
-            text = _top_level_page_text(wiki_root, page_name)
+            text = _top_level_page_text(wiki_dir, page_name)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, body = parse_frontmatter(text)
@@ -576,16 +592,33 @@ def scan_unmarked_sentences(
     return out
 
 
-def _top_level_page_names(wiki_root: Path) -> list[str]:
+def _top_level_page_names(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[str]:
     """Sorted names of the pages directly inside *wiki_root* (no sub-directories)."""
-    listed = dir_view(wiki_root).pages.list()
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    listed = dir_view(wiki_dir).pages.list()
     return sorted(m.key.name for m in listed if "/" not in m.key.name)
 
 
-def _top_level_page_text(wiki_root: Path, name: str) -> str:
+def _top_level_page_text(
+    store: storage.StoreArg,
+    name: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str:
     """The text of one top-level page; ``OSError`` when it is gone, ``UnicodeDecodeError`` when
     it is not UTF-8 (what ``Path.read_text`` raised)."""
-    data = dir_view(wiki_root).pages.read(name)
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
+        "wiki_root",
+    )
+    data = dir_view(wiki_dir).pages.read(name)
     if data is None:
         raise FileNotFoundError(name)
     return data.decode("utf-8")
@@ -631,20 +664,28 @@ def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def status(knowledge_root: Path) -> StatusInfo:
+def status(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> StatusInfo:
     """Gather status information about a knowledge base."""
-    wiki_root = knowledge_root / "wiki"
-    raw_root = knowledge_root / "raw"
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
+    wiki_root = knowledge_dir / "wiki"
+    raw_root = knowledge_dir / "raw"
 
     # Resolved once and reused (the page-size thresholds below read it too).
-    config = load_config(knowledge_root)
+    config = load_config(knowledge_dir)
 
     # Raw files pending. Issue athenaeum#843: pass `config` so an operator's
     # `librarian.non_intake_sources` exclusions are honoured here too — a
     # backlog count that included dirs the librarian will never process would
     # report work that is never going to drain.
     raw_files = discover_raw_files(
-        raw_root, config, reader=content_reader_for(knowledge_root, config)
+        raw_root, config, reader=content_reader_for(knowledge_dir, config)
     )
     raw_pending = len(raw_files)
 
@@ -712,8 +753,8 @@ def status(knowledge_root: Path) -> StatusInfo:
     # Last git commit
     last_commit_date = ""
     last_commit_message = ""
-    if has_repository(knowledge_root):
-        handle = repository(knowledge_root)
+    if has_repository(knowledge_dir):
+        handle = repository(knowledge_dir)
         head = None
         try:
             head = None if handle is None else handle.head_info()
@@ -771,7 +812,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         page_walk.recompile,
         threshold_chars=threshold_chars,
         ceiling_chars=ceiling_chars,
-        wiki_root=wiki_root,
+        store=wiki_root,
     )
 
     # Per-claim provenance post-check (issue athenaeum#1730). Same posture as the
@@ -875,7 +916,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         from athenaeum.clusters import resolve_cluster_output_path
         from athenaeum.merge import read_cluster_rows
 
-        cluster_report_path = resolve_cluster_output_path(knowledge_root, config)
+        cluster_report_path = resolve_cluster_output_path(knowledge_dir, config)
         if local.probe(cluster_report_path).is_file:
             rows = read_cluster_rows(cluster_report_path)
             snapshot: dict[str, int] = {}
@@ -1006,7 +1047,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         from athenaeum.storage import facade_for
 
         drop_log_enabled = resolve_drop_log(config)
-        _drop_store = facade_for(knowledge_root, config)
+        _drop_store = facade_for(knowledge_dir, config)
         _latest_run = latest_run_id(_drop_store)
         if _latest_run is not None:
             recent_drop_count = count_for_run(_drop_store, _latest_run)
@@ -1019,7 +1060,7 @@ def status(knowledge_root: Path) -> StatusInfo:
     try:
         from athenaeum.storage import route_target_summary
 
-        storage_routes = route_target_summary(config, knowledge_root)
+        storage_routes = route_target_summary(config, knowledge_dir)
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: storage-route summary skipped (%s): %s", type(exc).__name__, exc)
 

@@ -472,13 +472,13 @@ def find_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
-def removed_config_keys_in_file(knowledge_root: Path | None = None) -> list[tuple[str, str]]:
-    """:func:`find_removed_config_keys` over *knowledge_root*'s ``athenaeum.yaml``.
+def removed_config_keys_in_file(knowledge_dir: Path | None = None) -> list[tuple[str, str]]:
+    """:func:`find_removed_config_keys` over *knowledge_dir*'s ``athenaeum.yaml``.
 
     Same file resolution as ``athenaeum.storage.load_config``; a missing or unreadable file
     yields ``[]``. Logs nothing (``load_config`` already logs).
     """
-    root = knowledge_root if knowledge_root is not None else Path.home() / "knowledge"
+    root = knowledge_dir if knowledge_dir is not None else Path.home() / "knowledge"
     try:
         text = local.read_config(root)
         raw = yaml.safe_load(text) if text is not None else None
@@ -495,16 +495,16 @@ def format_removed_key_notice(key: str, reason: str) -> str:
     )
 
 
-def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
+def parse_config(text: str | None, knowledge_dir: Path) -> dict[str, Any]:
     """Parse athenaeum config *text* into the merged config dict.
 
-    *text* is the contents of *knowledge_root*/athenaeum.yaml, or ``None`` when
+    *text* is the contents of *knowledge_dir*/athenaeum.yaml, or ``None`` when
     there is no readable file. Returns defaults merged with any values found in
     *text*; text that is not valid YAML, or not a mapping, yields the defaults.
     Pure: reads nothing (``athenaeum.storage.load_config`` reads the file and
-    calls this). *knowledge_root* only names the file in log messages.
+    calls this). *knowledge_dir* only names the file in log messages.
     """
-    config_path = knowledge_root / "athenaeum.yaml"
+    config_path = knowledge_dir / "athenaeum.yaml"
     config: dict[str, Any] = {}
 
     if text is not None:
@@ -566,15 +566,15 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
     return result
 
 
-def _load_config_from_disk(knowledge_root: Path | None = None) -> dict[str, Any]:
-    """Read *knowledge_root*'s ``athenaeum.yaml`` and :func:`parse_config` it.
+def _load_config_from_disk(knowledge_dir: Path | None = None) -> dict[str, Any]:
+    """Read *knowledge_dir*'s ``athenaeum.yaml`` and :func:`parse_config` it.
 
     The in-module fallback for the resolvers below that take an optional
     pre-loaded config: this module cannot import ``athenaeum.storage``, so it
     keeps its own copy of the two-step read. Same result as
     ``athenaeum.storage.load_config``.
     """
-    root = knowledge_root if knowledge_root is not None else Path.home() / "knowledge"
+    root = knowledge_dir if knowledge_dir is not None else Path.home() / "knowledge"
     text: str | None = None
     try:
         text = local.read_config(root)
@@ -2786,7 +2786,7 @@ def resolve_drain_warn_days(config: dict[str, Any] | None) -> int:
 
 
 def resolve_reindex_full_rehash_max_age_days(
-    knowledge_root: Path,
+    knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> float:
     """Resolve the periodic full-re-hash backstop age in days (athenaeum#373, default 7).
@@ -2805,7 +2805,7 @@ def resolve_reindex_full_rehash_max_age_days(
     """
     default = 7.0
     if config is None:
-        config = _load_config_from_disk(knowledge_root)
+        config = _load_config_from_disk(knowledge_dir)
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -6308,8 +6308,8 @@ def render_dimensions_yaml_block(dimensions_config: list[dict[str, Any]]) -> str
     return body
 
 
-def write_dimensions_config(knowledge_root: Path, dimensions_config: list[dict[str, Any]]) -> Path:
-    """Write *dimensions_config* back into ``<knowledge_root>/athenaeum.yaml``'s
+def write_dimensions_config(knowledge_dir: Path, dimensions_config: list[dict[str, Any]]) -> Path:
+    """Write *dimensions_config* back into ``<knowledge_dir>/athenaeum.yaml``'s
     top-level ``dimensions:`` key (issue athenaeum#2016), surgically — every
     OTHER key and every comment elsewhere in the file is left byte-identical.
 
@@ -6337,8 +6337,8 @@ def write_dimensions_config(knowledge_root: Path, dimensions_config: list[dict[s
 
     build_registry(dimensions_config)  # fail loud before any write
 
-    config_path = Path(knowledge_root) / "athenaeum.yaml"
-    text = local.read_config(knowledge_root) or ""
+    config_path = Path(knowledge_dir) / "athenaeum.yaml"
+    text = local.read_config(knowledge_dir) or ""
     lines = text.splitlines(keepends=True)
     block = render_dimensions_yaml_block(dimensions_config)
 
@@ -6354,12 +6354,12 @@ def write_dimensions_config(knowledge_root: Path, dimensions_config: list[dict[s
         start, end = span
         new_text = "".join(lines[:start]) + block + "".join(lines[end:])
 
-    local.write_config(knowledge_root, new_text)
+    local.write_config(knowledge_dir, new_text)
     return config_path
 
 
 def write_owner_config(
-    knowledge_root: Path, *, uid: str, aliases: list[str] | None = None
+    knowledge_dir: Path, *, uid: str, aliases: list[str] | None = None
 ) -> bool:
     """Record ``owner.uid`` and union *aliases* into ``athenaeum.yaml``'s
     top-level ``owner:`` block (issue athenaeum#2652), surgically.
@@ -6376,7 +6376,7 @@ def write_owner_config(
     Returns ``True`` when the file was written, ``False`` when it already
     held everything asked for (nothing is written in that case).
     """
-    text = local.read_config(knowledge_root) or ""
+    text = local.read_config(knowledge_dir) or ""
     lines = text.splitlines(keepends=True)
     span = _find_top_level_block(lines, "owner")
 
@@ -6412,7 +6412,7 @@ def write_owner_config(
         new_text += block
     else:
         new_text = "".join(lines[: span[0]]) + block + "".join(lines[span[1] :])
-    local.write_config(knowledge_root, new_text)
+    local.write_config(knowledge_dir, new_text)
     return True
 
 
@@ -6426,7 +6426,7 @@ def _find_dimension_entry_index(entries: list[Any], dimension_name: str) -> int 
     return None
 
 
-def restore_operator_dimension(knowledge_root: Path, dimension_name: str) -> dict[str, Any]:
+def restore_operator_dimension(knowledge_dir: Path, dimension_name: str) -> dict[str, Any]:
     """Reverse a retirement end to end (issue athenaeum#2016): ``RETIRED`` ->
     ``BACKFILL`` on the registry entry, written back to ``athenaeum.yaml``.
 
@@ -6442,7 +6442,7 @@ def restore_operator_dimension(knowledge_root: Path, dimension_name: str) -> dic
         restore_dimension,
     )
 
-    cfg = _load_config_from_disk(knowledge_root)
+    cfg = _load_config_from_disk(knowledge_dir)
     entries = list(cfg.get("dimensions") or [])
     idx = _find_dimension_entry_index(entries, dimension_name)
     if idx is None:
@@ -6456,7 +6456,7 @@ def restore_operator_dimension(knowledge_root: Path, dimension_name: str) -> dic
     new_entry = dict(entries[idx])
     new_entry["state"] = restored.state
     entries[idx] = new_entry
-    write_dimensions_config(knowledge_root, entries)
+    write_dimensions_config(knowledge_dir, entries)
 
     return {"name": dimension_name, "state": restored.state}
 
@@ -6922,19 +6922,21 @@ def default_llm_provider_for_new_config() -> str:
     return "api"
 
 
-def write_default_config(knowledge_root: Path, *, history: str = "git") -> Path:
+def write_default_config(knowledge_dir: Path, *, history: str = "git") -> Path:
     """Write the default config file if it doesn't exist. Returns the path.
 
     ``history="none"`` (``athenaeum init --no-history``, athenaeum#3160) also
     writes an active ``storage.history: none`` block into the file it creates.
-    An existing file is never touched.
+    An existing file is never touched, except the minimal marker a store opening writes
+    (:data:`athenaeum.storage.local.STORE_MARKER_CONFIG`), which is replaced.
     """
-    config_path = knowledge_root / "athenaeum.yaml"
-    if not local.probe(knowledge_root).is_dir:
+    config_path = knowledge_dir / "athenaeum.yaml"
+    if not local.probe(knowledge_dir).is_dir:
         # ``write_config`` creates missing parents; this function never has
         # (it used ``Path.write_text``), so a missing root still fails loudly.
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(config_path))
-    if not local.probe(config_path).exists:
+    # The marker a store opening writes (athenaeum#3646) sets nothing: it is replaced.
+    if not local.probe(config_path).exists or local.is_config_marker(knowledge_dir):
         content = _DEFAULT_CONFIG_CONTENT.replace(
             "{{PRICING_YAML_BLOCK}}", _render_pricing_yaml_block()
         )
@@ -6960,18 +6962,18 @@ def write_default_config(knowledge_root: Path, *, history: str = "git") -> Path:
             )
         if history == "none":
             content = content.rstrip("\n") + "\n\nstorage:\n  history: none\n"
-        local.write_config(knowledge_root, content)
+        local.write_config(knowledge_dir, content)
     return config_path
 
 
 def resolve_extra_intake_roots(
-    knowledge_root: Path,
+    knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> list[Path]:
     """Resolve configured extra intake roots to absolute :class:`Path` values.
 
     Values under ``recall.extra_intake_roots`` that are relative are
-    resolved against ``knowledge_root``; absolute paths are passed through.
+    resolved against ``knowledge_dir``; absolute paths are passed through.
     Missing relative directories are dropped (with a warning) — a half-initialized
     knowledge base (no ``raw/auto-memory`` yet) should not break index
     rebuild. An absolute entry that is missing or is not a directory is an error
@@ -6981,7 +6983,7 @@ def resolve_extra_intake_roots(
     empty list when no extras are configured.
     """
     if config is None:
-        config = _load_config_from_disk(knowledge_root)
+        config = _load_config_from_disk(knowledge_dir)
 
     recall_cfg = config.get("recall") or {}
     raw_roots = recall_cfg.get("extra_intake_roots") or []
@@ -6994,7 +6996,7 @@ def resolve_extra_intake_roots(
             continue
         candidate = Path(item)
         if not candidate.is_absolute():
-            candidate = knowledge_root / candidate
+            candidate = knowledge_dir / candidate
         candidate = candidate.expanduser()
         found = local.probe(candidate)
         if found.is_dir:
@@ -7077,7 +7079,7 @@ def resolve_embedding_model(config: dict[str, Any] | None) -> str | None:
 
 
 def resolve_authority_manifest_path(
-    knowledge_root: Path,
+    knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> Path:
     """Resolve the authority manifest path (issue athenaeum#426).
@@ -7090,8 +7092,8 @@ def resolve_authority_manifest_path(
 
     - ``ATHENAEUM_AUTHORITY_MANIFEST`` env — explicit path (highest).
     - ``librarian.authority_manifest_path`` yaml — relative values are
-      resolved against ``knowledge_root``; absolute values pass through.
-    - default: ``<knowledge_root>/authority-manifest.yaml`` — a sibling of
+      resolved against ``knowledge_dir``; absolute values pass through.
+    - default: ``<knowledge_dir>/authority-manifest.yaml`` — a sibling of
       ``athenaeum.yaml`` at the knowledge root, following the same "config
       lives at the root of the knowledge tree" convention.
 
@@ -7111,10 +7113,10 @@ def resolve_authority_manifest_path(
             if isinstance(raw, str) and raw.strip():
                 candidate = Path(raw.strip()).expanduser()
                 if not candidate.is_absolute():
-                    candidate = knowledge_root / candidate
+                    candidate = knowledge_dir / candidate
                 return candidate
 
-    return knowledge_root / "authority-manifest.yaml"
+    return knowledge_dir / "authority-manifest.yaml"
 
 
 class StorageConfigError(ValueError):
@@ -7254,7 +7256,7 @@ def resolve_storage_intake_roots(
 
 
 def write_storage_intake_roots(
-    knowledge_root: Path, roots: Sequence[tuple[str, str]]
+    knowledge_dir: Path, roots: Sequence[tuple[str, str]]
 ) -> bool:
     """Record *roots* (``(link, target)`` pairs) as ``storage.intake_roots``, once.
 
@@ -7271,7 +7273,7 @@ def write_storage_intake_roots(
     nothing is written and :class:`StorageConfigError` says to add the entries by
     hand (a ``storage:`` section written in flow style, for example).
     """
-    text = local.read_config(knowledge_root) or ""
+    text = local.read_config(knowledge_dir) or ""
     before = (yaml.safe_load(text) if text.strip() else None) or {}
     if not isinstance(before, dict):
         raise StorageConfigError(
@@ -7327,7 +7329,7 @@ def write_storage_intake_roots(
         raise StorageConfigError(by_hand) from exc
     if after != expected:
         raise StorageConfigError(by_hand)
-    local.write_config(knowledge_root, new_text)
+    local.write_config(knowledge_dir, new_text)
     return True
 
 
@@ -8783,7 +8785,7 @@ def resolve_writer_identity_enforced(config: dict[str, Any] | None) -> bool:
 
 
 def resolve_writer_registry_path(
-    knowledge_root: Path,
+    knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> Path:
     """Resolve the writer registry path (issue athenaeum#2041).
@@ -8794,8 +8796,8 @@ def resolve_writer_registry_path(
 
     - ``ATHENAEUM_WRITER_REGISTRY`` env -- explicit path (highest).
     - ``librarian.writer_registry_path`` yaml -- relative values resolve
-      against ``knowledge_root``; absolute values pass through.
-    - default: ``<knowledge_root>/writer-registry.yaml``.
+      against ``knowledge_dir``; absolute values pass through.
+    - default: ``<knowledge_dir>/writer-registry.yaml``.
 
     Does not check for existence: a missing file is an empty registry. No
     seed in ``_DEFAULTS`` (issue athenaeum#231).
@@ -8811,14 +8813,14 @@ def resolve_writer_registry_path(
             if isinstance(raw, str) and raw.strip():
                 candidate = Path(raw.strip()).expanduser()
                 if not candidate.is_absolute():
-                    candidate = knowledge_root / candidate
+                    candidate = knowledge_dir / candidate
                 return candidate
 
-    return knowledge_root / "writer-registry.yaml"
+    return knowledge_dir / "writer-registry.yaml"
 
 
 def resolve_principals_path(
-    knowledge_root: Path,
+    knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> Path:
     """Resolve the principals registry path (issue athenaeum#3286).
@@ -8829,12 +8831,12 @@ def resolve_principals_path(
 
     - ``ATHENAEUM_PRINCIPALS`` env -- explicit path.
     - ``access.principals`` yaml -- relative values resolve against
-      ``knowledge_root``; absolute values pass through.
+      ``knowledge_dir``; absolute values pass through.
     - the legacy writer-registry location (``ATHENAEUM_WRITER_REGISTRY`` env, or
       ``librarian.writer_registry_path`` yaml), when set: the old key is read as a
       fallback, and the loader upgrades a version-1 file in memory.
-    - default: ``<knowledge_root>/principals.yaml``, or the legacy
-      ``<knowledge_root>/writer-registry.yaml`` when only that file exists.
+    - default: ``<knowledge_dir>/principals.yaml``, or the legacy
+      ``<knowledge_dir>/writer-registry.yaml`` when only that file exists.
 
     Does not check the explicit forms for existence: a missing file is an empty
     registry. No seed in ``_DEFAULTS`` (issue athenaeum#231).
@@ -8850,7 +8852,7 @@ def resolve_principals_path(
             if isinstance(raw, str) and raw.strip():
                 candidate = Path(raw.strip()).expanduser()
                 if not candidate.is_absolute():
-                    candidate = knowledge_root / candidate
+                    candidate = knowledge_dir / candidate
                 return candidate
 
     legacy_env = os.environ.get("ATHENAEUM_WRITER_REGISTRY")
@@ -8861,10 +8863,10 @@ def resolve_principals_path(
         and bool(config["librarian"]["writer_registry_path"].strip())
     )
     if (legacy_env is not None and legacy_env.strip()) or legacy_configured:
-        return resolve_writer_registry_path(knowledge_root, config)
+        return resolve_writer_registry_path(knowledge_dir, config)
 
-    default = knowledge_root / "principals.yaml"
-    legacy_default = knowledge_root / "writer-registry.yaml"
+    default = knowledge_dir / "principals.yaml"
+    legacy_default = knowledge_dir / "writer-registry.yaml"
     if not local.probe(default).exists and local.probe(legacy_default).exists:
         return legacy_default
     return default
@@ -9622,11 +9624,11 @@ def resolve_authority_grant_implications(
     return implications
 
 
-def resolve_person_registry_root(knowledge_root: Path, config: dict[str, Any] | None) -> Path:
+def resolve_person_registry_root(knowledge_dir: Path, config: dict[str, Any] | None) -> Path:
     """Resolve the on-disk root :class:`athenaeum.person_registry.PersonRegistry`
     scans for ``type: person`` pages (issue athenaeum#1183).
 
-    Default: ``<knowledge_root>/wiki`` — the SAME directory
+    Default: ``<knowledge_dir>/wiki`` — the SAME directory
     :class:`athenaeum.models.EntityIndex` already scans. This is deliberate
     backward compatibility: athenaeum#1183 demotes ``type: person`` pages out of
     the general entity-index NAME keys (see
@@ -9637,7 +9639,7 @@ def resolve_person_registry_root(knowledge_root: Path, config: dict[str, Any] | 
     to find anything. An operator who relocates person pages out of
     ``wiki/`` (a corpus-layout change this module does not perform itself)
     sets ``person_registry.root`` (relative paths resolve against
-    *knowledge_root*; an absolute path is used as-is) to repoint this
+    *knowledge_dir*; an absolute path is used as-is) to repoint this
     WITHOUT a code change.
 
     No env override: unlike a run-level budget knob, this is a structural
@@ -9651,8 +9653,8 @@ def resolve_person_registry_root(knowledge_root: Path, config: dict[str, Any] | 
             raw = cfg.get("root")
             if isinstance(raw, str) and raw.strip():
                 candidate = Path(raw).expanduser()
-                return candidate if candidate.is_absolute() else knowledge_root / candidate
-    return knowledge_root / "wiki"
+                return candidate if candidate.is_absolute() else knowledge_dir / candidate
+    return knowledge_dir / "wiki"
 
 
 def _resolve_nested_rate(

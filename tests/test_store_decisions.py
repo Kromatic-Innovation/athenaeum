@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def _page(root: Path, uid: str, title: str, desc: str) -> Path:
 
 
 @pytest.fixture
-def kr(tmp_path: Path) -> Path:
+def kr(tmp_path: Path) -> Iterator[Path]:
     """Knowledge root with three declared surfaces: alpha (answer), bravo (answer), charlie."""
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
@@ -63,7 +64,10 @@ def kr(tmp_path: Path) -> Path:
     _declare(root / "bravo", BRAVO, _roles(["read", "compile", "answer"]))
     # The owner holds read and compile but NOT answer on charlie.
     _declare(root / "charlie", CHARLIE, _roles(["read", "compile"]))
-    return root
+    # The queues are store content of the knowledge root: the tests file and read them
+    # the way the commands do, under its open store (athenaeum#3646).
+    with sd.open_store_scope(root):
+        yield root
 
 
 def _mounts(kr: Path) -> dict[str, Path]:
@@ -247,3 +251,14 @@ def test_filing_appends_and_never_rewrites_earlier_lines(kr: Path) -> None:
     assert json.loads(lines[0])["id"] == first["id"]
     assert lines[1] == '{"torn": '
     assert [r["id"] for r in sd.load_queue(kr, ALPHA)] == [first["id"], second["id"]]
+
+
+def test_listing_shows_the_other_store_page_readable_under_a_store_opened_above_kr(
+    kr: Path, store: object
+) -> None:
+    """A store open at the root above ``kr`` must not drop other stores' decisions."""
+    _page(kr / "bravo", "b1", "Bravo Page", "what bravo says")
+    file_decision(kr, store_id=ALPHA, question="q", pages=[PageQuote(BRAVO, "b1")])
+    items = [i for i in list_pending_decisions(kr / "wiki") if i["type"] == "store-decision"]
+    assert [i["summary"] for i in items] == ["q"]
+    assert items[0]["payload"]["other_pages"][0]["readable"] is True

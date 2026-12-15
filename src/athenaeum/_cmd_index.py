@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
@@ -517,7 +518,12 @@ def cmd_registry(args: argparse.Namespace) -> int:
     # file beside ``registry.json``, and is rebuilt on each machine.
     # The old copy is removed before the new write, so it goes even if the write fails.
     for stale_dir in dict.fromkeys((out_path.parent, knowledge_root)):
-        if dir_view(stale_dir).files.delete(BODY_EMAIL_INDEX_NAME):
+        if stale_dir.is_relative_to(knowledge_root):
+            removed = dir_view(stale_dir).files.delete(BODY_EMAIL_INDEX_NAME)
+        else:
+            # An operator-named directory outside the knowledge root: no store owns it.
+            removed = local.export(stale_dir / BODY_EMAIL_INDEX_NAME).delete()
+        if removed:
             print(
                 f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
                 "the body-address index now lives in the cache"
@@ -533,10 +539,12 @@ def cmd_registry(args: argparse.Namespace) -> int:
 
 def _rebuild_off_corpus_index_if_live(
     config: dict,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     as_of: object,
     incremental: bool,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Keep the off-corpus index shard current alongside `athenaeum reindex`
     (issue athenaeum#984 Wiring AC) — the same hook `athenaeum.librarian.reindex`
@@ -548,11 +556,15 @@ def _rebuild_off_corpus_index_if_live(
     default) or *as_of* is set (a historical rewind index has no
     off-corpus-shard counterpart in this issue's scope).
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     if as_of is not None:
         return
     from athenaeum import off_corpus
 
-    off_corpus.build_off_corpus_index(config, knowledge_root, cache_dir, incremental=incremental)
+    off_corpus.build_off_corpus_index(config, knowledge_dir, cache_dir, incremental=incremental)
 
 
 def cmd_rebuild_index(args: argparse.Namespace) -> int:
@@ -1025,7 +1037,12 @@ def _evaluate_ingest_trigger(
 
 
 def _cmd_ingest_evaluate_only(
-    args: argparse.Namespace, knowledge_root: Path, raw_root: Path
+    args: argparse.Namespace,
+    store: storage.StoreArg,
+    raw_store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    raw_root: storage.LegacyRawRoot = None,
 ) -> int:
     """``ingest --evaluate-only`` (issue athenaeum#1001): lock-free public mode.
 
@@ -1050,6 +1067,13 @@ def _cmd_ingest_evaluate_only(
     ``2`` - a trigger fired (a "found something" signal: the caller should
     now run ``ingest --if-triggered`` to actually compile).
     """
+    raw_dir = storage.legacy_path(
+        storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root), "raw_root"
+    )
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     import json
 
     from athenaeum.storage import load_config
@@ -1065,13 +1089,13 @@ def _cmd_ingest_evaluate_only(
         return 1
 
     try:
-        cfg = load_config(knowledge_root)
+        cfg = load_config(knowledge_dir)
         # The QuiesceState half is intentionally discarded here: this mode's
         # JSON payload only ever reports `decision.reason` (already
         # "quiesced" when applicable, issue athenaeum#1898), never
         # holder/expiry detail — see this function's own docstring.
         decision, _quiesce_state = _evaluate_ingest_trigger(
-            knowledge_root, raw_root, cfg, args.cache_dir
+            knowledge_dir, raw_dir, cfg, args.cache_dir
         )
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
@@ -1111,7 +1135,12 @@ SPEND_LIMIT_TRIGGER_REASON = "per-day-spend-limit"
 SPEND_LIMIT_NOTICE_STAMP_NAME = "spend-limit-notice.json"
 
 
-def _per_day_limit_reached(knowledge_root: Path, config: dict[str, Any]) -> str | None:
+def _per_day_limit_reached(
+    store: storage.StoreArg,
+    config: dict[str, Any],
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
     """The reason today's spend already meets a per-day limit, or ``None``.
 
     Asked the way the run itself asks: the global provider, the default
@@ -1119,6 +1148,10 @@ def _per_day_limit_reached(knowledge_root: Path, config: dict[str, Any]) -> str 
     can compile and a reason is a run that would defer every file. A provider
     that cannot be resolved is not a spend limit; the run reports that itself.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum import spend
     from athenaeum.provider import ProviderConfigError, resolve_provider
 
@@ -1127,7 +1160,7 @@ def _per_day_limit_reached(knowledge_root: Path, config: dict[str, Any]) -> str 
     except ProviderConfigError:
         return None
     return spend.per_day_limit_reached(
-        provider=provider, config=config, wiki_root=knowledge_root / "wiki"
+        provider=provider, config=config, wiki_root=knowledge_dir / "wiki"
     )
 
 
@@ -1187,9 +1220,12 @@ def _record_ingest_trigger_completion(cache_dir: Path | None) -> None:
 
 def _run_references_only(
     args: argparse.Namespace,
-    knowledge_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg,
+    wiki_store: storage.StoreArg,
     inline_session: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """``session-end --references-only`` — determination alone (issue athenaeum#1566).
 
@@ -1200,6 +1236,13 @@ def _run_references_only(
     *reported* status for it to log — the determination itself stays
     best-effort and never raises.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     import json
 
     from athenaeum import push_metrics
@@ -1223,8 +1266,8 @@ def _run_references_only(
     status = push_metrics.run_reference_determination_status(
         session,
         cache_dir=args.cache_dir,
-        config=load_config(knowledge_root),
-        wiki_root=wiki_root,
+        config=load_config(knowledge_dir),
+        wiki_root=wiki_dir,
     )
     payload = {"command": "session-end", "mode": "references-only"}
     payload.update(status.to_dict())

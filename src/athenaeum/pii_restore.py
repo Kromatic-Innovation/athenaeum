@@ -99,6 +99,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.pii import EMAIL_PATTERN, iter_contact_records
 from athenaeum.storage import (
     ConflictError,
@@ -163,7 +164,9 @@ _SAFE_EMAIL_PREFIX = ("noreply@", "no-reply@", "donotreply@", "admin@", "support
 _EMAIL_RE = re.compile(EMAIL_PATTERN)
 
 
-def safe_email_exact(knowledge_root: Path) -> frozenset[str]:
+def safe_email_exact(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> frozenset[str]:
     """Resolve the exact-match safe-email allowlist: code defaults + live
     config (issue athenaeum#1284). *knowledge_root* is required (never
     defaulted) per this module's own no-default-root contract; callers
@@ -183,11 +186,12 @@ def safe_email_exact(knowledge_root: Path) -> frozenset[str]:
     allowlist stays REDACTED, which is the safe direction (this codebase's
     governing rule is that over-restoring is worse than under-restoring).
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     values: set[str] = set(SAFE_EMAIL_EXACT_DEFAULT)
     try:
         from athenaeum.storage import load_config
 
-        config = load_config(knowledge_root)
+        config = load_config(storage.legacy_path(res, "knowledge_root"))
     except Exception:  # noqa: BLE001 - config is advisory; defaults still apply
         return frozenset(values)
     block = config.get("pii") if isinstance(config, dict) else None
@@ -540,8 +544,13 @@ def _universal_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def find_markers(wiki_root: Path, contacts_root: Path) -> list[MarkerHit]:
-    """Every :data:`MARKER` occurrence under *wiki_root*, never under *contacts_root*.
+def find_markers(
+    store: storage.StoreArg | None,
+    contacts_root: Path,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> list[MarkerHit]:
+    """Every :data:`MARKER` occurrence under the wiki, never under *contacts_root*.
 
     Sorted by (page, line, offset) for deterministic output. A page is
     skipped, not silently included-and-refused-later, if it resolves under
@@ -549,11 +558,13 @@ def find_markers(wiki_root: Path, contacts_root: Path) -> list[MarkerHit]:
     entry point both the dry-run and the apply path use, so an excluded page
     is never even a candidate.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     hits: list[MarkerHit] = []
-    files = dir_view(wiki_root).files
+    files = dir_view(wiki_path).files
     for listed in files.list(pattern="*.md"):
         name = listed.key.name
-        if _is_excluded_path(wiki_root / name, contacts_root):
+        if _is_excluded_path(wiki_path / name, contacts_root):
             continue
         raw = files.read(name)
         if raw is None:
@@ -561,7 +572,7 @@ def find_markers(wiki_root: Path, contacts_root: Path) -> list[MarkerHit]:
         text = _universal_newlines(raw.decode("utf-8", errors="replace"))
         if MARKER not in text:
             continue
-        rel = f"{wiki_root.name}/{name}"
+        rel = f"{wiki_path.name}/{name}"
         for line_no, line in enumerate(text.split("\n"), start=1):
             for m in re.finditer(re.escape(MARKER), line):
                 hits.append(MarkerHit(rel, line_no, m.start(), line))
@@ -635,12 +646,13 @@ class RestorePlan:
 
 def build_restore_plan(
     repo_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     contacts_root: Path,
     *,
     limit: int | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RestorePlan:
-    """Scan *wiki_root* for every marker and classify each as restorable or residue.
+    """Scan the wiki for every marker and classify each as restorable or residue.
 
     Pure -- never writes. *repo_root* is the git repository root the page
     history is walked in (the ``wiki_root``'s parent in the normal
@@ -651,7 +663,7 @@ def build_restore_plan(
     ``athenaeum.yaml`` :func:`athenaeum._cmd_pii_restore.cmd_pii_restore`
     already loads for ``contacts_surface_root``.
     """
-    hits = find_markers(wiki_root, contacts_root)
+    hits = find_markers(store, contacts_root, wiki_root=wiki_root)
     if limit is not None:
         hits = hits[:limit]
     pages_scanned = len({h.page_relpath for h in hits})
@@ -778,7 +790,11 @@ def assert_excluded_population_unchanged(before: int, after: int) -> None:
 
 
 def apply_restore_plan(
-    plan: RestorePlan, *, wiki_root: Path, contacts_root: Path
+    plan: RestorePlan,
+    *,
+    store: storage.StoreArg | None = None,
+    contacts_root: Path,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ApplyResult:
     """Write every restoration in *plan* to disk. The only function in this
     module that touches disk.
@@ -795,7 +811,9 @@ def apply_restore_plan(
     token.
     """
     pre_count = len(iter_contact_records(contacts_root))
-    repo_root = wiki_root.parent
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # The git repository root the page history is walked in: the wiki's parent.
+    repo_root = storage.legacy_path(res, "wiki_root").parent
     allowlist = safe_email_exact(repo_root)
 
     by_page: dict[str, list[Restoration]] = {}
@@ -834,7 +852,9 @@ def apply_restore_plan(
 _MAX_WRITE_ATTEMPTS = 5
 
 
-def _rewrite_page(repo_root: Path, relpath: str, restorations: list[Restoration]) -> None:
+def _rewrite_page(
+    store: storage.StoreArg, relpath: str, restorations: list[Restoration]
+) -> None:
     """Replace every restoration's marker on one page, compare-and-swap.
 
     The page is read at a version and written back only while it still has that
@@ -845,7 +865,8 @@ def _rewrite_page(repo_root: Path, relpath: str, restorations: list[Restoration]
     would damage the page. After ``_MAX_WRITE_ATTEMPTS`` conflicts the
     :class:`~athenaeum.storage.ConflictError` propagates.
     """
-    files = dir_view(repo_root).files
+    res = storage.merge_legacy(store, kind="knowledge_root")
+    files = dir_view(storage.legacy_path(res, "knowledge_root")).files
     for attempt in range(_MAX_WRITE_ATTEMPTS):
         found = files.meta(relpath)
         raw = files.read(relpath)

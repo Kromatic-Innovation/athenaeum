@@ -57,6 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import DEFAULT_LIBRARIAN_CLUSTER_THRESHOLD, resolve_cache_dir
 from athenaeum.config import resolve_cluster_threshold as _resolve_cluster_threshold_config
 from athenaeum.models import AutoMemoryFile
@@ -951,39 +952,49 @@ def prune_cluster_rotations(output_path: Path, *, keep: int) -> list[Path]:
 
 
 def resolve_cluster_output_path(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """Resolve the cluster report path from config, relative to *knowledge_root*."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if config is None:
         from athenaeum.storage import load_config
 
-        config = load_config(knowledge_root)
+        config = load_config(knowledge_path)
     librarian_cfg = config.get("librarian")
     if not isinstance(librarian_cfg, dict):
         librarian_cfg = {}
     raw_path = librarian_cfg.get("cluster_output") or DEFAULT_CLUSTER_OUTPUT
     candidate = Path(str(raw_path)).expanduser()
     if not candidate.is_absolute():
-        candidate = knowledge_root / candidate
+        candidate = knowledge_path / candidate
     return candidate
 
 
 def resolve_cluster_threshold(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> float:
     """Resolve the cluster threshold from config; fall back to default."""
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     if config is None:
         from athenaeum.storage import load_config
 
-        config = load_config(knowledge_root)
+        config = load_config(knowledge_path)
     return _resolve_cluster_threshold_config(config)
 
 
 def resolve_rotation_retention(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """Resolve the rotation-retention window (issue athenaeum#311).
 
@@ -995,6 +1006,8 @@ def resolve_rotation_retention(
     pruning (keep all rotations). ``bool`` yaml values (an ``int`` subclass)
     are rejected so ``rotation_retention: yes`` cannot become ``1``.
     """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_path = storage.legacy_path(res, "knowledge_root")
     env = os.environ.get("ATHENAEUM_ROTATION_RETENTION")
     if env is not None:
         try:
@@ -1005,7 +1018,7 @@ def resolve_rotation_retention(
     if config is None:
         from athenaeum.storage import load_config
 
-        config = load_config(knowledge_root)
+        config = load_config(knowledge_path)
     librarian_cfg = config.get("librarian")
     if not isinstance(librarian_cfg, dict):
         librarian_cfg = {}

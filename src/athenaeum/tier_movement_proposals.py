@@ -96,9 +96,16 @@ PROPOSED_ACTION_ADVISORY_REVIEW = "advisory-review"
 _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refused"})
 
 
-def default_tier_movement_proposals_ledger_path(wiki_root: Path) -> Path:
+def default_tier_movement_proposals_ledger_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default ledger path: ``<wiki_root>/_tier_movement_proposals.jsonl``."""
-    return Path(wiki_root) / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
@@ -127,13 +134,16 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_tier_movement_proposals_ledger(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line."""
     target = (
         ledger_path
         if ledger_path is not None
-        else default_tier_movement_proposals_ledger_path(wiki_root)
+        else default_tier_movement_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -157,10 +167,15 @@ def read_tier_movement_proposals_ledger(
 
 
 def list_pending_tier_movement_proposals(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Drafted tier-movement proposals awaiting ratification."""
-    records = read_tier_movement_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_tier_movement_proposals_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    )
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
@@ -248,13 +263,14 @@ class TierMovementProposalRunSummary:
 
 def run_tier_movement_proposal_drafting(
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     cache_dir: Path | None = None,
     config: dict[str, Any] | None = None,
     usages: dict[str, ClaimUsage] | None = None,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> TierMovementProposalRunSummary:
     """Detect + draft: usage records crossing the configured threshold ->
     drafted, ledgered proposals.
@@ -277,6 +293,9 @@ def run_tier_movement_proposal_drafting(
     *dry_run* (default ``False``): drafts are computed and returned in the
     summary but NOT appended to the ledger.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     from athenaeum.config import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
@@ -288,7 +307,6 @@ def run_tier_movement_proposal_drafting(
     if not resolve_tier_movement_proposals_enabled(config):
         return summary
 
-    wiki_root = Path(wiki_root)
     window_days = resolve_tier_movement_window_days(config)
     pushed_min = resolve_tier_movement_pushed_min(config)
     referenced_max = resolve_tier_movement_referenced_max(config)
@@ -296,9 +314,9 @@ def run_tier_movement_proposal_drafting(
     if usages is None:
         reference_now = now or datetime.now(timezone.utc)
         since = reference_now - timedelta(days=window_days)
-        usages = compute_usage_report(cache_dir=cache_dir, since=since, wiki_root=wiki_root)
+        usages = compute_usage_report(cache_dir=cache_dir, since=since, wiki_root=wiki_dir)
 
-    records = read_tier_movement_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_tier_movement_proposals_ledger(wiki_dir, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -310,7 +328,7 @@ def run_tier_movement_proposal_drafting(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_tier_movement_proposals_ledger_path(wiki_root)
+        else default_tier_movement_proposals_ledger_path(wiki_dir)
     )
 
     for usage in usages.values():

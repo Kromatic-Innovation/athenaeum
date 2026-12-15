@@ -77,8 +77,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
+
+from athenaeum import storage
 
 #: The four possible readings, in their pinned precedence order (see module
 #: docstring). Order here is documentation only — the classifier itself
@@ -208,11 +209,19 @@ class ConvergenceReport:
         }
 
 
-def _supply_series(wiki_root: Path, *, current_quarter: str) -> dict[str, int]:
+def _supply_series(
+    store: storage.StoreArg | None = None,
+    *,
+    current_quarter: str,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> dict[str, int]:
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     from athenaeum.dimension_proposals import APPROVE_KIND, read_dimension_proposals_ledger
 
     counts: dict[str, int] = {}
-    for record in read_dimension_proposals_ledger(wiki_root):
+    for record in read_dimension_proposals_ledger(wiki_dir):
         if record.get("kind") != APPROVE_KIND:
             continue
         at = _parse_at(record.get("answered_at") or record.get("created_at"))
@@ -225,7 +234,13 @@ def _supply_series(wiki_root: Path, *, current_quarter: str) -> dict[str, int]:
     return counts
 
 
-def _demand_series(wiki_root: Path, *, registry: Any, current_quarter: str) -> dict[str, int]:
+def _demand_series(
+    store: storage.StoreArg | None = None,
+    *,
+    registry: Any,
+    current_quarter: str,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> dict[str, int]:
     """Count unresolved ``underdetermined`` verdicts naming at least one
     unregistered dimension, by quarter.
 
@@ -240,8 +255,12 @@ def _demand_series(wiki_root: Path, *, registry: Any, current_quarter: str) -> d
     """
     from athenaeum.verdicts import iter_live_entries
 
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+
     latest_by_pair: dict[str, Any] = {}
-    for _, entry in iter_live_entries(wiki_root):
+    for _, entry in iter_live_entries(wiki_dir):
         current = latest_by_pair.get(entry.pair)
         if current is None or entry.at > current.at:
             latest_by_pair[entry.pair] = entry
@@ -278,10 +297,11 @@ def _effective_registry(config: dict[str, Any] | None) -> Any:
 
 
 def compute_convergence_report(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ConvergenceReport:
     """Compute the quarterly convergence report (issue athenaeum#2020 AC1/AC2).
 
@@ -290,13 +310,14 @@ def compute_convergence_report(
     effective dimension registry (:func:`athenaeum.config.resolve_dimensions`)
     against which a verdict's ``missing`` names are checked.
     """
-    wiki_root = Path(wiki_root)
     now = now or datetime.now(timezone.utc)
     current_quarter = _quarter_key(now)
     registry = _effective_registry(config)
 
-    supply = _supply_series(wiki_root, current_quarter=current_quarter)
-    demand = _demand_series(wiki_root, registry=registry, current_quarter=current_quarter)
+    supply = _supply_series(store, current_quarter=current_quarter, wiki_root=wiki_root)
+    demand = _demand_series(
+        store, registry=registry, current_quarter=current_quarter, wiki_root=wiki_root
+    )
 
     quarters = _dense_quarter_range(list(supply) + list(demand))
     supply_dense = {q: supply.get(q, 0) for q in quarters}
