@@ -36,6 +36,7 @@ and :mod:`athenaeum.storage.backends.files` only; it must not import
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -425,30 +426,59 @@ def merge_commits_between(repo: Path, rev_a: str, rev_b: str) -> list[str]:
     return [line for line in raw.decode().split("\n") if line.strip()]
 
 
+#: A ``git log --format=@@%H`` header: ``@@`` and one full object id (SHA-1 or SHA-256).
+_LOG_HEADER = re.compile(r"@@([0-9a-f]{40}|[0-9a-f]{64})")
+
+
 def commits_touching_between(
-    repo: Path, rev_a: str, rev_b: str, pathspec: str
+    repo: Path, rev_a: str | None, rev_b: str, pathspec: str
 ) -> list[tuple[str, str]]:
     """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching *pathspec*.
 
-    *pathspec* is a git glob (``**/_store/access.yaml``). The history is not simplified
-    (``--full-history``) and a merge is compared with each parent (``-m``), so every side
-    branch is walked and every version a path took in the range is reachable from some
-    pair, including one the range later reverted. Oldest commit first.
+    *pathspec* is a git glob (``**/_store/access.yaml``), matched without regard to case.
+    With *rev_a* ``None`` the range is the whole history of *rev_b*. The history is not
+    simplified (``--full-history``) and a merge is compared with each parent (``-m``), so
+    every side branch is walked and every version a path took in the range is reachable
+    from some pair, including one the range later reverted. Oldest commit first.
+
+    A header is read only when it is ``@@`` and a full object id: a path that merely
+    starts with ``@@`` is a path.
     """
+    rev_range = rev_b if rev_a is None else f"{rev_a}..{rev_b}"
     tokens = _git_z(
         repo,
         "log", "--full-history", "-m", "--no-renames", "--reverse", "--format=@@%H",
-        "--name-only", "-z", f"{rev_a}..{rev_b}", "--", f":(glob){pathspec}",
+        "--name-only", "-z", rev_range, "--", f":(glob,icase){pathspec}",
     )
     found: list[tuple[str, str]] = []
     rev: str | None = None
     for raw in tokens:
         token = raw.lstrip("\n")  # ``-z`` leaves a newline before the first name of a commit
-        if token.startswith("@@"):
-            rev = token[2:].strip()
+        header = _LOG_HEADER.fullmatch(token)
+        if header is not None:
+            rev = header.group(1)
         elif rev is not None and token and (rev, token) not in found:
             found.append((rev, token))
     return found
+
+
+def pin_checkout_bytes(repo: Path, pathspec: str) -> None:
+    """Make a checkout write the blob's bytes for paths matching *pathspec*.
+
+    Adds a line to the repository's own ``info/attributes``, which outranks every
+    ``.gitattributes`` in the tree, unsetting the attributes that rewrite a file on
+    checkout (``ident``, ``filter``, ``text``/``eol``, ``working-tree-encoding``), so a
+    pushed ``.gitattributes`` cannot make the file on disk differ from the blob that was
+    recorded (athenaeum#3300). Idempotent; local to this clone, never pushed.
+    """
+    where = _git_out(repo, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes")
+    target = Path(where.decode().strip())
+    line = f"{pathspec} -text -ident -filter !eol !working-tree-encoding"
+    text = target.read_text() if target.exists() else ""
+    if line in text.splitlines():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text + ("" if not text or text.endswith("\n") else "\n") + line + "\n")
 
 
 def remote_history_rewritten(repo: Path, last_seen: str | None, fetched_tip: str) -> bool:
@@ -1901,11 +1931,19 @@ class Repository:
         self._ask("history.read")
         return merge_commits_between(self.root, rev_a, rev_b)
 
-    def commits_touching(self, rev_a: str, rev_b: str, pathspec: str) -> list[tuple[str, str]]:
+    def commits_touching(
+        self, rev_a: str | None, rev_b: str, pathspec: str
+    ) -> list[tuple[str, str]]:
         """``(commit, path)`` for each commit in ``rev_a..rev_b`` changing a path matching the glob
-        *pathspec*, side branches included, oldest first (athenaeum#3300)."""
+        *pathspec* (any case), side branches included, oldest first; *rev_a* ``None`` is the whole
+        history of *rev_b* (athenaeum#3300)."""
         self._ask("history.read")
         return commits_touching_between(self.root, rev_a, rev_b, pathspec)
+
+    def pin_checkout_bytes(self, pathspec: str) -> None:
+        """Make a checkout write the blob's bytes, unchanged, for paths matching *pathspec*."""
+        self._ask("sync.fetch")
+        pin_checkout_bytes(self.root, pathspec)
 
     def changed_paths(self, rev_a: str, rev_b: str) -> list[str]:
         """Sorted paths that differ between two revisions, whoever owns them.

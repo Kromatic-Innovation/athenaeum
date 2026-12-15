@@ -842,8 +842,16 @@ def _merge(
 # ---------------------------------------------------------------------------
 
 
+_DECLARATION_GLOB = "**/_store/access.yaml"
+
+
 def _is_declaration(path: str) -> bool:
-    return PurePosixPath(path).parts[-2:] == ("_store", "access.yaml")
+    """Whether *path* is a store declaration, whatever its case: on a case-insensitive
+    filesystem ``_store/Access.yaml`` is read as the declaration."""
+    return tuple(part.casefold() for part in PurePosixPath(path).parts[-2:]) == (
+        "_store",
+        "access.yaml",
+    )
 
 
 def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
@@ -852,21 +860,24 @@ def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
     return str(storage_local.probe(surface).resolved)
 
 
-def _declaration_versions(repo: Repository, base: str, tip: str) -> list[tuple[str, bytes | None]]:
+def _declaration_versions(
+    repo: Repository, base: str | None, tip: str
+) -> list[tuple[str, bytes | None]]:
     """Every ``_store/access.yaml`` version in ``base..tip`` as ``(path, bytes)``.
 
     ``None`` bytes is a deletion. Each commit of the range that touches a declaration
     is read, side branches included, so a version the range later changed again or
-    reverted is listed too (a path compared only at *tip* would miss it).
+    reverted is listed too (a path compared only at *tip* would miss it). A *base* of
+    ``None`` is a repository with no commit yet: the whole history of *tip*.
     """
     out: list[tuple[str, bytes | None]] = []
-    for rev, path in repo.commits_touching(base, tip, "**/_store/access.yaml"):
+    for rev, path in repo.commits_touching(base, tip, _DECLARATION_GLOB):
         if _is_declaration(path):
             out.append((path, _read_at(repo, rev, path)))
     return out
 
 
-def _note_declaration_arrivals(repo: Repository, base: str, tip: str) -> bool:
+def _note_declaration_arrivals(repo: Repository, base: str | None, tip: str) -> bool:
     """Record each ``_store/access.yaml`` version in ``base..tip``, before it can reach the tree.
 
     A deletion is recorded as an arrival too, so the absence is never read as a local
@@ -874,7 +885,15 @@ def _note_declaration_arrivals(repo: Repository, base: str, tip: str) -> bool:
     (:func:`athenaeum.access.arrival.trusted_declaration`); a version recorded here as
     arrived is never taken as one. ``False`` when a record could not be made: the
     integrate must then not touch the tree.
+
+    What is recorded is the blob's bytes, so first pin the checkout to write them: an
+    in-tree ``.gitattributes`` must not make the file on disk differ from the recording.
     """
+    try:
+        repo.pin_checkout_bytes(_DECLARATION_GLOB)
+    except Exception as exc:  # noqa: BLE001 - fail closed: an unpinned checkout is not recorded
+        log.warning("athenaeum sync: checkout of %s not pinned: %s", repo.root, exc)
+        return False
     try:
         versions = _declaration_versions(repo, base, tip)
     except HistoryError as exc:
@@ -899,8 +918,8 @@ def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
     refusing when a record cannot be made. The answer is a reason to log; ``None`` means
     go ahead.
     """
-    head = repo.head()
-    if head is None or repo.is_ancestor(tip, head):
+    head = repo.head()  # ``None`` for a repository with no commit: everything is incoming
+    if head is not None and repo.is_ancestor(tip, head):
         return None
     try:
         incoming = sorted({p for p, _ in _declaration_versions(repo, head, tip)})
@@ -925,7 +944,7 @@ def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
     record could not be made; the file is then already in the tree and unrecorded.
     """
     new_head = repo.head()
-    if old_head is None or new_head is None or new_head == old_head:
+    if new_head is None or new_head == old_head:
         return True
     return _note_declaration_arrivals(repo, old_head, new_head)
 
@@ -1791,7 +1810,9 @@ def plan_repo_syncs(
                 # page root, not under it (athenaeum#3300).
                 try:
                     raw_rel = (
-                        storage_local.probe(knowledge_root / "raw").resolved.relative_to(
+                        storage_local.probe(
+                            root_path / storage.KNOWLEDGE_ROOT_LAYOUT["raw"].directory
+                        ).resolved.relative_to(
                             storage_local.probe(repo).resolved
                         )
                     ).as_posix()
@@ -1825,7 +1846,7 @@ def plan_repo_syncs(
                     remote=remote,
                     arrival=access.arrival.arrival_checker(
                         config,
-                        knowledge_root,
+                        root_path,
                         [(r.rel, r.surface) for r in roots] + raw_roots,
                     ),
                 ),

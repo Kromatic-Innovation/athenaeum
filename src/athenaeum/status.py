@@ -1088,7 +1088,7 @@ def status(
     try:
         from athenaeum import access
 
-        _writers = access.writers.notices(knowledge_root, config, cache_dir=resolve_cache_dir())
+        _writers = access.writers.notices(knowledge_dir, config, cache_dir=resolve_cache_dir())
         new_writers = _writers["new_writers"]
         writer_clone_flags = _writers["clone_flags"]
     except Exception as exc:  # noqa: BLE001 — must never break status

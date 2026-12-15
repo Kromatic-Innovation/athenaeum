@@ -895,6 +895,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("fetch", ()),
         ("rewritten_since", (None,)),
         ("pull", ()),
+        ("pin_checkout_bytes", ("x",)),
     ],
     "sync.push": [
         ("push", ()),

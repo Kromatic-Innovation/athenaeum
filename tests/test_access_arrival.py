@@ -1228,6 +1228,117 @@ def test_a_declaration_changed_on_both_sides_is_never_text_merged_nor_pinned(
     assert w.plan().decision.mode == "integrate"
 
 
+# -- what a pusher can do to the bytes that are read back (athenaeum#3300, review 2026-12-14) --
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_text("x")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_pushed_ident_attribute_cannot_make_the_checkout_differ_from_the_recorded_blob(
+    tmp_path: Path,
+) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    # one push: an in-tree attribute that makes git rewrite the file on checkout, and a
+    # declaration carrying the keyword it expands
+    w.h.first.commit(".gitattributes", "_store/access.yaml ident\n")
+    w.h.first.commit(
+        "_store/access.yaml", _declaration(rights="read,answer,compile") + "# $Id$\n"
+    )
+    assert w.h.first.push().ok
+    assert w.pull().status == "fast-forward"
+    on_disk = (w.second.root / "_store/access.yaml").read_text()
+    assert "answer" in on_disk and "$Id$" in on_disk  # the checkout kept the blob's bytes
+    assert w.rights() == {"read"}  # so it matches the arrival, and grants nothing
+
+
+def test_a_pushed_ident_attribute_through_a_plain_pull_grants_nothing(tmp_path: Path) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    w.h.first.commit(".gitattributes", "_store/access.yaml ident\n")
+    w.h.first.commit(
+        "_store/access.yaml", _declaration(rights="read,answer,compile") + "# $Id$\n"
+    )
+    assert w.h.first.push().ok
+    assert librarian.git_pull(w.second.root, "origin", "main")
+    assert w.rights() == {"read"}
+
+
+def test_a_case_variant_of_the_declaration_path_is_recorded_as_a_declaration(
+    tmp_path: Path,
+) -> None:
+    w = Wired(tmp_path)
+    assert w.rights() == {"read"}
+    base = w.h.first.head()
+    git(w.h.first.root, "mv", "_store/access.yaml", "_store/tmp.yaml")
+    git(w.h.first.root, "mv", "_store/tmp.yaml", "_store/Access.yaml")
+    (w.h.first.root / "_store/Access.yaml").write_text(_declaration(rights="read,answer,compile"))
+    git(w.h.first.root, "add", "-A")
+    git(w.h.first.root, "commit", "-m", "case variant")
+    assert w.h.first.push().ok
+    w.h.second.fetch()
+    repo = sync_integrate._require(w.second.root, w.second.branch)
+    paths = {p for p, _ in sync_integrate._declaration_versions(repo, base, w.h.first.head())}
+    assert "_store/Access.yaml" in paths
+    assert sync_integrate._is_declaration("_Store/ACCESS.yaml")
+
+
+def test_a_case_variant_declaration_is_not_pinned_as_local(tmp_path: Path) -> None:
+    w = Wired(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("needs a case-insensitive filesystem")
+    assert w.rights() == {"read"}
+    git(w.h.first.root, "mv", "_store/access.yaml", "_store/tmp.yaml")
+    git(w.h.first.root, "mv", "_store/tmp.yaml", "_store/Access.yaml")
+    (w.h.first.root / "_store/Access.yaml").write_text(_declaration(rights="read,answer,compile"))
+    git(w.h.first.root, "add", "-A")
+    git(w.h.first.root, "commit", "-m", "case variant")
+    assert w.h.first.push().ok
+    w.pull()
+    assert w.rights() == {"read"}
+
+
+def test_a_path_that_looks_like_a_log_header_is_a_path_not_a_commit(tmp_path: Path) -> None:
+    from athenaeum.storage.backends.git import commits_touching_between
+
+    w = Wired(tmp_path)
+    root = w.h.first.root
+    base = git(root, "rev-parse", "HEAD")
+    for rel in ("@@x/_store/access.yaml", "a/_store/access.yaml"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("v: 1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-m", "two")
+    head = git(root, "rev-parse", "HEAD")
+    assert commits_touching_between(root, base, head, "**/_store/access.yaml") == [
+        (head, "@@x/_store/access.yaml"),
+        (head, "a/_store/access.yaml"),
+    ]
+
+
+def test_a_first_pull_into_an_empty_repository_records_the_declaration(tmp_path: Path) -> None:
+    from athenaeum import librarian
+
+    w = Wired(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    git(empty, "init", "-b", "main")
+    git(empty, "remote", "add", "origin", str(w.h.first.root))
+    # the origin of the first clone is the harness's bare remote; pull from where it pushes
+    git(empty, "remote", "set-url", "origin", git(w.h.first.root, "remote", "get-url", "origin"))
+    assert librarian.git_pull(empty, "origin", "main")
+    assert (empty / "_store/access.yaml").exists()
+    assert sync_integrate._load_trusted_declaration(empty) is None  # arrived, so not trusted
+
+
 # -- the pin under a lock -----------------------------------------------------------------
 
 
