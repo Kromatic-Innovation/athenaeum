@@ -121,12 +121,96 @@ def _refuse_external_wiki_root(
         return 1
     if wiki_arg is None or store_arg is None:
         return None
-    wiki = Path(wiki_arg).expanduser()
+    return _refuse_outside_store(
+        command,
+        "--wiki-root",
+        wiki_arg,
+        store_arg,
+        "One store owns one wiki: pass a --wiki-root inside the knowledge root, or omit "
+        "it to use <knowledge-root>/wiki.",
+    )
+
+
+class RawRootOutsideStore(ValueError):
+    """A raw intake folder named outside ``<knowledge-root>/raw`` (athenaeum#3919)."""
+
+
+def raw_root_refusal(source: str, raw_arg: Path, store_arg: Path) -> str | None:
+    """Why *raw_arg* cannot be the raw intake of the store at *store_arg*, or ``None``.
+
+    The raw intake of a store is part of it (athenaeum#3919, operator rulings of
+    2026-12-15), as its wiki is (:func:`_refuse_external_wiki_root`, athenaeum#3646):
+    a raw folder must be ``<knowledge-root>/raw`` or a folder inside it. The wiki, the
+    knowledge root itself and anything else in the store outside ``raw/`` are refused,
+    as is anything outside the store (a symlink out of ``raw/`` included). *source*
+    names what gave the folder: ``"`run` --raw-root"`` or
+    ``"`serve` KNOWLEDGE_RAW_PATH"``. Both paths are expanded (``~``) and resolved,
+    and containment is decided by :func:`athenaeum.storage.local.is_within` (file
+    identity, not string prefixes); a path that cannot be resolved is refused.
+
+    A folder kept elsewhere can still be read as intake: link it under
+    ``<knowledge-root>/raw`` and list it in ``storage.intake_roots``
+    (:mod:`athenaeum.storage.intake_roots`; such a folder is read, never written).
+    """
+    given = Path(raw_arg).expanduser()
     root = Path(store_arg).expanduser()
     try:
-        wiki = local.probe(wiki).resolved
+        given = local.probe(given).resolved
         root = local.probe(root).resolved
-        inside = local.is_within(wiki, root)
+        inside = local.is_within(given, root / "raw")
+        reason = ""
+    except (OSError, RuntimeError, local.LocalRefusal) as exc:
+        inside = False
+        reason = f" ({exc})"
+    if inside:
+        return None
+    return (
+        f"{source} {given} is not the raw folder {root / 'raw'} of the knowledge root "
+        f"{root} or a folder inside it{reason}. A store owns its raw intake: pass "
+        "<knowledge-root>/raw or a folder inside it, or leave it unset to use "
+        "<knowledge-root>/raw."
+    )
+
+
+def checked_raw_root(source: str, raw_arg: Path, store_arg: Path) -> Path:
+    """*raw_arg*, or :class:`RawRootOutsideStore` with :func:`raw_root_refusal`'s message."""
+    refusal = raw_root_refusal(source, raw_arg, store_arg)
+    if refusal is not None:
+        raise RawRootOutsideStore(refusal)
+    return raw_arg
+
+
+def _refuse_external_raw_root(command: str, raw_arg: Path | None, store_arg: Path) -> int | None:
+    """Exit code 1 (after printing why) when an explicit ``--raw-root`` is refused.
+
+    The rule is :func:`raw_root_refusal`'s. Returns ``None`` when the check passes or
+    no ``--raw-root`` was given. Call it right after the paths are resolved, before
+    any lock, config read or write.
+    """
+    if raw_arg is None:
+        return None
+    refusal = raw_root_refusal(f"`{command}` --raw-root", raw_arg, store_arg)
+    if refusal is None:
+        return None
+    print(f"error: {refusal}", file=sys.stderr)
+    return 1
+
+
+def _refuse_outside_store(
+    command: str, flag: str, arg: Path, store_arg: Path, advice: str
+) -> int | None:
+    """Exit code 1 (after printing why) when *arg* does not resolve inside *store_arg*.
+
+    Both paths are expanded (``~``) and resolved, and containment is decided by
+    :func:`athenaeum.storage.local.is_within` (file identity, not string prefixes); a
+    path it cannot resolve is refused.
+    """
+    given = Path(arg).expanduser()
+    root = Path(store_arg).expanduser()
+    try:
+        given = local.probe(given).resolved
+        root = local.probe(root).resolved
+        inside = local.is_within(given, root)
         reason = ""
     except (OSError, RuntimeError, local.LocalRefusal) as exc:
         inside = False
@@ -134,9 +218,7 @@ def _refuse_external_wiki_root(
     if inside:
         return None
     print(
-        f"error: `{command}` --wiki-root {wiki} is outside the knowledge root {root}"
-        f"{reason}. One store owns one wiki: pass a --wiki-root inside the knowledge "
-        "root, or omit it to use <knowledge-root>/wiki.",
+        f"error: `{command}` {flag} {given} is outside the knowledge root {root}{reason}. {advice}",
         file=sys.stderr,
     )
     return 1

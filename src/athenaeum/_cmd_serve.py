@@ -242,10 +242,17 @@ def _resolve_serve_roots(target: Path) -> tuple[Path, Path]:
     (issue athenaeum#355): an existing MCP config (or ``start.sh``) that pins those env
     vars keeps working unchanged after the cwc copy is removed. ``--path`` is
     still where config (``athenaeum.yaml``) and extra intake roots resolve, so
-    the common case (both under ``~/knowledge``) is unaffected.
+    the common case (both under ``~/knowledge``) is unaffected. A
+    ``KNOWLEDGE_RAW_PATH`` that is not ``<target>/raw`` or a folder inside it raises
+    :class:`athenaeum._cli_shared.RawRootOutsideStore` (athenaeum#3919).
     """
     raw_env = os.environ.get("KNOWLEDGE_RAW_PATH")
     wiki_env = os.environ.get("KNOWLEDGE_WIKI_PATH")
+    if raw_env:
+        # athenaeum#3919: a store owns its raw intake; the same rule as ``--raw-root``.
+        from athenaeum._cli_shared import checked_raw_root
+
+        checked_raw_root("`serve` KNOWLEDGE_RAW_PATH", Path(raw_env), target)
     raw_root = local.probe(Path(raw_env).expanduser()).resolved if raw_env else target / "raw"
     wiki_root = local.probe(Path(wiki_env).expanduser()).resolved if wiki_env else target / "wiki"
     return raw_root, wiki_root
@@ -414,7 +421,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     configure_logging(verbose=getattr(args, "verbose", False))
 
     target = local.probe(args.path.expanduser()).resolved
-    raw_root, wiki_root = _resolve_serve_roots(target)
+    from athenaeum._cli_shared import RawRootOutsideStore
+
+    try:
+        raw_root, wiki_root = _resolve_serve_roots(target)
+    except RawRootOutsideStore as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     if not local.probe(target).exists:
         print(f"Knowledge directory not found: {target}")

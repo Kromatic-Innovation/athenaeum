@@ -768,6 +768,11 @@ class Rebuild:
         self.knowledge_root = root
         self.wiki_root = _wiki_root(res.store)
         raw = os.environ.get("KNOWLEDGE_RAW_PATH")
+        if raw:
+            # athenaeum#3919: a store owns its raw intake; the same rule as ``--raw-root``.
+            from athenaeum._cli_shared import checked_raw_root
+
+            checked_raw_root("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), root)
         self.raw_root = Path(raw).expanduser() if raw else root.joinpath("raw")
         self.cache_dir = cache_dir
         self.timeout = _env_int("KNOWLEDGE_REBUILD_TIMEOUT", 900)
@@ -1116,13 +1121,19 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
         or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     )
     references = args.references_session or os.environ.get("KNOWLEDGE_REFERENCES_SESSION_ID", "")
-    run = Rebuild(
-        force=args.force,
-        session=session,
-        references_session=references,
-        store=storage.as_store(_knowledge_root()),
-        cache_dir=_cache_dir(),
-    )
+    from athenaeum._cli_shared import RawRootOutsideStore
+
+    try:
+        run = Rebuild(
+            force=args.force,
+            session=session,
+            references_session=references,
+            store=storage.as_store(_knowledge_root()),
+            cache_dir=_cache_dir(),
+        )
+    except RawRootOutsideStore as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     return run.execute()
 
 
