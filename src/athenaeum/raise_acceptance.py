@@ -267,11 +267,6 @@ def _read_text(path: Path | str) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _write_text(path: Path, text: str) -> None:
-    """Replace the file at *path* with *text* (an existing file keeps its mode)."""
-    storage.write_file(path, text.encode("utf-8"))
-
-
 def _pages_at_uid(root: Path, uid: str) -> list[Path]:
     """Every page of the store whose file stem is the uid or ``<uid>-<slug>``."""
     found: list[Path] = []

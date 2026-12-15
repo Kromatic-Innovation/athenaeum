@@ -22,6 +22,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _positive_int,
+    _refuse_external_wiki_root,
     refresh_index_after_run,
 )
 from athenaeum.logconf import configure_logging
@@ -328,6 +329,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         return disabled_noop("run", cache_dir)
 
     knowledge_root = args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT
+    # athenaeum#3646: one store owns one wiki; refuse before any config read or write.
+    refused_wiki = _refuse_external_wiki_root("run", args.wiki_root, knowledge_root)
+    if refused_wiki is not None:
+        return refused_wiki
     _warn_removed_config_keys(knowledge_root)
     # athenaeum#3170: refuse undeclared vault data before the lock or any write.
     from athenaeum.storage import load_config as _load_config

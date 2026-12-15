@@ -14,10 +14,6 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 
 # module file -> whether each read_blob call passes path (sorted, ``False`` first)
 ALLOWED: dict[str, tuple[bool, ...]] = {
-    # Raw: right for an ancestor written by write_blob (never cleaned). Wrong under a
-    # clean/smudge filter for an ancestor recorded at raise acceptance (a clean-form
-    # hash-object id); the call-site comment names the gap.
-    "raise_supersede.py": (False,),
     # Filtered: committed page blob, compared with and written over the checkout.
     "sync_integrate.py": (True,),
     # Raw: ``GitHistory.read_pinned`` reads a blob ``GitHistory.pin`` wrote with

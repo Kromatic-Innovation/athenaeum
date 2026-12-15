@@ -374,3 +374,18 @@ def test_match_route_has_one_production_caller():
         p.name for p in src.rglob("*.py") if "match_route" in p.read_text(encoding="utf-8")
     )
     assert users == ["intake_decision.py", "relevance_policy.py"]
+
+
+def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_path) -> None:
+    """A store open at <root>, a wiki at <root>/knowledge/wiki (athenaeum#3911, athenaeum#3956)."""
+    from athenaeum.relevance_policy import load_relevance_policy, policy_hash_token
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    (wiki / "_schema").mkdir(parents=True)
+    (wiki / "_schema" / "tags.md").write_text("| Tag | U |\n|---|---|\n| personal | x |\n")
+    (wiki / "_schema" / "relevance-policy.md").write_text(
+        "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
+    )
+    assert load_relevance_policy(wiki).present
+    assert policy_hash_token(wiki) is not None
+    assert not load_relevance_policy(tmp_path / "wiki").present

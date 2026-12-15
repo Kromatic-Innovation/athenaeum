@@ -69,6 +69,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_size_threshold_chars,
@@ -292,7 +293,10 @@ def decode_page_text(raw: bytes) -> str:
 
 
 def find_recompile_candidates(
-    wiki_root: Path, config: dict[str, Any] | None = None
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> CandidateScan:
     """Active pages over ``librarian.page_size_threshold_chars`` or flagged
     ``needs_split: true`` (issue athenaeum#2534 AC1), ordered per
@@ -303,14 +307,16 @@ def find_recompile_candidates(
     :func:`classify_page_text` above, so a caller already holding a page's
     text (issue athenaeum#2536) reuses them rather than re-deriving them.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     threshold = resolve_page_size_threshold_chars(config)
     ceiling = resolve_oversize_hard_ceiling_chars(config)
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
-    view = dir_view(wiki_root)
+    view = dir_view(wiki_path)
     names = sorted(m.key.name for m in view.pages.list(hidden=True) if "/" not in m.key.name)
     for name in names:
-        fpath = wiki_root / name
+        fpath = wiki_path / name
         try:
             raw = view.pages.read(name)
             if raw is None:
@@ -543,9 +549,7 @@ def segment_page(body: str) -> SegmentResult:
         for chunk in _pack_at_boundaries(section_text, UNIT_CAP_CHARS):
             if not chunk:
                 continue
-            labels = tuple(
-                dict.fromkeys(m.group(1) for m in INLINE_MARKER_RE.finditer(chunk))
-            )
+            labels = tuple(dict.fromkeys(m.group(1) for m in INLINE_MARKER_RE.finditer(chunk)))
             units.append(
                 Unit(
                     unit_id=f"{ordinal:04d}-{_content_hash(chunk)}",
@@ -590,9 +594,7 @@ def check_conservation(
             seen[uid] = seen.get(uid, 0) + 1
     wanted = set(unit_ids)
     missing = tuple(sorted(uid for uid in wanted if seen.get(uid, 0) == 0))
-    duplicated = tuple(
-        sorted(uid for uid, count in seen.items() if uid in wanted and count > 1)
-    )
+    duplicated = tuple(sorted(uid for uid, count in seen.items() if uid in wanted and count > 1))
     return ConservationResult(
         ok=not missing and not duplicated, missing=missing, duplicated=duplicated
     )

@@ -79,9 +79,16 @@ SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME = "_schema_amendment_proposals.jsonl"
 PROPOSAL_KIND = "proposal"
 
 
-def default_schema_amendment_proposals_ledger_path(wiki_root: Path) -> Path:
+def default_schema_amendment_proposals_ledger_path(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
     """Default ledger path: ``<wiki_root>/_schema_amendment_proposals.jsonl``."""
-    return Path(wiki_root) / SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    return Path(wiki_dir) / SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(page_type: str, field_group: str) -> str:
@@ -103,13 +110,16 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_schema_amendment_proposals_ledger(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line."""
     target = (
         ledger_path
         if ledger_path is not None
-        else default_schema_amendment_proposals_ledger_path(wiki_root)
+        else default_schema_amendment_proposals_ledger_path(store, wiki_root=wiki_root)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -152,14 +162,19 @@ def _latest_proposal_by_id(records: list[dict[str, Any]]) -> dict[str, dict[str,
 
 
 def list_pending_schema_amendment_proposals(
-    wiki_root: Path, *, ledger_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    ledger_path: Path | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Every open schema-amendment proposal, latest state, oldest id-order first.
 
     "Pending" always -- this module writes no resolution kind (see module
     docstring), so every proposal the ledger has ever recorded is open.
     """
-    records = read_schema_amendment_proposals_ledger(wiki_root, ledger_path=ledger_path)
+    records = read_schema_amendment_proposals_ledger(
+        store, ledger_path=ledger_path, wiki_root=wiki_root
+    )
     latest = _latest_proposal_by_id(records)
     # Stable order: first-appearance order of each id in the raw ledger.
     order: list[str] = []
@@ -187,7 +202,7 @@ def default_schema_amendment_text(page_type: str, field_group: str) -> str:
 
 
 def record_schema_misfit(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     page_type: str,
     field_group: str,
@@ -195,6 +210,7 @@ def record_schema_misfit(
     proposed_amendment: str,
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Record one misfit occurrence for *uid*, creating or growing the ONE
     open proposal for ``(page_type, field_group)`` -- issue athenaeum#2197 AC
@@ -210,9 +226,9 @@ def record_schema_misfit(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_schema_amendment_proposals_ledger_path(wiki_root)
+        else default_schema_amendment_proposals_ledger_path(store, wiki_root=wiki_root)
     )
-    records = read_schema_amendment_proposals_ledger(wiki_root, ledger_path=target)
+    records = read_schema_amendment_proposals_ledger(store, ledger_path=target, wiki_root=wiki_root)
     item_id = proposal_item_id(page_type, field_group)
     current = _latest_proposal_by_id(records).get(item_id)
 
@@ -246,10 +262,11 @@ def record_schema_misfit(
 def record_field_group_misfits(
     misfits: "Iterable[FieldGroupMisfit]",
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     uid: str,
     ledger_path: Path | None = None,
     now: datetime | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Record every misfit in *misfits* for one page (*uid*) in one call.
 
@@ -273,7 +290,7 @@ def record_field_group_misfits(
         seen_shapes.add(shape)
         records.append(
             record_schema_misfit(
-                wiki_root,
+                store,
                 page_type=misfit.page_type,
                 field_group=misfit.field_group,
                 uid=uid,
@@ -282,6 +299,7 @@ def record_field_group_misfits(
                 ),
                 ledger_path=ledger_path,
                 now=now,
+                wiki_root=wiki_root,
             )
         )
     return records
