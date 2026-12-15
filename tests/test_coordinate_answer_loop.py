@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -85,12 +86,17 @@ def _conflicting_client() -> MagicMock:
     return client
 
 
-def _seed_underdetermined_coordinate_item(wiki_root: Path, lock: RunLock) -> tuple:
+def _seed_underdetermined_coordinate_item(store: Any, lock: RunLock) -> tuple:
     """Build two pages with no ``subject``, ledger an ``underdetermined``
     verdict for them, and queue it as a ``coordinate`` item.
 
+    *store* is an open store, or (as other test files still call it, athenaeum#3919) the
+    wiki directory itself.
+
     Returns ``(path_a, path_b, id_a, id_b, pair_key, pq)``.
     """
+    wiki_root = store.directory("wiki") if hasattr(store, "directory") else Path(store)
+    wiki_root.mkdir(parents=True, exist_ok=True)
     path_a = wiki_root / "page-a.md"
     path_b = wiki_root / "page-b.md"
     _write_page(path_a, name="Page A", body="A claim that the birthday is Jan 1.")
@@ -104,9 +110,9 @@ def _seed_underdetermined_coordinate_item(wiki_root: Path, lock: RunLock) -> tup
     assert outcome.verdict == VERDICT_UNDERDETERMINED
     assert outcome.missing == ["subject"]
 
-    record_comparison(wiki_root, page_a, page_b, client=client, lock=lock)
+    record_comparison(store, page_a, page_b, client=client, lock=lock)
     effect = apply_verdict_effect(
-        page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b, config=None
+        page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b, config=None
     )
     assert effect.verdict == VERDICT_UNDERDETERMINED
     assert effect.action == "queued"
@@ -126,7 +132,7 @@ def _seed_underdetermined_coordinate_item(wiki_root: Path, lock: RunLock) -> tup
     return path_a, path_b, id_a, id_b, pair_key, pq
 
 
-def _seed_two_pair_coordinate_batch(wiki_root: Path, lock: RunLock) -> tuple:
+def _seed_two_pair_coordinate_batch(store: Any, lock: RunLock) -> tuple:
     """Like :func:`_seed_underdetermined_coordinate_item`, but TWO
     independent pairs flushed as ONE batch -- mirroring how a real
     per-cluster caller (e.g. :mod:`athenaeum.wiki_dedupe`) aggregates many
@@ -135,8 +141,11 @@ def _seed_two_pair_coordinate_batch(wiki_root: Path, lock: RunLock) -> tuple:
     batch-of-one items.
 
     Returns ``([(path_a, path_b, id_a, id_b, pair_key), (path_c, path_d,
-    id_c, id_d, pair_key2)], pq)`` -- one ``pq`` covering both pairs.
+    id_c, id_d, pair_key2)], pq)`` -- one ``pq`` covering both pairs. *store* is as in
+    :func:`_seed_underdetermined_coordinate_item`.
     """
+    wiki_root = store.directory("wiki") if hasattr(store, "directory") else Path(store)
+    wiki_root.mkdir(parents=True, exist_ok=True)
     sink: list[dict] = []
     pairs = []
     for suffix in ("1", "2"):
@@ -157,12 +166,12 @@ def _seed_two_pair_coordinate_batch(wiki_root: Path, lock: RunLock) -> tuple:
         assert outcome.verdict == VERDICT_UNDERDETERMINED
         assert outcome.missing == ["subject"]
 
-        record_comparison(wiki_root, page_a, page_b, client=client, lock=lock)
+        record_comparison(store, page_a, page_b, client=client, lock=lock)
         effect = apply_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_root,
+            store=store,
             path_a=path_a,
             path_b=path_b,
             config=None,
@@ -175,7 +184,7 @@ def _seed_two_pair_coordinate_batch(wiki_root: Path, lock: RunLock) -> tuple:
         pairs.append((path_a, path_b, page_a.id, page_b.id, pair_key))
 
     assert len(sink) == 2
-    result = queue_coordinate_batch(sink, wiki_root=wiki_root, config=None)
+    result = queue_coordinate_batch(sink, store=store, config=None)
     assert result.action == "queued"
 
     pending_path = wiki_root / "_pending_questions.md"
@@ -240,13 +249,15 @@ class TestCoordinateFraming:
 
 
 class TestCoordinateQueueing:
-    def test_underdetermined_queues_a_coordinate_type_item(self, tmp_path: Path) -> None:
+    def test_underdetermined_queues_a_coordinate_type_item(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         with RunLock(tmp_path) as lock:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
 
-        decisions = list_pending_decisions(tmp_path)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         decision = decisions[0]
         assert decision["type"] == "coordinate"
@@ -270,14 +281,14 @@ class TestCoordinateAnswerApplierRefusals:
     `_apply_coordinate_answer` calls — "nothing half-lands" now means
     nothing is even written, not just nothing changed on disk."""
 
-    def test_malformed_verdict_json_is_refused(self, tmp_path: Path) -> None:
+    def test_malformed_verdict_json_is_refused(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
-            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
+            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(store, lock)
         raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict="not json",
@@ -285,14 +296,14 @@ class TestCoordinateAnswerApplierRefusals:
         assert exc_info.value.error_code == "malformed_verdict_json"
         assert not (raw_root / "answers").exists()
 
-    def test_schema_invalid_payload_is_refused(self, tmp_path: Path) -> None:
+    def test_schema_invalid_payload_is_refused(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
-            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
+            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(store, lock)
         raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps({"no_answers_key": True}),
@@ -300,14 +311,14 @@ class TestCoordinateAnswerApplierRefusals:
         assert exc_info.value.error_code == "schema_invalid"
         assert not (raw_root / "answers").exists()
 
-    def test_unknown_decision_id_is_refused(self, tmp_path: Path) -> None:
+    def test_unknown_decision_id_is_refused(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
-            _seed_underdetermined_coordinate_item(tmp_path, lock)
+            _seed_underdetermined_coordinate_item(store, lock)
         raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id="not-a-real-batch-ref",
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -317,17 +328,17 @@ class TestCoordinateAnswerApplierRefusals:
         assert exc_info.value.error_code == "id_not_found"
         assert not (raw_root / "answers").exists()
 
-    def test_pair_not_in_batch_is_refused_before_writing(self, tmp_path: Path) -> None:
+    def test_pair_not_in_batch_is_refused_before_writing(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
         raw_root = tmp_path / "raw"
         before_a = path_a.read_text(encoding="utf-8")
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -349,16 +360,16 @@ class TestCoordinateAnswerApplierRefusals:
         assert exc_info.value.error_code == "invalid_coordinate_answer"
         assert "not a member of batch" in exc_info.value.message
 
-    def test_unknown_dimension_is_refused(self, tmp_path: Path) -> None:
+    def test_unknown_dimension_is_refused(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
         raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -373,16 +384,18 @@ class TestCoordinateAnswerApplierRefusals:
         assert "unknown dimension" in exc_info.value.message
         assert not (raw_root / "answers").exists()
 
-    def test_page_id_not_a_member_of_its_own_pair_is_refused(self, tmp_path: Path) -> None:
+    def test_page_id_not_a_member_of_its_own_pair_is_refused(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         with RunLock(tmp_path) as lock:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
         raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -401,7 +414,7 @@ class TestCoordinateAnswerApplierRefusals:
         assert not (raw_root / "answers").exists()
 
     def test_apply_time_defense_in_depth_catches_a_hand_placed_bad_file(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """A file placed directly under `raw/answers/` — a hand edit, or
         one written before issue athenaeum#2544 shipped — never ran
@@ -409,7 +422,7 @@ class TestCoordinateAnswerApplierRefusals:
         still independently re-runs it (the SAME function, not a second
         implementation), so a bad pair key is caught here too."""
         with RunLock(tmp_path) as lock:
-            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
+            _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(store, lock)
             raw_root = tmp_path / "raw"
             answers_dir = raw_root / "answers"
             answers_dir.mkdir(parents=True, exist_ok=True)
@@ -432,14 +445,14 @@ class TestCoordinateAnswerApplierRefusals:
             (answers_dir / "20261113T000000Z-coordinate-handplaced.md").write_text(
                 text, encoding="utf-8"
             )
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(store, store, lock=lock)
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_coordinate_answer"
         assert "not a member of batch" in report.outcomes[0].message
 
     def test_no_lock_is_refused_without_calling_the_comparator(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import athenaeum.comparator as comparator_mod
 
@@ -448,14 +461,13 @@ class TestCoordinateAnswerApplierRefusals:
 
         with RunLock(tmp_path) as lock:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
 
         monkeypatch.setattr(comparator_mod, "record_comparison", _boom)
-        raw_root = tmp_path / "raw"
         write_decision_answer(
-            raw_root,
-            wiki_root=tmp_path,
+            store,
+            wiki_store=store,
             decision_id=pq.id,
             decision_type="coordinate",
             verdict=json.dumps(
@@ -464,28 +476,28 @@ class TestCoordinateAnswerApplierRefusals:
         )
         # No lock= passed at all -- the applier's own code must refuse,
         # never silently proceed without one.
-        report = apply_decision_answers(tmp_path, raw_root)
+        report = apply_decision_answers(store, store)
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "lock_required"
 
-    def test_already_answered_item_is_refused(self, tmp_path: Path) -> None:
+    def test_already_answered_item_is_refused(self, tmp_path: Path, store: Any) -> None:
         with RunLock(tmp_path) as lock:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
             raw_root = tmp_path / "raw"
             verdict = json.dumps(
                 {"answers": [{"pair": pair_key, "dimensions": {"subject": {id_a: "x"}}}]}
             )
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=verdict,
             )
-            first = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            first = apply_decision_answers(store, store, lock=lock)
             assert first.applied == 1
 
             # Issue athenaeum#2544: the item is now answered, so a SECOND
@@ -494,8 +506,8 @@ class TestCoordinateAnswerApplierRefusals:
             # a second answer file next to the first.
             with pytest.raises(CoordinateAnswerRefused) as exc_info:
                 write_decision_answer(
-                    raw_root,
-                    wiki_root=tmp_path,
+                    store,
+                    wiki_store=store,
                     decision_id=pq.id,
                     decision_type="coordinate",
                     verdict=verdict,
@@ -512,7 +524,7 @@ class TestCoordinateAnswerApplierRefusals:
 
 class TestCoordinateAnswerEndToEnd:
     def test_full_loop_writes_coordinate_and_mechanically_recomputes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """underdetermined -> queued coordinate -> answered -> coordinate
         written -> mechanical re-compare -> a NEW, non-underdetermined
@@ -527,7 +539,7 @@ class TestCoordinateAnswerEndToEnd:
 
         with RunLock(tmp_path) as lock:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
 
             # Only now, AFTER the item is queued (mirroring that the
@@ -537,10 +549,9 @@ class TestCoordinateAnswerEndToEnd:
                 comparator_mod, "content_relation", _gate2_must_not_be_called
             )
 
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -557,7 +568,7 @@ class TestCoordinateAnswerEndToEnd:
                 ),
             )
 
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(store, store, lock=lock)
 
         assert report.applied == 1
         outcome = report.outcomes[0]
@@ -571,7 +582,7 @@ class TestCoordinateAnswerEndToEnd:
         assert "subject: bob" in meta_b_text
 
         # The queue item is now answered.
-        pending_path = tmp_path / "_pending_questions.md"
+        pending_path = tmp_path / "wiki" / "_pending_questions.md"
         [answered_pq] = [
             q for q in parse_pending_questions(pending_path) if q.id == pq.id
         ]
@@ -584,7 +595,7 @@ class TestCoordinateAnswerEndToEnd:
         # entries for one pair tie on lookup_pair's "most recent `at`
         # wins" rule before compaction runs; append order is unambiguous.
         full_pair_key = make_pair_key(id_a, id_b)
-        entries = [e for _, e in iter_live_entries(tmp_path) if e.pair == full_pair_key]
+        entries = [e for _, e in iter_live_entries(store) if e.pair == full_pair_key]
         assert len(entries) == 2
         original, recomputed = entries
         assert original.verdict == VERDICT_UNDERDETERMINED
@@ -600,7 +611,7 @@ class TestCoordinateAnswerEndToEnd:
         assert recomputed.basis.coord_origins == {"subject": pq.id}
 
     def test_partial_answer_defers_to_the_next_llm_backed_pass(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Answering only ONE side of a two-sided missing dimension still
         writes the coordinate and still flips the item answered, but the
@@ -609,22 +620,21 @@ class TestCoordinateAnswerEndToEnd:
         actually decided."""
         with RunLock(tmp_path) as lock:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                store, lock
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
                     {"answers": [{"pair": pair_key, "dimensions": {"subject": {id_a: "alice"}}}]}
                 ),
             )
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(store, store, lock=lock)
 
             full_pair_key = make_pair_key(id_a, id_b)
-            entries = [e for _, e in iter_live_entries(tmp_path) if e.pair == full_pair_key]
+            entries = [e for _, e in iter_live_entries(store) if e.pair == full_pair_key]
 
         assert report.applied == 1
         assert "not yet decided" in report.outcomes[0].message
@@ -643,7 +653,7 @@ class TestCoordinateAnswerEndToEnd:
 
 class TestCoordinateChallengeBlastRadius:
     def test_challenging_a_batch_answer_stale_marks_exactly_its_pairs(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """End-to-end: answer a two-pair coordinate BATCH, answer an
         UNRELATED pair's own batch-of-one separately, challenge only the
@@ -651,7 +661,7 @@ class TestCoordinateChallengeBlastRadius:
         decided are stale-marked -- no more (the unrelated pair stays
         fresh) and no fewer (both batch members, not just one)."""
         with RunLock(tmp_path) as lock:
-            pairs, batch_pq = _seed_two_pair_coordinate_batch(tmp_path, lock)
+            pairs, batch_pq = _seed_two_pair_coordinate_batch(store, lock)
             (path_1a, path_1b, id_1a, id_1b, pair_key_1), (
                 path_2a,
                 path_2b,
@@ -664,8 +674,8 @@ class TestCoordinateChallengeBlastRadius:
             # batch-of-one -- not via the shared helper above (which
             # asserts it is the ONLY pending question; two batches
             # already exist in this test by now).
-            path_3a = tmp_path / "page-3a.md"
-            path_3b = tmp_path / "page-3b.md"
+            path_3a = tmp_path / "wiki" / "page-3a.md"
+            path_3b = tmp_path / "wiki" / "page-3b.md"
             _write_page(path_3a, name="Page 3A", body="A claim that birthday 3 is Jan 1.")
             _write_page(path_3b, name="Page 3B", body="A claim that birthday 3 is July 4.")
             page_3a = page_from_path(path_3a)
@@ -673,12 +683,12 @@ class TestCoordinateChallengeBlastRadius:
             client_3 = _conflicting_client()
             outcome_3 = compare_pages(page_3a, page_3b, client=client_3)
             assert outcome_3.verdict == VERDICT_UNDERDETERMINED
-            record_comparison(tmp_path, page_3a, page_3b, client=client_3, lock=lock)
+            record_comparison(store, page_3a, page_3b, client=client_3, lock=lock)
             effect_3 = apply_verdict_effect(
                 page_3a,
                 page_3b,
                 outcome_3,
-                wiki_root=tmp_path,
+                store=store,
                 path_a=path_3a,
                 path_b=path_3b,
                 config=None,
@@ -687,7 +697,7 @@ class TestCoordinateChallengeBlastRadius:
             id_3a, id_3b = page_3a.id, page_3b.id
             pair_key_3 = make_pair_key(id_3a, id_3b)
 
-            pending_path = tmp_path / "_pending_questions.md"
+            pending_path = tmp_path / "wiki" / "_pending_questions.md"
             [solo_pq] = [
                 q
                 for q in parse_pending_questions(pending_path)
@@ -697,12 +707,11 @@ class TestCoordinateChallengeBlastRadius:
                 ]
             ]
 
-            raw_root = tmp_path / "raw"
 
             # Answer the TWO-pair batch with one decision-answer file.
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=batch_pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -724,8 +733,8 @@ class TestCoordinateChallengeBlastRadius:
             # decision id -- this must stay out of the batch's blast
             # radius entirely.
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                store,
+                wiki_store=store,
                 decision_id=solo_pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -740,7 +749,7 @@ class TestCoordinateChallengeBlastRadius:
                 ),
             )
 
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(store, store, lock=lock)
             assert report.applied == 2
             assert all(o.error_code is None for o in report.outcomes)
 
@@ -748,17 +757,17 @@ class TestCoordinateChallengeBlastRadius:
             # members -- the identity this AC is "most easily faked" on.
             fresh_1 = [
                 e
-                for _, e in iter_live_entries(tmp_path)
+                for _, e in iter_live_entries(store)
                 if e.pair == pair_key_1 and not e.stale
             ]
             fresh_2 = [
                 e
-                for _, e in iter_live_entries(tmp_path)
+                for _, e in iter_live_entries(store)
                 if e.pair == pair_key_2 and not e.stale
             ]
             fresh_3 = [
                 e
-                for _, e in iter_live_entries(tmp_path)
+                for _, e in iter_live_entries(store)
                 if e.pair == pair_key_3 and not e.stale
             ]
             assert len(fresh_1) == len(fresh_2) == len(fresh_3) == 1
@@ -767,21 +776,21 @@ class TestCoordinateChallengeBlastRadius:
             assert fresh_3[0].basis.coord_origins == {"subject": solo_pq.id}
 
             # Challenge ONLY the batch answer.
-            result = challenge_coordinate_answer(tmp_path, batch_pq.id, lock=lock)
+            result = challenge_coordinate_answer(store, batch_pq.id, lock=lock)
 
         assert result["ok"] is True
         assert result["marked_stale"] == 2
         assert set(result["pairs"]) == {pair_key_1, pair_key_2}
 
         # Positive side: BOTH batch members' fresh verdicts are now stale.
-        entries_1 = [e for _, e in iter_live_entries(tmp_path) if e.pair == pair_key_1]
-        entries_2 = [e for _, e in iter_live_entries(tmp_path) if e.pair == pair_key_2]
+        entries_1 = [e for _, e in iter_live_entries(store) if e.pair == pair_key_1]
+        entries_2 = [e for _, e in iter_live_entries(store) if e.pair == pair_key_2]
         assert all(e.stale for e in entries_1)
         assert all(e.stale for e in entries_2)
 
         # Negative side: the unrelated pair's fresh verdict is UNTOUCHED --
         # exactly one non-stale entry remains, the one just recomputed.
-        entries_3 = [e for _, e in iter_live_entries(tmp_path) if e.pair == pair_key_3]
+        entries_3 = [e for _, e in iter_live_entries(store) if e.pair == pair_key_3]
         still_fresh_3 = [e for e in entries_3 if not e.stale]
         assert len(still_fresh_3) == 1
         assert still_fresh_3[0].basis.coord_origins == {"subject": solo_pq.id}
@@ -789,7 +798,7 @@ class TestCoordinateChallengeBlastRadius:
         # Challenging an id with no coord_origins hits is a clean no-op,
         # not an error.
         with RunLock(tmp_path) as lock:
-            empty = challenge_coordinate_answer(tmp_path, "no-such-answer-id", lock=lock)
+            empty = challenge_coordinate_answer(store, "no-such-answer-id", lock=lock)
         assert empty == {
             "ok": True,
             "answer_id": "no-such-answer-id",
@@ -800,7 +809,7 @@ class TestCoordinateChallengeBlastRadius:
 
 class TestCoordinateChallengeIgnoresSupersededEntries:
     def test_challenging_a_superseded_answer_does_not_stale_mark_the_current_verdict(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Seer finding on PR athenaeum#2010: before compaction runs, a pair
         can carry MULTIPLE live entries -- an old, already-superseded entry
@@ -825,13 +834,13 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
                 basis=Basis(coord_origins={"subject": "answer-A"}),
                 decided_by="comparator",
             )
-            append_verdict(tmp_path, entry_a, lock=lock)
+            append_verdict(store, entry_a, lock=lock)
 
             # Re-decided later -- the A-era entry is stale-marked exactly as
             # `_apply_coordinate_answer` stale-marks a pair before its own
             # re-compare, and a FRESH entry for the SAME pair is appended,
             # decided by a DIFFERENT answer B.
-            mark_pairs_stale(tmp_path, {"page-x+page-y": "re-answered"}, lock=lock)
+            mark_pairs_stale(store, {"page-x+page-y": "re-answered"}, lock=lock)
             entry_b = build_verdict_entry(
                 "page-x",
                 "page-y",
@@ -839,10 +848,10 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
                 basis=Basis(coord_origins={"subject": "answer-B"}),
                 decided_by="comparator",
             )
-            append_verdict(tmp_path, entry_b, lock=lock)
+            append_verdict(store, entry_b, lock=lock)
 
             # Challenge the SUPERSEDED answer A.
-            result = challenge_coordinate_answer(tmp_path, "answer-A", lock=lock)
+            result = challenge_coordinate_answer(store, "answer-A", lock=lock)
 
         # No more: the pair's CURRENT (B-decided) verdict is untouched, and
         # nothing is reported as matched or marked for the superseded answer.
@@ -852,7 +861,7 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
             "marked_stale": 0,
             "pairs": [],
         }
-        entries = [e for _, e in iter_live_entries(tmp_path) if e.pair == "page-x+page-y"]
+        entries = [e for _, e in iter_live_entries(store) if e.pair == "page-x+page-y"]
         current = [e for e in entries if e.basis.coord_origins == {"subject": "answer-B"}]
         assert len(current) == 1
         assert current[0].stale is False
@@ -860,7 +869,7 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
         # No fewer, in the same breath: challenging the CURRENT answer B
         # DOES stale-mark it.
         with RunLock(tmp_path) as lock:
-            result_b = challenge_coordinate_answer(tmp_path, "answer-B", lock=lock)
+            result_b = challenge_coordinate_answer(store, "answer-B", lock=lock)
         assert result_b == {
             "ok": True,
             "answer_id": "answer-B",
@@ -868,6 +877,6 @@ class TestCoordinateChallengeIgnoresSupersededEntries:
             "pairs": ["page-x+page-y"],
         }
         entries_after = [
-            e for _, e in iter_live_entries(tmp_path) if e.pair == "page-x+page-y"
+            e for _, e in iter_live_entries(store) if e.pair == "page-x+page-y"
         ]
         assert all(e.stale for e in entries_after)

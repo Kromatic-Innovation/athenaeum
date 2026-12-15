@@ -1348,7 +1348,7 @@ def list_pending_decisions(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
     page = _list_pending_decisions_unresolved(
-        wiki_root,
+        _wiki_arg(res, wiki_root),
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
@@ -1365,8 +1365,21 @@ def list_pending_decisions(
     return page
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg | Path:
+    """What a caller that resolved its wiki to *res* hands a store-taking function (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the callee reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _list_pending_decisions_unresolved(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     with_proposal: bool,
     max_sources_per_merge: int,
@@ -1374,10 +1387,14 @@ def _list_pending_decisions_unresolved(
     caller_audience: set[str] | None,
     offset: int,
     limit: int | None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_arg = _wiki_arg(res, wiki_root)
     decisions = collect_unframed_decisions(
-        wiki_root,
+        wiki_arg,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         caller_audience=caller_audience,
@@ -1393,7 +1410,7 @@ def _list_pending_decisions_unresolved(
     # for its exact (id, state_digest); an unframed or changed item gets the
     # deterministic template framing in-process and that is persisted here,
     # on the read, fail-soft (same posture as the queue store sync above).
-    stored = load_presentations(wiki_root)
+    stored = load_presentations(wiki_arg)
     fresh: dict[str, dict] = {}
     framed_items: list[dict] = []
     for d in decisions:
@@ -1488,6 +1505,7 @@ def collect_unframed_decisions(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_arg = _wiki_arg(res, wiki_root)
     knowledge_root = wiki_root.parent
     reader = content_reader_for(knowledge_root)
     resolver = SubjectResolver(wiki_root)
@@ -1508,11 +1526,11 @@ def collect_unframed_decisions(
     # between the normal and degraded paths. Persistence degrades; the
     # read never does.
     report = migrate_legacy_queues(
-        wiki_root,
+        wiki_arg,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
     )
-    migrated = load_migrated_queue(wiki_root) if report.persisted else report.records
+    migrated = load_migrated_queue(wiki_arg) if report.persisted else report.records
 
     decisions: list[dict] = []
     for rec in migrated:
@@ -1567,12 +1585,12 @@ def collect_unframed_decisions(
         # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
         # release/leave-quarantined decision (AC 4/5).
         decisions += [
-            quarantine_to_decision(rec) for rec in list_pending_quarantine(wiki_root)
+            quarantine_to_decision(rec) for rec in list_pending_quarantine(wiki_arg)
         ]
         # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
         # operator's approve/reject decision.
         decisions += [
-            proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_root)
+            proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_arg)
         ]
         # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
         # dimension proposals awaiting ratification -- visible in the
@@ -1580,7 +1598,7 @@ def collect_unframed_decisions(
         # decision_framing.ANSWERABLE_AS's comment).
         decisions += [
             dimension_proposal_to_decision(rec)
-            for rec in list_pending_dimension_proposals(wiki_root)
+            for rec in list_pending_dimension_proposals(wiki_arg)
         ]
         # Issue athenaeum#2018 (athenaeum#719 Plan step 6): drafted
         # auto-apply-threshold proposals awaiting an operator's
@@ -1588,24 +1606,24 @@ def collect_unframed_decisions(
         # answerable today (see decision_framing.ANSWERABLE_AS).
         decisions += [
             auto_apply_threshold_proposal_to_decision(rec)
-            for rec in list_pending_auto_apply_threshold_proposals(wiki_root)
+            for rec in list_pending_auto_apply_threshold_proposals(wiki_arg)
         ]
         # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
         # tier-movement and policy-pack-edit proposals, same
         # visible-but-framed posture as dimension-proposal above.
         decisions += [
             tier_movement_proposal_to_decision(rec)
-            for rec in list_pending_tier_movement_proposals(wiki_root)
+            for rec in list_pending_tier_movement_proposals(wiki_arg)
         ]
         decisions += [
             policy_pack_edit_proposal_to_decision(rec)
-            for rec in list_pending_policy_pack_edit_proposals(wiki_root)
+            for rec in list_pending_policy_pack_edit_proposals(wiki_arg)
         ]
         # Issue athenaeum#2649: capture-rule edits filed by a remote client,
         # owner-only and answerable (approve applies the edit, audited).
         decisions += [
             relevance_policy_edit_to_decision(rec)
-            for rec in list_pending_relevance_policy_edits(wiki_root)
+            for rec in list_pending_relevance_policy_edits(wiki_arg)
         ]
         # Issue athenaeum#2197: schema-amendment proposals -- a declared
         # single-valued field group that kept receiving a second, different
@@ -1615,7 +1633,7 @@ def collect_unframed_decisions(
         # restricted caller; this module writes no resolution kind at all).
         decisions += [
             schema_amendment_proposal_to_decision(rec)
-            for rec in list_pending_schema_amendment_proposals(wiki_root)
+            for rec in list_pending_schema_amendment_proposals(wiki_arg)
         ]
         # Issue athenaeum#2547: page-recompile plans the nightly phase
         # drafted and raised for approval. Same owner-only posture as the
@@ -1627,14 +1645,14 @@ def collect_unframed_decisions(
         # same slice.
         decisions += [
             page_recompile_plan_to_decision(rec, resolver=resolver)
-            for rec in list_pending_page_recompile_plans(wiki_root)
+            for rec in list_pending_page_recompile_plans(wiki_arg)
         ]
         # Issue athenaeum#2934: ONE listing across stores. The personal store's
         # items above each carry ``store_id: "personal"``; here join the
         # per-store queues of every store on which the owner holds ``answer``
         # (a store without it contributes nothing). Owner-only like the
         # proposal types above: a restricted caller sees no store's queue.
-        decisions += _store_decisions(knowledge_root)
+        decisions += _store_decisions(res.store if wiki_arg is res.store else knowledge_root)
     return decisions
 
 
@@ -1642,10 +1660,8 @@ def _store_decisions(
     store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
 ) -> list[dict]:
     """Items of every other store the owner may answer for (fail-soft read)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     from athenaeum.config import resolve_owner_asserter
     from athenaeum.storage import load_config
 
@@ -1655,9 +1671,7 @@ def _store_decisions(
         # call is already owner-only by ``answer`` rights); a restricted caller never
         # reaches it, and the tool's per-vault gate decides which values leave.
         with internal_listing():
-            return collect_store_decisions(
-                knowledge_dir, config, resolve_owner_asserter(config)
-            )
+            return collect_store_decisions(res.store, config, resolve_owner_asserter(config))
     except Exception as exc:  # noqa: BLE001 - the personal listing must still come back
         log.warning("store decisions: skipped (%s)", type(exc).__name__)
         return []
@@ -1710,7 +1724,7 @@ def list_pending_decisions_page(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
     all_decisions = _list_pending_decisions_unresolved(
-        wiki_root,
+        _wiki_arg(res, wiki_root),
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
@@ -1833,10 +1847,11 @@ def _audit_disposition(review: dict | None) -> str:
 
 
 def migrate_legacy_queues(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+    wiki_root: storage.StoreArg | None = None,
 ) -> MigrationReport:
     """Migrate every legacy merge + question + audit record into the unified schema.
 
@@ -1912,6 +1927,9 @@ def migrate_legacy_queues(
     can still serve a correct, complete list even when nothing durable
     got written this time.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_arg = _wiki_arg(res, wiki_root)
     merges_path = wiki_root / "_pending_merges.md"
     questions_path = wiki_root / "_pending_questions.md"
     resolver = SubjectResolver(wiki_root)
@@ -1991,7 +2009,7 @@ def migrate_legacy_queues(
         )
     question_count = len(records) - merge_count
 
-    ledger_records = read_calibration_ledger(wiki_root)
+    ledger_records = read_calibration_ledger(wiki_arg)
     reviews_by_id = {
         str(r.get("id")): r for r in ledger_records if r.get("kind") == REVIEW_KIND
     }
@@ -2047,8 +2065,12 @@ def migrate_legacy_queues(
     )
 
 
-def load_migrated_queue(wiki_root: Path) -> list[dict]:
+def load_migrated_queue(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+) -> list[dict]:
     """Read back :data:`MIGRATED_QUEUE_FILENAME`, or ``[]`` if never migrated."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     raw = storage.dir_view(wiki_root).files.read(MIGRATED_QUEUE_FILENAME)
     if raw is None:
         return []

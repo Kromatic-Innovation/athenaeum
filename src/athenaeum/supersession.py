@@ -452,7 +452,8 @@ def decide_supersession(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     now: datetime | None = None,
@@ -473,6 +474,8 @@ def decide_supersession(
     ``SUPERSESSION_QUEUE``. See the module docstring for the winner/loser
     determination and the AC9/route-(c) asserter-relationship split.
     """
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     live_claims_tuple: tuple[ComparatorPage, ...] = tuple(live_claims)
 
@@ -564,7 +567,12 @@ def decide_supersession(
     rate_limited: str | None = None
     if route_a_same_asserter:
         winner_key = _asserter_key(put_winner.meta)
-        records = read_supersession_records(wiki_root)
+        # Resolved here, where the ledger is read: a decision that never reaches route (a)
+        # touches no store (athenaeum#3919).
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        records = read_supersession_records(
+            _wiki_arg(res, res.store.directory("wiki", location=res.location))
+        )
         window_days = resolve_supersession_self_revision_window_days(config)
         claim_max = resolve_supersession_claim_window_max(config)
         weekly_max = resolve_supersession_asserter_weekly_max(config)
@@ -660,7 +668,8 @@ def enact_supersession(
     *,
     loser_path: Path,
     winner_id: str,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.StoreArg | None = None,
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
 ) -> Path:
@@ -699,6 +708,9 @@ def enact_supersession(
     if decision.winner_id is None or decision.loser_id is None:
         raise SupersessionNotEnactable("decision has no resolved winner_id/loser_id")
 
+    # Resolved before the page write, so a wiki the ledger cannot be opened in fails
+    # before the page changes, not after (athenaeum#3919).
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     loser_path = Path(loser_path)
     pages = storage.dir_view(loser_path.parent).pages
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
@@ -743,7 +755,9 @@ def enact_supersession(
         "reason": decision.reason,
         "at": stamped_at,
     }
-    append_supersession_record(wiki_root, record)
+    append_supersession_record(
+        _wiki_arg(res, res.store.directory("wiki", location=res.location)), record
+    )
     return loser_path
 
 
@@ -754,6 +768,19 @@ def enact_supersession(
 
 def _ledger_path(wiki_root: Path) -> Path:
     return Path(wiki_root) / SUPERSESSION_LEDGER_NAME
+
+
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a ledger function (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the callee reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
 
 
 #: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
@@ -784,14 +811,17 @@ def append_supersession_record(
     return path
 
 
-def read_supersession_records(wiki_root: Path) -> list[dict[str, Any]]:
+def read_supersession_records(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+) -> list[dict[str, Any]]:
     """Read the audit ledger as JSONL, tolerantly. ``[]`` if absent.
 
     Skips blank lines and any line that fails to parse as a JSON object
     (a torn trailing write, or a hand-edit) rather than raising -- mirrors
     :mod:`athenaeum.verdicts`'s ``_read_jsonl_tolerant`` posture.
     """
-    path = _ledger_path(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    path = _ledger_path(res.store.directory("wiki", location=res.location))
     try:
         raw = storage.read_file(path)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):

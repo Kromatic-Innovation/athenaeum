@@ -237,13 +237,18 @@ def list_active_resolution_claims(
     ]
 
 
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
+
 def revoke_resolution_claim(
-    wiki_root: Path,
-    decision_id: str,
+    store: storage.StoreArg | None = None,
+    decision_id: str = _MISSING,
     *,
     reason: str,
     lock: "RunLock",
     claims_path: Path | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Revoke a previously-ingested resolution claim (AC5).
 
@@ -277,7 +282,14 @@ def revoke_resolution_claim(
         select_stale_for_coordinate_challenged,
     )
 
-    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
+    if decision_id is _MISSING:
+        raise TypeError("revoke_resolution_claim() missing required argument: 'decision_id'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = res.store.directory("wiki", location=res.location)
+    # The store when *res* names the default wiki; a surface's root stays a path so the
+    # callee's seam keeps the location (athenaeum#3919).
+    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
+    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_dir)
     record = {
         "v": RESOLUTION_CLAIMS_VERSION,
         "kind": REVOCATION_KIND,
@@ -287,9 +299,9 @@ def revoke_resolution_claim(
     }
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
 
-    entries = [e for _, e in iter_live_entries(wiki_root)]
+    entries = [e for _, e in iter_live_entries(wiki_arg)]
     reasons = select_stale_for_coordinate_challenged(entries, decision_id)
-    marked_verdicts = mark_pairs_stale(wiki_root, reasons, lock=lock) if reasons else 0
+    marked_verdicts = mark_pairs_stale(wiki_arg, reasons, lock=lock) if reasons else 0
 
     return {
         "ok": True,

@@ -258,6 +258,19 @@ def _check_auto_apply_operation(operation: str) -> None:
         )
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking function (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the callee reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _duplicate_auto_apply_authorization(
     *,
     store: storage.StoreArg | None = None,
@@ -301,7 +314,7 @@ def _duplicate_auto_apply_authorization(
         return False, "auto_apply_disabled"
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
-    entry = lookup_pair(wiki_root, pair_key)
+    entry = lookup_pair(_wiki_arg(res, wiki_root), pair_key)
     if entry is None:
         return False, "no_verdict_ledger_entry"
     if not can_authorize_auto_operation(entry):
@@ -612,6 +625,7 @@ def _apply_duplicate(
     outcome: CompareOutcome,
     *,
     wiki_root: Path,
+    wiki_arg: Any = None,
     config: dict[str, Any] | None,
     now: datetime | None,
     effort_budget_breach: bool = False,
@@ -619,7 +633,7 @@ def _apply_duplicate(
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
     auto_apply_authorized, auto_apply_reason = _duplicate_auto_apply_authorization(
-        wiki_root=wiki_root,
+        store=wiki_arg if wiki_arg is not None else wiki_root,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -900,6 +914,7 @@ def _apply_underdetermined(
     outcome: CompareOutcome,
     *,
     wiki_root: Path,
+    wiki_arg: Any = None,
     config: dict[str, Any] | None,
     coordinate_sink: list[dict[str, Any]] | None = None,
 ) -> EffectResult:
@@ -945,7 +960,9 @@ def _apply_underdetermined(
                 "batched": True,
             },
         )
-    return queue_coordinate_batch([member], wiki_root=wiki_root, config=config)
+    return queue_coordinate_batch(
+        [member], store=wiki_arg if wiki_arg is not None else wiki_root, config=config
+    )
 
 
 def _batch_ref(pair_keys: list[str]) -> str:
@@ -1241,6 +1258,7 @@ def _enact_applied_supersession(
     path_b: Path | None,
     *,
     wiki_root: Path,
+    wiki_arg: Any = None,
     now: datetime | None,
 ) -> tuple[Path | None, str | None, bool]:
     """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
@@ -1282,7 +1300,7 @@ def _enact_applied_supersession(
             decision,
             loser_path=loser_path,
             winner_id=str(decision.winner_id),
-            wiki_root=wiki_root,
+            store=wiki_arg if wiki_arg is not None else wiki_root,
             now=now,
             winner_meta=winner_meta,
         )
@@ -1319,6 +1337,7 @@ def _apply_contradiction(
     outcome: CompareOutcome,
     *,
     wiki_root: Path,
+    wiki_arg: Any = None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None,
@@ -1347,9 +1366,8 @@ def _apply_contradiction(
             details={"supersession_available": False},
         )
 
-    decision = decide_supersession(
-        page_a, page_b, outcome, wiki_root=wiki_root, config=config, now=now
-    )
+    store_arg = wiki_arg if wiki_arg is not None else wiki_root
+    decision = decide_supersession(page_a, page_b, outcome, store=store_arg, config=config, now=now)
     if decision.action == SUPERSESSION_APPLIED:
         # The contested-page flag is deliberately NOT written on this branch:
         # a resolved (superseded) pair is no longer an open conflict, so
@@ -1371,7 +1389,14 @@ def _apply_contradiction(
             # command reads to reverse it). Anything that stops it from
             # being enacted sends the verdict to the queue instead.
             enacted, failure, unrecorded = _enact_applied_supersession(
-                decision, page_a, page_b, path_a, path_b, wiki_root=wiki_root, now=now
+                decision,
+                page_a,
+                page_b,
+                path_a,
+                path_b,
+                wiki_root=wiki_root,
+                wiki_arg=wiki_arg,
+                now=now,
             )
             if unrecorded:
                 # Retired with no ledger row and no rollback: never queue it or
@@ -1494,12 +1519,14 @@ def apply_verdict_effect(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_arg = _wiki_arg(res, wiki_root)
     if outcome.verdict == VERDICT_DUPLICATE:
         return _apply_duplicate(
             page_a,
             page_b,
             outcome,
             wiki_root=wiki_root,
+            wiki_arg=wiki_arg,
             config=config,
             now=now,
             effort_budget_breach=effort_budget_breach,
@@ -1523,6 +1550,7 @@ def apply_verdict_effect(
             page_b,
             outcome,
             wiki_root=wiki_root,
+            wiki_arg=wiki_arg,
             config=config,
             coordinate_sink=coordinate_sink,
         )
@@ -1531,6 +1559,7 @@ def apply_verdict_effect(
         page_b,
         outcome,
         wiki_root=wiki_root,
+        wiki_arg=wiki_arg,
         path_a=path_a,
         path_b=path_b,
         config=config,

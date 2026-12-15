@@ -17,9 +17,11 @@ import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main as cli_main
 
 
@@ -30,9 +32,15 @@ def _run(argv: list[str]) -> tuple[int, str, str]:
     return rc, out.getvalue(), err.getvalue()
 
 
-def _seed_coordinate_item(wiki_root: Path) -> str:
+def _seed_coordinate_item(wiki_root: Path, store: Any = None) -> str:
     """Queue one real `coordinate` item spanning `page-a`/`page-b`;
-    returns its decision id."""
+    returns its decision id.
+
+    *store* is the store over the knowledge root holding *wiki_root*; a caller that
+    names none gets the one open on that root (athenaeum#3919).
+    """
+    if store is None:
+        store = storage.facade_for(wiki_root.parent)
     from athenaeum.comparator import CompareOutcome, page_from_text
     from athenaeum.decisions import list_pending_decisions
     from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
@@ -48,8 +56,8 @@ def _seed_coordinate_item(wiki_root: Path) -> str:
         "request": build_coordinate_request(page_a, page_b, outcome),
         "conflict_type": "ambiguous",
     }
-    queue_coordinate_batch([member], wiki_root=wiki_root, config=None)
-    return list_pending_decisions(wiki_root)[0]["id"]
+    queue_coordinate_batch([member], store=store, config=None)
+    return list_pending_decisions(store)[0]["id"]
 
 
 @pytest.fixture
@@ -64,10 +72,10 @@ class TestWriteTimeCoordinateRefusal:
     the outer schema."""
 
     def test_pair_not_in_batch_refuses_and_writes_nothing(
-        self, knowledge_root: Path
+        self, store: Any, knowledge_root: Path
     ) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         bad_payload = json.dumps(
             {
                 "answers": [
@@ -104,13 +112,13 @@ class TestWriteTimeCoordinateRefusal:
         assert not (knowledge_root / "raw" / "answers").exists()
 
     def test_verdict_that_passes_todays_schema_check_is_still_refused(
-        self, knowledge_root: Path
+        self, store: Any, knowledge_root: Path
     ) -> None:
         """Counter-example (AC2): `verdict: "not json"` satisfies the
         outer non-empty-string schema but is not valid JSON — must still
         be refused, not written."""
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
 
         rc, out, err = _run(
             [
@@ -134,9 +142,9 @@ class TestWriteTimeCoordinateRefusal:
         assert payload["error_code"] == "malformed_verdict_json"
         assert not (knowledge_root / "raw" / "answers").exists()
 
-    def test_valid_coordinate_answer_still_succeeds(self, knowledge_root: Path) -> None:
+    def test_valid_coordinate_answer_still_succeeds(self, store: Any, knowledge_root: Path) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         good_payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -166,9 +174,9 @@ class TestWriteTimeCoordinateRefusal:
 class TestJsonOutputIsSingleLine:
     """AC5: `decisions answer --json` emits one line, like `propose-fold --json`."""
 
-    def test_success_output_is_a_single_line(self, knowledge_root: Path) -> None:
+    def test_success_output_is_a_single_line(self, store: Any, knowledge_root: Path) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         good_payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -193,9 +201,9 @@ class TestJsonOutputIsSingleLine:
         assert len(lines) == 1
         json.loads(lines[0])  # parses as exactly one JSON object
 
-    def test_refusal_output_is_a_single_line(self, knowledge_root: Path) -> None:
+    def test_refusal_output_is_a_single_line(self, store: Any, knowledge_root: Path) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
 
         rc, _out, err = _run(
             [
@@ -223,9 +231,11 @@ class TestPendingConflictWarnOrRefuse:
     reported before writing a new one -- warn by default, refuse with the
     flag."""
 
-    def test_second_answer_for_same_id_warns_by_default(self, knowledge_root: Path) -> None:
+    def test_second_answer_for_same_id_warns_by_default(
+        self, store: Any, knowledge_root: Path
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -266,9 +276,11 @@ class TestPendingConflictWarnOrRefuse:
         # The new answer WAS written, alongside the pre-existing one.
         assert len(list(answers_dir.glob("*.md"))) == 2
 
-    def test_second_answer_for_same_id_refuses_with_flag(self, knowledge_root: Path) -> None:
+    def test_second_answer_for_same_id_refuses_with_flag(
+        self, store: Any, knowledge_root: Path
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -318,10 +330,10 @@ class TestPendingConflictScanIsBestEffort:
     conflict scan is a WARNING, not the write itself."""
 
     def test_invalid_utf8_file_does_not_block_a_valid_answer(
-        self, knowledge_root: Path
+        self, store: Any, knowledge_root: Path
     ) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         good_payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -364,9 +376,9 @@ class TestPendingAnswersCli:
     """AC4: a read-only CLI lists unapplied answer files for a decision id
     or a page, with timestamp and verdict."""
 
-    def test_lists_by_decision_id(self, knowledge_root: Path) -> None:
+    def test_lists_by_decision_id(self, store: Any, knowledge_root: Path) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
@@ -408,9 +420,9 @@ class TestPendingAnswersCli:
         assert entry["verdict"] == payload
         assert entry["resolved_at"]
 
-    def test_lists_by_page(self, knowledge_root: Path) -> None:
+    def test_lists_by_page(self, store: Any, knowledge_root: Path) -> None:
         wiki_root = knowledge_root / "wiki"
-        decision_id = _seed_coordinate_item(wiki_root)
+        decision_id = _seed_coordinate_item(wiki_root, store)
         payload = json.dumps(
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )

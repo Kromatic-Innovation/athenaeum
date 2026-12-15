@@ -495,10 +495,7 @@ def submit_answer(
     applied refuses it as ``stale`` rather than taking a verdict reached on
     the old item.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     applier_type = answerable_as(decision_type)
     if applier_type is None:
         return TriageSubmission(
@@ -519,8 +516,8 @@ def submit_answer(
         from athenaeum.decision_answers import check_pending_conflicts
 
         conflicts = check_pending_conflicts(
-            knowledge_dir / "raw",
-            knowledge_dir / "wiki",
+            res.store,
+            res.store,
             decision_id=decision_id,
             decision_type=applier_type,
         )
@@ -537,7 +534,7 @@ def submit_answer(
 
     try:
         path = write_decision_answer(
-            knowledge_dir / "raw",
+            res.store,
             decision_id=decision_id,
             decision_type=applier_type,
             verdict=str(answer["verdict"]),
@@ -553,7 +550,7 @@ def submit_answer(
                 None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
             ),
             config=config,
-            wiki_root=knowledge_dir / "wiki",
+            wiki_store=res.store,
         )
     except CoordinateAnswerRefused as exc:
         return TriageSubmission(ok=False, error_code=exc.error_code, message=exc.message)
@@ -713,13 +710,11 @@ def run_triage(
     one), falling back to :func:`athenaeum.decision_framing.routing_for`
     for a hand-built item dict in a test that omits it.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     wiki_root = knowledge_dir / "wiki"
     active_researcher = researcher or coordinate_request_researcher
-    items = list_pending_decisions(wiki_root)
+    items = list_pending_decisions(res.store)
     report = TriageReport()
 
     for item in items:
@@ -765,7 +760,7 @@ def run_triage(
             continue
 
         submission = submit_answer(
-            knowledge_dir,
+            res.store,
             decision_id=decision_id,
             decision_type=decision_type,
             answer={"verdict": verdict_to_submit},
@@ -799,7 +794,7 @@ def run_triage(
             answer_path=submission.path,
         )
         sampled_record = sample_triage_decision(
-            wiki_root,
+            res.store,
             proposal_id=decision_id,
             verdict=verdict_to_submit,
             reason=f"decided_by: {decided_by}; {resolution.rationale}",

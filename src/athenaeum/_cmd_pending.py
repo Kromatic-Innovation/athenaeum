@@ -142,9 +142,10 @@ def _read_page_text(path: Path) -> str:
 
 def _resolve_fold_question(
     pq: "PendingQuestion",
+    store: storage.StoreArg | None = None,
     *,
-    wiki_root: Path,
     config: dict | None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
@@ -207,6 +208,7 @@ def _resolve_fold_question(
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
+        _wiki_store_of,
         filename_slug_by_uid,
         find_fold_target_collisions,
         identity_slug,
@@ -260,6 +262,16 @@ def _resolve_fold_question(
             reason=f"fold question refused: {reason}",
         )
 
+    # This function never raises (athenaeum#3919): an unusable store argument is a "held".
+    try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_dir = res.store.directory("wiki", location=res.location)
+    except Exception as exc:  # converted to the "held" outcome
+        log.exception("fold question %s: unusable store argument", pq.id)
+        return "held", f"unexpected error resolving fold question: {exc}"
+    # A surface location is not the store's own wiki: keep passing its directory then.
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
+
     def _attempt() -> tuple[str, str]:
         # "approve"/"accept"/"yes"/... -> "ratify"; "reject"/"decline"/... ->
         # "reject"; anything else (including empty) -> None. Same closed
@@ -277,11 +289,11 @@ def _resolve_fold_question(
 
         def _find_page(page_id: str) -> Path | None:
             names = sorted(
-                (m.key.name for m in storage.dir_view(wiki_root).pages.list(hidden=True)),
+                (m.key.name for m in storage.dir_view(wiki_dir).pages.list(hidden=True)),
                 key=lambda n: Path(n).parts,
             )
             for name in names:
-                candidate = wiki_root / name
+                candidate = wiki_dir / name
                 if page_id_for_path(candidate) == page_id:
                     return candidate
             return None
@@ -290,7 +302,7 @@ def _resolve_fold_question(
         path_b = _find_page(id_b)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
-            return "held", f"fold page {missing!r} not found under {wiki_root}"
+            return "held", f"fold page {missing!r} not found under {wiki_dir}"
 
         match = _FOLD_CANONICAL_RE.search(pq.description)
         canonical_id = match.group("id") if match else id_a
@@ -328,7 +340,7 @@ def _resolve_fold_question(
         # for exactly this reuse) gets the IDENTICAL detection rather than a
         # second hand-rolled copy.
         collisions = find_fold_target_collisions(
-            merge_target_name, wiki_root, canonical_path=canonical_path, other_paths=[other_path]
+            merge_target_name, wiki_arg, canonical_path=canonical_path, other_paths=[other_path]
         )
         if collisions:
             return "held", (
@@ -339,7 +351,7 @@ def _resolve_fold_question(
 
         sources = [str(canonical_path), str(other_path)]
         merge_id = _make_id(sources, merge_target_name)
-        merges_path = wiki_root / "_pending_merges.md"
+        merges_path = wiki_dir / "_pending_merges.md"
 
         try:
             write_pending_merge(
@@ -356,6 +368,7 @@ def _resolve_fold_question(
                 # --draft-file).
                 draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
+                store=_wiki_store_of(res),
             )
         except ValueError as exc:
             return "held", f"could not queue fold proposal: {exc}"
@@ -368,13 +381,13 @@ def _resolve_fold_question(
             merge_id,
             decision,
             note=f"{decision} via fold question {pq.id} (athenaeum#2518)",
-            wiki_root=wiki_root,
+            wiki_root=wiki_arg,
             # Issue athenaeum#2546 review finding: consistent with every
             # other resolve_merge("approve") call site that has a config
             # in scope. Always exactly two pages here (canonical_path,
             # other_path), so the single-pair form applies.
             rejection_cooldown_lapsed=not rejection_still_binds(
-                wiki_root, canonical_path.name, other_path.name, config=config
+                wiki_arg, canonical_path.name, other_path.name, config=config
             ),
         )
         if not result.get("ok"):
@@ -477,7 +490,6 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         return 1
 
     pending_path = target / "wiki" / "_pending_questions.md"
-    raw_root = target / "raw"
 
     quiet = getattr(args, "quiet", False)  # issue athenaeum#1446
     verbose = getattr(args, "verbose", False)  # issue athenaeum#2076
@@ -491,7 +503,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
 
-    facade_for(target, cfg)  # athenaeum#3854: the answer writes run under the store
+    store = facade_for(target, cfg)  # athenaeum#3854: the answer writes run under the store
 
     # Issue athenaeum#210/#330: build the LLM client via the provider seam so free-text
     # answers trigger the LLM-backed source-edit proposer. Returns None for the
@@ -543,7 +555,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     except Exception:  # noqa: BLE001 — see the identical fallback above.
         pass
 
-    lock = _acquire_or_exit(target, args, cfg)  # issue athenaeum#309
+    lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
     try:
@@ -555,13 +567,12 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         # forwarded ONLY for the narrow scope-sameness judgement a
         # `coordinate` answer can trigger; every other decision type still
         # never looks at it.
-        wiki_root = target / "wiki"
         # Issue athenaeum#712: forward the run lock already held above (`lock =
         # _acquire_or_exit(...)`) so a merge decision applied in this tick can
         # record a verdict-ledger entry when librarian.verdict_ledger_enabled
         # is on — see apply_decision_answers's `lock` docstring.
         decision_report = apply_decision_answers(
-            wiki_root, raw_root, config=cfg, lock=lock, client=classify_client
+            store, store, config=cfg, lock=lock, client=classify_client
         )
         # Issue athenaeum#1446: `--quiet` suppresses the per-block
         # `log.warning` noise `_parse_block`/`ingest_answers` emit by
@@ -575,7 +586,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         try:
             count = ingest_answers(
                 pending_path,
-                raw_root,
+                store,
                 client=anthropic_client,
                 config=cfg,
                 quiet=quiet,
@@ -584,7 +595,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 # see `_resolve_fold_question`'s docstring for why this
                 # module, not `athenaeum.answers`, owns that function.
                 fold_applier=lambda pq: _resolve_fold_question(
-                    pq, wiki_root=wiki_root, config=cfg
+                    pq, store, config=cfg
                 ),
             )
         finally:
@@ -711,8 +722,8 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
 
     merges_config = load_config(target)
     # athenaeum#3855: the archive rewrites run under the store of the knowledge root.
-    facade_for(target, merges_config)
-    lock = _acquire_or_exit(target, args, merges_config)  # issue athenaeum#309
+    store = facade_for(target, merges_config)
+    lock = _acquire_or_exit(store, args, merges_config)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
     try:
@@ -757,7 +768,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
 
     pending_path = target / "wiki" / "_pending_questions.md"
     cfg = load_config(target)
-    facade_for(target, cfg)  # athenaeum#3855: the question rewrites run under the store
+    store = facade_for(target, cfg)  # athenaeum#3855: the question rewrites run under the store
 
     # Issue athenaeum#1997: resolve + preflight the Jev decision-provider knob
     # ONCE here (never per-contradiction inside propose_resolution) so a
@@ -807,7 +818,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
         # (a misconfig) is fatal, handled above.
         pass
 
-    lock = _acquire_or_exit(target, args, cfg)  # issue athenaeum#309
+    lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
     try:

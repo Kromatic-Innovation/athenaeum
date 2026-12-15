@@ -71,6 +71,7 @@ rendered strings / returned values), not to line numbers.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -129,7 +130,9 @@ class TestRecallHeaderRender:
     this header must still render off it.
     """
 
-    def test_contradiction_flagged_status_renders_in_recall_output(self, tmp_path: Path) -> None:
+    def test_contradiction_flagged_status_renders_in_recall_output(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "disputed_topic.md").write_text(
@@ -143,7 +146,7 @@ class TestRecallHeaderRender:
 
         # search_backend="keyword" (the default) is the FTS5 backend -- no
         # LLM client is constructed or called anywhere on this path.
-        result = recall_search(wiki, "pinned-topic")
+        result = recall_search(store, "pinned-topic")
 
         assert "**Status:** contradiction-flagged (see _pending_questions.md)" in result
 
@@ -174,8 +177,7 @@ class TestRetireGuard:
     ``RunLock``, matching ``tests/test_retire_ledger_eligibility.py``.
     """
 
-    def test_no_ledger_row_blocks_move_with_reason(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_no_ledger_row_blocks_move_with_reason(self, tmp_path: Path, store: Any) -> None:
         a = _member(tmp_path, "a")
         b = _member(tmp_path, "b")
         entry = MergedWikiEntry(
@@ -189,13 +191,15 @@ class TestRetireGuard:
 
         # No verdict is ever written to the ledger for (a, b) -- the
         # "never attempted" case the operator-specified mapping holds for.
-        eligible, reason = _move_eligibility(entry, wiki_root, [a, b])
+        eligible, reason = _move_eligibility(entry, store, [a, b])
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
         assert "athenaeum#1946" in reason
 
-    def test_contradiction_verdict_blocks_move_with_reason(self, tmp_path: Path) -> None:
+    def test_contradiction_verdict_blocks_move_with_reason(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         a = _member(tmp_path, "a")
         b = _member(tmp_path, "b")
@@ -212,9 +216,9 @@ class TestRetireGuard:
             verdict_entry = build_verdict_entry(
                 id_a, id_b, "contradiction", basis=Basis(), at="2026-09-01", decided_by="comparator"
             )
-            append_verdict(wiki_root, verdict_entry, lock=lock)
+            append_verdict(store, verdict_entry, lock=lock)
 
-        eligible, reason = _move_eligibility(entry, wiki_root, [a, b])
+        eligible, reason = _move_eligibility(entry, store, [a, b])
 
         assert eligible is False
         assert "contradiction" in reason
@@ -275,7 +279,7 @@ class TestConflictTypeReachesPendingQuestions:
 
     @pytest.mark.parametrize("conflict_type", ["factual", "prescriptive", "stance"])
     def test_comparator_conflict_type_appears_in_pending_questions(
-        self, tmp_path: Path, conflict_type: str
+        self, tmp_path: Path, store: Any, conflict_type: str
     ) -> None:
         wiki_root = tmp_path / "wiki"
         page_a = _comparator_page("pin-v1", "Always commit directly to develop.")
@@ -295,7 +299,7 @@ class TestConflictTypeReachesPendingQuestions:
         # decision queue, never be auto-enacted by athenaeum.supersession.
         config = {"librarian": {"auto_supersession_enabled": False}}
 
-        result = apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root, config=config)
+        result = apply_verdict_effect(page_a, page_b, outcome, store=store, config=config)
 
         assert result.action == "queued"
 
@@ -304,7 +308,9 @@ class TestConflictTypeReachesPendingQuestions:
         text = pending.read_text(encoding="utf-8")
         assert f"**Conflict type**: {conflict_type}" in text
 
-    def test_unclassified_conflict_falls_back_to_principled(self, tmp_path: Path) -> None:
+    def test_unclassified_conflict_falls_back_to_principled(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """The counterpart to the three real ``ConflictType`` values above:
         a caller that never classifies the conflict at all (``conflict_type``
         left at its default ``None``) still reaches the pending queue, but
@@ -323,7 +329,7 @@ class TestConflictTypeReachesPendingQuestions:
         )
         config = {"librarian": {"auto_supersession_enabled": False}}
 
-        apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root, config=config)
+        apply_verdict_effect(page_a, page_b, outcome, store=store, config=config)
 
         text = (wiki_root / "_pending_questions.md").read_text(encoding="utf-8")
         assert "**Conflict type**: principled" in text

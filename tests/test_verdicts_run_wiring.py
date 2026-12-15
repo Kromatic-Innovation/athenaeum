@@ -36,11 +36,15 @@ Two layers of coverage, deliberately kept separate:
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.librarian import RunContext, _run_finalize_phase, run
+from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import epoch_registry_path, ledger_exists
 from tests.test_librarian_run_phases import _make_ctx
@@ -171,6 +175,19 @@ def _seed_empty_knowledge_root(tmp_path: Path) -> tuple[Path, Path]:
     return root, wiki
 
 
+def _open_store(root: Path) -> Any:
+    """The store over *root*, opened as its own configuration says (athenaeum#3919)."""
+    return storage.open_facade(storage.load_config(root), root)
+
+
+@pytest.fixture
+def _as_cli() -> Iterator[None]:
+    """Run a test as the CLI caller, which a store write needs."""
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+
+
+@pytest.mark.usefixtures("_as_cli")
 class TestRunEndToEndLockThreading:
     """Drives the real top-level ``run()`` entry point, not ``_run_finalize_phase``.
 
@@ -187,14 +204,15 @@ class TestRunEndToEndLockThreading:
         (root / "athenaeum.yaml").write_text(
             "librarian:\n  verdict_ledger_enabled: true\n"
         )
+        kstore = _open_store(root)  # after the yaml, which the store's configuration reads
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         lock = RunLock(root)
         with lock:
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=wiki,
-                knowledge_root=root,
+                raw_store=kstore,
+                wiki_store=kstore,
+                store=kstore,
                 max_runtime=30,
                 lock=lock,
             )
@@ -210,14 +228,15 @@ class TestRunEndToEndLockThreading:
         byte-identical to before athenaeum#712: no wiki/_verdicts/ directory,
         clean exit code, same as the flag-on run's rc above."""
         root, wiki = _seed_empty_knowledge_root(tmp_path)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         lock = RunLock(root)
         with lock:
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=wiki,
-                knowledge_root=root,
+                raw_store=kstore,
+                wiki_store=kstore,
+                store=kstore,
                 max_runtime=30,
                 lock=lock,
             )
