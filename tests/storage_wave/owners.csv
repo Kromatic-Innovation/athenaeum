@@ -430,6 +430,7 @@ wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
 wx-shared,tests/test_hook_examples_guard.py
 wx-shared,tests/test_hook_group_matcher.py
+wb04-pending-merges,tests/test_hubs_store_forwarding_3919.py
 wb05-mcp-memory,tests/test_identity_provider.py
 wx-shared,tests/test_import_budget.py
 wx-shared,tests/test_import_graph_acyclic.py
