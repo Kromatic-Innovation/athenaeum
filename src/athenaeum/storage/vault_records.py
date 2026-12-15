@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage.markers import RECORD_ID_NAMESPACE as RECORD_ID_NAMESPACE
 from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
@@ -27,10 +28,6 @@ __all__ = [
     "free_or_matching_record_id",
     "value_from_vault_body",
 ]
-
-#: The namespace every vault record id is derived in (the same value
-#: :mod:`athenaeum.sensitivity_routing` uses; a test pins the two together).
-RECORD_ID_NAMESPACE = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")
 
 #: How many deterministic ids a collision probe tries before failing closed.
 MAX_ID_PROBES = 64

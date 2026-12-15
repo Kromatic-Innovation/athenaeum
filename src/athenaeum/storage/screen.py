@@ -47,7 +47,6 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -62,6 +61,24 @@ from athenaeum.config import (
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
+from athenaeum.storage.markers import (  # the facade reads these names from here
+    POINTER_PREFIX as POINTER_PREFIX,
+)
+from athenaeum.storage.markers import (
+    POINTER_RE,
+    RECORD_ID_NAMESPACE,
+    discard_marker,
+    field_class_name,
+    pointer_text,
+)
+from athenaeum.storage.markers import (
+    SENSITIVITY_ROUTED_FLAG as SENSITIVITY_ROUTED_FLAG,
+)
+from athenaeum.storage.markers import field_text as _field_text
+from athenaeum.storage.markers import record_id_for as _record_id_for
+from athenaeum.storage.markers import (
+    render_vault_record as render_vault_record,
+)
 from athenaeum.storage.routing import (
     EXCLUDED,
     STORE_RAW_DIRNAME,
@@ -75,7 +92,6 @@ from athenaeum.storage.routing import (
 )
 from athenaeum.storage.vault_records import (
     MAX_ID_PROBES,
-    RECORD_ID_NAMESPACE,
     candidate_record_id,
 )
 from athenaeum.storage.vault_records import (  # re-exported: facade reads it from here
@@ -119,12 +135,10 @@ ANSWERS_SOURCE = "answers"
 STATE_SCREENED = "screened"
 STATE_PROCESSED = "processed"
 
-#: Same constants as :mod:`athenaeum.sensitivity_routing` (a test pins every
-#: output byte for byte; this module may not import it).
-SENSITIVITY_ROUTED_FLAG = "sensitivity_routed"
-POINTER_PREFIX = "sensitive"
+#: The formats are defined once, in :mod:`athenaeum.storage.markers` (athenaeum#3523);
+#: these names are the ones this module and the facade have always read.
 _RECORD_ID_NAMESPACE = RECORD_ID_NAMESPACE
-_POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\]]*\]")
+_POINTER_RE = POINTER_RE
 RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 CLASS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _MAX_ID_PROBES = MAX_ID_PROBES
@@ -276,40 +290,6 @@ def off_corpus_ledger_key(month: str) -> Key:
     return Key("pages", f"{OFF_CORPUS_LEDGER_DIR}/{month}.jsonl")
 
 
-def _record_id_for(raw_ref: str, sensitivity_class: str, start: int, end: int) -> str:
-    return uuid.uuid5(_RECORD_ID_NAMESPACE, f"{raw_ref}|{sensitivity_class}|{start}|{end}").hex
-
-
-def pointer_text(sensitivity_class: str, record_id: str) -> str:
-    return (
-        f"[{POINTER_PREFIX}:{sensitivity_class}:{record_id} — value withheld; "
-        "read this page with include_sensitive=true to resolve]"
-    )
-
-
-def discard_marker(sensitivity_class: str) -> str:
-    return f"[{POINTER_PREFIX}:{sensitivity_class} — value not stored (discarded)]"
-
-
-def render_vault_record(
-    *, record_id: str, sensitivity_class: str, source_ref: str, value: str
-) -> str:
-    meta: dict[str, Any] = {
-        "record_id": record_id,
-        "sensitivity_class": sensitivity_class,
-        SENSITIVITY_ROUTED_FLAG: True,
-        "source_ref": source_ref,
-        "created": date.today().isoformat(),
-    }
-    body = (
-        f"Sensitive value routed off raw intake {source_ref!r} to the secret "
-        "vault (issue athenaeum#1023). This record is outside the corpus: "
-        "not embedded, recalled, or merge-eligible.\n\n"
-        f"{value}\n"
-    )
-    return render_frontmatter(meta) + "\n" + body
-
-
 def next_record_id(base: str, probe: int) -> str:
     """The deterministic id after *base* for collision probe *probe* (0 is *base*)."""
     if probe >= _MAX_ID_PROBES:
@@ -456,16 +436,6 @@ class ScreenJob:
         if self.fields:
             return render_frontmatter(new_meta) + "\n" + redacted
         return self.preamble + redacted
-
-
-def field_class_name(page_type: str) -> str:
-    return f"field_{re.sub(r'[^A-Za-z0-9_-]', '_', page_type)}"
-
-
-def _field_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
 
 
 def build_job(

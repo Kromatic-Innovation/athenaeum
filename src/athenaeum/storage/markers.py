@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The one definition of every routed-value format (athenaeum#3523).
+
+The pointer that stands in for a routed value, the marker that replaces a
+discarded one, the vault record a routed value is stored in, the record id
+both are keyed by, and the error a routing failure raises. Every writer and
+reader imports them from here:
+:mod:`athenaeum.storage.screen` (the store's write seam),
+:mod:`athenaeum.storage.value_routing` (intake and the compile read) and
+:mod:`athenaeum.sensitivity_routing` (the classifier, which reads pointers).
+
+A leaf: it imports only :mod:`athenaeum.models`, so any module may import it
+without joining an import cycle.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import date
+from typing import Any
+
+from athenaeum.models import render_frontmatter
+
+__all__ = [
+    "SensitivityRoutingError",
+    "class_routing_action",
+    "POINTER_PREFIX",
+    "POINTER_RE",
+    "RECORD_ID_NAMESPACE",
+    "SENSITIVITY_ROUTED_FLAG",
+    "discard_marker",
+    "field_class_name",
+    "field_text",
+    "pointer_pattern",
+    "pointer_text",
+    "record_id_for",
+    "render_vault_record",
+]
+
+
+class SensitivityRoutingError(Exception):
+    """Raised when a detected sensitive value cannot be safely routed (athenaeum#1023).
+
+    Fail closed by contract (:mod:`athenaeum.storage.value_routing`). The message never
+    includes a matched value or raw content; callers log it verbatim.
+    """
+
+
+def class_routing_action(sensitivity_class: str, routing_cfg: dict[str, Any]) -> str:
+    """One class's resolved routing action: ``"route"`` (default) or ``"off"``."""
+    per_class = routing_cfg.get("classes", {})
+    block = per_class.get(sensitivity_class, {})
+    return block.get("action", "route")
+
+
+#: Marker key on a vault record: excluded by the flag, not only by its location.
+SENSITIVITY_ROUTED_FLAG = "sensitivity_routed"
+
+#: The pointer's leading token (see :func:`pointer_text`).
+POINTER_PREFIX = "sensitive"
+
+#: Fixed namespace of the deterministic ``uuid5`` record ids. A constant, never
+#: regenerated: changing it would mint a new id for every routed value.
+RECORD_ID_NAMESPACE = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")
+
+#: Matches a pointer of either wording (see :func:`pointer_text`): the class and
+#: record id are captured; everything after the id up to ``]`` is prose.
+POINTER_RE = re.compile(rf"\[{POINTER_PREFIX}:([A-Za-z0-9_-]+):([0-9a-f]{{32}}) [^\]]*\]")
+
+
+def pointer_pattern() -> re.Pattern[str]:
+    """:data:`POINTER_RE`, for a caller outside the storage package (which imports names,
+    not constants, from :mod:`athenaeum.storage`)."""
+    return POINTER_RE
+
+
+def record_id_for(raw_ref: str, sensitivity_class: str, start: int, end: int) -> str:
+    """Deterministic record id, derived from metadata only, never the value."""
+    return uuid.uuid5(RECORD_ID_NAMESPACE, f"{raw_ref}|{sensitivity_class}|{start}|{end}").hex
+
+
+def pointer_text(sensitivity_class: str, record_id: str) -> str:
+    """The resolvable, non-leaking pointer substituted for a routed value.
+
+    Names the read a tool caller can make: ``read_entity`` with
+    ``include_sensitive=true`` (athenaeum#3163). Pointers minted before that change
+    named the record reader instead; both shapes match :data:`POINTER_RE`.
+    """
+    return (
+        f"[{POINTER_PREFIX}:{sensitivity_class}:{record_id} — value withheld; "
+        "read this page with include_sensitive=true to resolve]"
+    )
+
+
+def discard_marker(sensitivity_class: str) -> str:
+    """The fixed text that replaces a discarded value: the class, and that it was not stored.
+
+    Carries nothing derived from the value, the source or the span.
+    """
+    return f"[{POINTER_PREFIX}:{sensitivity_class} — value not stored (discarded)]"
+
+
+def render_vault_record(
+    *, record_id: str, sensitivity_class: str, source_ref: str, value: str
+) -> str:
+    """The vault record of one routed value."""
+    meta: dict[str, Any] = {
+        "record_id": record_id,
+        "sensitivity_class": sensitivity_class,
+        SENSITIVITY_ROUTED_FLAG: True,
+        "source_ref": source_ref,
+        "created": date.today().isoformat(),
+    }
+    body = (
+        f"Sensitive value routed off raw intake {source_ref!r} to the secret "
+        "vault (issue athenaeum#1023). This record is outside the corpus: "
+        "not embedded, recalled, or merge-eligible.\n\n"
+        f"{value}\n"
+    )
+    return render_frontmatter(meta) + "\n" + body
+
+
+def field_class_name(page_type: str) -> str:
+    """The class a routed frontmatter field of *page_type* is stored under."""
+    return f"field_{re.sub(r'[^A-Za-z0-9_-]', '_', page_type)}"
+
+
+def field_text(value: Any) -> str:
+    """A routed field's value as the text stored in its record."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
