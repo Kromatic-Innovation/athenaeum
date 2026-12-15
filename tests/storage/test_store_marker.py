@@ -163,3 +163,21 @@ def test_a_configured_store_at_home_writes_normally(
         store.put(store.ref_for_path(home / "wiki" / "a.md"), b"x")
     assert (home / "wiki" / "a.md").read_bytes() == b"x"
     assert (home / "athenaeum.yaml").read_text() == "storage: {history: none}\n"
+
+
+@pytest.mark.parametrize("shape", ["directory", "dangling symlink"])
+def test_a_non_file_athenaeum_yaml_at_home_does_not_skip_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    home = tmp_path / "home"
+    (home / "wiki").mkdir(parents=True)
+    if shape == "directory":
+        (home / "athenaeum.yaml").mkdir()
+    else:
+        (home / "athenaeum.yaml").symlink_to(tmp_path / "missing.yaml")
+    monkeypatch.setenv("HOME", str(home))
+    store = storage.open_facade({"storage": {"history": "none"}}, home, cache_dir=tmp_path / "c")
+    with pytest.raises(local.LocalRefusal, match="refusing to make"):
+        with acting_as(Caller.system("cli")):
+            store.put(store.ref_for_path(home / "wiki" / "a.md"), b"x")
+    assert not (home / "wiki" / "a.md").exists()

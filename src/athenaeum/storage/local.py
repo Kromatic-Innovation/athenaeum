@@ -2700,8 +2700,9 @@ def ensure_config_marker(root: Path | str) -> bool:
 
 
 def has_config(root: Path | str) -> bool:
-    """Whether ``athenaeum.yaml`` exists at the store *root* (a configuration or a marker)."""
-    return os.path.lexists(_locate(_config_kind(), root=root))
+    """Whether ``athenaeum.yaml`` at the store *root* is a regular file (a configuration or
+    a marker); a directory or a dangling symlink of that name does not count."""
+    return os.path.isfile(_locate(_config_kind(), root=root))
 
 
 def is_config_marker(root: Path | str) -> bool:
