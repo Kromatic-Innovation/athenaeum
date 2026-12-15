@@ -139,7 +139,7 @@ from athenaeum import storage
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import is_page_authorized, parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
-from athenaeum.search import FTS5Backend
+from athenaeum.search import FTS5Backend, _wiki_build_arg
 from athenaeum.storage import BackendKeyError, IndexedRoot, as_indexed_surface, dir_view, local
 
 #: Default row limit when the caller doesn't specify one (matches
@@ -475,9 +475,8 @@ def enumerate_entities(
             regardless of this flag. Default ``False`` (excluded); pass
             ``True`` to include them.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -507,7 +506,12 @@ def enumerate_entities(
     # then narrow to this type's candidates with a plain indexed WHERE — never
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
-    backend.build_index(wiki_dir, cache_dir, indexed_roots=indexed_roots_list, config=config)
+    backend.build_index(
+        _wiki_build_arg(res, wiki_dir),
+        cache_dir,
+        indexed_roots=indexed_roots_list,
+        config=config,
+    )
     candidate_filenames = backend.candidates_by_type(cache_dir, entity_type)
     # Issue athenaeum#3321: an entity page does not expire from enumeration.
     # The index drops a page whose ``valid_until`` is past (recall's

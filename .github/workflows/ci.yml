@@ -784,7 +784,7 @@ jobs:
   # environment-contract skip into a FAILURE (tests/env_contract.py), so a
   # runner image whose volume stopped folding fails this job instead of
   # passing with the folding tests silently skipped. Only tests/storage is
-  # named here; no other tier is selected, and none holds a folding test.
+  # named here; no other tier is selected, and the folding tests all live there.
   storage-paths-macos:
     name: storage suite on a folding volume (macOS)
     needs: [check_duplicate, storage-paths-changes]

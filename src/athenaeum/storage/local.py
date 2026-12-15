@@ -91,6 +91,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import uuid
 import warnings
@@ -99,7 +100,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from athenaeum.clock import now_iso
@@ -556,6 +557,32 @@ register_kind(
 # One-time access notices an install has already shown (athenaeum#3304): notice key ->
 # the time it was shown. Holds no content.
 register_kind("access_notices", private=True, relpath="access-notices.json", apis=("state",))
+# Signing on write and checking on arrival in a separately held store (athenaeum#3300).
+# The per-(installation, store) writer counter and its lock.
+register_kind("access_writer_seq", private=True, relpath="access-writer-seq.json", apis=("state",))
+register_kind(
+    "access_writer_seq_lock", private=True, relpath="access-writer-seq.lock", apis=("lock",)
+)
+# What this install saw arrive: one envelope row per verdict. Machine-local; never in a store.
+register_kind(
+    "access_arrival_ledger", private=True, relpath="access-arrival.jsonl", apis=("ledger",)
+)
+# Signed cores retained under ``access.arrival.raw_retention: keep-signed-cores``.
+register_kind(
+    "access_arrival_cores", private=True, relpath="access-arrival-cores.jsonl", apis=("ledger",)
+)
+register_kind("access_arrival_lock", private=True, relpath="access-arrival.lock", apis=("lock",))
+# The store declaration this install trusts (a pin per surface) and the versions that
+# arrived by sync, by digest.
+register_kind(
+    "access_declaration_pins", private=True, relpath="access-declaration-pins.json", apis=("state",)
+)
+register_kind(
+    "access_declaration_arrivals",
+    private=True,
+    relpath="access-declaration-arrivals.jsonl",
+    apis=("ledger",),
+)
 register_kind("wiki_index", private=False, relpath="wiki-index.db", apis=("sqlite",))
 register_kind(
     "wiki_dedupe_embeddings",
@@ -966,10 +993,50 @@ def read_store_declaration(surface_root: Path | str, relpath: str) -> str | None
     counts as present, so reading it raises. Raises :class:`OSError` or
     :class:`UnicodeDecodeError` when the file cannot be read or decoded.
     """
-    path = Path(surface_root) / relpath
-    if not os.path.lexists(path):
-        return None
-    return path.read_text(encoding="utf-8")
+    parts = PurePosixPath(relpath).parts
+    try:
+        fd = os.open(surface_root, _DIR_FLAGS)  # the configured root itself is followed
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # no root, so no declaration
+    try:
+        for index, name in enumerate(parts):
+            if not _exact_entry(fd, name):
+                return None
+            last = index == len(parts) - 1
+            flags = os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC | (0 if last else os.O_DIRECTORY)
+            try:
+                child = os.open(name, flags, dir_fd=fd)  # a link at any step is refused (ELOOP)
+            except FileNotFoundError:
+                return None  # went away between the listing and the open
+            os.close(fd)
+            fd = child
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, f"{relpath} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read().decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def _fold_name(name: str) -> str:
+    """*name* as a case- and normalisation-folding volume could see it."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold()).casefold()
+
+
+def _exact_entry(dir_fd: int, name: str) -> bool:
+    """Whether *dir_fd* holds an entry spelt byte for byte *name*; ``False`` when it holds none.
+
+    Raises :class:`OSError` when the directory holds an entry that a volume could read as
+    *name* without being it (another case, another normalisation form, a Unicode case
+    alias): such an entry is a different file on git's side and the same one on disk.
+    """
+    wanted = _fold_name(name)
+    near = [entry for entry in os.listdir(dir_fd) if _fold_name(entry) == wanted]
+    if not near:
+        return False
+    if near != [name]:
+        raise OSError(errno.EINVAL, f"{name!r} is ambiguous here: {sorted(near)!r}")
+    return True
 
 
 def _open_parent(path: Path) -> int:
