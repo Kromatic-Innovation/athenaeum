@@ -348,30 +348,34 @@ class TestEscalate:
     """AC4: opt-in shadow escalation, capped, memo-respecting."""
 
     def _park_shadow_suspect(self, knowledge_root: Path) -> None:
-        context = pii_attribution.build_attribution_context(
-            knowledge_root, {"storage": {"mapping": {"pii": "excluded"}}}
-        )
-        verdict = pii_attribution.AttributionVerdict(
-            disposition=pii_attribution.DISPOSITION_SUSPECT,
-            checks=(
-                pii_attribution.CheckEvidence(
-                    check_id=pii_attribution.CHECK_D2_HELD_ELSEWHERE,
-                    uids=(_PAGE_TWO_UID,),
+        from athenaeum.store_decisions import open_store_scope
+
+        # Parking a suspect writes the key and the suspect: store content (athenaeum#3646).
+        with open_store_scope(knowledge_root):
+            context = pii_attribution.build_attribution_context(
+                knowledge_root, {"storage": {"mapping": {"pii": "excluded"}}}
+            )
+            verdict = pii_attribution.AttributionVerdict(
+                disposition=pii_attribution.DISPOSITION_SUSPECT,
+                checks=(
+                    pii_attribution.CheckEvidence(
+                        check_id=pii_attribution.CHECK_D2_HELD_ELSEWHERE,
+                        uids=(_PAGE_TWO_UID,),
+                    ),
                 ),
-            ),
-            candidates=(_PAGE_TWO_UID,),
-            value_key=pii_attribution.value_key_for(context, _SHARED_VALUE),
-        )
-        pii_attribution.park_suspect(
-            context,
-            _SHARED_VALUE,
-            verdict,
-            target_uid=_PAGE_ONE_UID,
-            target_name="Page One",
-            writer=pii_attribution.WRITER_OBSERVED_CONTACT,
-            source_ref="raw/intake/note.md",
-            shadow=True,
-        )
+                candidates=(_PAGE_TWO_UID,),
+                value_key=pii_attribution.value_key_for(context, _SHARED_VALUE),
+            )
+            pii_attribution.park_suspect(
+                context,
+                _SHARED_VALUE,
+                verdict,
+                target_uid=_PAGE_ONE_UID,
+                target_name="Page One",
+                writer=pii_attribution.WRITER_OBSERVED_CONTACT,
+                source_ref="raw/intake/note.md",
+                shadow=True,
+            )
 
     def test_escalate_without_attribution_is_rejected(
         self, _knowledge: Path, capsys: pytest.CaptureFixture[str]

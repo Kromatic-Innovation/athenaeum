@@ -60,17 +60,6 @@ from athenaeum.verdicts import (
 )
 
 
-
-@pytest.fixture
-def tmp_path(tmp_path: Path) -> Path:
-    """These tests use the directory they are given as the wiki root, and the code under
-    test opens the store at its parent. Nest it so that store, and the marker it writes
-    (athenaeum#3646), stay inside this test's own directory instead of the shared one."""
-    wiki = tmp_path / "kb" / "wiki"
-    wiki.mkdir(parents=True)
-    return wiki
-
-
 def _write_page(path: Path, *, name: str, body: str) -> None:
     path.write_text(f"---\nname: {name}\ntype: feedback\n---\n\n{body}\n", encoding="utf-8")
 
@@ -284,7 +273,7 @@ class TestCoordinateAnswerApplierRefusals:
     def test_malformed_verdict_json_is_refused(self, tmp_path: Path) -> None:
         with RunLock(tmp_path) as lock:
             _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 raw_root,
@@ -299,7 +288,7 @@ class TestCoordinateAnswerApplierRefusals:
     def test_schema_invalid_payload_is_refused(self, tmp_path: Path) -> None:
         with RunLock(tmp_path) as lock:
             _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 raw_root,
@@ -314,7 +303,7 @@ class TestCoordinateAnswerApplierRefusals:
     def test_unknown_decision_id_is_refused(self, tmp_path: Path) -> None:
         with RunLock(tmp_path) as lock:
             _seed_underdetermined_coordinate_item(tmp_path, lock)
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 raw_root,
@@ -333,7 +322,7 @@ class TestCoordinateAnswerApplierRefusals:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
             )
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         before_a = path_a.read_text(encoding="utf-8")
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
@@ -365,7 +354,7 @@ class TestCoordinateAnswerApplierRefusals:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
             )
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 raw_root,
@@ -389,7 +378,7 @@ class TestCoordinateAnswerApplierRefusals:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
             )
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 raw_root,
@@ -421,7 +410,7 @@ class TestCoordinateAnswerApplierRefusals:
         implementation), so a bad pair key is caught here too."""
         with RunLock(tmp_path) as lock:
             _, _, _, _, _, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
-            raw_root = tmp_path.parent / "raw"
+            raw_root = tmp_path / "raw"
             answers_dir = raw_root / "answers"
             answers_dir.mkdir(parents=True, exist_ok=True)
             bad_verdict = json.dumps(
@@ -463,7 +452,7 @@ class TestCoordinateAnswerApplierRefusals:
             )
 
         monkeypatch.setattr(comparator_mod, "record_comparison", _boom)
-        raw_root = tmp_path.parent / "raw"
+        raw_root = tmp_path / "raw"
         write_decision_answer(
             raw_root,
             wiki_root=tmp_path,
@@ -485,7 +474,7 @@ class TestCoordinateAnswerApplierRefusals:
             _, _, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
             )
-            raw_root = tmp_path.parent / "raw"
+            raw_root = tmp_path / "raw"
             verdict = json.dumps(
                 {"answers": [{"pair": pair_key, "dimensions": {"subject": {id_a: "x"}}}]}
             )
@@ -548,7 +537,7 @@ class TestCoordinateAnswerEndToEnd:
                 comparator_mod, "content_relation", _gate2_must_not_be_called
             )
 
-            raw_root = tmp_path.parent / "raw"
+            raw_root = tmp_path / "raw"
             write_decision_answer(
                 raw_root,
                 wiki_root=tmp_path,
@@ -622,7 +611,7 @@ class TestCoordinateAnswerEndToEnd:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
             )
-            raw_root = tmp_path.parent / "raw"
+            raw_root = tmp_path / "raw"
             write_decision_answer(
                 raw_root,
                 wiki_root=tmp_path,
@@ -708,7 +697,7 @@ class TestCoordinateChallengeBlastRadius:
                 ]
             ]
 
-            raw_root = tmp_path.parent / "raw"
+            raw_root = tmp_path / "raw"
 
             # Answer the TWO-pair batch with one decision-answer file.
             write_decision_answer(

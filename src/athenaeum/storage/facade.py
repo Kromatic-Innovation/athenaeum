@@ -487,6 +487,7 @@ def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
     main = locations.get(DEFAULT_ADAPTER_NAME)
     if main is None or main.root is None or not os.path.isdir(main.root):
         return None
+    _refuse_marker_over_home(Path(main.root))
     try:
         return Path(main.root) if local.ensure_config_marker(main.root) else None
     except OSError as exc:
@@ -500,6 +501,27 @@ def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
                 exc,
             )
         return None
+
+
+def _refuse_marker_over_home(root: Path) -> None:
+    """Refuse to mark the home directory, the filesystem root or any ancestor of home.
+
+    Every write under a marked directory that no open store owns is refused, so a marker
+    there would turn the whole home directory into one store's content (athenaeum#3646).
+    A store whose root is one of them cannot write: it raises
+    :class:`~athenaeum.storage.local.LocalRefusal` naming the directory, before the write.
+    """
+    try:
+        holds_home = _paths.is_within_path(os.path.expanduser("~"), root)
+    except _paths.PathRefused:
+        holds_home = True  # not provably apart from home: fail closed
+    if holds_home:
+        raise local.LocalRefusal(
+            f"refusing to make {os.fspath(root)!r} a store's root: it is the home directory, "
+            "the filesystem root or a directory that contains the home directory, and every "
+            "write under a store's root must go through that store. Give the store a "
+            "directory of its own (for example ~/knowledge)"
+        )
 
 
 #: Roots whose marker could not be written, so the warning is logged once.

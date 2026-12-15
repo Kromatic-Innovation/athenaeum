@@ -300,9 +300,12 @@ store's root is a location a store has been opened on in the process, or the nea
 directory holding the store's `athenaeum.yaml`. The path is judged where the kernel
 takes it (symlinks and `..` in its order), every directory up to the filesystem root is
 checked (a store may be rooted at the home directory), and a path that cannot be
-resolved counts as inside. Opening a store writes a minimal `athenaeum.yaml` when it has
-none (create-only; it sets nothing), so every store in use carries its marker; `athenaeum
-init` replaces that marker with the commented default configuration. Open the store
+resolved counts as inside. A store writes a minimal `athenaeum.yaml` at its root when it
+has none, on its first allowed write (create-only; it sets nothing), so every store
+written through carries its marker and a store used only to read writes nothing;
+`athenaeum init` replaces that marker with the commented default configuration. The
+marker is never written at the home directory, the filesystem root or a directory that
+contains the home directory: a store rooted there refuses its first write. Open the store
 first (`storage.facade_for`, or a scoped open around the work). A view over a directory
 outside every store's root writes plain files.
 

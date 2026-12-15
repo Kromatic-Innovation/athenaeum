@@ -105,3 +105,27 @@ def test_init_replaces_the_marker_with_the_default_config(tmp_path: Path) -> Non
     text = (root / "athenaeum.yaml").read_text()
     assert not local.is_config_marker(root)
     assert "history: none" in text
+
+
+@pytest.mark.parametrize("which", ["home", "an ancestor of home"])
+def test_a_store_over_the_home_directory_is_refused_before_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """athenaeum#3646: the marker is never written at the home directory, the filesystem
+    root or any ancestor of home; a store rooted there refuses its write, naming it."""
+    home = tmp_path / "home"
+    (home / "wiki").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    root = home if which == "home" else tmp_path
+    store = storage.open_facade({"storage": {"history": "none"}}, root, cache_dir=tmp_path / "c")
+    with pytest.raises(local.LocalRefusal, match="refusing to make .* a store's root"):
+        with acting_as(Caller.system("cli")):
+            store.put(store.ref_for_path(root / "wiki" / "a.md"), b"x")
+    assert not (root / "athenaeum.yaml").exists()
+    assert not (root / "wiki" / "a.md").exists()
+    # A store of its own beside home marks its root as usual.
+    beside = tmp_path / "kb"
+    (beside / "wiki").mkdir(parents=True)
+    other = storage.open_facade({"storage": {"history": "none"}}, beside, cache_dir=tmp_path / "c2")
+    _write_once(other, beside)
+    assert local.is_config_marker(beside)

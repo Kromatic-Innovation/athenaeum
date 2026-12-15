@@ -106,9 +106,9 @@ Privacy (athenaeum#3221)
     owns and that lands under a store's root (a registered store location, or the
     nearest directory holding the store's ``athenaeum.yaml``, judged where symlinks lead),
     whatever the name, is refused
-    (:func:`_refuse_unbound_store_write`, athenaeum#3646) and writes nothing. Opening a
-    store writes a minimal ``athenaeum.yaml`` when it has none, so every store in use
-    carries its marker. A write outside every store's root is not store content and is
+    (:func:`_refuse_unbound_store_write`, athenaeum#3646) and writes nothing. A store
+    writes a minimal ``athenaeum.yaml`` at its root on its first write when it has none,
+    so every store written through carries its marker. A write outside every store's root is not store content and is
     stored as given. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
