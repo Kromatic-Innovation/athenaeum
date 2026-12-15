@@ -107,7 +107,9 @@ def origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 # ---------------------------------------------------------------------------
 
 
-def _capture_pull(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, bool, bool, bool]]:
+def _capture_pull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str | None, bool, bool, bool]]:
     """Replace the storage pull with a recorder.
 
     ``(remote, branch, ff_only, autostash, rev_is_the_fetched_tip)``: the pull merges the

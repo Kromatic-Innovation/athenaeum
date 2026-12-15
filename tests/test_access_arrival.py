@@ -1324,7 +1324,8 @@ def test_a_pushed_symlink_declaration_is_refused_and_grants_nothing(
     assert w.rights() == {"read"}
     _push_symlink_declaration(w, directory=directory)
     w.pull()
-    assert isinstance(sync_integrate._load_trusted_declaration(w.second.root), StoreDeclarationInvalid)
+    loaded = sync_integrate._load_trusted_declaration(w.second.root)
+    assert isinstance(loaded, StoreDeclarationInvalid)
     assert not {"answer", "compile"} & w.rights()
 
 
