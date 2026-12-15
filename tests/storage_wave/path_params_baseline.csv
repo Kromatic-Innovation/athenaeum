@@ -205,6 +205,10 @@ layout_migrate,cache_dir_inside_store_message,knowledge_root
 layout_migrate,open_context,knowledge_root
 layout_migrate,refuse_if_migration_pending,knowledge_root
 librarian,_apply_tier3_results,config
+librarian,_capture_head,knowledge_root
+librarian,_own_repository,knowledge_root
+librarian,git_pull,knowledge_root
+librarian,git_push,knowledge_root
 llm_schemas,observe,wiki_root
 llm_schemas,observe_claim_kind,wiki_root
 llm_schemas,observe_contradictions,wiki_root
