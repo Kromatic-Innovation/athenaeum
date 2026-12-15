@@ -73,11 +73,10 @@ from typing import Any, cast
 
 import athenaeum.storage.registry as _registry
 from athenaeum.config import (
-    CONTACT_DETAILS_CLASS,
-    CONTACT_DETAILS_PROTECT_RULE,
     HISTORY_VALUES,
+    PREVIOUS_READ_MAPPING,
     StorageConfigError,
-    resolve_contact_details,
+    class_shorthand_rules,
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
@@ -594,8 +593,14 @@ def resolve_adapter_for_class(
     an excluded class into the corpus).
     """
     cls = (entity_class or "").strip()
-    mapping = _full_storage_mapping(config)
-    adapter_name = mapping.get(cls, DEFAULT_ADAPTER_NAME) if cls else DEFAULT_ADAPTER_NAME
+    adapter_name = DEFAULT_ADAPTER_NAME
+    if cls:
+        # The placement table says where a whole page type goes (athenaeum#3526); the
+        # surface classes the field rules derive are not page types, so they are not in it.
+        derived = None
+        if cls.startswith(_ROUTE_SURFACE_PREFIX):
+            derived = _route_tables(config)[0].get(cls)
+        adapter_name = derived or placement_for(config, page_type=cls).location or adapter_name
     adapters = available_adapters(config)
     adapter = adapters.get(adapter_name)
     if adapter is None:
@@ -824,12 +829,9 @@ def routed_fields_for_mapped_class(
 #: The two keys athenaeum#3173 removed, in the order the refusal names them.
 REMOVED_ROUTING_KEYS = ("storage.excluded_fields", "storage.excluded_read_mapping")
 
-#: The one non-identity entry the removed read mapping shipped with: a ``person``
-#: page's record was held under the ``pii`` class. Kept only to translate a
-#: configuration that still sets the removed keys, and by
-#: :mod:`athenaeum.vault_declaration`, which prints rules for a configuration
-#: that never named it.
-PREVIOUS_READ_MAPPING: dict[str, str] = {"person": "pii"}
+# ``PREVIOUS_READ_MAPPING`` (the one non-identity entry the removed read mapping shipped
+# with) is defined in :mod:`athenaeum.config` and re-exported here and by
+# :mod:`athenaeum.storage`; this layer holds no page type or class of its own.
 
 
 class RemovedRoutingKeysError(StorageConfigError):
@@ -1303,6 +1305,7 @@ def placement_for(
     field: str | None = None,
     value_class: str | None = None,
     erasure: bool = False,
+    on_page: bool = False,
 ) -> Placement:
     """Where a record, field, class of value or erasure-class record goes (athenaeum#3526).
 
@@ -1311,7 +1314,11 @@ def placement_for(
     page. Pure; see :meth:`PlacementTable.placement_for`.
     """
     return compile_placement(config).placement_for(
-        page_type=page_type, field=field, value_class=value_class, erasure=erasure
+        page_type=page_type,
+        field=field,
+        value_class=value_class,
+        erasure=erasure,
+        on_page=on_page,
     )
 
 
@@ -1370,27 +1377,26 @@ def route_for_sensitivity_class(
     ``None`` means "no rule": the caller keeps its own fallback, so a class with
     no rule behaves as it did before ``storage.routes`` existed.
 
-    The contact class (``pii``) under ``access.contact_details: {protect:
-    <location>}`` goes to that location, ahead of any ``storage.routes`` rule
-    for it: the access policy's choice is the one in force (athenaeum#3304).
+    A setting that is a shorthand for a class-of-value route (``access.contact_details:
+    {protect: <location>}`` is one; :func:`athenaeum.config.class_shorthand_rules`
+    compiles it) is that route: it answers under its own setting's name, ahead of a
+    ``storage.routes`` rule for the class (athenaeum#3304). This function names no
+    class of its own (athenaeum#3526).
 
     Raises:
-        StorageConfigError: ``access.contact_details`` is malformed, or names an
-            unknown location.
+        StorageConfigError: a shorthand is malformed, or names an unknown location.
     """
-    # Validate every placement setting first: the protect branch below returns before
-    # any rule is read, and two settings that place one class apart must be refused
-    # whichever of them this call would have used (athenaeum#3526).
+    # Validate every placement setting first: a shorthand answers before any rule is
+    # read, and two settings that place one class apart must be refused whichever of
+    # them this call would have used (athenaeum#3526).
     routes = configured_routes(config)
-    if sensitivity_class == CONTACT_DETAILS_CLASS:
-        try:
-            choice = resolve_contact_details(config)
-        except ValueError as exc:
-            raise StorageConfigError(str(exc)) from exc
-        if choice is not None and choice[0] == "protect" and choice[1] is not None:
-            return _decision_for_adapter_names(
-                (choice[1],), CONTACT_DETAILS_PROTECT_RULE, config
-            )
+    try:
+        shorthands = class_shorthand_rules(config)
+    except ValueError as exc:
+        raise StorageConfigError(str(exc)) from exc
+    for value_class, location, setting in shorthands:
+        if value_class == sensitivity_class:
+            return _decision_for_adapter_names((location,), setting, config)
     for route in routes:
         if route.sensitivity_class == sensitivity_class:
             if route.discard:
@@ -1583,20 +1589,23 @@ def _decision_for_class(
     return _decision_for_adapter_names((adapter.name,), rule, config)
 
 
-def _pii_policy() -> Any:
-    # pii's surface-class and field-list policy (its built-in tables are pii
-    # constants) is the input here. pii already imports this module, and the
-    # import graph is pinned acyclic (tests/test_import_graph_acyclic.py), so
-    # the module is resolved by name at call time instead of by import
-    # statement. Moving those tables into the storage layer would remove the
-    # indirection.
-    return importlib.import_module("athenaeum.pii")
+def _field_policy() -> Any:
+    # The surface-class and field-list policy (its built-in tables are constants of
+    # the module that writes the excluded records) is the input here. That module
+    # already imports this one, and the import graph is pinned acyclic
+    # (tests/test_import_graph_acyclic.py), so it is resolved by name at call time
+    # instead of by import statement. Moving those tables into the storage layer
+    # would remove the indirection.
+    return importlib.import_module(_FIELD_POLICY_MODULE)
+
+
+_FIELD_POLICY_MODULE = "athenaeum.pii"
 
 
 def _excluded_field_names(
     surface_class: str, config: dict[str, Any] | None, record_meta: Mapping[str, Any] | None
 ) -> tuple[str, ...]:
-    return tuple(_pii_policy().resolve_excluded_fields(surface_class, config, record_meta))
+    return tuple(_field_policy().resolve_excluded_fields(surface_class, config, record_meta))
 
 
 def _field_rule(surface_class: str, config: dict[str, Any] | None) -> str:
@@ -1631,6 +1640,10 @@ def route_for(
       value is kept on the page. *record_meta* is only consulted for a class
       with no configured or built-in field list, whose list is the record's own
       frontmatter minus bookkeeping.
+      A field no rule of that page type places is then asked of the rule for
+      the field on every page type (``page_type: "*"``, athenaeum#3526); the default
+      rule for the values the engine writes does not apply to a value already on a
+      page, so it leaves one where it is.
     * ``route_for(None, field, config=..., surface_class=...)`` -- the read
       path's form. The excluded-field join receives an ALREADY-RESOLVED surface
       class (never a page type) and its callers decide whether a join should
@@ -1686,13 +1699,21 @@ def route_for(
         # path never resolved it for an unmapped class.
         return RouteDecision((DEFAULT_ADAPTER_NAME,), None, False)
 
-    pii = _pii_policy()
-    surface_class = pii.surface_class_for_page_class(page_type, config)
-    if not surface_class or not is_excluded(surface_class, config):
-        return RouteDecision((), None, False)
-    if field not in _excluded_field_names(surface_class, config, record_meta):
-        return RouteDecision((), None, False)
-    return _decision_for_class(surface_class, _field_rule(surface_class, config), config)
+    surface_class = _field_policy().surface_class_for_page_class(page_type, config)
+    if (
+        surface_class
+        and is_excluded(surface_class, config)
+        and field in _excluded_field_names(surface_class, config, record_meta)
+    ):
+        return _decision_for_class(surface_class, _field_rule(surface_class, config), config)
+    # No rule of this page type places the field: a rule that names it on every page type
+    # does (a field rule outranks the whole-type rule, so the whole type is not asked).
+    placed = placement_for(config, page_type=page_type.strip(), field=field, on_page=True)
+    if placed.origin == "all-types field":
+        if placed.location is None:
+            return RouteDecision((), placed.rule, False)
+        return _decision_for_adapter_names((placed.location,), placed.rule, config)
+    return RouteDecision((), None, False)
 
 
 def surface_root_for_class(

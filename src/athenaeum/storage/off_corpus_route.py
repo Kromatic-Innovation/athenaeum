@@ -34,10 +34,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import resolve_off_corpus_adapter_name, resolve_off_corpus_enabled
+from athenaeum.config import StorageConfigError, resolve_off_corpus_enabled
 from athenaeum.storage import local
 from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
-from athenaeum.storage.routing import StorageAdapter, available_adapters
+from athenaeum.storage.routing import StorageAdapter, available_adapters, placement_for
 
 __all__ = [
     "LEDGER_DIRNAME",
@@ -91,7 +91,12 @@ def off_corpus_adapter_for(config: dict[str, Any] | None) -> StorageAdapter | No
     """
     if not resolve_off_corpus_enabled(config):
         return None
-    name = resolve_off_corpus_adapter_name(config)
+    # The placement table says where erasure-class records go (athenaeum#3526); a
+    # configuration whose placement settings disagree has no answer, so it is refused.
+    try:
+        name = placement_for(config, erasure=True).location
+    except StorageConfigError as exc:
+        raise OffCorpusConfigError(str(exc)) from exc
     if not name:
         raise OffCorpusConfigError(
             "off_corpus.enabled is true but off_corpus.adapter names no "
