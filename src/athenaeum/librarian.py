@@ -1275,19 +1275,13 @@ def _report_sync(
         surface_sync.record((plan.label,), "uid-reminted", "ok", str(reminted))
 
 
-def _own_repository(
-    store: _storage.StoreArg,
-    remote: str = "origin",
-    *,
-    knowledge_root: _storage.LegacyKnowledgeRoot = None,
-) -> Any:
+def _own_repository(knowledge_root: Path, remote: str = "origin") -> Any:
     """The repository whose top level IS *knowledge_root*, else ``None``.
 
     ``storage.repository`` walks up to a containing repository; a knowledge root with no
     repository of its own inside someone else's checkout must be skipped, never synced
     (the old code required a ``.git`` in the root itself).
     """
-    knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     top = _storage.repository_root(knowledge_root)
     if top is None or _resolved(top) != _resolved(knowledge_root):
         return None
@@ -1480,18 +1474,13 @@ def _integrate_push(
     return handled
 
 
-def _capture_head(
-    store: _storage.StoreArg,
-    *,
-    knowledge_root: _storage.LegacyKnowledgeRoot = None,
-) -> str | None:
+def _capture_head(knowledge_root: Path) -> str | None:
     """Return the HEAD sha of the knowledge repo, or ``None`` if unreachable.
 
     Used by the post-run push hook (issue athenaeum#284) to detect whether the run
     produced any commit across librarian / retire / future commit sites
     without threading a flag through each one.
     """
-    knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     repo = _storage.repository(knowledge_root)
     if repo is None:
         return None
@@ -1556,12 +1545,11 @@ def _report_push_failure(
 
 
 def git_push(
-    store: _storage.StoreArg = _MISSING,
+    knowledge_root: Path,
     remote: str = "origin",
     branch: str | None = None,
     *,
     track_failure_streak: bool = True,
-    knowledge_root: _storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Push the knowledge repo's current branch to *remote* (issue athenaeum#284).
 
@@ -1592,7 +1580,6 @@ def git_push(
     forever for the SAME reason was previously invisible, not that a single
     failure needs to become an error.
     """
-    knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
         log.warning("No git repository at %s — skipping git push", knowledge_root)
@@ -1633,11 +1620,9 @@ def git_push(
 
 
 def git_pull(
-    store: _storage.StoreArg = _MISSING,
+    knowledge_root: Path,
     remote: str = "origin",
     branch: str | None = None,
-    *,
-    knowledge_root: _storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Pull the knowledge repo's current branch from *remote* (issue athenaeum#399).
 
@@ -1662,7 +1647,6 @@ def git_pull(
     upstream for the current branch. Passing an explicit branch makes the
     refspec deterministic.
     """
-    knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
         log.warning("No git repository at %s — skipping git pull", knowledge_root)

@@ -190,6 +190,10 @@ intake_audit,run_intake_audit,wiki_root
 intake_check,_files_in,directory
 intake_check,load_vocabulary,config
 librarian,_apply_tier3_results,config
+librarian,_capture_head,knowledge_root
+librarian,_own_repository,knowledge_root
+librarian,git_pull,knowledge_root
+librarian,git_push,knowledge_root
 llm_schemas,observe,wiki_root
 llm_schemas,observe_claim_kind,wiki_root
 llm_schemas,observe_contradictions,wiki_root

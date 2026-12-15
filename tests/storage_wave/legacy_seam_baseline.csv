@@ -401,7 +401,6 @@ layout_migrate,refuse_if_migration_pending,param:knowledge_root,1
 librarian,_apply_tier3_results,param:wiki_root,1
 librarian,_auto_memory_changed_paths,param:knowledge_root,1
 librarian,_auto_memory_hash_snapshot,param:knowledge_root,1
-librarian,_capture_head,param:knowledge_root,1
 librarian,_capture_surface_heads,param:knowledge_root,1
 librarian,_clear_stale_deferred_manifest,param:wiki_root,1
 librarian,_compile_auto_memory,param:knowledge_root,1
@@ -419,7 +418,6 @@ librarian,_load_never_ingest_holdouts,param:wiki_root,1
 librarian,_load_quarantine_candidates,param:wiki_root,1
 librarian,_load_stuck_ledger,param:wiki_root,1
 librarian,_maybe_pull_before_run,param:knowledge_root,1
-librarian,_own_repository,param:knowledge_root,1
 librarian,_push_after_run,param:knowledge_root,1
 librarian,_push_surface_repos,param:knowledge_root,1
 librarian,_raw_hash_snapshot,param:knowledge_root,1
@@ -446,8 +444,6 @@ librarian,_write_deferred_manifest,param:wiki_root,1
 librarian,_write_never_ingest_holdouts,param:wiki_root,1
 librarian,_write_quarantine_candidates,param:wiki_root,1
 librarian,_write_stuck_ledger,param:wiki_root,1
-librarian,git_pull,param:knowledge_root,1
-librarian,git_push,param:knowledge_root,1
 librarian,ingest,param:knowledge_root,1
 librarian,ingest,param:raw_root,1
 librarian,ingest,param:wiki_root,1
