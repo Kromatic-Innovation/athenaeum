@@ -1,6 +1,5 @@
 module,function,parameter
 _cmd_access,_reindex_after_migrate,knowledge_root
-_cmd_index,_evaluate_ingest_trigger,config
 _cmd_index,_evaluate_ingest_trigger,knowledge_root
 _cmd_index,_evaluate_ingest_trigger,raw_root
 _cmd_pending,_resolve_fold_question,wiki_root
@@ -25,9 +24,6 @@ access.migrate,plan_migration,knowledge_root
 access.predicate,can,knowledge_root
 access.principals,load_configured_principals,knowledge_root
 access.source,stamper,knowledge_root
-answers,_apply_field_correction,config
-batch,collect_pending_batches,config
-batch,process_batch_run,config
 contact_record_fold,_record_view,root
 contact_record_fold,fold_contact_records_after_merge,knowledge_root
 contact_record_fold,resolve_contacts_root,knowledge_root
@@ -35,7 +31,6 @@ contact_record_fold,settle_removed_uid_records_after_removal,knowledge_root
 contact_record_repair,_read_wiki_facts,wiki_root
 contact_record_repair,_record_view,root
 contact_record_repair,plan_contact_record_repair,knowledge_root
-corrections,_dry_pass,config
 corrections,_dry_pass,knowledge_root
 corrections,_dry_pass,raw_root
 corrections,_dry_pass,wiki_root
@@ -78,7 +73,6 @@ decisions,list_pending_decisions_page,wiki_root
 decisions,load_migrated_queue,wiki_root
 decisions,migrate_legacy_queues,wiki_root
 dedupe,rewrite_references,wiki_dir
-drain,run_drain,config
 drain,run_drain,knowledge_root
 drain,run_drain,raw_root
 drain,run_drain,wiki_root
@@ -108,8 +102,6 @@ intake_audit,run_intake_audit,knowledge_root
 intake_audit,run_intake_audit,raw_root
 intake_audit,run_intake_audit,wiki_root
 intake_check,_files_in,directory
-intake_check,load_vocabulary,config
-librarian,_apply_tier3_results,config
 librarian,_capture_head,knowledge_root
 librarian,_own_repository,knowledge_root
 librarian,git_pull,knowledge_root
@@ -138,7 +130,6 @@ quiesce,quiesce_path,knowledge_root
 quiesce,read_quiesce_state,knowledge_root
 quiesce,release_quiesce,knowledge_root
 quiesce,write_quiesce,knowledge_root
-raise_provenance,scan_raised_from,config
 raw_screening,make_raw_hold.hold,repo
 raw_screening,register_raw_root,raw_root
 raw_screening,screen_raw_intake,raw_root
@@ -169,13 +160,10 @@ shadow_parity,materialise_members,dest_dir
 shadow_parity,project_shadow_parity,workdir
 shadow_parity,run_shadow_parity,workdir
 shadow_parity,write_report,out_dir
-store_boundary,locator_for,config
 store_decisions,_fill,root
 store_decisions,_find_page,root
 store_decisions,open_store_scope,knowledge_root
 store_links,_page_present,root
-store_links,_scan,config
-subject_population,build_subject_population_report,config
 supersession,_ledger_path,wiki_root
 supersession,append_supersession_record,wiki_root
 supersession,decide_supersession,wiki_root
@@ -196,7 +184,6 @@ transcript_receipts,read_ledger_bytes,wiki_root
 transcript_receipts,write_receipt_for_origin,wiki_root
 transcript_receipts,write_receipts_for_files,wiki_root
 triage,TriageResearcher.__call__,wiki_root
-triage,coordinate_request_researcher,config
 triage,coordinate_request_researcher,wiki_root
 uid_collision_lint,scan_uid_collisions,knowledge_root
 unfold,_path_for_slug,wiki_root
@@ -251,4 +238,3 @@ verdicts,record_pair_decision,knowledge_root
 verdicts,record_pair_decision,wiki_root
 verdicts,show_one_pair,wiki_root
 verdicts,show_stale,wiki_root
-wiki_dedupe,find_wiki_page_clusters,config
