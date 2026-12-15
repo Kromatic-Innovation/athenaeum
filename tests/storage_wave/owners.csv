@@ -432,6 +432,7 @@ wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
 wx-shared,tests/test_hook_examples_guard.py
 wx-shared,tests/test_hook_group_matcher.py
+wb27-cli-ledgers,tests/test_hubs_store_forwarding_3919.py
 wb05-mcp-memory,tests/test_identity_provider.py
 wx-shared,tests/test_import_budget.py
 wx-shared,tests/test_import_graph_acyclic.py
@@ -768,7 +769,7 @@ wa1-config,tests/test_storage_history.py
 wa2-models,tests/test_storage_loading.py
 wb21-storage-ops,tests/test_storage_migrate_pii.py
 wb21-storage-ops,tests/test_storage_move_type.py
-wb09-retire-erasure,tests/test_storage_multi_target.py
+wb26-ops-health,tests/test_storage_multi_target.py
 wx-shared,tests/test_storage_package.py
 wb21-storage-ops,tests/test_storage_routes.py
 wb02-pii,tests/test_storage_sensitive.py

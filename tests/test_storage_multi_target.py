@@ -1,4 +1,9 @@
-"""A ``storage.routes`` rule with several vault targets (athenaeum#3169)."""
+"""A ``storage.routes`` rule names one destination (athenaeum#3526).
+
+Multi-destination routes (athenaeum#3169) are removed: a config listing several
+destinations is refused at load with the fix printed, and ``athenaeum doctor``
+still reads such a config for one release so leftover copies can be found.
+"""
 
 from __future__ import annotations
 
@@ -7,23 +12,18 @@ from typing import Any
 
 import pytest
 
-from athenaeum import corrections as corrections_mod
 from athenaeum import doctor
-from athenaeum.corrections import process_correction_record
-from athenaeum.models import parse_frontmatter
-from athenaeum.retire_targets import RetireRunReport, _erase_secondary_targets
 from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.status import format_status, status
 from athenaeum.storage import (
     StorageConfigError,
-    StorageTargetError,
     configured_routes,
-    load_entity_index,
+    legacy_multi_destination_routes,
     resolve_adapter_for_class,
     route_for,
+    route_for_sensitivity_class,
     route_target_summary,
 )
-from athenaeum.storage.value_routing import _route_one
 from tests.reader_support import reader_over
 
 UID = "person-alex"
@@ -46,24 +46,13 @@ def _adapters(tmp_path: Path) -> dict[str, Any]:
         "vault_b": vault("vault_b"),
         # Its own git repository, outside the knowledge root's tree.
         "vault_git": vault(str(tmp_path / "gitrepo" / "vault")),
-        "vault_ro": vault("vault_ro", read_only=True),
         "archive": {"backing_store": "markdown", "surface_root": "archive", "corpus_policy": OFF},
         "shared": {"backing_store": "markdown", "surface_root": "shared", "corpus_policy": ON},
     }
 
 
 def _cfg(tmp_path: Path, routes: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "librarian": {
-            "corrections": {
-                "fields": {
-                    "emails": {"shape": "list", "writers": ["intake-bot"]},
-                    "ssn": {"shape": "scalar", "writers": ["intake-bot"]},
-                }
-            }
-        },
-        "storage": {"adapters": _adapters(tmp_path), "routes": routes},
-    }
+    return {"storage": {"adapters": _adapters(tmp_path), "routes": routes}}
 
 
 FIELD_RULE = {"page_type": "person", "fields": ["emails", "ssn"], "to": ["vault_a", "vault_b"]}
@@ -72,577 +61,312 @@ FIELD_RULE = {"page_type": "person", "fields": ["emails", "ssn"], "to": ["vault_
 def _knowledge(tmp_path: Path) -> Path:
     wiki = tmp_path / "wiki"
     wiki.mkdir(parents=True)
-    (wiki / "alex.md").write_text(
-        f"---\nuid: {UID}\ntype: person\nname: Alex Doe\n---\nBody.\n", encoding="utf-8"
-    )
     return tmp_path
 
 
-def _apply(
-    root: Path, cfg: dict[str, Any], op: str, field: str, value: str, content_reader, **extra: Any
-) -> Any:
-    envelope = {
-        "record": "batch",
-        "schema_version": 1,
-        "submitter": "intake-bot",
-        "batch_id": "20260806T140211Z-9f3ac1d2",
-        "created_at": "2026-08-06T14:02:11Z",
-        "defaults": {},
-    }
-    record = {
-        "record": "correction",
-        "target": {"uid": UID},
-        "op": op,
-        "field": field,
-        "value": value,
-        "source": "api:intake-bot:2026-08-06",
-        "observed_at": "2026-08-06T14:01:55Z",
-        **extra,
-    }
-    return process_correction_record(
-        record,
-        envelope,
-        index=load_entity_index(root / "wiki", reader=content_reader),
-        knowledge_root=root,
-        registry_entities={UID: {"type": "person", "handles": {}}},
-        config=cfg,
+def _write_record(root: Path, vault: str, name: str, text: str) -> None:
+    path = root / vault / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+# --- refusal at load -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        FIELD_RULE,
+        {"page_type": "diary", "to": ["vault_a", "vault_b"]},
+        {"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]},
+        {"page_type": "diary", "to": ["vault_a", "vault_a"]},
+    ],
+    ids=["field-rule", "whole-page-type", "sensitivity-class", "same-name-twice"],
+)
+def test_two_targets_refused_at_load_naming_the_first(tmp_path: Path, rule: dict[str, Any]) -> None:
+    cfg = _cfg(tmp_path, [rule])
+    with pytest.raises(StorageConfigError) as err:
+        configured_routes(cfg)
+    message = str(err.value)
+    assert "storage.routes[0]" in message
+    assert "one destination" in message
+    # The fix is printed, and it keeps the first: the one reads already use.
+    assert "to: [vault_a]" in message
+    assert "athenaeum doctor" in message
+
+
+def test_every_resolver_refuses_a_multi_destination_config(tmp_path: Path) -> None:
+    cfg = _cfg(
+        tmp_path, [FIELD_RULE, {"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]}]
     )
+    for call in (
+        lambda: route_for("person", "emails", config=cfg),
+        lambda: route_for_sensitivity_class("secret", cfg),
+        lambda: resolve_adapter_for_class("routes.person", cfg),
+        lambda: route_target_summary(cfg, tmp_path),
+    ):
+        with pytest.raises(StorageConfigError, match="one destination"):
+            call()
 
 
-def _meta(root: Path, vault: str) -> dict[str, Any]:
-    return parse_frontmatter((root / vault / f"{UID}.md").read_text(encoding="utf-8"))[0]
-
-
-# --- AC1: validity and order -----------------------------------------------------
-
-
-def test_several_vaults_are_valid_and_keep_their_order(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    assert configured_routes(cfg)[0].to == ("vault_a", "vault_b")
-    decision = route_for("person", "emails", config=cfg)
-    assert decision.targets == ("vault_a", "vault_b") and decision.sensitive
-    reversed_cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_b", "vault_a"]}])
-    assert route_for("person", "emails", config=reversed_cfg).targets == ("vault_b", "vault_a")
-    # The first is the primary: the one reads resolve from.
-    assert resolve_adapter_for_class("routes.person", reversed_cfg).name == "vault_b"
-
-
-def test_whole_page_type_and_class_rules_take_several_vaults(tmp_path: Path) -> None:
+def test_the_second_of_two_rules_is_named_by_its_index(tmp_path: Path) -> None:
     cfg = _cfg(
         tmp_path,
         [
-            {"page_type": "diary", "to": ["vault_a", "vault_b"]},
+            {"page_type": "diary", "to": ["vault_a"]},
             {"sensitivity_class": "secret", "to": ["vault_b", "vault_a"]},
         ],
     )
-    assert route_for("diary", config=cfg).targets == ("vault_a", "vault_b")
-    assert len(configured_routes(cfg)) == 2
-
-
-@pytest.mark.parametrize("bad", ["shared", "archive"])
-def test_a_list_with_a_location_that_is_not_a_vault_is_refused(tmp_path: Path, bad: str) -> None:
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", bad]}])
-    with pytest.raises(StorageConfigError, match=bad):
+    with pytest.raises(StorageConfigError, match=r"storage\.routes\[1\].*to: \[vault_b\]"):
         configured_routes(cfg)
 
 
-def test_a_list_including_an_indexed_location_is_refused_naming_the_index(
-    tmp_path: Path,
-) -> None:
-    cfg = _cfg(tmp_path, [{"page_type": "diary", "to": ["shared", "vault_a"]}])
-    with pytest.raises(StorageConfigError, match="in the index"):
-        configured_routes(cfg)
+def test_scalar_to_is_one_destination(tmp_path: Path) -> None:
+    cfg = _cfg(
+        tmp_path,
+        [
+            {"page_type": "diary", "to": "vault_a"},
+            {"sensitivity_class": "secret", "to": ["vault_b"]},
+            {"page_type": "junk", "to": []},
+        ],
+    )
+    routes = configured_routes(cfg)
+    assert [r.to for r in routes] == [("vault_a",), ("vault_b",), ()]
+    assert route_for("diary", config=cfg).targets == ("vault_a",)
+    assert route_for("junk", config=cfg).discarded
 
 
-def test_a_repeated_target_is_refused(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_a"]}])
-    with pytest.raises(StorageConfigError, match="more than once"):
-        configured_routes(cfg)
+def test_a_scalar_that_is_not_a_name_is_still_refused(tmp_path: Path) -> None:
+    for bad in ("", "  ", 3, None):
+        cfg = _cfg(tmp_path, [{"page_type": "diary", "to": bad}])
+        with pytest.raises(StorageConfigError, match=r"storage\.routes\[0\] to must be"):
+            configured_routes(cfg)
 
 
-# --- AC6: read-only target -------------------------------------------------------
+def test_the_validity_rules_for_one_destination_are_unchanged(tmp_path: Path) -> None:
+    ok = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])
+    assert configured_routes(ok)[0].to == ("vault_a",)
+    assert route_for("person", "emails", config=ok).targets == ("vault_a",)
+    # A field rule still needs a sensitive destination.
+    bad = _cfg(tmp_path, [{**FIELD_RULE, "to": ["archive"]}])
+    with pytest.raises(StorageConfigError, match="sensitive"):
+        configured_routes(bad)
+    unknown = _cfg(tmp_path, [{**FIELD_RULE, "to": ["nowhere"]}])
+    with pytest.raises(StorageConfigError, match="unknown location"):
+        configured_routes(unknown)
 
 
-def test_a_read_only_target_in_a_list_raises_storage_config_error(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_ro"]}])
-    with pytest.raises(StorageConfigError, match="read_only"):
-        configured_routes(cfg)
+# --- doctor reads an old config for one release ----------------------------------------
 
 
-# --- AC2/AC3: a write goes to every target, idempotently ---------------------------
-
-
-def test_a_correction_is_written_to_every_target_in_order(tmp_path: Path, content_reader) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    result = _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    assert result.disposition == "routed-elsewhere"
-    for vault in ("vault_a", "vault_b"):
-        assert _meta(root, vault)["emails"] == ["alex@example.org"]
-    assert "emails" not in parse_frontmatter((root / "wiki" / "alex.md").read_text())[0]
-
-
-def test_a_failing_target_raises_naming_it_and_a_rerun_completes_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
-) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    real = corrections_mod._write_surface_record
-    failures = {"left": 1}
-
-    def flaky(path: Path, record: dict[str, Any], *, body: str = "") -> None:
-        if "vault_b" in path.parts and failures["left"]:
-            failures["left"] -= 1
-            raise OSError("disk full")
-        real(path, record, body=body)
-
-    monkeypatch.setattr(corrections_mod, "_write_surface_record", flaky)
-    with pytest.raises(StorageTargetError, match="vault_b") as err:
-        _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    assert err.value.target == "vault_b"
-    assert _meta(root, "vault_a")["emails"] == ["alex@example.org"]
-    assert not (root / "vault_b" / f"{UID}.md").exists()
-
-    # The same correction again: the primary already holds it, the rest is completed.
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    assert _meta(root, "vault_a")["emails"] == _meta(root, "vault_b")["emails"]
-    assert _meta(root, "vault_b")["emails"] == ["alex@example.org"]
-    # And once more: nothing is duplicated on any target.
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    assert _meta(root, "vault_a")["emails"] == _meta(root, "vault_b")["emails"] == [
-        "alex@example.org"
+def test_legacy_reader_lists_only_the_multi_destination_rules(tmp_path: Path) -> None:
+    cfg = _cfg(
+        tmp_path,
+        [
+            {"page_type": "diary", "to": ["vault_a"]},
+            {"sensitivity_class": "secret", "to": ["vault_b", "vault_a"]},
+            FIELD_RULE,
+        ],
+    )
+    rules = legacy_multi_destination_routes(cfg)
+    assert [(r.index, r.to) for r in rules] == [
+        (1, ("vault_b", "vault_a")),
+        (2, ("vault_a", "vault_b")),
     ]
+    assert (
+        legacy_multi_destination_routes(_cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])) == ()
+    )
+    assert legacy_multi_destination_routes({}) == ()
 
 
-def test_healing_a_later_target_still_classifies_the_primary(
-    tmp_path: Path, content_reader
-) -> None:
+def test_doctor_reports_leftovers_for_a_multi_target_config(tmp_path: Path) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    # Out-of-band: the later target lost the record, and neither is classified.
-    (root / "vault_b" / f"{UID}.md").unlink()
-    assert "contact_classification" not in _meta(root, "vault_a")
-
-    result = _apply(
-        root,
-        cfg,
-        "add",
-        "emails",
-        "alex@example.org",
-        usage_class="observed",
-        content_reader=content_reader,
-    )
-    assert result.disposition == "routed-elsewhere"
-    for vault in ("vault_a", "vault_b"):
-        entries = _meta(root, vault).get("contact_classification") or []
-        assert [e["usage_class"] for e in entries] == ["observed"], vault
-
-
-def test_a_scalar_set_reaches_every_target(tmp_path: Path, content_reader) -> None:
-    root = _knowledge(tmp_path)
-    _apply(root, _cfg(tmp_path, [FIELD_RULE]), "set", "ssn", "123", content_reader=content_reader)
-    assert _meta(root, "vault_a")["ssn"] == _meta(root, "vault_b")["ssn"] == "123"
-
-
-def test_a_routed_free_text_value_is_written_to_each_vault_and_rerun_is_idempotent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]}])
-    kwargs: dict[str, Any] = dict(
-        raw_ref="raw/a.md",
-        sensitivity_class="secret",
-        start=0,
-        end=6,
-        value="hunter",
-        config=cfg,
-        knowledge_root=tmp_path,
-    )
-    import athenaeum.storage.value_routing as sr
-
-    real = sr.atomic_write_text
-    failures = {"left": 1}
-
-    def flaky(path: Path, text: str) -> None:
-        if "vault_b" in path.parts and failures["left"]:
-            failures["left"] -= 1
-            raise OSError("unreachable")
-        real(path, text)
-
-    monkeypatch.setattr(sr, "atomic_write_text", flaky)
-    with pytest.raises(SensitivityRoutingError, match="vault_b"):
-        _route_one(**kwargs)
-    pointer = _route_one(**kwargs)
-    a = sorted((tmp_path / "vault_a" / "sensitivity" / "secret").glob("*.md"))
-    b = sorted((tmp_path / "vault_b" / "sensitivity" / "secret").glob("*.md"))
-    assert [p.name for p in a] == [p.name for p in b] and len(a) == 1
-    assert a[0].read_text() == b[0].read_text()
-    assert a[0].stem in pointer
-
-
-# --- AC4: reads from the primary; a divergence is reported -------------------------
-
-
-def test_doctor_reports_a_value_on_a_later_target_missing_from_the_primary(
-    tmp_path: Path,
-    content_reader,
-) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    assert doctor.check_multi_target_divergence(cfg, root).status == "ok"
-
-    # An out-of-band edit leaves the value only on the later target.
-    (root / "vault_a" / f"{UID}.md").write_text(f"---\nuid: {UID}\nemails: []\n---\n")
+    both = f"---\nuid: {UID}\nemails: [alex@example.org]\n---\n"
+    _write_record(root, "vault_a", f"{UID}.md", both)
+    _write_record(root, "vault_b", f"{UID}.md", both)
     result = doctor.check_multi_target_divergence(cfg, root)
     assert result.status == "fail"
-    assert "vault_b" in result.detail and "emails" in result.detail
+    # The config problem is named, with the fix; so is the leftover copy.
+    assert "storage.routes[0]" in result.detail and "keep 'vault_a'" in result.detail
+    assert f"{UID}.md" in result.detail and "vault_b" in result.detail
+    assert "alex@example.org" not in result.detail
+    assert "to: [vault_a]" in (result.fix or "")
+
+
+def test_doctor_flags_a_leftover_the_kept_destination_lacks(tmp_path: Path) -> None:
+    """Removing the other destination would lose it, so it is called out apart."""
+    root = _knowledge(tmp_path)
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    both = f"---\nuid: {UID}\nemails: [alex@example.org]\n---\n"
+    _write_record(root, "vault_a", f"{UID}.md", both)
+    _write_record(root, "vault_b", f"{UID}.md", both)
+    # An out-of-band edit leaves the value only on the later destination.
+    _write_record(root, "vault_a", f"{UID}.md", f"---\nuid: {UID}\nemails: []\n---\n")
+    result = doctor.check_multi_target_divergence(cfg, root)
+    assert result.status == "fail"
+    assert "only on 'vault_b'" in result.detail and "emails" in result.detail
     assert "alex@example.org" not in result.detail
 
-    # A record only on the later target is reported too, and is not served.
     (root / "vault_a" / f"{UID}.md").unlink()
-    assert "not on the primary" in doctor.check_multi_target_divergence(cfg, root).detail
+    assert "only on 'vault_b'" in doctor.check_multi_target_divergence(cfg, root).detail
 
 
 def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> None:
-    """A class's record at ``records/<type>/<uid>/<id>.md`` is compared by its class field
+    """A class's record at ``records/<type>/<uid>/<id>.md`` is found by its class field
     (athenaeum#3664): the path no longer carries the class."""
     cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a", "vault_b"]}])
-    rid = "ab" * 16
-    other = "cd" * 16
-    owned = f"records/person/0123456789abcdef/{rid}.md"
-    foreign = f"records/person/0123456789abcdef/{other}.md"
-
-    def record(vault: str, name: str, klass: str) -> None:
-        path = tmp_path / vault / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"---\nsensitivity_class: {klass}\n---\nvalue\n", encoding="utf-8")
-
-    record("vault_a", owned, "secret")
-    record("vault_b", owned, "secret")
-    record("vault_b", foreign, "other-class")  # another class: not this route's concern
-    assert doctor.check_multi_target_divergence(cfg, tmp_path).status == "ok"
+    owned = f"records/person/0123456789abcdef/{'ab' * 16}.md"
+    foreign = f"records/person/0123456789abcdef/{'cd' * 16}.md"
+    for vault in ("vault_a", "vault_b"):
+        _write_record(tmp_path, vault, owned, "---\nsensitivity_class: secret\n---\nvalue\n")
+    # Another class: not this route's concern.
+    _write_record(tmp_path, "vault_b", foreign, "---\nsensitivity_class: other-class\n---\nv\n")
+    both = doctor.check_multi_target_divergence(cfg, tmp_path)
+    assert both.status == "fail" and owned in both.detail and foreign not in both.detail
+    assert "only on" not in both.detail
 
     (tmp_path / "vault_a" / owned).unlink()
     result = doctor.check_multi_target_divergence(cfg, tmp_path)
     assert result.status == "fail"
-    assert owned in result.detail and "not on the primary" in result.detail
+    assert owned in result.detail and "only on 'vault_b'" in result.detail
     assert foreign not in result.detail
 
 
-def test_doctor_divergence_is_ok_without_a_multi_target_rule(tmp_path: Path) -> None:
+def test_doctor_is_ok_without_a_multi_destination_rule(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])
     assert doctor.check_multi_target_divergence(cfg, tmp_path).status == "ok"
+    assert doctor.check_multi_target_divergence({}, tmp_path).status == "ok"
 
 
-# --- AC5: removal and erasure reach every target ------------------------------------
+def test_doctor_names_an_unknown_location_of_a_legacy_rule(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "gone"]}])
+    result = doctor.check_multi_target_divergence(cfg, tmp_path)
+    assert result.status == "fail" and "gone" in result.detail
 
 
-def test_removing_a_value_applies_to_every_target(tmp_path: Path, content_reader) -> None:
+def test_the_whole_doctor_runs_on_a_multi_destination_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every check still returns a result; only the multi-destination check fails."""
+    import yaml
+
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    _apply(root, cfg, "remove", "emails", "alex@example.org", content_reader=content_reader)
+    both = f"---\nuid: {UID}\nemails: [alex@example.org]\n---\n"
     for vault in ("vault_a", "vault_b"):
-        assert _meta(root, vault)["emails"] == []
+        _write_record(root, vault, f"{UID}.md", both)
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    results = doctor.run_checks(
+        root,
+        cache_dir=tmp_path / "cache",
+        claude_config_dir=tmp_path / "claude",
+        home=tmp_path / "home",
+        fetch=False,
+    )
+    by_name = {r.name: r for r in results}
+    assert by_name["multi_target_divergence"].status == "fail"
+    assert f"{UID}.md" in by_name["multi_target_divergence"].detail
+    assert len(by_name) == len(results)
 
 
-def test_removal_names_an_unreachable_target(tmp_path: Path, content_reader) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    import shutil
-
-    shutil.rmtree(root / "vault_b")
-    with pytest.raises(StorageTargetError, match="vault_b"):
-        _apply(root, cfg, "remove", "emails", "alex@example.org", content_reader=content_reader)
+# --- status ------------------------------------------------------------------------------
 
 
-def test_erasing_an_entity_removes_its_record_from_every_later_target(
-    tmp_path: Path, content_reader
-) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    other = root / "vault_b" / "person-other.md"
-    other.write_text("---\nuid: person-other\n---\n")
-    report = RetireRunReport()
-    _erase_secondary_targets(root, {UID}, cfg, report)
-    assert report.errors == [] and report.secondary_erased == 1
-    assert not (root / "vault_b" / f"{UID}.md").exists()
-    assert other.exists()
-
-
-def test_erasure_never_deletes_through_a_symlink(tmp_path: Path, content_reader) -> None:
-    """A linked directory in a target is not entered; a linked file goes, the target stays."""
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    beyond = outside / f"{UID}.md"
-    beyond.write_text(f"---\nuid: {UID}\n---\n")
-    (root / "vault_b" / "linked").symlink_to(outside, target_is_directory=True)
-    report = RetireRunReport()
-    _erase_secondary_targets(root, {UID}, cfg, report)
-    assert report.secondary_erased == 1
-    assert not (root / "vault_b" / f"{UID}.md").exists()
-    assert beyond.exists()
-
-
-def test_erasure_treats_a_missing_target_root_as_empty(tmp_path: Path, content_reader) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    import shutil
-
-    shutil.rmtree(root / "vault_b")
-    report = RetireRunReport()
-    _erase_secondary_targets(root, {UID}, cfg, report)
-    assert report.errors == []
-    assert not (tmp_path / "gitrepo" / "vault" / f"{UID}.md").exists()
-
-
-def test_erasure_names_an_unreachable_target_and_still_reaches_the_rest(
-    tmp_path: Path,
-    content_reader,
-) -> None:
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    import shutil
-
-    # A file where the directory should be: exists, but cannot be listed.
-    shutil.rmtree(root / "vault_b")
-    (root / "vault_b").write_text("not a directory")
-    report = RetireRunReport()
-    _erase_secondary_targets(root, {UID}, cfg, report)
-    assert len(report.errors) == 1 and "vault_b" in report.errors[0]
-    assert not (tmp_path / "gitrepo" / "vault" / f"{UID}.md").exists()
-
-
-def test_a_secondary_target_without_compile_refuses_the_run_before_any_delete(
-    tmp_path: Path,
-    content_reader,
-) -> None:
-    from athenaeum.retire_targets import RetirePlan, RetireTarget, apply_plan
-
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
-    # A declaration that is present but invalid resolves as reader only.
-    (root / "vault_b" / "_store").mkdir()
-    (root / "vault_b" / "_store" / "access.yaml").write_text("version: 99\n", encoding="utf-8")
-    from athenaeum.retire_targets import target_access
-
-    verdict, _ = target_access(root / "vault_b", root, cfg)
-    assert verdict == "refused"
-
-    plan = RetirePlan(targets=[RetireTarget(uid=UID, store="none", paths=[])])
-    report = apply_plan(root, plan, reason="test", cache_dir=tmp_path / "cache", config=cfg)
-    assert any("vault_b" in e for e in report.errors)
-    assert report.secondary_erased == 0
-    for path in (
-        root / "vault_b" / f"{UID}.md",
-        tmp_path / "gitrepo" / "vault" / f"{UID}.md",
-    ):
-        assert path.exists()
-
-    erase = RetireRunReport()
-    _erase_secondary_targets(root, {UID}, cfg, erase)
-    assert any("vault_b" in e for e in erase.errors) and erase.secondary_erased == 0
-    assert (tmp_path / "gitrepo" / "vault" / f"{UID}.md").exists()
-
-
-def test_retire_command_exits_non_zero_when_a_target_is_unreachable(
-    tmp_path: Path,
-) -> None:
-    from athenaeum.retire_targets import RetirePlan, RetireTarget, apply_plan
-
-    root = _knowledge(tmp_path)
-    cfg = _cfg(tmp_path, [FIELD_RULE])
-    (root / "vault_a").mkdir()
-    (root / "vault_b").write_text("not a directory")
-    plan = RetirePlan(targets=[RetireTarget(uid=UID, store="none", paths=[])])
-    report = apply_plan(root, plan, reason="test", cache_dir=tmp_path / "cache", config=cfg)
-    # vault_b exists but is not a directory: named, and the command's error list is non-empty
-    # (cmd_retire returns 1 for any entry in it).
-    assert any("vault_b" in e for e in report.errors)
-
-
-# --- AC7: status ----------------------------------------------------------------------
-
-
-def test_status_counts_targets_per_rule_and_names_one_inside_git(tmp_path: Path) -> None:
+def test_status_names_the_destination_per_rule_and_one_inside_git(tmp_path: Path) -> None:
     root = _knowledge(tmp_path)
     (tmp_path / "gitrepo" / ".git").mkdir(parents=True)
     cfg = _cfg(
         tmp_path,
         [
-            {**FIELD_RULE, "to": ["vault_a", "vault_git"]},
+            {**FIELD_RULE, "to": ["vault_git"]},
             {"page_type": "diary", "to": ["vault_b"]},
             {"sensitivity_class": "secret", "to": []},
         ],
     )
     rows = route_target_summary(cfg, root)
-    assert [r["target_count"] for r in rows] == [2, 1, 0]
-    assert rows[0]["in_git"] == ["vault_git"] and rows[1]["in_git"] == []
+    assert [r["destination"] for r in rows] == ["vault_git", "vault_b", None]
+    assert [r["in_git"] for r in rows] == [True, False, False]
     info = status(root)
     info["storage_routes"] = rows
     text = format_status(info)
-    assert "storage.routes[0] (person): 2 targets" in text
-    assert "storage.routes[1] (diary): 1 target " in text
+    assert "storage.routes[0] (person): vault_git" in text
+    assert "storage.routes[1] (diary): vault_b" in text
+    assert "storage.routes[2] (secret): discarded" in text
     assert "'vault_git' is inside a git repository" in text
     assert text.count("is inside a git repository") == 1
 
 
-# --- the contact-write mirrors (librarian correspondent write, prose scrub) ---------
+# --- a route that cannot be read never reads as "no rule" ---------------------------------
 
-CONTACT_RULE = {"page_type": "person", "fields": ["emails"], "to": ["vault_a", "vault_b"]}
-
-
-def _contact_cfg(tmp_path: Path) -> dict[str, Any]:
-    return {
-        "storage": {
-            "mapping": {"pii": "excluded"},
-            "adapters": _adapters(tmp_path),
-            "routes": [CONTACT_RULE],
-        }
-    }
+_NOTE = "---\ntype: person\nname: Alex\nemails: [alex@example.org]\n---\nbody\n"
 
 
-def _listing(root: Path) -> str:
-    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(root.rglob("*.md")))
+def test_the_intake_screen_refuses_a_multi_destination_field_rule(tmp_path: Path) -> None:
+    from athenaeum.storage import screen_note_for_intake
+
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    with pytest.raises(SensitivityRoutingError, match="one destination"):
+        screen_note_for_intake(_NOTE, raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path)
+    assert not (tmp_path / "vault_a").exists() and not (tmp_path / "vault_b").exists()
 
 
-def test_librarian_correspondent_write_reaches_every_target_in_order(
+def test_the_compile_read_screen_refuses_a_multi_destination_config(tmp_path: Path) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.storage.value_routing import screen_raw_for_read
+
+    path = tmp_path / "x.md"
+    path.write_text(_NOTE, encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="one destination"):
+        screen_raw_for_read(raw, config=_cfg(tmp_path, [FIELD_RULE]), knowledge_root=tmp_path)
+
+
+def test_remember_refuses_a_multi_destination_config_and_writes_nothing(tmp_path: Path) -> None:
+    from athenaeum.init import init_knowledge_dir
+    from athenaeum.mcp_server import remember_write
+
+    kb = init_knowledge_dir(tmp_path / "kb")
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    before = sorted(p for p in (kb / "raw").rglob("*") if p.is_file())
+    result = remember_write(
+        kb / "raw", _NOTE, "sessions", wiki_root=kb / "wiki", sources="user-stated:test",
+        config=cfg, knowledge_root=kb,
+    )  # fmt: skip
+    assert not result.startswith("Saved to") and "one destination" in result
+    assert "alex@example.org" not in result
+    assert sorted(p for p in (kb / "raw").rglob("*") if p.is_file()) == before
+
+
+def test_a_failed_vault_write_names_the_destination_and_never_the_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import athenaeum.librarian as librarian
-    from tests.test_correspondent_contact_record import _compile, _person, _prose_note
+    import athenaeum.storage.value_routing as sr
+    from athenaeum.storage.value_routing import _route_one
 
-    real = librarian.record_observed_contact_value
-    order: list[str] = []
+    cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a"]}])
 
-    def spy(root: Path, *a: Any, **kw: Any) -> Any:
-        order.append(root.name)
-        return real(root, *a, **kw)
+    def boom(path: Path, text: str) -> None:
+        raise OSError("disk said hunter2")
 
-    monkeypatch.setattr(librarian, "record_observed_contact_value", spy)
-    knowledge, result = _compile(
-        tmp_path,
-        monkeypatch,
-        note=_prose_note(address="dana@example.org"),
-        classified=[_person("Dana Quill")],
-        config=_contact_cfg(tmp_path),
-        content_reader=reader_over(tmp_path),
+    monkeypatch.setattr(sr, "atomic_write_text", boom)
+    with pytest.raises(SensitivityRoutingError) as err:
+        _route_one(
+            raw_ref="raw/a.md", sensitivity_class="secret", start=0, end=7, value="hunter2",
+            config=cfg, knowledge_root=tmp_path,
+        )  # fmt: skip
+    text = str(err.value)
+    assert "vault_a" in text and "raw/a.md" in text and "OSError" in text
+    assert "hunter2" not in text
+
+
+def test_status_says_why_the_routes_are_missing_on_an_old_config(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        __import__("yaml").safe_dump(_cfg(tmp_path, [FIELD_RULE])), encoding="utf-8"
     )
-    assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
-    assert order[-2:] == ["vault_a", "vault_b"]
-    for vault in ("vault_a", "vault_b"):
-        assert "dana@example.org" in _listing(knowledge / vault)
-
-
-def test_librarian_correspondent_write_raises_naming_a_failing_later_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import athenaeum.librarian as librarian
-    from tests.test_correspondent_contact_record import _compile, _person, _prose_note
-
-    real = librarian.record_observed_contact_value
-
-    def flaky(root: Path, *a: Any, **kw: Any) -> Any:
-        if root.name == "vault_b":
-            raise OSError("unreachable")
-        return real(root, *a, **kw)
-
-    monkeypatch.setattr(librarian, "record_observed_contact_value", flaky)
-    with pytest.raises(StorageTargetError, match="vault_b"):
-        _compile(
-            tmp_path,
-            monkeypatch,
-            note=_prose_note(address="dana@example.org"),
-            classified=[_person("Dana Quill")],
-            config=_contact_cfg(tmp_path),
-            content_reader=reader_over(tmp_path),
-        )
-
-
-def _enforced_context(tmp_path: Path) -> Any:
-    import dataclasses
-
-    from athenaeum import pii_attribution
-    from athenaeum.pii_attribution import QUESTION_CLASSES
-
-    knowledge = tmp_path / "knowledge"
-    (knowledge / "wiki").mkdir(parents=True)
-    context = pii_attribution.build_attribution_context(knowledge, _contact_cfg(tmp_path))
-    return knowledge, dataclasses.replace(context, enforced_classes=frozenset(QUESTION_CLASSES))
-
-
-def _scrub(context: Any) -> Any:
-    from athenaeum import pii_attribution
-
-    return pii_attribution.scrub_compiled_contact_tokens(
-        "Write to dana@example.org soon.",
-        subject_uid="uid-dana",
-        source_ref="raw/x.md",
-        context=context,
-        target_name="Dana Quill",
-        target_type="person",
-    )
-
-
-def test_prose_scrub_files_the_token_on_every_target_in_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from athenaeum import pii
-
-    knowledge, context = _enforced_context(tmp_path)
-    real = pii.record_contact_value
-    order: list[str] = []
-
-    def spy(root: Path, *a: Any, **kw: Any) -> Any:
-        order.append(root.name)
-        return real(root, *a, **kw)
-
-    monkeypatch.setattr(pii, "record_contact_value", spy)
-    scrubbed, removed = _scrub(context)
-    assert removed == ["dana@example.org"] and "dana@example.org" not in scrubbed
-    assert order[-2:] == ["vault_a", "vault_b"]
-    for vault in ("vault_a", "vault_b"):
-        assert "dana@example.org" in _listing(knowledge / vault)
-
-
-def test_prose_scrub_raises_naming_a_failing_later_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from athenaeum import pii
-
-    _knowledge_root, context = _enforced_context(tmp_path)
-    real = pii.record_contact_value
-
-    def flaky(root: Path, *a: Any, **kw: Any) -> Any:
-        if root.name == "vault_b":
-            raise OSError("unreachable")
-        return real(root, *a, **kw)
-
-    monkeypatch.setattr(pii, "record_contact_value", flaky)
-    with pytest.raises(StorageTargetError, match="vault_b"):
-        _scrub(context)
-
-
-def test_batch_compile_routes_a_free_text_value_to_every_target(tmp_path: Path) -> None:
-    from tests.test_storage_discard import SENTINEL_EMAIL, _batch_compile, _free_text_cfg
-
-    cfg = _free_text_cfg([{"sensitivity_class": "pii", "to": ["vault_a", "vault_b"]}])
-    cfg["storage"]["adapters"] = _adapters(tmp_path)
-    raw_text = (
-        "---\nuid: note-2\ntype: reference\nname: Mail note\naccess: internal\n---\n\n"
-        f"Reach them at {SENTINEL_EMAIL} soon.\n"
-    )
-    knowledge = _batch_compile(tmp_path, cfg, raw_text, content_reader=reader_over(tmp_path))
-    a = sorted((knowledge / "vault_a" / "sensitivity" / "pii").glob("*.md"))
-    b = sorted((knowledge / "vault_b" / "sensitivity" / "pii").glob("*.md"))
-    assert len(a) == 1 and [p.name for p in a] == [p.name for p in b]
-    assert SENTINEL_EMAIL in a[0].read_text() and SENTINEL_EMAIL in b[0].read_text()
+    info = status(root)
+    assert info["storage_routes"] == []
+    assert "one destination" in (info["storage_routes_error"] or "")
+    assert "not read" in format_status(info)

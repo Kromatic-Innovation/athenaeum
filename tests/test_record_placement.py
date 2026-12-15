@@ -92,9 +92,9 @@ def test_a_field_rule_with_no_target_is_nowhere(root: Path) -> None:
 
 
 def test_a_whole_page_type_route(root: Path) -> None:
-    vault = _cfg([{"page_type": "person", "to": ["vault", "vault2"]}])
+    vault = _cfg([{"page_type": "person", "to": ["vault"]}])
     got = record_placement(root, vault, UID, field="title", reader=content_reader_for(root, vault))
-    assert (got.kind, got.targets) == ("vault", ("vault", "vault2"))
+    assert (got.kind, got.targets) == ("vault", ("vault",))
     assert record_placement(root, vault, UID,
     reader=content_reader_for(root, vault)).kind == "vault"
     gone = _cfg([{"page_type": "person", "to": []}])
@@ -141,8 +141,8 @@ def test_limit_a_discarded_value_is_not_on_file(root: Path) -> None:
     assert got.kind == "ordinary"
 
 
-def test_sensitive_goes_to_the_primary_vault_or_nowhere(root: Path) -> None:
-    cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault2", "vault"]}])
+def test_sensitive_goes_to_the_routes_vault_or_nowhere(root: Path) -> None:
+    cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault2"]}])
     got = record_placement(root, cfg, UID, sensitive=True, reader=content_reader_for(root, cfg))
     assert (got.kind, got.targets) == ("vault", ("vault2",))
     assert record_placement(root, _cfg(), UID, sensitive=True,
@@ -215,18 +215,13 @@ def test_refuse_write_gives_nowhere(root: Path) -> None:
         assert got.kind == "nowhere"
 
 
-def test_store_off_corpus_keeps_targets_outside_git(root: Path) -> None:
-    cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault", "vault2"]}])
+def test_store_off_corpus_refuses_a_destination_inside_git(root: Path) -> None:
+    cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault"]}])
     got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus",
     reader=content_reader_for(root, cfg))
-    assert got.targets == ("vault", "vault2")
+    assert got.targets == ("vault",)
     (root / "vault").mkdir(exist_ok=True)
     subprocess.run(["git", "init", "-q", str(root / "vault")], check=True)
-    got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus",
-    reader=content_reader_for(root, cfg))
-    assert (got.kind, got.targets) == ("vault", ("vault2",))
-    (root / "vault2").mkdir(exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(root / "vault2")], check=True)
     got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus",
     reader=content_reader_for(root, cfg))
     assert got.kind == "nowhere"

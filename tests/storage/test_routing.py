@@ -34,7 +34,7 @@ CONFIG: dict[str, Any] = {
         },
         "mapping": {"secret": "vault"},
         "routes": [
-            {"page_type": "person", "fields": ["email"], "to": ["vault", "vault2"]},
+            {"page_type": "person", "fields": ["email"], "to": ["vault"]},
             {"page_type": "junk", "to": []},
         ],
     }
@@ -59,7 +59,6 @@ def test_a_mapped_page_type_and_a_routed_field_follow_route_for() -> None:
     ]
     assert routing.resolve(Ref("pages", "p.md", "person"), "email", config=CONFIG) == [
         ("vault", Key("pages", "p.md")),
-        ("vault2", Key("pages", "p.md")),
     ]
     # a field the rule does not name stays on the page
     assert routing.resolve(Ref("pages", "p.md", "person"), "name", config=CONFIG) == [
@@ -140,11 +139,11 @@ def test_the_facade_answers_layout_questions(tmp_path: Path) -> None:
     assert store.capabilities(DEFAULT_ADAPTER_NAME).move
 
 
-def test_a_multi_target_write_lands_in_every_target(tmp_path: Path) -> None:
+def test_a_routed_write_lands_in_the_one_destination(tmp_path: Path) -> None:
     store = facade(tmp_path, CONFIG)
     versions = store.pages.put("p.md", b"x", page_type="person", field="email")
-    assert set(versions) == {"vault", "vault2"}
-    assert store.pages.read("p.md", location="vault2") == b"x"
+    assert set(versions) == {"vault"}
+    assert store.pages.read("p.md", location="vault") == b"x"
 
 
 def test_each_location_registers_its_root_with_the_local_face(tmp_path: Path) -> None:

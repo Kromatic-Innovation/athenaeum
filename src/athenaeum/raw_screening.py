@@ -181,16 +181,14 @@ def whole_page_types(config: dict[str, Any] | None) -> frozenset[str]:
         for route in configured_routes(config):
             if route.page_type is not None and route.fields is None:
                 types.add(route.page_type)
-    except StorageConfigError:
-        pass
-    try:
         adapters = available_adapters(config)
         for page_type, adapter_name in resolve_storage_mapping(config).items():
             adapter = adapters.get(adapter_name)
             if adapter is not None and not adapter.corpus_policy.in_corpus:
                 types.add(page_type)
     except StorageConfigError:
-        pass
+        # Rules that cannot be read: hold every raw file ("*" is no page type).
+        return frozenset({"*"})
     return frozenset(types)
 
 
@@ -203,6 +201,8 @@ def _needs_processing(meta: dict[str, Any], whole: frozenset[str]) -> bool:
     """
     if not whole:
         return False
+    if "*" in whole:  # rules that cannot be read: every file is held
+        return True
     declared = str(meta.get("type") or "").strip()
     return not declared or declared in whole
 

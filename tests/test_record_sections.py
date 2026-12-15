@@ -49,8 +49,10 @@ def _cfg(routes: bool = True) -> dict[str, Any]:
         }
     }
     if routes:
+        # Each location is named by one rule (a route has one destination).
         out["storage"]["routes"] = [
-            {"page_type": "person", "fields": ["emails"], "to": ["vault_a", "vault_b"]}
+            {"page_type": "person", "fields": ["emails"], "to": ["vault_a"]},
+            {"sensitivity_class": "secret", "to": ["vault_b"]},
         ]
     return out
 
@@ -190,14 +192,13 @@ def test_delete_names_an_unreachable_target(root: Path) -> None:
         delete_record_section(root, _cfg(), UID, "test_section", targets=("vault_c",))
 
 
-def test_erasing_the_entity_removes_every_section_in_every_target(
+def test_erasing_the_entity_removes_every_section_of_its_record(
     root: Path, tmp_path: Path
 ) -> None:
     cfg = _cfg()
-    write_record_section(root, cfg, UID, "test_section", "k1", "p", targets=BOTH,
-    reader=content_reader_for(root, cfg))
-    write_record_section(root, cfg, UID, "test_section", "k2", "p", targets=BOTH,
-    reader=content_reader_for(root, cfg))
+    for key in ("k1", "k2"):
+        write_record_section(root, cfg, UID, "test_section", key, "p", targets=("vault_a",),
+        reader=content_reader_for(root, cfg))
     for args in (
         ("init", "-b", "develop"),
         ("config", "user.email", "t@example.com"),
@@ -206,18 +207,11 @@ def test_erasing_the_entity_removes_every_section_in_every_target(
         ("commit", "-m", "seed"),
     ):
         subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
-    plan = RetirePlan(targets=[RetireTarget(uid=UID, store="none", paths=[])])
-    report = apply_plan(root, plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg)
-    assert report.errors == []
-    # The later target is erased by the run; the primary's record is a contact
-    # record the plan names.
-    assert not (root / "vault_b" / f"{UID}.md").exists()
     primary = root / "vault_a" / f"{UID}.md"
     plan = RetirePlan(targets=[RetireTarget(uid=UID, store="contact", paths=[primary])])
     report = apply_plan(root, plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg)
     assert report.errors == []
-    for vault in ("vault_a", "vault_b"):
-        assert not (root / vault / f"{UID}.md").exists()
+    assert not primary.exists()
 
 
 def test_the_payload_never_reaches_a_log(root: Path, caplog: pytest.LogCaptureFixture) -> None:
