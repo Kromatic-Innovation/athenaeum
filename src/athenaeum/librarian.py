@@ -2640,8 +2640,17 @@ def _record_correspondent_contact(
     catches internally — belt and suspenders, since this function must never
     propagate.
     """
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
     if raw is None:
+        return
+    try:
+        wiki_root = _root_arg(store, wiki_root, "wiki_root")
+    except Exception:  # fail-open: a refused argument records nothing
+        log.warning(
+            "  Could not resolve the wiki directory for %s; correspondent address "
+            "not recorded (athenaeum#3917)",
+            raw.ref,
+            exc_info=True,
+        )
         return
     ref = correspondent_from_raw(raw)
     if not ref.address:
