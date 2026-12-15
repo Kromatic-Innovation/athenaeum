@@ -84,8 +84,7 @@ from typing import Any, Callable, Literal
 from athenaeum import storage
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
-from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
-from athenaeum.storage.registry import VAULT_RECORD_NAME
+from athenaeum.storage import VAULT_RECORD_NAME, BackendKeyError, dir_view, has_repository, local
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
