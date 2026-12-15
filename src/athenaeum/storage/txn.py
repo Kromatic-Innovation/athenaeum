@@ -117,6 +117,7 @@ from athenaeum.storage.lease import (
     legacy_journal_backend,
     owner_still_holds,
 )
+from athenaeum.storage.registry import VAULT_RECORD_NAME
 
 __all__ = [
     "BARRIER_WAIT_SECONDS",
@@ -1210,6 +1211,8 @@ def sweep(
     candidates: list[str] = []
     for meta in _b.list_all(vault, namespace, prefix):
         name = meta.key.name
+        if VAULT_RECORD_NAME.search(name):
+            continue  # a routed value record, not a version: no page references it by hash
         if name.rsplit("/", 1)[-1] in hashes:
             continue
         current = vault.stat(meta.key)
@@ -1276,7 +1279,9 @@ def _delete_batch(
     hashes |= _changed_references(page_sources, cursors, extract, skip)
     removed: list[str] = []
     for name in names:
-        if name in pending or name.rsplit("/", 1)[-1] in hashes:
+        if name in pending or VAULT_RECORD_NAME.search(name):
+            continue
+        if name.rsplit("/", 1)[-1] in hashes:
             continue
         key = Key(namespace, name)
         current = vault.stat(key)

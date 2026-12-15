@@ -1854,6 +1854,21 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
     return records
 
 
+def _vault_class_records(root: Path, sensitivity_class: str) -> dict[str, dict[str, Any]]:
+    """The records of *sensitivity_class* under *root*, in either layout (athenaeum#3664).
+
+    An unowned record is found by its path (``sensitivity/<class>/``); a page-owned one
+    (``records/<page type>/<uid>/<id>.md``) carries no class in its path, so it is found
+    by the ``sensitivity_class`` field of its own frontmatter.
+    """
+    found = _vault_records(root, f"sensitivity/{sensitivity_class}")
+    for rel, meta in _vault_records(root, "records").items():
+        held = str(meta.get("sensitivity_class", "")).strip()
+        if rel.endswith(".md") and held == sensitivity_class:
+            found[rel] = meta
+    return found
+
+
 def _held(meta: dict[str, Any], field: str) -> set[str]:
     raw = meta.get(field)
     if raw is None:
@@ -1888,10 +1903,15 @@ def check_multi_target_divergence(
         return CheckResult("multi_target_divergence", "ok", "no rule has more than one target")
     problems: list[str] = []
     for route in routes:
-        scope = f"sensitivity/{route.sensitivity_class}" if route.sensitivity_class else None
-        primary = _vault_records(target_root(route.to[0], config, knowledge_dir), scope)
+        klass = route.sensitivity_class
+
+        def records_of(location: str) -> dict[str, dict[str, Any]]:
+            root = target_root(location, config, knowledge_dir)
+            return _vault_class_records(root, klass) if klass else _vault_records(root, None)
+
+        primary = records_of(route.to[0])
         for name in route.to[1:]:
-            later = _vault_records(target_root(name, config, knowledge_dir), scope)
+            later = records_of(name)
             for rel, meta in later.items():
                 if rel not in primary:
                     problems.append(
