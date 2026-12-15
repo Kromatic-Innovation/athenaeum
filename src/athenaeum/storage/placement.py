@@ -36,8 +36,8 @@ from athenaeum.config import (
     CONTACT_DETAILS_CLASS,
     CONTACT_DETAILS_PROTECT_RULE,
     StorageConfigError,
-    resolve_contact_details,
     default_field_rules,
+    resolve_contact_details,
     resolve_off_corpus_adapter_name,
     resolve_off_corpus_enabled,
     resolve_storage_mapping,
@@ -72,10 +72,17 @@ class PlacementConflictError(StorageConfigError):
 class _Route(Protocol):
     """The parsed ``storage.routes`` rule this module reads (``StorageRoute``)."""
 
-    to: tuple[str, ...]
-    page_type: str | None
-    sensitivity_class: str | None
-    fields: tuple[str, ...] | None
+    @property
+    def to(self) -> tuple[str, ...]: ...
+
+    @property
+    def page_type(self) -> str | None: ...
+
+    @property
+    def sensitivity_class(self) -> str | None: ...
+
+    @property
+    def fields(self) -> tuple[str, ...] | None: ...
 
     @property
     def rule_name(self) -> str: ...
@@ -205,9 +212,11 @@ def _entries(routes: Sequence[_Route], config: dict[str, Any] | None) -> list[Pl
         out.append(PlacementEntry(VALUE_CLASS, (name,), location, setting))
     for route in routes:
         setting = route.rule_name
-        location = _destination(route)
+        destination = _destination(route)
         if route.sensitivity_class is not None:
-            out.append(PlacementEntry(VALUE_CLASS, (route.sensitivity_class,), location, setting))
+            out.append(
+                PlacementEntry(VALUE_CLASS, (route.sensitivity_class,), destination, setting)
+            )
         elif route.fields is None:
             assert route.page_type is not None
             if route.page_type == ALL_PAGE_TYPES:
@@ -215,11 +224,11 @@ def _entries(routes: Sequence[_Route], config: dict[str, Any] | None) -> list[Pl
                     f"{setting} names page type {ALL_PAGE_TYPES!r} without fields; a rule for "
                     "every page type must name the fields it places"
                 )
-            out.append(PlacementEntry(RECORD, (route.page_type,), location, setting))
+            out.append(PlacementEntry(RECORD, (route.page_type,), destination, setting))
         else:
             assert route.page_type is not None
             for name in route.fields:
-                out.append(PlacementEntry(FIELD, (route.page_type, name), location, setting))
+                out.append(PlacementEntry(FIELD, (route.page_type, name), destination, setting))
     try:
         choice = resolve_contact_details(config)
     except ValueError:
