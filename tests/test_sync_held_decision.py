@@ -223,6 +223,12 @@ def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(en
         ),
         encoding="utf-8",
     )
+    # Rights are resolved once a run and a changed declaration takes effect at the next
+    # one; the integrate above already resolved them while filing under the store
+    # (athenaeum#3646), so the answer is a later run.
+    from athenaeum.store_rights import reset_run_rights
+
+    reset_run_rights()
     head = env.h.second.head()
     page_before = env.pages_text()
     with pytest.raises(HeldDecisionRefused) as refused:

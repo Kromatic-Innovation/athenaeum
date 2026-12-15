@@ -61,6 +61,7 @@ command itself and imports nothing from :mod:`athenaeum.librarian`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import random
 import re
@@ -1225,6 +1226,22 @@ def make_held_filer(
         return path
 
     def file(item: HeldItem, title: str, gist: str) -> str | None:
+        # The queue lines are store content of the knowledge root: they are written under
+        # its open store (athenaeum#3646), scoped to the filing so the sync's own commits
+        # stay gated as before.
+        with contextlib.ExitStack() as scope:
+            try:
+                scope.enter_context(open_store_scope(knowledge_root))
+            except (StoreDecisionRefused, OSError) as exc:
+                log.warning(
+                    "athenaeum sync: held page %s not filed as a decision: %s",
+                    item.uid,
+                    type(exc).__name__,
+                )
+                return None
+            return _file(item, title, gist)
+
+    def _file(item: HeldItem, title: str, gist: str) -> str | None:
         try:
             for rec in load_queue(knowledge_root, store_id):
                 d = rec.get("detail") or {}

@@ -281,7 +281,8 @@ def test_open_store_creates_the_excluded_directory_by_default(tmp_path: Path) ->
 def test_open_store_can_create_only_the_knowledge_root(tmp_path: Path) -> None:
     root = tmp_path / "kb"
     store = open_store(None, root, create=True, create_surfaces=False)
-    assert sorted(p.name for p in root.iterdir()) == [".git"]
+    # The repository and the store's marker, which opening writes (athenaeum#3646).
+    assert sorted(p.name for p in root.iterdir()) == [".git", "athenaeum.yaml"]
     with acting_as(Caller.system("cli")):
         assert store.list("pages", location="excluded") == []
 

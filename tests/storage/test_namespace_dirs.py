@@ -186,7 +186,10 @@ def test_a_rollback_leaves_a_pre_existing_raw_with_content_and_removes_the_rest(
     for ref in reversed(made_dirs):
         store.remove_empty_dir(ref)
     store.discard_created_root()
+    # The root existed before, so it stays, with the store's marker the open wrote into it
+    # (athenaeum#3646); `athenaeum init`'s own undo takes that file back.
     assert sorted(str(p.relative_to(root)) for p in root.rglob("*")) == [
+        "athenaeum.yaml",
         "notes.txt",
         "raw",
         "raw/keep.md",

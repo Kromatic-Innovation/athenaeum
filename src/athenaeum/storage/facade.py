@@ -471,7 +471,7 @@ def _with_modes(
     return out
 
 
-def _mark_store_root(locations: Mapping[str, _Location]) -> None:
+def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
     """Write the store's marker (a minimal ``athenaeum.yaml``) at the knowledge root when
     it has none (operator ruling on athenaeum#3646, 2026-12-14).
 
@@ -479,13 +479,14 @@ def _mark_store_root(locations: Mapping[str, _Location]) -> None:
     open store owns is refused (:func:`athenaeum.storage.wiki_dir._store_root_of`). An
     existing file is never touched. A main store in memory, or a root that does not
     exist, has nothing to mark. A root that cannot be written (a read-only mount opened
-    for reading) is not refused for it: the failure is logged once per root.
+    for reading) is not refused for it: the failure is logged once per root. Returns the
+    knowledge root when this call wrote the marker, else ``None``.
     """
     main = locations.get(DEFAULT_ADAPTER_NAME)
     if main is None or main.root is None or not os.path.isdir(main.root):
-        return
+        return None
     try:
-        local.ensure_config_marker(main.root)
+        return Path(main.root) if local.ensure_config_marker(main.root) else None
     except OSError as exc:
         key = os.fspath(main.root)
         if key not in _MARKER_FAILURES:
@@ -496,6 +497,7 @@ def _mark_store_root(locations: Mapping[str, _Location]) -> None:
                 key,
                 exc,
             )
+        return None
 
 
 #: Roots whose marker could not be written, so the warning is logged once.
@@ -653,7 +655,7 @@ def open_store(
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
         _describe(store, config, Path(os.path.abspath(root)), options)
-        _mark_store_root(locations)
+        store._created_marker = _mark_store_root(locations)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -1666,6 +1668,8 @@ class StorageFacade:
         self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
         self._created_root_dirs: tuple[_Created, ...] = ()
+        #: The knowledge root whose marker (``athenaeum.yaml``) this open wrote, if any.
+        self._created_marker: Path | None = None
         self._tokens = sorted(
             (
                 (root, loc.name)
@@ -2992,6 +2996,20 @@ class StorageFacade:
             "delete",
             sorted({DEFAULT_ADAPTER_NAME, *(c.location for c in recorded)}),
         )
+        marker = self._created_marker
+        pinned = next((c.ident for c in recorded if c.path == marker), None)
+        if marker is not None and pinned is not None:
+            # The marker this open wrote into a root it created goes with that root
+            # (athenaeum#3646), only while that root is still the very directory made
+            # (by identity) and the file is still the untouched marker; anything else
+            # is left, and the removal below reports it.
+            try:
+                now = os.stat(marker)
+                if (now.st_dev, now.st_ino) == pinned and local.is_config_marker(marker):
+                    local.remove_config(marker)
+                    self._created_marker = None
+            except OSError:
+                pass
         try:
             _remove_created_dirs(
                 [c.path for c in recorded], idents={c.path: c.ident for c in recorded}

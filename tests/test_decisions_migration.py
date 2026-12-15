@@ -642,7 +642,10 @@ class TestQuestionDecisionKindDispatchIsComplete:
         from athenaeum.verdict_effects import parse_coordinate_batch_members
         from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
-        wiki_root = tmp_path
+        # The code under test opens the store at the wiki root's parent: keep it, and the
+        # marker it writes (athenaeum#3646), inside this test's own directory.
+        wiki_root = tmp_path / "kb" / "wiki"
+        wiki_root.mkdir(parents=True)
         with RunLock(wiki_root) as lock:
             _, _, _, _, pair_key, pq = _seed_underdetermined_coordinate_item(
                 wiki_root, lock

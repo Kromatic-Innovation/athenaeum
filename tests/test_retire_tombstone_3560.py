@@ -283,6 +283,10 @@ class TestCoordinateItemsOnRetire:
 
 class TestCoordinateDismiss:
     def test_dismiss_closes_the_item_without_writing_a_coordinate(self, tmp_path: Path) -> None:
+        # The code under test opens the store at the wiki root's parent: keep it, and the
+        # marker it writes (athenaeum#3646), inside this test's own directory.
+        tmp_path = tmp_path / "kb" / "wiki"
+        tmp_path.mkdir(parents=True)
         with RunLock(tmp_path) as lock:
             path_a, path_b, _ia, _ib, _pair, pq = _seed_underdetermined_coordinate_item(
                 tmp_path, lock
