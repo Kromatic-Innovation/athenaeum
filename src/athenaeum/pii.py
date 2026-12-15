@@ -2169,15 +2169,13 @@ def entity_page_type(
     store: storage.StoreArg | None,
     config: dict[str, Any] | None,
     uid: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """The ``type:`` of *uid*'s page, ``None`` when no page of that uid exists.
 
     The question :func:`athenaeum.storage.field_destination` asks to pick the rules that
     apply to a uid. Reads through the store's own content reader.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    res = storage.merge_legacy(store, kind="knowledge_root")
     return _entity_page_type(res.store, config, uid, reader=res.store.content_reader())
 
 
