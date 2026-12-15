@@ -41,6 +41,9 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from athenaeum import storage
+from athenaeum.schema_text import _MISSING
+
 if TYPE_CHECKING:
     from athenaeum.storage import HistoryUnavailable, Ref, StorageFacade
 
@@ -158,11 +161,10 @@ def _dir_ref(subdir: str) -> Ref:
     return Ref("config", subdir)  # wiki/_schema: operator-owned policy
 
 
-def _put(store: StorageFacade, path: Path, data: bytes, *, overwrite: bool = False) -> Ref | None:
-    """Write *data* at *path* through *store*; ``None`` when a file there was kept."""
+def _put(store: StorageFacade, ref: Ref, data: bytes, *, overwrite: bool = False) -> Ref | None:
+    """Write *data* at *ref* through *store*; ``None`` when a file there was kept."""
     from athenaeum.storage import ANY, ConflictError
 
-    ref = store.ref_for_path(path)
     try:
         store.put(ref, data, expect=ANY if overwrite else None)
     except ConflictError:
@@ -256,7 +258,7 @@ def _scaffold(
     ]
     scaffold.append((path / "wiki" / "_index.md", _INDEX_CONTENT.encode("utf-8")))
     for target, data in scaffold:
-        written = _put(store, target, data)
+        written = _put(store, store.ref_for_path(target), data)
         if written is not None:
             undo.append(partial(store.delete, written))
 
@@ -322,7 +324,13 @@ def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], wh
         ) from None
 
 
-def check_copy_destination(dest: Path, knowledge_root: Path, *, what: str = "templates") -> None:
+def check_copy_destination(
+    dest: Path,
+    store: storage.StoreArg = _MISSING,
+    *,
+    what: str = "templates",
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> None:
     """Refuse a templates or rules destination the knowledge directory cannot hold.
 
     For a caller to run BEFORE :func:`init_knowledge_dir`: nothing is read from or
@@ -332,7 +340,15 @@ def check_copy_destination(dest: Path, knowledge_root: Path, *, what: str = "tem
     """
     from athenaeum.storage import local, open_facade
 
-    root = local.probe(knowledge_root.expanduser()).resolved
+    if store is _MISSING:
+        store = None
+    # A tilde is expanded before the seam, which would make it absolute under the cwd.
+    if isinstance(store, (str, Path)):
+        store = Path(store).expanduser()
+    if isinstance(knowledge_root, (str, Path)):
+        knowledge_root = Path(knowledge_root).expanduser()
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = local.probe(storage.legacy_path(res, "knowledge_root").expanduser()).resolved
     dest = local.probe(dest.expanduser()).resolved
     if not dest.is_relative_to(root):
         return
@@ -355,7 +371,8 @@ def _copy_bundled(
     for fname in names:
         data = local.resource(package, fname)
         if store is not None:
-            placed = _put(store, dest / fname, data, overwrite=force) is not None
+            ref = store.ref_for_path(dest / fname)
+            placed = _put(store, ref, data, overwrite=force) is not None
         else:
             placed = place_file(dest / fname, data, overwrite=force) == "written"
         (written if placed else skipped).append(fname)
