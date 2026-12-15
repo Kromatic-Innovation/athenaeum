@@ -91,8 +91,9 @@ class SensitivityClassifier:
 
     Finds the free-text spans value routing acts on
     (athenaeum#3239): pure, no file I/O. What happens to a span -- vault record,
-    pointer, discard marker -- is the storage seam's decision
-    (:mod:`athenaeum.storage.screen`). Returns ``[]`` while
+    pointer, discard marker -- is the storage package's decision
+    (:mod:`athenaeum.storage.screen` and :mod:`athenaeum.storage.value_routing`, in
+    the formats of :mod:`athenaeum.storage.markers`). Returns ``[]`` while
     ``sensitivity.routing.enabled`` is off. Fails closed with
     :class:`SensitivityRoutingError` on an invalid configuration or a match it
     cannot place in the text.

@@ -32,7 +32,9 @@ __all__ = [
     "SENSITIVITY_ROUTED_FLAG",
     "discard_marker",
     "field_class_name",
+    "field_record_id_for",
     "field_text",
+    "missing_rule_message",
     "pointer_pattern",
     "pointer_text",
     "record_id_for",
@@ -79,6 +81,23 @@ def pointer_pattern() -> re.Pattern[str]:
 def record_id_for(raw_ref: str, sensitivity_class: str, start: int, end: int) -> str:
     """Deterministic record id, derived from metadata only, never the value."""
     return uuid.uuid5(RECORD_ID_NAMESPACE, f"{raw_ref}|{sensitivity_class}|{start}|{end}").hex
+
+
+def field_record_id_for(raw_ref: str, sensitivity_class: str, key: str) -> str:
+    """Deterministic record id of routed frontmatter field *key*, from metadata only."""
+    base = record_id_for(raw_ref, sensitivity_class, 0, 0)
+    return uuid.uuid5(RECORD_ID_NAMESPACE, f"{base}|field|{key}").hex
+
+
+def missing_rule_message(sensitivity_class: str) -> str:
+    """The refusal for a class value routing would route but no rule places (athenaeum#3168)."""
+    return (
+        f"sensitivity class {sensitivity_class!r} has value routing switched on "
+        "(sensitivity.routing.enabled) and no storage.routes rule. Write one: "
+        f"`- sensitivity_class: {sensitivity_class}` with `to: [<location>]` to keep the "
+        "value in a location outside the corpus, or `to: []` to discard it; or set "
+        f"sensitivity.routing.classes.{sensitivity_class}.action to `off`"
+    )
 
 
 def pointer_text(sensitivity_class: str, record_id: str) -> str:

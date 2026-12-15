@@ -10,7 +10,7 @@ store happens to be open (athenaeum#3523, operator ruling on that issue). They w
 the legacy screen in :mod:`athenaeum.sensitivity_routing` (``screen_intake_content``
 and ``screen_raw_for_compile``); moving them here leaves that module a classifier.
 Every format (pointer, discard marker, vault record, record id) is the one
-:mod:`athenaeum.storage.screen` defines.
+:mod:`athenaeum.storage.markers` defines.
 
 Design: ``docs/design/sensitivity-value-routing.md``. The points callers rely on:
 
@@ -43,7 +43,6 @@ from __future__ import annotations
 import hashlib
 import importlib
 import os
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -51,12 +50,13 @@ from athenaeum.config import StorageConfigError, resolve_sensitivity_routing
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage.markers import (
     POINTER_RE,
-    RECORD_ID_NAMESPACE,
     SensitivityRoutingError,
     class_routing_action,
     discard_marker,
     field_class_name,
+    field_record_id_for,
     field_text,
+    missing_rule_message,
     pointer_text,
     record_id_for,
     render_vault_record,
@@ -71,7 +71,6 @@ from athenaeum.storage.routing import (
     route_for,
     route_for_sensitivity_class,
 )
-from athenaeum.storage.screen import _missing_rule_message
 from athenaeum.storage.vault_records import MAX_ID_PROBES, free_or_matching_record_id
 from athenaeum.storage.wiki_dir import dir_view
 
@@ -104,7 +103,7 @@ def _class_decision(sensitivity_class: str, config: dict[str, Any] | None) -> Ro
             f"sensitivity class {sensitivity_class!r} storage.mapping is invalid: {exc}"
         ) from exc
     if decision.rule is None:
-        raise SensitivityRoutingError(_missing_rule_message(sensitivity_class))
+        raise SensitivityRoutingError(missing_rule_message(sensitivity_class))
     return decision
 
 
@@ -212,8 +211,7 @@ def _route_one_field(
     """Write one routed frontmatter field's value to its vault(s); return the pointer."""
     sensitivity_class = field_class_name(page_type)
     text = field_text(value)
-    record_id = record_id_for(raw_ref, sensitivity_class, 0, 0)
-    record_id = uuid.uuid5(RECORD_ID_NAMESPACE, f"{record_id}|field|{key}").hex
+    record_id = field_record_id_for(raw_ref, sensitivity_class, key)
     vaults: dict[str, Path] = {}
     try:
         adapters = available_adapters(config)
@@ -415,6 +413,7 @@ def screen_raw_for_read(
     Returns the re-parsed ``(frontmatter, body)``. Raises
     :class:`SensitivityRoutingError` on a routing failure (fail closed).
     """
+    knowledge_root = Path(os.path.abspath(os.path.expanduser(os.fspath(knowledge_root))))
     raw_meta, raw_body = parse_frontmatter(raw.content)
     preamble = raw.content[: len(raw.content) - len(raw_body)]
     redacted_body = _route_values(
@@ -508,6 +507,7 @@ def screen_note_for_intake(
     retry converges on the same records. With no rule that applies, *content* is
     returned unchanged, byte for byte.
     """
+    knowledge_root = Path(os.path.abspath(os.path.expanduser(os.fspath(knowledge_root))))
     meta, body = parse_frontmatter(content)
     preamble = content[: len(content) - len(body)]
     raw_type = str(meta.get("type") or "").strip()

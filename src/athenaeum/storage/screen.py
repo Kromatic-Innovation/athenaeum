@@ -44,7 +44,6 @@ import hashlib
 import inspect
 import json
 import re
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,6 +68,8 @@ from athenaeum.storage.markers import (
     RECORD_ID_NAMESPACE,
     discard_marker,
     field_class_name,
+    field_record_id_for,
+    missing_rule_message,
     pointer_text,
 )
 from athenaeum.storage.markers import (
@@ -322,16 +323,6 @@ def vault_read_targets(sensitivity_class: str, config: dict[str, Any] | None) ->
 VaultStore = Callable[[tuple[str, ...], str, str, str, str], str]
 
 
-def _missing_rule_message(sensitivity_class: str) -> str:
-    return (
-        f"sensitivity class {sensitivity_class!r} has value routing switched on "
-        "(sensitivity.routing.enabled) and no storage.routes rule. Write one: "
-        f"`- sensitivity_class: {sensitivity_class}` with `to: [<location>]` to keep the "
-        "value in a location outside the corpus, or `to: []` to discard it; or set "
-        f"sensitivity.routing.classes.{sensitivity_class}.action to `off`"
-    )
-
-
 def _vault_targets(
     decision_targets: tuple[str, ...],
     adapters: Mapping[str, StorageAdapter],
@@ -426,8 +417,7 @@ class ScreenJob:
                 new_meta[key] = value  # already a pointer: screening is idempotent
             else:
                 cls = field_class_name(self.page_type or "")
-                base = _record_id_for(self.raw_ref, cls, 0, 0)
-                base = uuid.uuid5(_RECORD_ID_NAMESPACE, f"{base}|field|{key}").hex
+                base = field_record_id_for(self.raw_ref, cls, str(key))
                 rid = store(item_f.targets, cls, base, _field_text(value), self.raw_ref)
                 new_meta[key] = pointer_text(cls, rid)
         redacted = self.body
@@ -498,7 +488,7 @@ def build_job(
                     f"sensitivity class {span.cls!r} storage rules are invalid"
                 ) from exc
             if decision.rule is None:
-                raise ScreeningError(_missing_rule_message(span.cls))
+                raise ScreeningError(missing_rule_message(span.cls))
             targets = (
                 ()
                 if decision.discarded

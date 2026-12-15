@@ -95,6 +95,81 @@ def test_formats_are_defined_once() -> None:
                     where["pointer pattern"].append(rel)
     for fmt, modules in where.items():
         assert len(modules) == 1, f"{fmt} is defined in {modules}"
+    # By content too: no other module spells a format out under another name.
+    found = {
+        path.relative_to(SRC).as_posix(): hits
+        for path, tree in _modules()
+        if path != MARKERS and (hits := _format_content(tree))
+    }
+    assert found == {}, f"a routed-value format is spelled outside storage/markers.py: {found}"
+
+
+MARKERS = SRC / "storage" / "markers.py"
+
+#: Text only a routed-value format contains: the pointer, the discard marker, the vault
+#: record body and the field record-id derivation.
+_FORMAT_PHRASES = (
+    "— value withheld",
+    "include_sensitive=true to resolve",
+    "value not stored (discarded)",
+    "routed off raw intake",
+    "|field|",
+)
+_NAMESPACE = "6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a"
+
+
+def _strings(node: ast.AST) -> list[str]:
+    """The literal text pieces of *node* (a string, or an f-string's constant parts)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [s for part in node.values for s in _strings(part)]
+    return []
+
+
+def _names_pointer_prefix(node: ast.AST) -> bool:
+    return any(
+        (isinstance(n, ast.Name) and n.id == "POINTER_PREFIX")
+        or (isinstance(n, ast.Attribute) and n.attr == "POINTER_PREFIX")
+        for n in ast.walk(node)
+    )
+
+
+def _format_content(tree: ast.AST) -> list[str]:
+    """Where *tree* spells a routed-value format out: pointer or marker text, the vault
+    record body, the record-id namespace, the field id derivation, or a pointer regex."""
+    docstrings = {
+        id(n.value)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+    }
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Constant, ast.JoinedStr)) and id(node) not in docstrings:
+            for text in _strings(node):
+                hits += [f"{node.lineno}: {p!r}" for p in _FORMAT_PHRASES if p in text]
+                if _NAMESPACE in text:
+                    hits.append(f"{node.lineno}: record-id namespace")
+        if isinstance(node, ast.Call) and _called_name(node) == "compile" and node.args:
+            pattern = node.args[0]
+            if any("sensitive:" in s for s in _strings(pattern)) or _names_pointer_prefix(pattern):
+                hits.append(f"{node.lineno}: pointer regex")
+    return sorted(set(hits))
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        'def p(c, r):\n    return f"[sensitive:{c}:{r} — value withheld; read it]"\n',
+        'import uuid\nNS = uuid.UUID("6f2b8b53-7c2e-4f1a-9b0e-6a2d6a9b6d1a")\n',
+        'import re\nOTHER = re.compile(r"\\[sensitive:([a-z]+)")\n',
+        'import re\nP = "x"\nOTHER = re.compile(rf"\\[{POINTER_PREFIX}:x")\n',
+        'def f(b, k):\n    return f"{b}|field|{k}"\n',
+        'M = "[x — value not stored (discarded)]"\n',
+    ],
+)
+def test_the_format_scan_catches_a_format_spelled_elsewhere(planted: str) -> None:
+    assert _format_content(ast.parse(planted)), planted
 
 
 # ---------------------------------------------------------------------------
