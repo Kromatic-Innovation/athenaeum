@@ -35,7 +35,7 @@ from athenaeum.rules import append_shape_rule_disposition_row
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
 from tests.reader_support import facade_over
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The write sites of the group's rows: ``(module under src/athenaeum, function)``.
 _ROWS = frozenset(
@@ -425,7 +425,7 @@ def test_negative_control_unowned_views_are_seen_unbound(
         return dataclasses.replace(original(self, *args, **kwargs), facade=None)
 
     monkeypatch.setattr(wiki_dir.DirView, "_access", _unowned)
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         run_()
     seen = {w.site for w in writes.writes}
     missing = _EXPECTED_ROWS[name] - seen
