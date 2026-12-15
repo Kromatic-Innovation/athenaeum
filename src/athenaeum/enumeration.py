@@ -135,6 +135,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import is_page_authorized, parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
@@ -326,7 +327,11 @@ def _sort_value(meta: dict[str, object], sort_key: str) -> tuple[int, float, str
 
 
 def _resolve_candidate_path(
-    filename: str, wiki_root: Path, indexed_roots: Sequence[IndexedRoot]
+    filename: str,
+    store: storage.StoreArg,
+    indexed_roots: Sequence[IndexedRoot],
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[Path, str] | None:
     """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
@@ -337,8 +342,11 @@ def _resolve_candidate_path(
     back would cycle. Kept intentionally tiny so the two stay easy to
     keep in sync by inspection.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     if "/" not in filename:
-        return wiki_root, filename
+        return wiki_dir, filename
     root_name, _, rel = filename.partition("/")
     for item in indexed_roots:
         surface = as_indexed_surface(item)
@@ -391,7 +399,7 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
 
 
 def enumerate_entities(
-    wiki_root: Path,
+    store: storage.StoreArg,
     cache_dir: Path,
     *,
     entity_type: str,
@@ -407,6 +415,7 @@ def enumerate_entities(
     config: dict[str, Any] | None = None,
     known_classes: Collection[str] | None = None,
     include_split: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EnumerationResult:
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
@@ -466,6 +475,9 @@ def enumerate_entities(
             regardless of this flag. Default ``False`` (excluded); pass
             ``True`` to include them.
     """
+    wiki_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -479,14 +491,14 @@ def enumerate_entities(
 
     if known_classes is None:
         known_classes = {
-            c.name for c in resolve_entity_classes(wiki_root, caller_audience=caller_audience)
+            c.name for c in resolve_entity_classes(wiki_dir, caller_audience=caller_audience)
         }
     if entity_type not in known_classes:
         return EnumerationResult(
             hits=(), next_cursor=None, known_classes=tuple(sorted(known_classes))
         )
 
-    if not local.probe(wiki_root).is_dir:
+    if not local.probe(wiki_dir).is_dir:
         return EnumerationResult(hits=(), next_cursor=None)
 
     # Issue athenaeum#965 (AC amendment 3): read the converged filterable-metadata
@@ -495,7 +507,7 @@ def enumerate_entities(
     # then narrow to this type's candidates with a plain indexed WHERE — never
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
-    backend.build_index(wiki_root, cache_dir, indexed_roots=indexed_roots_list, config=config)
+    backend.build_index(wiki_dir, cache_dir, indexed_roots=indexed_roots_list, config=config)
     candidate_filenames = backend.candidates_by_type(cache_dir, entity_type)
     # Issue athenaeum#3321: an entity page does not expire from enumeration.
     # The index drops a page whose ``valid_until`` is past (recall's
@@ -507,7 +519,7 @@ def enumerate_entities(
     candidate_filenames = candidate_filenames + [
         name
         for name in backend.expired_candidates_by_type(
-            wiki_root,
+            wiki_dir,
             cache_dir,
             entity_type,
             indexed_roots=indexed_roots_list,
@@ -518,7 +530,7 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        located = _resolve_candidate_path(filename, wiki_root, indexed_roots_list)
+        located = _resolve_candidate_path(filename, wiki_dir, indexed_roots_list)
         if located is None:
             continue
         try:

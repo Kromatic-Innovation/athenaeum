@@ -47,6 +47,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import parse_ts as _parse_ts
 
 
@@ -79,7 +80,8 @@ def compute_usage_report(
     *,
     cache_dir: Path | None = None,
     since: datetime | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, ClaimUsage]:
     """Compute the per-claim usage report from the push-metrics ledgers.
 
@@ -90,14 +92,18 @@ def compute_usage_report(
     referenced yet has ``referenced_count=0``, ``last_referenced=None`` — the
     honest state, never fabricated).
 
-    *wiki_root* (issue athenaeum#980 AC4): forwarded to :func:`read_push_records`.
+    *store* / *wiki_root* (issue athenaeum#980 AC4): forwarded to :func:`read_push_records`.
     The reference-determination ledger keeps resolving under *cache_dir*
     unchanged — see :func:`athenaeum.push_metrics.compute_baseline`'s
     docstring for why.
     """
     from athenaeum.push_metrics import read_push_records, read_reference_records
 
-    pushes = read_push_records(cache_dir, wiki_root=wiki_root)
+    wiki_path = None
+    if store is not None or wiki_root is not None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_path = storage.legacy_path(res, "wiki_root")
+    pushes = read_push_records(cache_dir, wiki_root=wiki_path)
     refs = read_reference_records(cache_dir)
 
     def _in_window(ts_raw: Any) -> bool:
@@ -156,7 +162,8 @@ def get_claim_usage(
     *,
     cache_dir: Path | None = None,
     since: datetime | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ClaimUsage | None:
     """Single-claim usage lookup — THE documented interface issue athenaeum#718's
     tier-movement rules must call (see the module docstring). Returns
@@ -164,11 +171,11 @@ def get_claim_usage(
     window queried (an honest "never seen", never a fabricated zero-usage
     record for an id that was never pushed at all).
 
-    *wiki_root* (issue athenaeum#980 AC4): forwarded to :func:`compute_usage_report`.
+    *store* / *wiki_root* (issue athenaeum#980 AC4): forwarded to :func:`compute_usage_report`.
     """
-    return compute_usage_report(cache_dir=cache_dir, since=since, wiki_root=wiki_root).get(
-        claim_id
-    )
+    return compute_usage_report(
+        cache_dir=cache_dir, since=since, store=store, wiki_root=wiki_root
+    ).get(claim_id)
 
 
 def usage_report_to_list(report: dict[str, ClaimUsage]) -> list[dict[str, Any]]:
