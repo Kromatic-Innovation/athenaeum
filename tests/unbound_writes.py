@@ -7,7 +7,9 @@ result carries no facade: the write goes straight to disk, ungated and unscreene
 The unbound-view inventory (``docs/measurements/unbound-view-writes-2026-12-11.md``)
 found those writes with a recorder wrapped around that method; this module is the
 same recorder as a context manager, so a test can drive one entry point and assert
-that none of its writes took the unbound branch.
+that none of its writes took the unbound branch. Since the refusal is live, an unbound
+write under a store's root raises; :attr:`UnboundWrites.refused` lists those, so a
+negative control can assert that the store-less run is refused at one of its rows.
 
 Usage::
 
@@ -24,7 +26,7 @@ import traceback
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from athenaeum.storage import wiki_dir
+from athenaeum.storage import local, wiki_dir
 
 #: The ``DirView._access`` operations that change what is stored.
 WRITE_OPS = frozenset({"put", "delete", "erase"})
@@ -53,6 +55,13 @@ class UnboundWrites:
     """The unbound writes seen inside one :func:`record_unbound_writes` block."""
 
     writes: list[UnboundWrite] = field(default_factory=list)
+    #: The unbound writes the live refusal stopped (athenaeum#3646): under a store's root,
+    #: so refused with ``UnboundStoreWrite`` before anything changed.
+    refused: list[UnboundWrite] = field(default_factory=list)
+
+    def refused_sites(self) -> set[tuple[str, str] | None]:
+        """The write sites of :attr:`refused`."""
+        return {w.site for w in self.refused}
 
     def __bool__(self) -> bool:
         return bool(self.writes)
@@ -76,24 +85,38 @@ class UnboundWrites:
 
 @contextlib.contextmanager
 def record_unbound_writes() -> Iterator[UnboundWrites]:
-    """Record every write through a view that resolves to no owning facade."""
+    """Record every write through a view that resolves to no owning facade, and which of
+    them the live refusal stopped (:attr:`UnboundWrites.refused`). The refusal itself is
+    left exactly as it is: a refused write still raises."""
     seen = UnboundWrites()
     original = wiki_dir.DirView._access
+    original_refuse = wiki_dir._refuse_unbound_store_write
+
+    def _stack() -> tuple[tuple[str, str], ...]:
+        frames = traceback.extract_stack()[:-2]
+        return tuple(
+            (frame.filename.split(_SRC, 1)[1], frame.name)
+            for frame in frames
+            if _SRC in frame.filename and not frame.filename.endswith("storage/wiki_dir.py")
+        )
 
     def _access(self, op, name="", *, directory=False, alive=None):
         result = original(self, op, name, directory=directory, alive=alive)
         if op in WRITE_OPS and result.facade is None:
-            frames = traceback.extract_stack()[:-1]
-            stack = tuple(
-                (frame.filename.split(_SRC, 1)[1], frame.name)
-                for frame in frames
-                if _SRC in frame.filename and not frame.filename.endswith("storage/wiki_dir.py")
-            )
-            seen.writes.append(UnboundWrite(op=op, name=name, stack=stack))
+            seen.writes.append(UnboundWrite(op=op, name=name, stack=_stack()))
         return result
 
+    def _refuse(view, access, name):  # type: ignore[no-untyped-def]
+        try:
+            original_refuse(view, access, name)
+        except local.UnboundStoreWrite:
+            seen.refused.append(UnboundWrite(op="put", name=name, stack=_stack()))
+            raise
+
     wiki_dir.DirView._access = _access  # type: ignore[method-assign]
+    wiki_dir._refuse_unbound_store_write = _refuse
     try:
         yield seen
     finally:
         wiki_dir.DirView._access = original  # type: ignore[method-assign]
+        wiki_dir._refuse_unbound_store_write = original_refuse

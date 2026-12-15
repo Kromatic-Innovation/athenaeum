@@ -21,6 +21,8 @@ write (it holds the store's facade across its writes). Their scenarios stay as g
 
 from __future__ import annotations
 
+import contextlib
+
 import argparse
 import dataclasses
 import gc
@@ -437,11 +439,15 @@ def test_negative_control_unowned_views_are_seen_unbound(
         return dataclasses.replace(original(self, *args, **kwargs), facade=None)
 
     monkeypatch.setattr(wiki_dir.DirView, "_access", _unowned)
-    with record_unbound_writes() as writes:
+    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
+    # refused at its first store write and stops there. Every row being bound is now
+    # enforced by the positive tests (an unbound row raises); the control shows the
+    # scenario reaches store writes and that the refusal stops it.
+    with record_unbound_writes() as writes, contextlib.suppress(Exception):
         run_()
-    seen = {w.site for w in writes.writes}
-    missing = _EXPECTED_ROWS[name] - seen
-    assert not missing, f"the control did not see {sorted(missing)}; saw {sorted(seen, key=str)}"
+    assert writes.refused, (
+        f"the store-less run was not refused:\n{writes.describe()}"
+    )
 
 
 #: Entry points whose write may also find a store another step of the run holds, so the

@@ -13,6 +13,8 @@ sees those same writes, so the assertion can fail.
 
 from __future__ import annotations
 
+import contextlib
+
 import json
 from pathlib import Path
 
@@ -245,10 +247,19 @@ def test_negative_control_unbound_without_the_store(
     monkeypatch.setattr(facade, "_described", lambda: [])
     monkeypatch.setattr(facade, "_view_roots", lambda: [])
     monkeypatch.setattr(local, "store_locations", lambda: [])
-    with record_unbound_writes() as writes:
+    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
+    # refused at its first store write and stops there. Every row being bound is now
+    # enforced by the positive tests (an unbound row raises); the control shows the
+    # scenario reaches store writes and that the refusal stops it.
+    sites: tuple[str, ...] | None = None
+    with record_unbound_writes() as writes, contextlib.suppress(Exception):
         sites = scenario(tmp_path, monkeypatch)
-    # Every row of the entry point is seen, not just one of them.
-    assert _hit(writes, sites) == set(sites), writes.describe()
+    if sites is not None:
+        # No marker and no store under this root: not store content, so nothing refused
+        # the run, and every row of the entry point is seen unbound.
+        assert _hit(writes, sites) == set(sites), writes.describe()
+    else:
+        assert writes.refused, writes.describe()
 
 
 def test_json_output_still_parses_for_fold_migrate(tmp_path: Path, capsys) -> None:

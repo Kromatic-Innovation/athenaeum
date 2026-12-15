@@ -15,6 +15,8 @@ counts an unbound run reports.
 
 from __future__ import annotations
 
+import contextlib
+
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -248,12 +250,13 @@ def test_contact_records_negative_control_is_seen_unbound(
 
     argv, _, _ = _contact_records(tmp_path)
     monkeypatch.setattr(wiki_dir.DirView, "_access", _ownerless)
-    with record_unbound_writes() as writes:
-        assert main(argv) == 0
-    sites = {w.site for w in writes.writes}
-    assert ("contact_record_fold.py", "fold_duplicate_record") in sites, sites
-    assert ("contact_record_repair.py", "apply_contact_record_repair") in sites, sites
-    assert any(site and site[0] == "pii.py" for site in sites), sites
+    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
+    # refused at its first store write and stops there. Every row being bound is now
+    # enforced by the positive tests (an unbound row raises); the control shows the
+    # scenario reaches store writes and that the refusal stops it.
+    with record_unbound_writes() as writes, contextlib.suppress(Exception):
+        main(argv)
+    assert writes.refused, writes.describe()
 
 
 def test_bounce_fold_negative_control_reaches_the_page_text_row(

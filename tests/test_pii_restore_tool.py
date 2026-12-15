@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.store_decisions import open_store_scope
 from athenaeum.pii_restore import (
     _RETRO_FRAGMENT_RE,
     GIT_HISTORY_UNAVAILABLE_REASON,
@@ -736,7 +737,8 @@ def test_apply_restore_plan_honours_configured_safe_email_exact(fixture_repo: Pa
     )
 
     plan = build_restore_plan(fixture_repo, wiki_root, contacts_root)
-    apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
+    with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
+        apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
 
     restored = (wiki_root / "person-a.md").read_text()
     assert MARKER not in restored
@@ -772,7 +774,8 @@ def test_limit_caps_hits_scanned(fixture_repo: Path) -> None:
 def test_apply_restores_text_and_leaves_residue_pages_untouched(fixture_repo: Path) -> None:
     wiki_root, contacts_root = _roots(fixture_repo)
     plan = build_restore_plan(fixture_repo, wiki_root, contacts_root)
-    result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
+    with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
+        result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
 
     assert isinstance(result, ApplyResult)
     assert result.pages_changed == 2
@@ -808,7 +811,8 @@ def test_apply_pins_migrated_address_population_before_and_after(fixture_repo: P
     :class:`ApplyResult`, not just re-derived independently by the test."""
     wiki_root, contacts_root = _roots(fixture_repo)
     plan = build_restore_plan(fixture_repo, wiki_root, contacts_root)
-    result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
+    with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
+        result = apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
     assert result.pre_count == 2
     assert result.post_count == 2
     # And the records themselves are byte-identical -- not just same count.
@@ -851,7 +855,8 @@ def test_apply_raises_if_population_count_drifts_mid_run(
 
     monkeypatch.setattr(pii_restore_mod, "iter_contact_records", _flaky)
     with pytest.raises(PiiRestoreSafetyError):
-        apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
+        with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
+            apply_restore_plan(plan, wiki_root=wiki_root, contacts_root=contacts_root)
 
 
 def test_apply_over_restore_attempt_is_refused_regardless_of_stored_class(

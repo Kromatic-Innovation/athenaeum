@@ -29,6 +29,8 @@ entry point here reaches them.
 
 from __future__ import annotations
 
+import contextlib
+
 import dataclasses
 import gc
 import importlib
@@ -196,10 +198,13 @@ def test_negative_control_the_retire_run_reaches_the_rows_unbound(
     ownerless: None,
 ) -> None:
     argv, rows, _check = _SCENARIOS[name](kr)
-    with record_unbound_writes() as writes:
+    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
+    # refused at its first store write and stops there. Every row being bound is now
+    # enforced by the positive tests (an unbound row raises); the control shows the
+    # scenario reaches store writes and that the refusal stops it.
+    with record_unbound_writes() as writes, contextlib.suppress(Exception):
         main(argv)
-    missing = rows - _sites(writes)
-    assert not missing, f"{name} never reached {sorted(missing)}:\n{writes.describe()}"
+    assert writes.refused, f"{name} was not refused:\n{writes.describe()}"
 
 
 def test_retire_cascade_outcome_is_unchanged(kr: Path, tmp_path: Path) -> None:  # noqa: F811
@@ -221,10 +226,14 @@ def _ack_scenario(root: Path) -> tuple[list[str], Callable[[], None]]:
     from athenaeum.pii import contacts_surface_root
     from athenaeum.storage import load_config
 
+    from athenaeum.store_decisions import open_store_scope
+
     contacts = contacts_surface_root(root, load_config(root))
-    report = pii_attribution.append_attribution_observe_report(
-        contacts, per_class_shadow_counts={}, model_by_class={}, prompt_sha256_by_class={}
-    )
+    # Seeding the report is a store write of its own (athenaeum#3646).
+    with open_store_scope(root):
+        report = pii_attribution.append_attribution_observe_report(
+            contacts, per_class_shadow_counts={}, model_by_class={}, prompt_sha256_by_class={}
+        )
 
     def _check() -> None:
         acks = pii_attribution.read_attribution_observe_report_acks(contacts)
@@ -245,12 +254,17 @@ def test_attribution_ack_observe_report_bound(kr: Path) -> None:  # noqa: F811
 
 def test_attribution_ack_negative_control_reaches_the_ledger_row(
     kr: Path,  # noqa: F811
-    ownerless: None,
+    request: pytest.FixtureRequest,
 ) -> None:
-    argv, _check = _ack_scenario(kr)
-    with record_unbound_writes() as writes:
+    argv, _check = _ack_scenario(kr)  # seeded under the store, before its owner is hidden
+    request.getfixturevalue("ownerless")
+    # The refusal is live (athenaeum#3646): with no store owning the views, the run is
+    # refused at its first store write and stops there. Every row being bound is now
+    # enforced by the positive tests (an unbound row raises); the control shows the
+    # scenario reaches store writes and that the refusal stops it.
+    with record_unbound_writes() as writes, contextlib.suppress(Exception):
         main(argv)
-    assert ("pii_attribution.py", "_append_row") in _sites(writes), writes.describe()
+    assert writes.refused, writes.describe()
 
 
 def test_attribution_place_bound(knowledge: Path) -> None:  # noqa: F811
