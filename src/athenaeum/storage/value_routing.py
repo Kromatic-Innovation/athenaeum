@@ -169,6 +169,15 @@ def _vault_targets_for_class(
     return roots
 
 
+def _vault_root_for_class(
+    sensitivity_class: str,
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+) -> Path:
+    """The primary target's vault root."""
+    return _vault_targets_for_class(sensitivity_class, config, knowledge_root)[0][1]
+
+
 def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
     """Write one vault record atomically through the storage seam (parents are created).
 
@@ -261,7 +270,7 @@ def _route_one(
         record_id = _collision_free_record_id(
             record_id,
             value=value,
-            vault=_vault_targets_for_class(sensitivity_class, config, knowledge_root)[0][1],
+            vault=_vault_root_for_class(sensitivity_class, config, knowledge_root),
         )
     # Every target in order, each write idempotent; a failure names the target and
     # raises (athenaeum#3169).
