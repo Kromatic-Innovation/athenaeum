@@ -61,6 +61,7 @@ from athenaeum.storage import txn as _txn
 from athenaeum.storage import undo as _undo
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
+    WRITE_OPERATIONS,
     AccessDenied,
     Authorizer,
     Decision,
@@ -469,6 +470,64 @@ def _with_modes(
         else:
             out[ns] = dataclasses.replace(spec, mode=modes[ns])
     return out
+
+
+def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
+    """Write the store's marker (a minimal ``athenaeum.yaml``) at the knowledge root when
+    it has none (operator ruling on athenaeum#3646, 2026-12-14): called on a store's first
+    allowed write, so a store opened only to read writes nothing.
+
+    Every store in use then carries its marker, so a write under it through a view no
+    open store owns is refused (:func:`athenaeum.storage.wiki_dir._store_root_of`). An
+    existing file is never touched. A main store in memory, or a root that does not
+    exist, has nothing to mark. A root that cannot be written (a read-only mount opened
+    for reading) is not refused for it: the failure is logged once per root. Returns the
+    knowledge root when this call wrote the marker, else ``None``.
+    """
+    main = locations.get(DEFAULT_ADAPTER_NAME)
+    if main is None or main.root is None or not os.path.isdir(main.root):
+        return None
+    if local.has_config(main.root):
+        return None  # a configured (or already marked) store: nothing to create
+    _refuse_marker_over_home(Path(main.root))
+    try:
+        return Path(main.root) if local.ensure_config_marker(main.root) else None
+    except OSError as exc:
+        key = os.fspath(main.root)
+        if key not in _MARKER_FAILURES:
+            _MARKER_FAILURES.add(key)
+            _log.warning(
+                "could not write the store marker athenaeum.yaml at %s (%s); writes under "
+                "it through a view no open store owns are not detected",
+                key,
+                exc,
+            )
+        return None
+
+
+def _refuse_marker_over_home(root: Path) -> None:
+    """Refuse to mark the home directory, the filesystem root or any ancestor of home.
+
+    Every write under a marked directory that no open store owns is refused, so a marker
+    there would turn the whole home directory into one store's content (athenaeum#3646).
+    A store whose root is one of them cannot write: it raises
+    :class:`~athenaeum.storage.local.LocalRefusal` naming the directory, before the write.
+    """
+    try:
+        holds_home = _paths.is_within_path(os.path.expanduser("~"), root)
+    except _paths.PathRefused:
+        holds_home = True  # not provably apart from home: fail closed
+    if holds_home:
+        raise local.LocalRefusal(
+            f"refusing to make {os.fspath(root)!r} a store's root: it is the home directory, "
+            "the filesystem root or a directory that contains the home directory, and every "
+            "write under a store's root must go through that store. Give the store a "
+            "directory of its own (for example ~/knowledge)"
+        )
+
+
+#: Roots whose marker could not be written, so the warning is logged once.
+_MARKER_FAILURES: set[str] = set()
 
 
 def open_store(
@@ -1634,6 +1693,10 @@ class StorageFacade:
         self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
         self._created_root_dirs: tuple[_Created, ...] = ()
+        #: The knowledge root whose marker (``athenaeum.yaml``) this store wrote, if any,
+        #: and whether it has tried yet: on its first write (athenaeum#3646).
+        self._created_marker: Path | None = None
+        self._marker_tried = False
         self._tokens = sorted(
             (
                 (root, loc.name)
@@ -1753,6 +1816,13 @@ class StorageFacade:
             for name, decision in decisions:
                 if not decision.allowed:
                     raise AccessDenied(op, name, decision.reason)
+        if allowed and op in WRITE_OPERATIONS and not self._marker_tried:
+            # Opened for writing: the store marks its root on its first allowed write
+            # (operator ruling on athenaeum#3646), so a read-only use writes nothing. The
+            # flag is set only once that step has passed: a root refused for the marker
+            # (the home directory) refuses every write, not only the first.
+            self._created_marker = _mark_store_root(self._locations)
+            self._marker_tried = True
         return allowed
 
     def _view_gate(self, op: str, location: str) -> RequestContext:
@@ -2960,6 +3030,20 @@ class StorageFacade:
             "delete",
             sorted({DEFAULT_ADAPTER_NAME, *(c.location for c in recorded)}),
         )
+        marker = self._created_marker
+        pinned = next((c.ident for c in recorded if c.path == marker), None)
+        if marker is not None and pinned is not None:
+            # The marker this open wrote into a root it created goes with that root
+            # (athenaeum#3646), only while that root is still the very directory made
+            # (by identity) and the file is still the untouched marker; anything else
+            # is left, and the removal below reports it.
+            try:
+                now = os.stat(marker)
+                if (now.st_dev, now.st_ino) == pinned and local.is_config_marker(marker):
+                    local.remove_config(marker)
+                    self._created_marker = None
+            except OSError:
+                pass
         try:
             _remove_created_dirs(
                 [c.path for c in recorded], idents={c.path: c.ident for c in recorded}

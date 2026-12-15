@@ -840,6 +840,56 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     _forget_described_stores()
 
 
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Path:
+    """pytest's ``tmp_path``, one level down, so its parent is this test's own directory.
+
+    Code that opens its store at the parent of the directory it is given
+    (``wiki_root.parent``) writes the store's marker there on its first write
+    (athenaeum#3646). A test that passes ``tmp_path`` as a wiki root would otherwise mark
+    the base directory every test in the worker shares, and every later test's writes
+    under it would be refused as unbound store content.
+    """
+    nested = tmp_path / "t"
+    nested.mkdir()
+    return nested
+
+
+_REAL_STAT = os.stat
+_REAL_UNLINK = os.unlink
+
+
+@pytest.fixture(autouse=True)
+def _no_store_marker_in_the_shared_base_temp(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Fail a test that leaves a store marker in the base directory every test shares.
+
+    A store writes ``athenaeum.yaml`` at its root on its first write (athenaeum#3646), and
+    an unbound write anywhere under a marked directory is refused. Code that opens its
+    store at the parent of the directory it is given (``wiki_root.parent``) would mark the
+    shared pytest base directory when a test passes ``tmp_path`` as the wiki root, and
+    every later test in the worker would then fail in a way that looks like a writer bug.
+    The marker is removed so later tests are unaffected, and this test fails, named.
+    """
+    marker = os.path.join(tmp_path_factory.getbasetemp(), "athenaeum.yaml")
+    yield
+    # The real functions, captured at import: a test may still have os.stat or
+    # Path.exists patched while this runs (its monkeypatch is undone after it).
+    try:
+        _REAL_STAT(marker)
+    except FileNotFoundError:
+        return
+    else:
+        _REAL_UNLINK(marker)
+        pytest.fail(
+            "this test left a store marker (athenaeum.yaml) in the shared pytest base "
+            "directory: give the code under test a knowledge root inside tmp_path "
+            "(for example tmp_path / 'kb' / 'wiki' as the wiki root)",
+            pytrace=False,
+        )
+
+
 def _forget_described_stores() -> None:
     """Drop the facade layer's process-wide record of the stores opened so far.
 

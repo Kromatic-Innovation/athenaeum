@@ -44,7 +44,7 @@ from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
 from tests.test_cmd_attribution import knowledge  # noqa: F401
 from tests.test_retire_targets import _fresh_rights, _git, _retire, kr  # noqa: F401
-from tests.unbound_writes import UnboundWrites, record_unbound_writes
+from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The modules of the group's write sites, plus ``answers.py`` and ``pending_merges.py``
 #: whose pending-file rewrites a retirement withdraws items from.
@@ -196,7 +196,7 @@ def test_negative_control_the_retire_run_reaches_the_rows_unbound(
     ownerless: None,
 ) -> None:
     argv, rows, _check = _SCENARIOS[name](kr)
-    with record_unbound_writes() as writes:
+    with refusal_off(), record_unbound_writes() as writes:
         main(argv)
     missing = rows - _sites(writes)
     assert not missing, f"{name} never reached {sorted(missing)}:\n{writes.describe()}"
@@ -220,11 +220,14 @@ def _ack_scenario(root: Path) -> tuple[list[str], Callable[[], None]]:
     from athenaeum import pii_attribution
     from athenaeum.pii import contacts_surface_root
     from athenaeum.storage import load_config
+    from athenaeum.store_decisions import open_store_scope
 
     contacts = contacts_surface_root(root, load_config(root))
-    report = pii_attribution.append_attribution_observe_report(
-        contacts, per_class_shadow_counts={}, model_by_class={}, prompt_sha256_by_class={}
-    )
+    # Seeding the report is a store write of its own (athenaeum#3646).
+    with open_store_scope(root):
+        report = pii_attribution.append_attribution_observe_report(
+            contacts, per_class_shadow_counts={}, model_by_class={}, prompt_sha256_by_class={}
+        )
 
     def _check() -> None:
         acks = pii_attribution.read_attribution_observe_report_acks(contacts)
@@ -245,10 +248,11 @@ def test_attribution_ack_observe_report_bound(kr: Path) -> None:  # noqa: F811
 
 def test_attribution_ack_negative_control_reaches_the_ledger_row(
     kr: Path,  # noqa: F811
-    ownerless: None,
+    request: pytest.FixtureRequest,
 ) -> None:
-    argv, _check = _ack_scenario(kr)
-    with record_unbound_writes() as writes:
+    argv, _check = _ack_scenario(kr)  # seeded under the store, before its owner is hidden
+    request.getfixturevalue("ownerless")
+    with refusal_off(), record_unbound_writes() as writes:
         main(argv)
     assert ("pii_attribution.py", "_append_row") in _sites(writes), writes.describe()
 

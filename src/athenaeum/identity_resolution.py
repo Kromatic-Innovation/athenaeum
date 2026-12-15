@@ -87,6 +87,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
+
 if TYPE_CHECKING:
     # Annotation-only, mirroring the lazy-import convention every module in
     # this read path already follows (`mcp_server.py`, `_cmd_query.py`) — the
@@ -101,6 +103,28 @@ if TYPE_CHECKING:
     )
 
 log = logging.getLogger(__name__)
+
+
+def _root_of(store: storage.StoreArg) -> Path:
+    """The knowledge-root directory *store* stands for (a store, or the path of one)."""
+    return storage.legacy_path(storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root")
+
+
+def _wiki_for(
+    res: storage.Resolved,
+    wiki_store: storage.StoreArg | None,
+    wiki_root: storage.LegacyWikiRoot,
+) -> Path:
+    """The wiki directory of a call: the one given, else the resolved store's own ``wiki/``."""
+    if wiki_store is None and wiki_root is None:
+        return storage.legacy_path(res, "wiki_root")
+    given = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
+    return storage.legacy_path(given, "wiki_root")
+
+
+def _wiki_of(wiki_store: storage.StoreArg) -> Path:
+    """The wiki directory *wiki_store* stands for (a store, or the wiki directory itself)."""
+    return storage.legacy_path(storage.merge_legacy(wiki_store, kind="wiki_root"), "wiki_root")
 
 
 def _email_tokens(text: str) -> list[str]:
@@ -251,7 +275,7 @@ class _Walk:
 
 
 def _walk_email_handle(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     value: str,
     *,
     config: dict[str, Any] | None,
@@ -276,7 +300,7 @@ def _walk_email_handle(
     if excluded_index is not None:
         index = excluded_index
     else:
-        contacts_root = pii.contacts_surface_root(knowledge_root, config)
+        contacts_root = pii.contacts_surface_root(_root_of(store), config)
         index = pii.ExcludedRecordIndex(contacts_root)
     from athenaeum.request_context import internal_listing
 
@@ -291,7 +315,7 @@ def _walk_email_handle(
                 uids.append(uid)
     if not records:
         return _walk_email_fallback(
-            knowledge_root,
+            store,
             value,
             registry_entities=registry_entities,
             body_email_cache=body_email_cache,
@@ -305,7 +329,7 @@ def _walk_email_handle(
 
 
 def _walk_email_fallback(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     value: str,
     *,
     registry_entities: dict[str, Any] | None = None,
@@ -328,11 +352,12 @@ def _walk_email_fallback(
     from athenaeum import corrections
     from athenaeum.registry import lookup_body_email
 
+    root = _root_of(store)
     if registry_entities is None:
-        registry_entities = corrections.load_registry(knowledge_root)
+        registry_entities = corrections.load_registry(root)
     uids = _registry_handle_matches(registry_entities, value)
     if not uids:
-        uids = lookup_body_email(knowledge_root, value, sidecar_cache=body_email_cache)
+        uids = lookup_body_email(root, value, sidecar_cache=body_email_cache)
     if not uids:
         return _Walk(kind="unresolvable", reason="no-match")
     return _walk_registry_handle(uids)
@@ -434,7 +459,7 @@ class ContactValueFact:
 
 
 def _assemble_contact_values(
-    knowledge_root: Path,
+    store: storage.StoreArg,
     page_path: Path,
     page_fm: dict[str, Any],
     uid: str,
@@ -484,7 +509,7 @@ def _assemble_contact_values(
     if not surface_class or not is_excluded(surface_class, config):
         return (), ()
 
-    surface_root = pii.excluded_surface_root(surface_class, knowledge_root, config)
+    surface_root = pii.excluded_surface_root(surface_class, _root_of(store), config)
     if excluded_index is not None and excluded_index.contacts_root == surface_root:
         index = excluded_index
     else:
@@ -596,7 +621,7 @@ def _orphan_uid(handle: str, *, with_pii: bool) -> HandleResolution:
 
 
 def _locate_page(
-    wiki_root: Path,
+    wiki_store: storage.StoreArg,
     uid: str,
     *,
     entity_index: EntityIndex | None,
@@ -612,18 +637,19 @@ def _locate_page(
     from athenaeum.entity_index_cache import locate_entity_page
     from athenaeum.storage import content_reader_for
 
+    wiki = _wiki_of(wiki_store)
     return locate_entity_page(
-        wiki_root,
+        wiki,
         uid,
         entity_index=entity_index,
         cache_dir=cache_dir,
-        reader=content_reader_for(wiki_root.parent),
+        reader=content_reader_for(wiki.parent),
     )
 
 
 def _finish(
-    knowledge_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg,
+    wiki_store: storage.StoreArg,
     handle: str,
     walk: _Walk,
     *,
@@ -667,7 +693,7 @@ def _finish(
     uid = walk.uid
     assert uid is not None  # a "resolved" walk always carries a uid
 
-    page_path = _locate_page(wiki_root, uid, entity_index=entity_index, cache_dir=cache_dir)
+    page_path = _locate_page(wiki_store, uid, entity_index=entity_index, cache_dir=cache_dir)
     if page_path is None:
         return _orphan_uid(handle, with_pii=with_pii)
 
@@ -704,7 +730,7 @@ def _finish(
 
     # D6 step 4 — only now does an excluded-surface lookup happen.
     contact_values, redactions = _assemble_contact_values(
-        knowledge_root,
+        store,
         page_path,
         page_fm,
         uid,
@@ -732,10 +758,11 @@ def _finish(
 
 
 def prepare_excluded_index(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None,
     cache_dir: Path | None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ExcludedRecordIndex:
     """The contacts-surface index a handle lookup resolves email handles through.
 
@@ -750,7 +777,9 @@ def prepare_excluded_index(
     """
     from athenaeum import pii
 
-    contacts_root = pii.contacts_surface_root(knowledge_root, config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    contacts_root = pii.contacts_surface_root(root, config)
     if cache_dir is None:
         return pii.ExcludedRecordIndex(contacts_root)
 
@@ -764,7 +793,7 @@ def prepare_excluded_index(
         # retire path invalidates with. A refused configuration reads no key
         # and answers uncached; it never falls back to another key.
         key_source = key_source_from_config(
-            config, knowledge_root=knowledge_root, cache_dir=cache_dir
+            config, knowledge_root=root, cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         log.warning("contact index cache: %s; answering uncached", exc)
@@ -776,8 +805,8 @@ def prepare_excluded_index(
 
 
 def resolve_handle_query(
-    knowledge_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
+    wiki_store: storage.StoreArg | None,
     query: str,
     *,
     caller_audience: set[str] | None = None,
@@ -790,6 +819,8 @@ def resolve_handle_query(
     vault_read_allowed: Callable[[str], bool] | None = None,
     registry_entities: dict[str, Any] | None = None,
     body_email_cache: dict[str, Any] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> HandleResolution | None:
     """The one entry point both ``recall`` implementations call (D7).
 
@@ -803,8 +834,8 @@ def resolve_handle_query(
     order.
 
     Args:
-        knowledge_root: Root of the knowledge base (parent of ``wiki/``).
-        wiki_root: The compiled wiki directory (``knowledge_root / "wiki"``).
+        store: The knowledge base (a store, or the path of its root).
+        wiki_store: The compiled wiki directory; ``None`` is the store's own ``wiki/``.
         query: The raw recall query string, exactly as the caller received it.
         caller_audience: Read-scope pin (issues athenaeum#312/#538). ``None`` is
             the owner (no check) — identical semantics to every other read
@@ -874,6 +905,9 @@ def resolve_handle_query(
     """
     from athenaeum import corrections
 
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    wiki = _wiki_for(res, wiki_store, wiki_root)
     email_handle = _detect_email_handle(query)
     if email_handle is not None:
         from athenaeum import pii
@@ -893,12 +927,10 @@ def resolve_handle_query(
             # so a second scan would only repeat the first. The index loads
             # lazily, and `_assemble_contact_values` still builds its own for
             # a page class mapped to a different surface.
-            excluded_index = prepare_excluded_index(
-                knowledge_root, config=config, cache_dir=cache_dir
-            )
+            excluded_index = prepare_excluded_index(root, config=config, cache_dir=cache_dir)
         normalized = pii.normalize_identifier(email_handle)
         walk = _walk_email_handle(
-            knowledge_root,
+            root,
             normalized,
             config=config,
             excluded_index=excluded_index,
@@ -906,8 +938,8 @@ def resolve_handle_query(
             body_email_cache=body_email_cache,
         )
         return _finish(
-            knowledge_root,
-            wiki_root,
+            root,
+            wiki,
             normalized,
             walk,
             caller_audience=caller_audience,
@@ -925,7 +957,7 @@ def resolve_handle_query(
         return None
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(knowledge_root)
+        registry_entities = corrections.load_registry(root)
     uids = _registry_handle_matches(registry_entities, stripped)
     if not uids:
         # Not handle-shaped: nothing in the registry matches this text, so it
@@ -934,8 +966,8 @@ def resolve_handle_query(
 
     walk = _walk_registry_handle(uids)
     return _finish(
-        knowledge_root,
-        wiki_root,
+        root,
+        wiki,
         stripped,
         walk,
         caller_audience=caller_audience,
@@ -950,7 +982,7 @@ def resolve_handle_query(
 
 
 def _batch_entity_index(
-    wiki_root: Path, cache_dir: Path | None, *, reader: ContentReader
+    wiki_store: storage.StoreArg, cache_dir: Path | None, *, reader: ContentReader
 ) -> EntityIndex:
     """The wiki entity index for one batch (issue athenaeum#3786).
 
@@ -958,18 +990,19 @@ def _batch_entity_index(
     the single-handle path falls back to when a uid's filename does not settle
     it), a full scan otherwise.
     """
+    wiki = _wiki_of(wiki_store)
     if cache_dir is not None:
         from athenaeum.entity_index_cache import load_entity_index
 
-        return load_entity_index(wiki_root, cache_dir, reader=reader)
+        return load_entity_index(wiki, cache_dir, reader=reader)
     from athenaeum.storage import load_entity_index as scan_entity_index
 
-    return scan_entity_index(wiki_root, reader=reader)
+    return scan_entity_index(wiki, reader=reader)
 
 
 def resolve_handles(
-    knowledge_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None,
+    wiki_store: storage.StoreArg | None,
     handles: Iterable[str],
     *,
     caller_audience: set[str] | None = None,
@@ -977,6 +1010,8 @@ def resolve_handles(
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
     cache_dir: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Iterator[tuple[str, HandleResolution | None]]:
     """Resolve many handles in one process (issue athenaeum#3786).
 
@@ -1008,7 +1043,10 @@ def resolve_handles(
     from athenaeum import corrections
     from athenaeum.storage import content_reader_for
 
-    reader = content_reader_for(wiki_root.parent)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    wiki = _wiki_for(res, wiki_store, wiki_root)
+    reader = content_reader_for(wiki.parent)
     excluded_index: ExcludedRecordIndex | None = None
     registry_entities: dict[str, Any] | None = None
     entity_index: EntityIndex | None = None
@@ -1016,18 +1054,16 @@ def resolve_handles(
 
     for handle in handles:
         if excluded_index is None:
-            excluded_index = prepare_excluded_index(
-                knowledge_root, config=config, cache_dir=cache_dir
-            )
+            excluded_index = prepare_excluded_index(root, config=config, cache_dir=cache_dir)
         if registry_entities is None:
-            registry_entities = corrections.load_registry(knowledge_root)
+            registry_entities = corrections.load_registry(root)
         if entity_index is None:
-            entity_index = _batch_entity_index(wiki_root, cache_dir, reader=reader)
+            entity_index = _batch_entity_index(wiki, cache_dir, reader=reader)
         yield (
             handle,
             resolve_handle_query(
-                knowledge_root,
-                wiki_root,
+                root,
+                wiki,
                 handle,
                 caller_audience=caller_audience,
                 config=config,
@@ -1045,11 +1081,12 @@ def resolve_handles(
 def resolve_person_mention(
     mention: str,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     entity_index: "EntityIndex",
-    knowledge_root: Path | None = None,
     config: dict[str, Any] | None = None,
     registry: "PersonRegistry | None" = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> "PersonRegistryEntry | None":
     """Resolve a raw-text person MENTION through the consult-only person
     registry (issue athenaeum#1183 AC2).
@@ -1100,10 +1137,14 @@ def resolve_person_mention(
         from athenaeum.config import resolve_person_registry_root
         from athenaeum.person_registry import PersonRegistry as _PersonRegistry
 
-        root = resolve_person_registry_root(
-            knowledge_root if knowledge_root is not None else wiki_root.parent,
-            config,
-        )
+        if knowledge_root is not None:
+            base = storage.legacy_path(
+                storage.merge_legacy(None, knowledge_root=knowledge_root), "knowledge_root"
+            )
+        else:
+            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+            base = storage.legacy_path(res, "wiki_root").parent
+        root = resolve_person_registry_root(base, config)
         registry = _PersonRegistry(root)
 
     return registry.lookup(mention)
@@ -1111,9 +1152,11 @@ def resolve_person_mention(
 
 def match_person_mentions(
     raw: "RawFile",
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     entity_index: "EntityIndex",
     registry: "PersonRegistry",
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list["PersonRegistryEntry"]:
     """Find every person-registry name/alias mentioned in *raw*'s content,
     word-boundary matched (issue athenaeum#1183 AC2).
@@ -1157,6 +1200,7 @@ def match_person_mentions(
             continue
         resolved = resolve_person_mention(
             name_key,
+            store=store,
             wiki_root=wiki_root,
             entity_index=entity_index,
             registry=registry,

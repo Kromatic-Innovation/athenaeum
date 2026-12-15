@@ -66,6 +66,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from athenaeum import storage
+
 log = logging.getLogger(__name__)
 
 ARCHIVE_FILENAME = "_pending_merges_archive.md"
@@ -133,9 +135,14 @@ def _parse_when(answered_at: str, created_at: str) -> datetime | None:
     return None
 
 
-def load_prior_rulings(wiki_root: Path) -> list[PriorRuling]:
-    """Every human rejection and every approval recorded under *wiki_root*."""
+def load_prior_rulings(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[PriorRuling]:
+    """Every human rejection and every approval recorded under *store*."""
     from athenaeum.pending_merges import parse_pending_merges, source_content_digest
+
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
 
     rulings: list[PriorRuling] = []
     # One memo for this whole load, so a page named by twenty archived
@@ -143,7 +150,7 @@ def load_prior_rulings(wiki_root: Path) -> list[PriorRuling]:
     # taken at the same instant.
     page_digests: dict[Path, str] = {}
     for filename in (PENDING_FILENAME, ARCHIVE_FILENAME):
-        for pm in parse_pending_merges(wiki_root / filename):
+        for pm in parse_pending_merges(wiki_path / filename):
             if not pm.sources:
                 continue
             if not pm.decision and pm.archived_at:
@@ -167,7 +174,7 @@ def load_prior_rulings(wiki_root: Path) -> list[PriorRuling]:
                         and pm.source_digest
                         != source_content_digest(
                             pm.sources,
-                            wiki_root=wiki_root,
+                            wiki_root=wiki_path,
                             page_digests=page_digests,
                         ),
                     )
@@ -263,12 +270,13 @@ def match_rulings(
 
 
 def rejection_still_binds(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     name_a: str,
     name_b: str,
     *,
     config: dict[str, Any] | None = None,
     cooldown_days: int | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Does a rejection between the two page FILENAMES *name_a*/*name_b*
     still bind a proposer, once the ``rejected_merge_cooldown_days`` decay
@@ -313,17 +321,19 @@ def rejection_still_binds(
         if cooldown_days is not None
         else resolve_rejected_merge_cooldown_days(config)
     )
-    rulings = load_prior_rulings(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    rulings = load_prior_rulings(storage.legacy_path(res, "wiki_root"))
     match = match_rulings(rulings, [name_a, name_b], cooldown_days=resolved_cooldown_days)
     return not (match.expired is not None and match.in_force is None)
 
 
 def all_pairs_rejection_lapsed(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     names: Iterable[str],
     *,
     config: dict[str, Any] | None = None,
     cooldown_days: int | None = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Has EVERY pairwise rejection among *names* (page FILENAMES) lapsed?
 
@@ -341,9 +351,11 @@ def all_pairs_rejection_lapsed(
     names = list(names)
     if len(names) < 2:
         return False
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     for name_a, name_b in combinations(names, 2):
         if rejection_still_binds(
-            wiki_root, name_a, name_b, config=config, cooldown_days=cooldown_days
+            wiki_path, name_a, name_b, config=config, cooldown_days=cooldown_days
         ):
             return False
     return True
