@@ -110,6 +110,9 @@ VERDICT_VALUES: tuple[str, ...] = (
     "underdetermined",
 )
 
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
 #: Directory (under ``wiki_root``) holding the live monthly partitions, the
 #: history file, and the epoch registry.
 LEDGER_DIRNAME = "_verdicts"
@@ -636,13 +639,23 @@ def _partition_months(wiki_root: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def append_verdict(wiki_root: Path, entry: VerdictEntry, *, lock: RunLock) -> Path:
+def append_verdict(
+    store: storage.StoreArg | None = None,
+    entry: VerdictEntry = _MISSING,
+    *,
+    lock: RunLock,
+    wiki_root: storage.StoreArg | None = None,
+) -> Path:
     """Append *entry* to its month's live partition. Returns the partition path.
 
     Requires an ALREADY-ACQUIRED ``lock`` (see module docstring's
     "Single-appender" section) — raises :class:`LockNotHeld` otherwise.
     """
     _require_lock(lock)
+    if entry is _MISSING:
+        raise TypeError("append_verdict() missing required argument: 'entry'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     month = (entry.at or date.today().isoformat())[:7]
     path = partition_path(wiki_root, month)
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
@@ -655,7 +668,11 @@ def append_verdict(wiki_root: Path, entry: VerdictEntry, *, lock: RunLock) -> Pa
 # ---------------------------------------------------------------------------
 
 
-def iter_live_entries(wiki_root: Path) -> list[tuple[str, VerdictEntry]]:
+def iter_live_entries(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> list[tuple[str, VerdictEntry]]:
     """Every entry across every live monthly partition, as ``(month, entry)``.
 
     Scans ``<wiki_root>/_verdicts/<YYYY-MM>.jsonl`` for every month present
@@ -664,6 +681,8 @@ def iter_live_entries(wiki_root: Path) -> list[tuple[str, VerdictEntry]]:
     from here — never from history (issue athenaeum#712 AC).
     """
     out: list[tuple[str, VerdictEntry]] = []
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     for month in _partition_months(wiki_root):
         for record in _read_jsonl_tolerant(wiki_root, _name(f"{month}.jsonl")):
             out.append((month, VerdictEntry.from_dict(record)))
@@ -676,12 +695,21 @@ def read_history_entries(wiki_root: Path) -> list[VerdictEntry]:
     ]
 
 
-def lookup_pair(wiki_root: Path, pair_key: str) -> VerdictEntry | None:
+def lookup_pair(
+    store: storage.StoreArg | None = None,
+    pair_key: str = _MISSING,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> VerdictEntry | None:
     """The current LIVE verdict for *pair_key*, or ``None`` if never decided.
 
     If more than one live entry exists for the pair (nothing compacts the
     live partitions), the most recently decided (``at``) wins.
     """
+    if pair_key is _MISSING:
+        raise TypeError("lookup_pair() missing required argument: 'pair_key'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     candidates = [e for _, e in iter_live_entries(wiki_root) if e.pair == pair_key]
     if not candidates:
         return None
@@ -691,7 +719,12 @@ def lookup_pair(wiki_root: Path, pair_key: str) -> VerdictEntry | None:
     return max(enumerate(candidates), key=lambda p: (p[1].at, p[0]))[1]
 
 
-def get_verdict_status(wiki_root: Path, pair_key: str) -> dict[str, Any]:
+def get_verdict_status(
+    store: storage.StoreArg | None = None,
+    pair_key: str = _MISSING,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> dict[str, Any]:
     """Answer "has this pair been decided, and is it fresh?" in one call.
 
     Issue athenaeum#712 AC (Pair memoization). Returns
@@ -699,6 +732,10 @@ def get_verdict_status(wiki_root: Path, pair_key: str) -> dict[str, Any]:
     "stale_reason": str|None}``. "Fresh" means the pipeline does not need to
     re-compare this pair — i.e. decided AND not stale.
     """
+    if pair_key is _MISSING:
+        raise TypeError("get_verdict_status() missing required argument: 'pair_key'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     entry = lookup_pair(wiki_root, pair_key)
     if entry is None:
         return {"decided": False, "fresh": False, "verdict": None, "at": None, "stale_reason": None}
@@ -864,7 +901,11 @@ def select_stale_for_comparator_epoch_bump(
 
 
 def mark_pairs_stale(
-    wiki_root: Path, pair_reasons: dict[str, str], *, lock: RunLock
+    store: storage.StoreArg | None = None,
+    pair_reasons: dict[str, str] = _MISSING,
+    *,
+    lock: RunLock,
+    wiki_root: storage.StoreArg | None = None,
 ) -> int:
     """Persist stale marks for ``{pair: reason}`` across the live partitions.
 
@@ -882,8 +923,12 @@ def mark_pairs_stale(
     when a partition kept changing under every bounded re-plan.
     """
     _require_lock(lock)
+    if pair_reasons is _MISSING:
+        raise TypeError("mark_pairs_stale() missing required argument: 'pair_reasons'")
     if not pair_reasons:
         return 0
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     files = _files(wiki_root)
     marked = 0
     for month in _partition_months(wiki_root):
@@ -1246,7 +1291,7 @@ def refuse_if_erasure_class(source_path: Path) -> str | None:
 
 
 def record_pair_decision(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     source_a: str,
     source_b: str,
@@ -1264,6 +1309,7 @@ def record_pair_decision(
     config: dict[str, Any] | None = None,
     knowledge_root: Path | None = None,
     coord_origins: dict[str, str] | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Record one verdict for a pair the pipeline just decided, end to end.
 
@@ -1312,6 +1358,8 @@ def record_pair_decision(
     (which must not let a ledger write block the merge it is recording) can
     log and continue.
     """
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     try:
         erasure_class_sources = [
             src
@@ -1340,6 +1388,8 @@ def record_pair_decision(
                 )
                 return {"ok": False, "error_code": "erasure_class_refused", "pair": None}
 
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_root = res.store.directory("wiki", location=res.location)
         id_a = page_id_for_path(Path(source_a), root=wiki_root)
         id_b = page_id_for_path(Path(source_b), root=wiki_root)
         hash_a = content_hash_for_path(Path(source_a))
@@ -1405,7 +1455,14 @@ def ledger_count(wiki_root: Path) -> int:
     return len(iter_live_entries(wiki_root))
 
 
-def list_by_verdict(wiki_root: Path, verdict: str | None = None) -> list[dict[str, Any]]:
+def list_by_verdict(
+    store: storage.StoreArg | None = None,
+    verdict: str | None = None,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> list[dict[str, Any]]:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     entries = [e for _, e in iter_live_entries(wiki_root)]
     if verdict is not None:
         entries = [e for e in entries if e.verdict == verdict]

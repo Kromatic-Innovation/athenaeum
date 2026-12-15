@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -348,3 +349,34 @@ class TestUidPrefixWidths:
         m = _UID_PREFIX_RE.match(f"{uid}-acme-corp.md")
         assert m is not None
         assert m.group("rest") == "acme-corp.md"
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_pending_decision_readers_accept_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions_page
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    assert list_pending_decisions(*args, **kw) == []
+    assert collect_unframed_decisions(*args, **kw) == []
+    assert list_pending_decisions_page(*args, **kw)["total"] == 0
+
+
+def test_pending_decision_readers_refuse_both_or_neither_of_store_and_old_keyword(
+    store: Any, tmp_path: Path
+) -> None:
+    with pytest.raises(TypeError):
+        list_pending_decisions(store, wiki_root=tmp_path / "wiki")
+    with pytest.raises(TypeError):
+        list_pending_decisions()

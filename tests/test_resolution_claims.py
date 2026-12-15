@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from athenaeum.dimension_proposals import (
     DIMENSION_PROPOSALS_LEDGER_VERSION,
@@ -220,3 +223,45 @@ class TestRevocationAC5:
         # not re-mark an already-stale proposal.
         again = mark_proposals_stale_for_decision(wiki_root, "dec-coord-2", reason="second pass")
         assert again == []
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_claims_accept_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    record = ingest_resolution_claim(
+        *args, decision_id="d1", decision_type="dimension-proposal", verdict="approve", **kw
+    )
+    assert record is not None
+    assert [r["id"] for r in list_active_resolution_claims(*args, **kw)] == [record["id"]]
+    assert (wiki / "_resolution_claims.jsonl").exists()
+
+
+def test_ingest_resolution_claim_never_raises_for_a_path_the_seam_refuses(
+    store: Any, tmp_path: Path
+) -> None:
+    inside = tmp_path / "wiki" / "sub"
+    inside.mkdir(parents=True)
+    assert (
+        ingest_resolution_claim(
+            inside, decision_id="d1", decision_type="dimension-proposal", verdict="approve"
+        )
+        is None
+    )
+    with pytest.raises(TypeError):
+        ingest_resolution_claim(
+            decision_id="d1", decision_type="dimension-proposal", verdict="approve"
+        )
+    with pytest.raises(TypeError):
+        list_active_resolution_claims(store, wiki_root=tmp_path / "wiki")

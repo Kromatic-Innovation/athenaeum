@@ -260,7 +260,8 @@ def _check_auto_apply_operation(operation: str) -> None:
 
 def _duplicate_auto_apply_authorization(
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.StoreArg | None = None,
     pair_key: str,
     config: dict[str, Any] | None,
     effort_budget_breach: bool = False,
@@ -298,6 +299,8 @@ def _duplicate_auto_apply_authorization(
     _check_auto_apply_operation(AUTO_APPLY_FOLD_ON_DUPLICATE)
     if not resolve_reversible_verdict_auto_apply_enabled(config):
         return False, "auto_apply_disabled"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     entry = lookup_pair(wiki_root, pair_key)
     if entry is None:
         return False, "no_verdict_ledger_entry"
@@ -960,7 +963,8 @@ def _batch_ref(pair_keys: list[str]) -> str:
 def queue_coordinate_batch(
     members: list[dict[str, Any]],
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.StoreArg | None = None,
     config: dict[str, Any] | None,
 ) -> EffectResult:
     """Queue ONE pending-decision item covering every member in *members*.
@@ -998,6 +1002,8 @@ def queue_coordinate_batch(
     batch ref a stable, answer-id-shaped reference (AC5) that slice can
     read back.
     """
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     if not members:
         return EffectResult(
             verdict=VERDICT_UNDERDETERMINED,
@@ -1005,6 +1011,8 @@ def queue_coordinate_batch(
             details={"reason": "empty_batch"},
         )
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     pair_keys = [m["pair_key"] for m in members]
     ref = _batch_ref(pair_keys)
     dims = sorted({d for m in members for d in m["request"]["dimensions"]})
@@ -1431,7 +1439,8 @@ def apply_verdict_effect(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
+    wiki_root: storage.StoreArg | None = None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -1472,6 +1481,8 @@ def apply_verdict_effect(
     and ignored by every other branch -- only ``duplicate`` can ever
     auto-apply. The caller computes this, never this function.
     """
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     if outcome.verdict not in _KNOWN_VERDICTS:
         raise ValueError(
             "apply_verdict_effect requires a decided verdict (one of "
@@ -1481,7 +1492,8 @@ def apply_verdict_effect(
             "for it -- this module must not silently apply an effect either."
         )
 
-    wiki_root = Path(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     if outcome.verdict == VERDICT_DUPLICATE:
         return _apply_duplicate(
             page_a,

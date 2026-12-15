@@ -100,7 +100,7 @@ def default_shapes_path(wiki_root: Path) -> Path:
 
 
 def record_decision_answered(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     decision_id: str,
     decision_type: str,
@@ -109,6 +109,7 @@ def record_decision_answered(
     events_path: Path | None = None,
     channel_host: str = "",
     evidence_strength: str = "",
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Append one answer event to the budget ledger. Never raises.
 
@@ -138,7 +139,16 @@ def record_decision_answered(
         "channel": {"host": channel_host or ""},
         "evidence": {"strength": evidence_strength or ""},
     }
-    target = events_path if events_path is not None else default_events_path(wiki_root)
+    target = events_path
+    if target is None:
+        if store is None and wiki_root is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        try:
+            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        except TypeError as exc:  # never raises: an unusable store argument is logged
+            log.warning("decision_budget: failed to record answer event: %s", exc)
+            return record
+        target = default_events_path(res.store.directory("wiki", location=res.location))
     try:
         storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
@@ -151,7 +161,10 @@ def record_decision_answered(
 
 
 def read_decision_budget_events(
-    wiki_root: Path, *, events_path: Path | None = None
+    store: storage.StoreArg | None = None,
+    *,
+    events_path: Path | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed event, tolerating a torn trailing line.
 
@@ -160,7 +173,10 @@ def read_decision_budget_events(
     malformed or torn line (an in-flight crash at worst leaves a torn
     TRAILING line) is skipped, never a fatal error for the whole file.
     """
-    target = events_path if events_path is not None else default_events_path(wiki_root)
+    target = events_path
+    if target is None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        target = default_events_path(res.store.directory("wiki", location=res.location))
     raw = storage.read_file(target)
     if raw is None:
         return []
@@ -374,9 +390,13 @@ def record_overflow_shapes(
     return record
 
 
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
+
 def budget_report(
-    wiki_root: Path,
-    pending_items: list[dict[str, Any]],
+    store: storage.StoreArg | None = None,
+    pending_items: list[dict[str, Any]] = _MISSING,
     *,
     items_per_day_max: int,
     decision_minutes_p50_max: int,
@@ -386,6 +406,7 @@ def budget_report(
     events_path: Path | None = None,
     now: datetime | None = None,
     record_shapes: bool = True,
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """The five athenaeum#717 budget figures, plus a prominent breach report.
 
@@ -398,6 +419,10 @@ def budget_report(
     the shapes" half of athenaeum#717's overflow AC; the CLI/status caller owns
     rendering the prominent part.
     """
+    if pending_items is _MISSING:
+        raise TypeError("budget_report() missing required argument: 'pending_items'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     events = read_decision_budget_events(wiki_root, events_path=events_path)
     items_day = items_per_day(events, window_days=window_days, now=now)
     decision_time = decision_time_percentiles(events)

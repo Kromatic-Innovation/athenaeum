@@ -12,6 +12,7 @@ in the issue, so it picks up where that module's docstring left off).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -228,3 +229,47 @@ class TestSpecializationRemainsUngated:
 
         meta, _ = parse_frontmatter(path_a.read_text(encoding="utf-8"))
         assert meta["refines"] == ["beta"]
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_apply_verdict_effect_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
+    result = apply_verdict_effect(
+        _page("alpha"),
+        _page("beta"),
+        _outcome(VERDICT_DUPLICATE, widened_coords={}),
+        config=config,
+        **({"store": args[0]} if args else kw),  # store= is keyword-only here
+    )
+    # the gate is on and the ledger has no entry: the check ran against this wiki
+    assert result.details["auto_apply_reason"] == "no_verdict_ledger_entry"
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_queue_coordinate_batch_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    from athenaeum.verdict_effects import queue_coordinate_batch
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    named = {"store": args[0]} if args else kw
+    assert queue_coordinate_batch([], config=None, **named).details == {"reason": "empty_batch"}
+    with pytest.raises(TypeError):
+        queue_coordinate_batch([], config=None)
+    with pytest.raises(TypeError):
+        apply_verdict_effect(_page("a"), _page("b"), _outcome(VERDICT_DISTINCT))
