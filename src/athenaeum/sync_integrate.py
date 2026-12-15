@@ -70,6 +70,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import (
     StructuredUpsertSpec,
     resolve_push_branch,
@@ -1203,10 +1204,11 @@ def make_held_filer(
     repo: Path,
     roots: tuple[PageRoot, ...],
     *,
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     store_id: str,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> HeldFiler:
     """The filer that opens a ``held-page`` decision in *store_id*'s own queue.
 
@@ -1217,6 +1219,9 @@ def make_held_filer(
     A refusal or a write error is logged and returns ``None``; it never stops a sync.
     """
     page_roots = {r.rel.strip("/") for r in roots}
+    root_path = storage.legacy_path(
+        storage.merge_legacy(store, knowledge_root=knowledge_root), "knowledge_root"
+    )
 
     def relative_to_root(path: str) -> str:
         parent = _page_dir(path)
@@ -1226,7 +1231,7 @@ def make_held_filer(
 
     def file(item: HeldItem, title: str, gist: str) -> str | None:
         try:
-            for rec in load_queue(knowledge_root, store_id):
+            for rec in load_queue(root_path, store_id):
                 d = rec.get("detail") or {}
                 if (
                     rec.get("kind") == DECISION_KIND_HELD_PAGE
@@ -1238,13 +1243,13 @@ def make_held_filer(
                     return str(rec["id"])
             stale = [
                 str(rec["id"])
-                for rec in load_queue(knowledge_root, store_id)
+                for rec in load_queue(root_path, store_id)
                 if rec.get("kind") == DECISION_KIND_HELD_PAGE
                 and rec.get("disposition") == "pending"
                 and (rec.get("detail") or {}).get("uid") == item.uid
             ]
             record = file_decision(
-                knowledge_root,
+                root_path,
                 store_id=store_id,
                 question=(
                     f"Two installs changed the page {item.uid} and the librarian could not "
@@ -1272,7 +1277,7 @@ def make_held_filer(
             # the new one replaces it.
             for old in stale:
                 resolve_decision(
-                    knowledge_root, store_id=store_id, decision_id=old, disposition="superseded"
+                    root_path, store_id=store_id, decision_id=old, disposition="superseded"
                 )
             return str(record["id"])
         except (StoreDecisionRefused, OSError, KeyError, storage_local.LocalRefusal) as exc:
@@ -1290,7 +1295,7 @@ def make_held_filer(
 
 def answer_held_decision(
     repo: Path,
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     *,
     store_id: str,
     decision_id: str,
@@ -1298,6 +1303,7 @@ def answer_held_decision(
     text: str | None = None,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Apply a person's answer to a held page as one ordinary new commit; return its SHA.
 
@@ -1312,10 +1318,11 @@ def answer_held_decision(
     does not grant this install compile refuses it, as :class:`HeldDecisionRefused`
     with code ``no_compile``.
     """
-    with open_store_scope(knowledge_root):
+    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
+    with open_store_scope(storage.legacy_path(res, "knowledge_root")):
         return _answer_held_decision(
             repo,
-            knowledge_root,
+            res.store,
             store_id=store_id,
             decision_id=decision_id,
             answer=answer,
@@ -1327,7 +1334,7 @@ def answer_held_decision(
 
 def _answer_held_decision(
     repo: Path,
-    knowledge_root: Path,
+    store: storage.StoreArg,
     *,
     store_id: str,
     decision_id: str,
@@ -1337,9 +1344,8 @@ def _answer_held_decision(
     asserter: Mapping[str, object] | None = None,
 ) -> str:
     """The body of :func:`answer_held_decision`, run under the open store."""
-    rec = next(
-        (r for r in load_queue(knowledge_root, store_id) if r.get("id") == decision_id), None
-    )
+    root_path = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
+    rec = next((r for r in load_queue(root_path, store_id) if r.get("id") == decision_id), None)
     if rec is None:
         raise HeldDecisionRefused("no_decision", f"no decision {decision_id} in {store_id}'s queue")
     if rec.get("kind") != DECISION_KIND_HELD_PAGE or rec.get("disposition") != "pending":
@@ -1390,7 +1396,7 @@ def _answer_held_decision(
             # already holds the answered text, so only the closing is left.
             try:
                 resolve_decision(
-                    knowledge_root,
+                    root_path,
                     store_id=store_id,
                     decision_id=decision_id,
                     disposition=f"answered-{answer}",
@@ -1422,7 +1428,7 @@ def _answer_held_decision(
         pages.put(rel, before)
         raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
     resolve_decision(
-        knowledge_root, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
+        root_path, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
     )
     return commit
 
@@ -1565,7 +1571,12 @@ def _current_branch(repo: Path) -> str | None:
     return None if handle is None else handle.current_branch()
 
 
-def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list[RepoSyncPlan]:
+def plan_repo_syncs(
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> list[RepoSyncPlan]:
     """One plan per git repository that holds a writable surface and has a remote.
 
     The declaration is the first one found at a held surface's root
@@ -1574,7 +1585,10 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
     declaration resolves to ``fast_forward``, so a caller acts only on the plans
     whose ``decision.integrate`` is true and reports ``decision.local_ignored``.
     """
-    store = open_store(config, knowledge_root)
+    root_path = storage.legacy_path(
+        storage.merge_legacy(store, knowledge_root=knowledge_root), "knowledge_root"
+    )
+    opened = open_store(config, root_path)
     adapters = available_adapters(config)
     # The same remote and branch the fast-forward sync uses (review on PR
     # athenaeum#2983): ``librarian.push_remote`` for every repository, and
@@ -1582,18 +1596,18 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
     # surface repository syncs its own checked-out branch.
     remote = resolve_push_remote(config)
     knowledge_branch = resolve_push_branch(config)
-    read_only = store.read_only_surfaces()
+    read_only = opened.read_only_surfaces()
     plans: list[RepoSyncPlan] = []
-    for repo, surfaces in store.versioned_surface_repos().items():
+    for repo, surfaces in opened.versioned_surface_repos().items():
         writable = [s for s in surfaces if s not in read_only]
-        if not writable or not store.capabilities_for(writable[0]).has_remote:
+        if not writable or not opened.capabilities_for(writable[0]).has_remote:
             continue
         roots: list[PageRoot] = []
         declaration: StoreDeclaration | StoreDeclarationInvalid | None = None
         local_modes: set[str] = set()
         for name in writable:
             adapter = adapters[name]
-            root = adapter.resolve_root(knowledge_root)
+            root = adapter.resolve_root(root_path)
             try:
                 rel = (
                     storage_local.probe(root).resolved.relative_to(storage_local.probe(repo).resolved)
@@ -1617,7 +1631,7 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
                 label=",".join(writable),
                 branch=(
                     knowledge_branch
-                    if knowledge_branch and _same_directory(repo, knowledge_root)
+                    if knowledge_branch and _same_directory(repo, root_path)
                     else _current_branch(repo)
                 ),
                 decision=decision,

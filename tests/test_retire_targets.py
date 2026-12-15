@@ -433,3 +433,14 @@ class TestNoValuesLeak:
         assert MASKED_ORPHAN in blob
         for raw in (EMAIL_LIVE, EMAIL_ORPHAN, EMAIL_SHARED, PHONE, "orphan.only", "dana.quill"):
             assert raw not in blob, raw
+
+
+def test_wiki_uid_map_takes_a_wiki_directory_as_store_or_old_keyword(tmp_path: Path) -> None:
+    from athenaeum.retire_targets import wiki_uid_map
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "a.md").write_text("---\nname: a\nuid: u-a\n---\nbody\n", encoding="utf-8")
+    (wiki / "_ledger.md").write_text("---\nuid: u-x\n---\n", encoding="utf-8")
+    for found in (wiki_uid_map(wiki), wiki_uid_map(wiki_root=wiki)):
+        assert {uid: [p.name for p in pages] for uid, pages in found.items()} == {"u-a": ["a.md"]}
