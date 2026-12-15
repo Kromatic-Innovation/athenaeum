@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.clusters import (
     Cluster,
@@ -168,11 +169,12 @@ class ShadowLinkageResult:
 
 
 def run_shadow_linkage(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     repo_root: Path | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ShadowLinkageResult:
     """Measure the shadow-mode complete-linkage cluster population.
 
@@ -182,22 +184,24 @@ def run_shadow_linkage(
     the store lock. Zero LLM calls (see module docstring).
 
     Args:
-        knowledge_root: Root of the knowledge directory (``wiki/`` lives at
-            ``knowledge_root / "wiki"``).
+        store: The knowledge store, or the path of its root (``wiki/`` lives at
+            ``<root>/wiki``).
         config: Optional resolved config dict; loaded lazily otherwise.
         embedding_provider: Optional embedder override (test seam) — see
             :func:`athenaeum.wiki_dedupe._resolve_wiki_embeddings`. ``None``
             uses the real :func:`athenaeum.search.embed_texts`.
         repo_root: Optional override for the git-SHA lookup (test seam).
     """
-    wiki_root = knowledge_root / "wiki"
-    resolved_config = config if config is not None else load_config(knowledge_root)
-    threshold = resolve_cluster_threshold(knowledge_root, resolved_config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    root = storage.legacy_path(res, "knowledge_root")
+    wiki_root = root / "wiki"
+    resolved_config = config if config is not None else load_config(root)
+    threshold = resolve_cluster_threshold(root, resolved_config)
 
     files = discover_wiki_dedupe_candidates(
         wiki_root,
         config=resolved_config,
-        reader=content_reader_for(knowledge_root, resolved_config),
+        reader=content_reader_for(root, resolved_config),
     )
     embeddings, embedder_sources = _resolve_wiki_embeddings(
         files, embedding_provider=embedding_provider

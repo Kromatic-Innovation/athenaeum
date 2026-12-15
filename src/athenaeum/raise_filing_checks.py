@@ -211,7 +211,7 @@ _PREAMBLE = (
 
 
 def run_after_publish(
-    knowledge_root: Path,
+    store: storage.StoreArg | None,
     *,
     target_store_id: str,
     target_root: Path,
@@ -221,6 +221,7 @@ def run_after_publish(
     created: bool = False,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RaiseFilingResult:
     """The step after a copy is published. Never raises, holds nothing, changes no page.
 
@@ -231,8 +232,9 @@ def run_after_publish(
     try:
         result = run_filing_checks(target_root, copy_path, commit, created=created)
         if result.findings:
+            res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
             file_findings(
-                knowledge_root,
+                storage.legacy_path(res, "knowledge_root"),
                 target_store_id,
                 result.findings,
                 result,

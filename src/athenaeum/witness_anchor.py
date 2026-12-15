@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
 from athenaeum.storage import BackendError, dir_view, local
 
@@ -89,10 +90,17 @@ __all__ = [
 _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendError)
 
 
-def _read_ledger_text(wiki_root: Path, path: Path) -> str | None:
-    """The text of the ledger file *path* under *wiki_root*; ``None`` when unreadable or absent."""
+def _read_ledger_text(
+    store: storage.StoreArg | None,
+    path: Path,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str | None:
+    """The text of the ledger file *path* under the store's wiki; ``None`` if unreadable."""
     try:
-        raw = dir_view(wiki_root).files.read(Path(path).relative_to(wiki_root).as_posix())
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki = storage.legacy_path(res, "wiki_root")
+        raw = dir_view(wiki).files.read(Path(path).relative_to(wiki).as_posix())
     except _LEDGER_READ_ERRORS:
         return None
     if raw is None:
@@ -234,16 +242,26 @@ WITNESS_ANCHOR_PROOFS_DIRNAME = "proofs"
 MIRROR_RECORD_KEYS = ("ledger_id", "seq", "line_hash", "attestations")
 
 
-def witness_anchors_dir(wiki_root: Path) -> Path:
-    return Path(wiki_root) / WITNESS_ANCHORS_DIRNAME
+def witness_anchors_dir(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    return storage.legacy_path(res, "wiki_root") / WITNESS_ANCHORS_DIRNAME
 
 
-def witness_anchors_partition_path(wiki_root: Path, month: str) -> Path:
-    return witness_anchors_dir(wiki_root) / "{}.jsonl".format(month)
+def witness_anchors_partition_path(
+    store: storage.StoreArg | None,
+    month: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Path:
+    return witness_anchors_dir(store, wiki_root=wiki_root) / "{}.jsonl".format(month)
 
 
-def witness_anchor_proofs_dir(wiki_root: Path) -> Path:
-    return witness_anchors_dir(wiki_root) / WITNESS_ANCHOR_PROOFS_DIRNAME
+def witness_anchor_proofs_dir(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    return witness_anchors_dir(store, wiki_root=wiki_root) / WITNESS_ANCHOR_PROOFS_DIRNAME
 
 
 @dataclass
@@ -318,7 +336,13 @@ def _mirror_record(line: Any, attestations: list[dict[str, Any]]) -> dict[str, A
     }
 
 
-def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> int:
+def mirror_witness_anchors(
+    ledger_dir: Path,
+    store: storage.StoreArg | None = None,
+    *,
+    lock: Any,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> int:
     """Mirror every NEW witness ``anchor`` line into
     ``wiki/_witness_anchors/<YYYY-MM>.jsonl``, with its proof file copied
     under ``proofs/``. Returns how many records were written.
@@ -347,16 +371,18 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
 
     require_lock(lock)
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     existing: dict[str, set[tuple[str, int]]] = {}
     try:
-        mirrored = dir_view(wiki_root).files.list(
+        mirrored = dir_view(wiki).files.list(
             f"{WITNESS_ANCHORS_DIRNAME}/", recursive=False, pattern="*.jsonl"
         )
     except _LEDGER_READ_ERRORS:
         mirrored = []
     for meta in sorted(mirrored, key=lambda m: m.key.name):
         seen: set[tuple[str, int]] = set()
-        raw_text = _read_ledger_text(wiki_root, Path(wiki_root) / meta.key.name) or ""
+        raw_text = _read_ledger_text(wiki, wiki / meta.key.name) or ""
         for raw_line in raw_text.splitlines():
             raw_line = raw_line.strip()
             if not raw_line:
@@ -384,18 +410,23 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
         if (line.ledger_id, line.seq) in existing.get(month, set()):
             continue
         record = _mirror_record(line, [dict(raw_att)])
-        path = witness_anchors_partition_path(wiki_root, month)
-        dir_view(wiki_root).files.append(
-            path.relative_to(wiki_root).as_posix(),
+        path = witness_anchors_partition_path(wiki, month)
+        dir_view(wiki).files.append(
+            path.relative_to(wiki).as_posix(),
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
         )
         existing.setdefault(month, set()).add((line.ledger_id, line.seq))
-        _copy_proof(wiki_root, proofs.get(line.seq))
+        _copy_proof(wiki, proofs.get(line.seq))
         written += 1
     return written
 
 
-def _copy_proof(wiki_root: Path, attestation: Any) -> None:
+def _copy_proof(
+    store: storage.StoreArg | None,
+    attestation: Any,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
     """Copy one attestation's proof under ``_witness_anchors/proofs/``.
 
     The proof bytes come from the witness package (``Attestation.proof``)
@@ -410,16 +441,24 @@ def _copy_proof(wiki_root: Path, attestation: Any) -> None:
     proof_path = attestation.proof_path
     if not isinstance(proof_path, str) or not proof_path:
         return
-    dest = witness_anchor_proofs_dir(wiki_root) / PurePosixPath(proof_path).name
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
+    dest = witness_anchor_proofs_dir(wiki) / PurePosixPath(proof_path).name
     try:
-        dir_view(wiki_root).files.put(
-            dest.relative_to(wiki_root).as_posix(), attestation.proof, mode=0o644
+        dir_view(wiki).files.put(
+            dest.relative_to(wiki).as_posix(), attestation.proof, mode=0o644
         )
     except _LEDGER_READ_ERRORS:
         return
 
 
-def _anchored_sources(wiki_root: Path, month: str, digest: str) -> set[str]:
+def _anchored_sources(
+    store: storage.StoreArg | None,
+    month: str,
+    digest: str,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> set[str]:
     """Which anchor SOURCES already hold a non-``failed`` attestation for
     *digest*, unioned across every record stored for it.
 
@@ -438,8 +477,9 @@ def _anchored_sources(wiki_root: Path, month: str, digest: str) -> set[str]:
     """
     from athenaeum import receipt_sealers
 
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     covered: set[str] = set()
-    for record in receipt_sealers.iter_stored_anchors(wiki_root, month):
+    for record in receipt_sealers.iter_stored_anchors(storage.legacy_path(res, "wiki_root"), month):
         if record.digest != digest:
             continue
         for att in record.attestations:
@@ -501,10 +541,11 @@ def _head_and_new_content(ledger: Any) -> tuple[str | None, bool]:
 
 def run_nightly_anchor(
     ledger_dir: Path,
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     config: dict[str, Any] | None,
     lock: Any,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> NightlyAnchorReport:
     """The nightly anchoring pass (issue athenaeum#2040), and the body of
     ``athenaeum receipts anchor``.
@@ -548,29 +589,31 @@ def run_nightly_anchor(
     )
 
     receipt_sealers.require_lock(lock)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki = storage.legacy_path(res, "wiki_root")
     timeout = resolve_receipt_anchor_timeout_seconds(config)
     calendars = tuple(resolve_receipt_anchor_ots_calendars(config))
     anchorers = receipt_sealers.select_anchorers(config)
     sealer = receipt_sealers.AnchoringSealer(
         anchorers=anchorers,
         lock=lock,
-        wiki_root=wiki_root,
+        wiki_root=wiki,
         timeout=timeout,
     )
     report = NightlyAnchorReport()
     configured_sources = [getattr(a, "source", "") for a in anchorers]
 
     # 1. Receipt partitions.
-    for month in receipt_sealers.iter_months(wiki_root):
-        partition = receipt_sealers.partition_path(wiki_root, month)
-        text = _read_ledger_text(wiki_root, partition)
+    for month in receipt_sealers.iter_months(wiki):
+        partition = receipt_sealers.partition_path(wiki, month)
+        text = _read_ledger_text(wiki, partition)
         if text is None:
             continue
         lines = text.splitlines()
         if not lines:
             continue
         digest = receipt_sealers.partition_digest(lines)
-        covered = _anchored_sources(wiki_root, month, digest)
+        covered = _anchored_sources(wiki, month, digest)
         if covered and set(configured_sources) <= covered:
             report.unchanged.append(month)
             continue
@@ -596,5 +639,5 @@ def run_nightly_anchor(
         report.upgraded.extend(_upgrade_pending(ledger, timeout=timeout, calendars=calendars))
 
     # 4. The off-machine mirror, last.
-    report.mirrored = mirror_witness_anchors(ledger_dir, wiki_root, lock=lock)
+    report.mirrored = mirror_witness_anchors(ledger_dir, wiki, lock=lock)
     return report
