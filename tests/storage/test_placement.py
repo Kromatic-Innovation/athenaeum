@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from athenaeum.storage import (
     placement_for,
     resolve_adapter_for_class,
     route_for,
+    route_for_sensitivity_class,
     routed_storage_mapping,
     surface_root_for_class,
     target_root,
@@ -494,6 +496,144 @@ def test_no_contact_name_in_storage_policy() -> None:
     assert not re.findall(r"pii|emails|phones", source, flags=re.IGNORECASE)
 
 
+_CONTACT_NAME = re.compile(
+    r"(?<![A-Za-z0-9])(pii|emails?|phones?|former_emails|alt_emails|contact_details|contacts?)"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+#: Files that name artifacts (a ledger's or an index's file name), not a placement policy.
+_ARTIFACT_FILES = frozenset({"registry.py", "local.py", "files.py"})
+
+#: Text that is not a contact policy: the module that owns the field lists (named, never
+#: imported, because it imports this package) and git's own configuration key.
+_ALLOWED_TEXT = frozenset({"athenaeum.pii", "user.email"})
+
+
+def _contact_names_in_code(path: Path) -> list[tuple[int, str]]:
+    """Each name and string in *path*'s code (no docstring, no comment) that is a contact name."""
+    tree = ast.parse(path.read_text())
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        texts: list[str] = []
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docstrings:
+                texts.append(node.value)
+        elif isinstance(node, ast.Name):
+            texts.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            texts.append(node.attr)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            texts.append(node.name)
+        elif isinstance(node, ast.arg):
+            texts.append(node.arg)
+        elif isinstance(node, ast.alias):
+            texts.append(node.name)
+        found.extend(
+            (getattr(node, "lineno", 0), text)
+            for text in texts
+            if text not in _ALLOWED_TEXT and _CONTACT_NAME.search(text)
+        )
+    return found
+
+
+def test_no_contact_name_anywhere_in_storage() -> None:
+    """Storage places by page type, field and class of value; it names no kind of information."""
+    root = Path(__file__).parents[2] / "src/athenaeum/storage"
+    hits = {
+        str(path.relative_to(root)): names
+        for path in sorted(root.rglob("*.py"))
+        if path.name not in _ARTIFACT_FILES
+        if (names := _contact_names_in_code(path))
+    }
+    assert hits == {}
+
+
+def test_the_scan_sees_a_contact_name(tmp_path: Path) -> None:
+    planted = tmp_path / "planted.py"
+    planted.write_text('"""Doc about emails."""\n\n\ndef f(emails):\n    return "pii"\n')
+    assert sorted(text for _, text in _contact_names_in_code(planted)) == ["emails", "pii"]
+
+
 def test_the_default_field_list_is_the_one_the_writers_use() -> None:
     assert athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS == pii.BUILTIN_CONTACT_FIELDS
     assert set(pii.RECORDABLE_CONTACT_FIELDS) <= set(athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS)
+
+
+# --- every page type's contact values land where they do today --------------
+
+_NON_PERSON_TYPES = ("company", "concept", "tool", "project", "reference", "principle", "source")
+#: What ``route_for`` answers on the base this release was built from (develop at 7342ccaa),
+#: for the shape of config the operator runs: ``(targets, rule, sensitive, discarded)``.
+_PERSON_FIELD = (("excluded",), "storage.routes.person", True, False)
+_STAYS = ((), None, False, False)
+
+
+def _decision(page_type: str, field: str | None, cfg: dict[str, Any]) -> tuple[Any, ...]:
+    d = route_for(page_type, field, config=cfg)
+    return (d.targets, d.rule, d.sensitive, d.discarded)
+
+
+@pytest.mark.parametrize("protect", [None, "excluded"])
+@pytest.mark.parametrize("routing", [False, True])
+def test_every_page_types_contact_values_land_where_they_did(
+    protect: str | None, routing: bool
+) -> None:
+    cfg = _operator_config(protect=protect)
+    cfg["sensitivity"] = {"routing": {"enabled": routing}}
+    for field in CONTACT_FIELDS:
+        assert _decision("person", field, cfg) == _PERSON_FIELD
+        # A page's own value stays on its page, whatever the default rule says about the
+        # values the engine writes for it.
+        for page_type in _NON_PERSON_TYPES:
+            assert _decision(page_type, field, cfg) == _STAYS, (page_type, field)
+            assert placement_for(cfg, page_type=page_type, field=field, on_page=True).stays_on_page
+            # The value the engine writes for it is placed, as the writers have always done.
+            assert placement_for(cfg, page_type=page_type, field=field).location == "excluded"
+    for page_type in ("person", *_NON_PERSON_TYPES):
+        assert _decision(page_type, "nickname", cfg) == _STAYS
+        assert _decision(page_type, None, cfg) == (("wiki-markdown-embedded",), None, False, False)
+    assert resolve_adapter_for_class("pii", cfg).name == "excluded"
+    assert _decision("pii", None, cfg) == (("excluded",), "storage.mapping.pii", True, False)
+    decision = route_for_sensitivity_class("pii", cfg)
+    if protect is None:
+        assert decision is None
+    else:
+        assert decision is not None
+        assert (decision.targets, decision.rule) == (("excluded",), CONTACT_DETAILS_PROTECT_RULE)
+
+
+def test_a_rule_written_for_every_page_type_moves_a_pages_own_value() -> None:
+    cfg = _cfg([{"page_type": "*", "fields": ["badge"], "to": ["vault"]}])
+    for page_type in ("person", "company", "concept"):
+        decision = route_for(page_type, "badge", config=cfg)
+        assert (decision.targets, decision.rule) == (("vault",), "storage.routes[0]")
+    assert route_for("company", "nickname", config=cfg).targets == ()
+
+
+def test_a_field_rule_on_a_type_beats_a_rule_for_every_page_type_in_route_for() -> None:
+    cfg = _cfg(
+        [
+            {"page_type": "person", "fields": ["badge"], "to": ["vault"]},
+            {"page_type": "*", "fields": ["badge"], "to": ["vault"]},
+        ]
+    )
+    assert route_for("person", "badge", config=cfg).rule == "storage.routes.person"
+    assert route_for("company", "badge", config=cfg).rule == "storage.routes[1]"
+
+
+def test_the_same_place_from_the_default_and_a_user_rule_moves_the_pages_value() -> None:
+    cfg = _cfg(
+        [{"page_type": "*", "fields": ["emails"], "to": ["vault"]}], mapping={"pii": "vault"}
+    )
+    assert route_for("company", "emails", config=cfg).targets == ("vault",)
+    assert route_for("company", "phones", config=cfg).targets == ()
