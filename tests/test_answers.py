@@ -2635,12 +2635,14 @@ class TestStorageConflicts:
         text = archive.read_text()
         assert "raced-in entry" in text and "older entry" in text and "Acme Corp" in text
 
-    def test_answer_note_name_collision_takes_the_next_counter(self, tmp_path: Path) -> None:
+    def test_answer_note_name_collision_takes_the_next_counter(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         import athenaeum.answers as answers_mod
 
         answers_dir = tmp_path / "raw" / "answers"
-        first = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "one")
-        second = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "two")
+        first = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "one")
+        second = answers_mod._write_new_answer_note(store, "20260101T000000Z", "acme", "two")
         assert (first, second) == (
             "20260101T000000Z-acme.md",
             "20260101T000000Z-acme-1.md",
@@ -2867,3 +2869,85 @@ class TestStoreAboveTheKnowledgeRoot:
         assert ingest_answers(pending, kr / "raw") == 0
         listed = list_unanswered(pending, caller_audience={"public"}, knowledge_root=kr)
         assert len(listed) == 1
+
+
+class TestFieldCorrectionOneSide:
+    """``_apply_field_correction`` given one side of its two old roots (athenaeum#3903).
+
+    A live store has both a ``wiki/`` and the knowledge root, so one side names the
+    other. A directory no store owns does not: the knowledge root is not derivable
+    from a bare wiki directory, and a guess would read the wrong tree.
+    """
+
+    @staticmethod
+    def _pq() -> PendingQuestion:
+        return PendingQuestion(
+            id="aaaaaaaaaaaa",
+            entity="x",
+            source="",
+            question="q",
+            conflict_type="field-correction",
+            description="d",
+            created_at="2026-01-01T00:00:00Z",
+            answered=True,
+            answer_lines=["maybe"],
+            raw_block="",
+        )
+
+    def test_a_wiki_directory_no_store_owns_cannot_name_a_knowledge_root(
+        self, tmp_path: Path
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        with pytest.raises(TypeError, match="knowledge root"):
+            answers_mod._apply_field_correction(self._pq(), wiki_root=wiki, config=None)
+
+    @staticmethod
+    def _wiki_seen(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[Path, Path]:
+        """Run a ratify far enough to see the wiki and knowledge root it was given."""
+        import types
+
+        import athenaeum.answers as answers_mod
+        import athenaeum.corrections as corrections_mod
+        import athenaeum.storage as storage_mod
+
+        class _Stop(Exception):
+            pass
+
+        seen: dict[str, Path] = {}
+
+        def fake_index(wiki: Path, reader: object = None) -> None:
+            seen["wiki"] = Path(wiki)
+            raise _Stop
+
+        monkeypatch.setattr(
+            corrections_mod,
+            "parse_escalated_correction",
+            lambda _d: types.SimpleNamespace(value_ref=None),
+        )
+        monkeypatch.setattr(storage_mod, "load_entity_index", fake_index)
+        monkeypatch.setattr(
+            storage_mod,
+            "content_reader_for",
+            lambda root, config=None: seen.setdefault("root", Path(root)),
+        )
+        pq = TestFieldCorrectionOneSide._pq()
+        pq.answer_lines = ["ratify"]
+        with pytest.raises(_Stop):
+            answers_mod._apply_field_correction(pq, config=None, **kw)
+        return seen["wiki"], seen["root"]
+
+    def test_a_live_stores_wiki_names_its_knowledge_root(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        wiki, root = self._wiki_seen(monkeypatch, wiki_root=tmp_path / "wiki")
+        assert (wiki, root) == (tmp_path / "wiki", tmp_path)
+
+    def test_a_knowledge_root_names_its_wiki(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki, root = self._wiki_seen(monkeypatch, knowledge_root=tmp_path)
+        assert (wiki, root) == (tmp_path / "wiki", tmp_path)

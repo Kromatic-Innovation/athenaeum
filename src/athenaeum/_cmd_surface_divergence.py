@@ -73,7 +73,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_knowledge_root
+from athenaeum._cli_shared import _refuse_external_wiki_root, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import load_config
 
@@ -90,6 +90,12 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
         return 1
 
     knowledge_root = _resolve_knowledge_root(args)
+    # athenaeum#3646: one store owns one wiki; refuse before any read.
+    refused_wiki = _refuse_external_wiki_root(
+        "surface-divergence", args.wiki_root, knowledge_root
+    )
+    if refused_wiki is not None:
+        return refused_wiki
     config = load_config(knowledge_root)
     wiki_root = args.wiki_root or (knowledge_root / "wiki")
     contacts_root = args.contacts_root or contacts_surface_root(knowledge_root, config)

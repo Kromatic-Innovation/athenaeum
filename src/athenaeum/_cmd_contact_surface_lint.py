@@ -235,17 +235,22 @@ def cmd_contact_surface_lint(args: argparse.Namespace) -> int:
             else librarian_max_api_calls(config)
         )
 
+    from athenaeum.store_decisions import open_store_scope
+
     try:
-        result = run_contact_surface_lint(
-            knowledge_root,
-            config,
-            contacts_root=args.contacts_root,
-            run_attribution=args.attribution,
-            escalate=args.escalate,
-            client=client,
-            usage=usage,
-            escalate_limit=escalate_limit,
-        )
+        # The attribution key it may mint and the escalation writes are gated and
+        # screened by the open store of the knowledge root (athenaeum#3646).
+        with open_store_scope(knowledge_root, config):
+            result = run_contact_surface_lint(
+                knowledge_root,
+                config,
+                contacts_root=args.contacts_root,
+                run_attribution=args.attribution,
+                escalate=args.escalate,
+                client=client,
+                usage=usage,
+                escalate_limit=escalate_limit,
+            )
     except ContactSurfaceLintError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
