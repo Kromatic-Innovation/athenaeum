@@ -178,7 +178,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -204,7 +204,6 @@ from athenaeum.storage import (
     load_entity_index,
     route_for,
     surface_read_permitted,
-    surface_root_for_class,
     target_root,
     vault_for_path,
     vault_page_roots,
@@ -299,8 +298,7 @@ def excluded_surface_root(
     root to land outside the corpus.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
-    return surface_root_for_class(entity_class, config, knowledge_path)
+    return storage.record_destination(res.store, config, page_type=entity_class).root
 
 
 def surface_class_for_page_class(
@@ -2157,6 +2155,32 @@ def _append_jsonl_line(
     append_file(path, data)
 
 
+def _placement_root(where: "storage.Destination | Path") -> Path:
+    """The directory a writer writes under: a store-issued destination's root, or the path given.
+
+    Writers take the place a store issued (:func:`athenaeum.storage.field_destination`,
+    :func:`athenaeum.storage.record_destination`); the path form stays for callers that
+    still hold one.
+    """
+    return where.root if isinstance(where, storage.Destination) else cast(Path, where)
+
+
+def entity_page_type(
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    uid: str,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str | None:
+    """The ``type:`` of *uid*'s page, ``None`` when no page of that uid exists.
+
+    The question :func:`athenaeum.storage.field_destination` asks to pick the rules that
+    apply to a uid. Reads through the store's own content reader.
+    """
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    return _entity_page_type(res.store, config, uid, reader=res.store.content_reader())
+
+
 def build_observation_record(
     *,
     obs_id: str,
@@ -2177,7 +2201,7 @@ def build_observation_record(
 
 
 def append_observation(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     *,
     obs_id: str,
     identifier: str,
@@ -2194,6 +2218,7 @@ def append_observation(
     entire side effect here — there is nothing else to protect, so a failure
     must surface to the caller rather than be silently dropped.
     """
+    contacts_root = _placement_root(contacts_root)
     record = build_observation_record(
         obs_id=obs_id,
         identifier=identifier,
@@ -2231,7 +2256,7 @@ def build_supersession_record(
 
 
 def append_supersession(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     *,
     retracts: str,
     reason: str,
@@ -2247,6 +2272,7 @@ def append_supersession(
     the fold resolves the resulting chain) but the common case is retracting
     an :class:`Observation`.
     """
+    contacts_root = _placement_root(contacts_root)
     record = build_supersession_record(retracts=retracts, reason=reason, at=at)
     target = (
         log_path
@@ -4110,7 +4136,7 @@ class ObservedContactWrite:
 
 
 def record_observed_contact_value(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     identifier: str,
     *,
     uid: str,
@@ -4190,6 +4216,7 @@ def record_observed_contact_value(
     would close a 2-node import cycle (``tests/test_import_graph_acyclic.py``
     counts function-local imports as graph edges too).
     """
+    contacts_root = _placement_root(contacts_root)
     return record_contact_value(
         contacts_root,
         identifier,
@@ -4282,7 +4309,7 @@ def _ensure_field_lists_identifier(
 
 
 def record_contact_value(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     identifier: str,
     *,
     uid: str,
@@ -4366,6 +4393,7 @@ def record_contact_value(
     :func:`place_contact_value`, which takes the re-check as an injected
     callable for exactly that reason.
     """
+    contacts_root = _placement_root(contacts_root)
     if usage_class not in USAGE_CLASSES:
         raise ValueError(
             f"unknown usage_class {usage_class!r}; expected one of {list(USAGE_CLASSES)}"
@@ -4763,7 +4791,7 @@ def _is_phone_value(value: str) -> bool:
 
 
 def place_contact_value(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     value: str,
     *,
     verdict: str,
@@ -4873,6 +4901,7 @@ def place_contact_value(
             the address is there. Same loud-at-the-write posture as
             :func:`classify_contact_value`'s unknown ``usage_class``.
     """
+    contacts_root = _placement_root(contacts_root)
     normalized = normalize_identifier(value)
     if not normalized:
         return ContactPlacement(
@@ -5157,7 +5186,7 @@ def _merge_identifier_validity(
 
 
 def mark_bounced(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     identifier: str,
     *,
     diagnostic: str,
@@ -5219,6 +5248,7 @@ def mark_bounced(
             exact failure). When omitted, behaviour and cost are exactly as
             before: a fresh scan per call, and no staleness surface at all.
     """
+    contacts_root = _placement_root(contacts_root)
     target = record_path
     if target is None:
         target = resolve_contact_record(contacts_root, identifier, index=index) or (
@@ -5340,7 +5370,7 @@ def find_orphaned_bounce_marks(contacts_root: Path) -> list[OrphanedBounceMark]:
 
 
 def fold_orphaned_bounce_marks(
-    contacts_root: Path, *, dry_run: bool = False
+    contacts_root: "storage.Destination | Path", *, dry_run: bool = False
 ) -> BounceFoldReport:
     """Fold every stranded mark onto the person record, reporting the count.
 
@@ -5356,6 +5386,7 @@ def fold_orphaned_bounce_marks(
     second time. Under *dry_run* nothing is written and the report describes
     what would have been.
     """
+    contacts_root = _placement_root(contacts_root)
     orphaned = find_orphaned_bounce_marks(contacts_root)
     if dry_run:
         return BounceFoldReport(folded=orphaned, dry_run=True)
@@ -5439,7 +5470,7 @@ class RecordRetirement:
 
 
 def retire_contact_record(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     record_path: Path,
     *,
     folded_into: str | None,
@@ -5473,6 +5504,7 @@ def retire_contact_record(
     The ledger row carries paths relative to *contacts_root* and no value.
     Raises on a failure — the caller decides whether that fails its operation.
     """
+    contacts_root = _placement_root(contacts_root)
     root = Path(contacts_root)
     src = Path(record_path)
     meta, body = parse_frontmatter(_read_page_text(src))

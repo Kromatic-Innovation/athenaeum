@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Generic placement entry points: ask the table where a thing goes, then write there.
+
+Plan athenaeum#3526.
+
+A writer that stores a value does not decide where it goes. It asks one of the three
+questions below, gets a :class:`Destination` the store issued (or ``None``: the value
+stays on its page), and hands that destination to one of the four write helpers. The
+answer comes from the placement table of :mod:`athenaeum.storage.placement`, which
+compiles every setting that places information; nothing here knows what kind of
+information it is placing.
+
+* :func:`field_destination`: one field of the entity with a given uid. The uid is
+  resolved to its page type (a uid with no page has none), then the resolution order
+  of the table applies: the rule for the field of that page type, the rule for the
+  field on every page type, the rule for the whole page type, otherwise ``None``.
+* :func:`record_destination`: where a whole record of a page type (or of a class that
+  a mapping names) is kept.
+* :func:`value_class_destination`: where values of one class found in text are kept,
+  or ``None`` when no setting places that class.
+
+Each question reads the one table, so two settings that place the same information in
+different places are refused here as they are everywhere else
+(:class:`~athenaeum.storage.placement.PlacementConflictError`); a rule that stores the
+information nowhere (``to: []``) raises :class:`DiscardedPlacement`, because there is
+no place to hand back.
+
+A :class:`Destination` can only be made by this module (its constructor refuses any
+other caller), so a writer holding one holds a place the storage layer chose.
+
+The write helpers go through the directory view of the destination's root:
+:func:`put_record` and :func:`remove_record` write and remove a page,
+:func:`move_record` renames a file, :func:`append_ledger` appends one durable line.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from athenaeum.config import StorageConfigError
+from athenaeum.storage.routing import (
+    available_adapters,
+    placement_for,
+    resolve_adapter_for_class,
+)
+from athenaeum.storage.transition import StoreArg, legacy_path, merge_legacy
+from athenaeum.storage.wiki_dir import dir_view
+
+__all__ = [
+    "Destination",
+    "DiscardedPlacement",
+    "append_ledger",
+    "field_destination",
+    "move_record",
+    "put_record",
+    "record_destination",
+    "remove_record",
+    "value_class_destination",
+]
+
+#: What only this module holds: the constructor of :class:`Destination` refuses without it.
+_ISSUER = object()
+
+#: The module that resolves a uid to its page. It imports this package, and the import
+#: graph is pinned acyclic (tests/test_import_graph_acyclic.py), so it is resolved by
+#: name at call time, as :mod:`athenaeum.storage.routing` resolves its field policy.
+_ENTITY_MODULE = "athenaeum.pii"
+
+
+class DiscardedPlacement(StorageConfigError):
+    """A rule stores what was asked about nowhere (``to: []``), so there is no destination."""
+
+    def __init__(self, rule: str | None, subject: str) -> None:
+        self.rule = rule
+        super().__init__(
+            f"{rule or 'a storage rule'} stores {subject} nowhere (to: []); "
+            "there is no destination to write it to"
+        )
+
+
+@dataclass(frozen=True)
+class Destination:
+    """A place the storage layer chose: a location name and the directory that holds it.
+
+    Issued by :func:`field_destination`, :func:`record_destination` and
+    :func:`value_class_destination` only; constructing one anywhere else raises
+    :class:`TypeError`.
+    """
+
+    location: str
+    root: Path
+    _issuer: object = dataclasses.field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._issuer is not _ISSUER:
+            raise TypeError(
+                "a Destination is issued by athenaeum.storage.place "
+                "(field_destination, record_destination, value_class_destination)"
+            )
+
+
+def _issue(location: str, root: Path) -> Destination:
+    return Destination(location, Path(root), _ISSUER)
+
+
+def _knowledge_path(store: StoreArg | None) -> Path:
+    res = merge_legacy(store, kind="knowledge_root")
+    return legacy_path(res, "knowledge_root")
+
+
+def _adapter_root(location: str, config: dict[str, Any] | None, knowledge_path: Path) -> Path:
+    adapters = available_adapters(config)
+    adapter = adapters.get(location)
+    if adapter is None:
+        raise StorageConfigError(
+            f"unknown storage location {location!r}; known locations: {sorted(adapters)}"
+        )
+    return adapter.resolve_root(knowledge_path)
+
+
+def record_destination(
+    store: StoreArg | None, config: dict[str, Any] | None, *, page_type: str
+) -> Destination:
+    """Where a whole record of *page_type* is kept.
+
+    *page_type* is a page type, or a class that ``storage.mapping`` names. With no
+    setting for it the default location answers, as :func:`resolve_adapter_for_class`
+    does.
+
+    Raises:
+        PlacementConflictError: two settings place the same thing apart.
+        StorageConfigError: a setting names an unknown location.
+    """
+    knowledge_path = _knowledge_path(store)
+    adapter = resolve_adapter_for_class(page_type, config)
+    return _issue(adapter.name, adapter.resolve_root(knowledge_path))
+
+
+def field_destination(
+    store: StoreArg | None, config: dict[str, Any] | None, *, uid: str, field: str
+) -> Destination | None:
+    """Where *field* of the entity *uid* goes; ``None`` when it stays on the page.
+
+    The page type of *uid* decides which rules apply; a uid with no page matches only a
+    rule for the field on every page type. See the module docstring for the order.
+
+    Raises:
+        DiscardedPlacement: a rule stores the field nowhere.
+        PlacementConflictError: two settings place the same thing apart.
+    """
+    page_type = _page_type_of(store, config, uid)
+    placed = placement_for(config, page_type=page_type, field=field)
+    if placed.stays_on_page:
+        return None
+    if placed.location is None:
+        raise DiscardedPlacement(placed.rule, f"field {field!r}")
+    return _issue(placed.location, _adapter_root(placed.location, config, _knowledge_path(store)))
+
+
+def value_class_destination(
+    store: StoreArg | None, config: dict[str, Any] | None, *, value_class: str
+) -> Destination | None:
+    """Where values of *value_class* found in text are kept; ``None`` when nothing places it.
+
+    The root is the directory under the location that holds that class's records, the
+    one value routing writes to. Fails closed on a location that takes part in the corpus.
+
+    Raises:
+        DiscardedPlacement: a rule stores the class nowhere.
+        SensitivityRoutingError: the location participates in the corpus.
+    """
+    placed = placement_for(config, value_class=value_class)
+    if placed.stays_on_page:
+        return None
+    if placed.location is None:
+        raise DiscardedPlacement(placed.rule, f"value class {value_class!r}")
+    value_routing = importlib.import_module("athenaeum.storage.value_routing")
+    root = value_routing._vault_root_for_class(value_class, config, _knowledge_path(store))
+    return _issue(placed.location, root)
+
+
+def _page_type_of(store: StoreArg | None, config: dict[str, Any] | None, uid: str) -> str | None:
+    """The ``type:`` of *uid*'s page, ``None`` when there is no page (or no type)."""
+    entity = importlib.import_module(_ENTITY_MODULE)
+    return entity.entity_page_type(store, config, uid) or None
+
+
+def put_record(dest: Destination, name: str, text: str) -> None:
+    """Write the page *name* in *dest* (replacing it atomically; the directory is created)."""
+    dir_view(_root(dest)).pages.put(name, text.encode("utf-8"))
+
+
+def move_record(dest: Destination, src: str, dst: str) -> None:
+    """Rename the file *src* to *dst* inside *dest* (a move: mode and bytes carry over)."""
+    dir_view(_root(dest)).files.move(src, dst)
+
+
+def remove_record(dest: Destination, name: str) -> bool:
+    """Remove the page *name* from *dest*; ``False`` when there was none."""
+    return dir_view(_root(dest)).pages.delete(name)
+
+
+def append_ledger(dest: Destination, relpath: str, line: str) -> None:
+    """Append one durable line to the file *relpath* under *dest*."""
+    dir_view(_root(dest)).files.append(relpath, line.encode("utf-8"))
+
+
+def _root(dest: Destination) -> Path:
+    if not isinstance(dest, Destination):
+        raise TypeError("a placement write takes a Destination issued by athenaeum.storage.place")
+    return dest.root
