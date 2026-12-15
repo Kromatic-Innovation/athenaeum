@@ -10,7 +10,7 @@ import pytest
 
 from athenaeum import pii
 from athenaeum.config import write_default_config
-from athenaeum.sensitivity_routing import SensitivityRoutingError, _vault_root_for_class
+from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
     StorageConfigError,
     configured_routes,
@@ -21,6 +21,7 @@ from athenaeum.storage import (
     routed_storage_mapping,
     surface_root_for_class,
 )
+from athenaeum.storage.value_routing import _vault_root_for_class
 
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}

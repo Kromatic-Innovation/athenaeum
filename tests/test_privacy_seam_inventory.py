@@ -25,8 +25,10 @@ SRC = REPO_ROOT / "src" / "athenaeum"
 DOC = REPO_ROOT / "docs" / "design" / "privacy-seam-inventory.md"
 
 #: The number of distinct citations in the inventory when it was written. A drop
-#: below it means rows were lost; adding rows does not need this raised.
-CITATION_FLOOR = 185
+#: below it means rows were lost; adding rows does not need this raised. Lowered from
+#: 185 when athenaeum#3523 removed the legacy screen: its nine symbols no longer exist,
+#: so their rows record them by name and cite the two storage entry points instead.
+CITATION_FLOOR = 178
 
 _CITATION = re.compile(r"src/athenaeum/([\w/]+)\.py:(\w+)")
 

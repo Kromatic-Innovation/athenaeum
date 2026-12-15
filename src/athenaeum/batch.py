@@ -126,7 +126,6 @@ from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content, load_r
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.self_resolving import flag_self_resolving_claims
-from athenaeum.sensitivity_routing import screen_raw_for_compile
 from athenaeum.storage import (
     BackendError,
     ReadOnlySurfaceError,
@@ -138,6 +137,7 @@ from athenaeum.storage import (
     note_vault_page,
     refuse_read_only_write,
     remove_file,
+    screen_raw_for_read,
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import (
@@ -1397,7 +1397,7 @@ def process_batch_run(
             # (free-text value routing, then dropping fields a `to: []` rule
             # discards), before any tier reads the raw. A routing error
             # propagates to the handler below and leaves the raw on disk.
-            screen_raw_for_compile(raw, config=config, knowledge_root=wiki_dir.parent)
+            screen_raw_for_read(raw, config=config, knowledge_root=wiki_dir.parent)
 
             # Issue athenaeum#2363: the never-ingest class gate, entity tier --
             # mirrors athenaeum.librarian.process_one's own check (the only
@@ -2985,7 +2985,7 @@ def _states_for_classify_handle(
         if knowledge_dir is not None:
             # athenaeum#3168: the raw is re-read from disk, so re-apply the
             # first-read screen the submitting run applied.
-            screen_raw_for_compile(raw, config=config, knowledge_root=knowledge_dir)
+            screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
         _discarded_types = discarded_page_types(config)
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             _rp_gate = gate_raw_content(

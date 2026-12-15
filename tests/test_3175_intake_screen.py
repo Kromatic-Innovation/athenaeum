@@ -15,13 +15,14 @@ from athenaeum import sensitivity
 from athenaeum.init import init_knowledge_dir
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import parse_frontmatter
-from athenaeum.sensitivity_routing import SensitivityRoutingError, screen_intake_content
+from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
     discard_counts,
     reset_discard_counts,
     write_raw_intake,
     write_raw_intake_screened,
 )
+from athenaeum.storage.value_routing import screen_note_for_intake
 
 ROUTED = "zz-routed-3175@example.invalid"
 DISCARDED = "zz-discarded-3175-token"
@@ -199,7 +200,7 @@ def test_no_rule_is_byte_identical_to_the_unscreened_path(
     )
     plain = write_raw_intake(tmp_path / "b", content)
     assert screened.read_bytes() == plain.read_bytes()
-    assert screen_intake_content(content, config=cfg, knowledge_root=tmp_path) == content
+    assert screen_note_for_intake(content, config=cfg, knowledge_root=tmp_path) == content
 
 
 def test_screened_entry_point_routes_for_any_caller(tmp_path: Path) -> None:

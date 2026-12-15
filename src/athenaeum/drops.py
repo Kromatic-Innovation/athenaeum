@@ -48,8 +48,8 @@ drop row is not the excluded surface, so a contact address must never land
 in it verbatim — this is the SAME mask an escalation uses to name an
 address a human can recognize without the full value ever reaching
 ``_pending_questions.md`` (issue athenaeum#2209). The excerpt is taken from
-``RawFile.content`` AFTER ``athenaeum.sensitivity_routing.
-route_sensitive_values`` has already run (every ``process_one`` caller runs
+``RawFile.content`` AFTER ``athenaeum.storage.value_routing.
+screen_raw_for_read`` has already run (every ``process_one`` caller runs
 it first, unconditionally, before any tier reads the body) — so a routed/
 redacted sensitive value is also never captured here.
 

@@ -30,9 +30,7 @@ from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content
 from athenaeum.run_summary_log import build_run_summary_ledger_record
 from athenaeum.sensitivity_routing import (
     SensitivityRoutingError,
-    _render_vault_record,
     refuse_unrouted_value_classes,
-    route_sensitive_values,
 )
 from athenaeum.storage import (
     configured_routes,
@@ -44,6 +42,8 @@ from athenaeum.storage import (
     route_for_sensitivity_class,
     routed_storage_mapping,
 )
+from athenaeum.storage.markers import render_vault_record
+from athenaeum.storage.value_routing import _route_values
 from tests.reader_support import reader_over
 from tests.storage.facade_support import resolve_record
 from tests.test_correspondent_contact_record import (
@@ -252,14 +252,14 @@ def test_batch_compile_discards_a_free_text_class(tmp_path: Path, content_reader
     assert discard_counts() == {"storage.routes[0]": 1}
 
 
-def test_screen_raw_for_compile_leaves_the_raw_file_on_disk_untouched(
+def test_screen_raw_for_read_leaves_the_raw_file_on_disk_untouched(
     tmp_path: Path, content_reader
 ) -> None:
-    from athenaeum.sensitivity_routing import screen_raw_for_compile
+    from athenaeum.storage.value_routing import screen_raw_for_read
 
     raw = _raw(tmp_path / "raw", "a.md", _FIELD_RAW, content_reader=content_reader)
     cfg = _cfg([{"page_type": "reference", "fields": ["ticket_secret"], "to": []}])
-    meta, _ = screen_raw_for_compile(raw, config=cfg, knowledge_root=tmp_path)
+    meta, _ = screen_raw_for_read(raw, config=cfg, knowledge_root=tmp_path)
     assert "ticket_secret" not in meta
     assert SENTINEL in raw.path.read_text(encoding="utf-8")
 
@@ -469,7 +469,7 @@ def _free_text_cfg(routes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def test_discarded_class_in_free_text_becomes_a_fixed_marker(tmp_path: Path) -> None:
     cfg = _free_text_cfg([{"sensitivity_class": "pii", "to": []}])
-    out = route_sensitive_values(
+    out = _route_values(
         raw_ref="raw/a.md",
         text=f"Mail {SENTINEL_EMAIL} now. Or {SENTINEL_EMAIL} again.",
         frontmatter={},
@@ -500,7 +500,7 @@ def test_routing_on_with_no_rule_is_refused_naming_the_rule_to_write(
     assert "to: []" in message
     # Not stored in the built-in excluded location, and not discarded.
     with pytest.raises(SensitivityRoutingError):
-        route_sensitive_values(
+        _route_values(
             raw_ref="raw/a.md",
             text=f"Mail {SENTINEL_EMAIL}",
             frontmatter={},
@@ -609,7 +609,7 @@ def test_run_summary_carries_one_counter_per_rule_and_no_value(
         ],
         sensitivity={"routing": {"enabled": True}},
     )
-    route_sensitive_values(
+    _route_values(
         raw_ref="raw/a.md",
         text=f"{SENTINEL_EMAIL} and {SENTINEL_EMAIL}",
         frontmatter={},
@@ -704,7 +704,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     # 4. free text
     k4 = tmp_path / "k4"
     k4.mkdir()
-    route_sensitive_values(
+    _route_values(
         raw_ref="raw/a.md",
         text=f"Mail {SENTINEL_EMAIL}",
         frontmatter={},
@@ -744,7 +744,7 @@ def test_legacy_record_in_the_excluded_location_resolves_with_no_rule(tmp_path: 
     vault = tmp_path / "excluded" / "sensitivity" / "pii"
     vault.mkdir(parents=True)
     (vault / f"{record_id}.md").write_text(
-        _render_vault_record(
+        render_vault_record(
             record_id=record_id,
             sensitivity_class="pii",
             source_ref="raw/a.md",
@@ -756,7 +756,7 @@ def test_legacy_record_in_the_excluded_location_resolves_with_no_rule(tmp_path: 
     assert resolved == SENTINEL_EMAIL
     # Writes stay refused.
     with pytest.raises(SensitivityRoutingError):
-        route_sensitive_values(
+        _route_values(
             raw_ref="raw/a.md",
             text=f"Mail {SENTINEL_EMAIL}",
             frontmatter={},

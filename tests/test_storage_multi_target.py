@@ -12,7 +12,7 @@ from athenaeum import doctor
 from athenaeum.corrections import process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.retire_targets import RetireRunReport, _erase_secondary_targets
-from athenaeum.sensitivity_routing import SensitivityRoutingError, _route_one
+from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.status import format_status, status
 from athenaeum.storage import (
     StorageConfigError,
@@ -23,6 +23,7 @@ from athenaeum.storage import (
     route_for,
     route_target_summary,
 )
+from athenaeum.storage.value_routing import _route_one
 from tests.reader_support import reader_over
 
 UID = "person-alex"
@@ -257,7 +258,7 @@ def test_a_routed_free_text_value_is_written_to_each_vault_and_rerun_is_idempote
         config=cfg,
         knowledge_root=tmp_path,
     )
-    import athenaeum.sensitivity_routing as sr
+    import athenaeum.storage.value_routing as sr
 
     real = sr.atomic_write_text
     failures = {"left": 1}

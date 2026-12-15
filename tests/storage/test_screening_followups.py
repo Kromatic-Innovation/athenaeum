@@ -19,7 +19,7 @@ import pytest
 from athenaeum import raw_screening, sensitivity_routing
 from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.sensitivity import SensitivityMatch, register_recognizer
-from athenaeum.storage import ledger_text
+from athenaeum.storage import ledger_text, value_routing
 from athenaeum.storage import screen as screen_mod
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.git import PushResult
@@ -432,7 +432,7 @@ def test_the_facade_passes_the_legacy_frontmatter_to_a_recogniser(
 ) -> None:
     cfg = parity_config()
     note = "---\ntype: note\nflag: secret\n---\nbody text\n"
-    legacy = sensitivity_routing.route_sensitive_values(
+    legacy = value_routing._route_values(
         raw_ref="raw:raw/a.md",
         text="body text\n",
         frontmatter={"type": "note", "flag": "secret"},
@@ -456,7 +456,7 @@ def test_an_unrouted_class_is_refused_up_front_even_with_no_match(
         "sensitivity": {"routing": {"enabled": True}},
     }
     with pytest.raises(sensitivity_routing.SensitivityRoutingError):
-        sensitivity_routing.route_sensitive_values(
+        value_routing._route_values(
             raw_ref="r",
             text="nothing here\n",
             frontmatter=None,
