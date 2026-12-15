@@ -125,7 +125,6 @@ from athenaeum.progress import PhaseHeartbeat
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
-    StoreKey,
     content_reader_for,
     dir_view,
     load_config,
@@ -1345,16 +1344,8 @@ def _off_corpus_erasure_class_slugs(
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(res, "knowledge_root")
-    from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-
-    off_store = off_corpus_store(config, knowledge_path)
-    if off_store is None:
-        return set()
-    adapter = off_corpus_adapter(config)
-    assert adapter is not None  # off_corpus_store already returned non-None
     slugs: set[str] = set()
-    for meta in off_store.iter_meta(adapter.name):
-        stem = Path(meta.key.key).stem
+    for stem in storage.off_corpus_page_stems(config, knowledge_path):
         slugs.add(stem)
         if stem.startswith(AUTO_WIKI_PREFIX):
             slugs.add(stem[len(AUTO_WIKI_PREFIX) :])
@@ -1379,19 +1370,19 @@ def _route_merged_entry_write(
     (:func:`athenaeum.erasure.classify_inference_taint`) — "a paraphrase in
     git is the same leak as a quote" (that function's docstring).
 
-    **Reversible default (issue athenaeum#1116).** When off-corpus IS
-    configured, a tainted page is written there instead of under
-    ``wiki_root`` and this function returns ``None`` — nothing lands in the
-    ordinary corpus. When off-corpus is NOT configured, there is nothing to
-    route to; hard-failing every deployment that has not configured
-    off-corpus would be worse than the gap this issue closes, so the page
-    still lands in the ordinary corpus exactly as it did before this
-    wiring, but a structured, greppable WARNING names the taint and the
-    page so the gap is visible in logs instead of silent. This default is
-    reversible — revisit if review prefers a hard failure instead.
+    **Refusal (operator ruling, athenaeum#3526).** When off-corpus IS configured,
+    a tainted page is written there instead of under ``wiki_root`` and this
+    function returns ``None`` -- nothing lands in the ordinary corpus. When it is
+    NOT configured the page is refused: the storage seam raises
+    :class:`athenaeum.storage.ErasureRouteRefused`, nothing is written, and the
+    caller reports it. The earlier fallback (write to the ordinary corpus with an
+    ``erasure-taint-not-routed`` warning) is removed. The choice of location is the
+    seam's (:func:`athenaeum.storage.route_erasure_class_write`), not this writer's.
 
     Returns the path written under ``wiki_root``, or ``None`` when the page
-    was routed off-corpus instead (so callers can log accordingly).
+    was routed off-corpus instead (so callers can log accordingly). Raises
+    :class:`athenaeum.storage.ErasureRouteRefused` for a tainted page with
+    off-corpus unconfigured.
     """
     from athenaeum.erasure import classify_inference_taint
 
@@ -1403,35 +1394,24 @@ def _route_merged_entry_write(
     tainted = classify_inference_taint(text, erasure_class_slugs=erasure_class_slugs)
     if tainted:
         basis_slugs = sorted({basis for block in tainted for basis in block.basis})
-        from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-
-        off_store = off_corpus_store(config, knowledge_path)
-        if off_store is not None:
-            adapter = off_corpus_adapter(config)
-            assert adapter is not None  # off_corpus_store already returned non-None
-            off_store.put(
-                StoreKey(surface=adapter.name, key=entry.filename), text.encode("utf-8")
-            )
-            # Propagate within this same run: a later entry's basis may cite
-            # THIS entry, and it must see it as erasure-class too.
-            erasure_class_slugs.add(entry.topic_slug)
-            log.info(
-                "merge: routed %s off-corpus (athenaeum#1116 AC1 - %d inference "
-                "block(s) derived from erasure-class basis %s)",
-                entry.filename,
-                len(tainted),
-                basis_slugs,
-            )
-            return None
-        log.warning(
-            "erasure-taint-not-routed: %s carries %d inference block(s) derived "
-            "from erasure-class basis %s but no off-corpus surface is configured "
-            "(off_corpus.enabled=false) - writing to the ordinary corpus "
-            "(athenaeum#1116)",
+        storage.route_erasure_class_write(
+            config,
+            knowledge_path,
+            entry.filename,
+            text.encode("utf-8"),
+            subject=f"compiled page {entry.filename} (erasure-class basis {basis_slugs})",
+        )
+        # Propagate within this same run: a later entry's basis may cite
+        # THIS entry, and it must see it as erasure-class too.
+        erasure_class_slugs.add(entry.topic_slug)
+        log.info(
+            "merge: routed %s off-corpus (athenaeum#1116 AC1 - %d inference "
+            "block(s) derived from erasure-class basis %s)",
             entry.filename,
             len(tainted),
             basis_slugs,
         )
+        return None
 
     page_path = wiki_root / entry.filename
     # Issue athenaeum#2621: a compiled entry never lands on a read-only surface.
@@ -1490,7 +1470,8 @@ def merge_clusters_to_wiki(
         out_stats: Issue athenaeum#464 (slice E of athenaeum#460). Optional mutable out-param
             (mirrors :func:`athenaeum.librarian._compile_auto_memory`'s
             ``out_delta_taken`` convention). When given, populated immediately
-            before return with ``entries_merged`` (``len(entries)``) so the
+            before return with ``entries_merged`` (the entries written under the wiki
+            root; every entry on a dry run) so the
             run-level profile summary (athenaeum#464) can thread this counter up
             without recomputing it. Issue athenaeum#1256 retired the other nine
             keys this used to carry (``haiku_calls``, ``resolve_calls``,
@@ -1509,7 +1490,12 @@ def merge_clusters_to_wiki(
             ``~/.claude/projects``; inject a temp dir in tests.
 
     Returns:
-        The list of :class:`MergedWikiEntry` records in cluster-file order.
+        The list of :class:`MergedWikiEntry` records in cluster-file order. A real run
+        returns only the entries written under the wiki root: one refused, or routed
+        off-corpus, because it derives from erasure-class basis (athenaeum#3526) is not
+        in the wiki, so the retire pass that takes this list never moves its raw into
+        ``wiki/``. ``out_stats`` counts them (``erasure_refused``,
+        ``erasure_routed_off_corpus``). A dry run returns every entry it would build.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(res, "knowledge_root")
@@ -1664,16 +1650,33 @@ def merge_clusters_to_wiki(
         # basis is checked against, seeded from current off-corpus store
         # membership and grown in-run as entries get routed off-corpus below.
         erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, knowledge_path)
+        refused = 0
+        # Only the entries now under ``wiki_root``: a refused or off-corpus-routed entry is
+        # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
+        # handed, so handing it one that was not written would put that page into ``wiki/``.
+        written: list[MergedWikiEntry] = []
         for entry in entries:
             text = render_merged_entry(entry)
-            page_path = _route_merged_entry_write(
-                entry,
-                text,
-                store=knowledge_path,
-                wiki_root=wiki_root,
-                config=resolved_config,
-                erasure_class_slugs=erasure_class_slugs,
-            )
+            try:
+                page_path = _route_merged_entry_write(
+                    entry,
+                    text,
+                    store=knowledge_path,
+                    wiki_root=wiki_root,
+                    config=resolved_config,
+                    erasure_class_slugs=erasure_class_slugs,
+                )
+            except storage.ErasureRouteRefused as exc:
+                # Refused per page (athenaeum#3526): nothing was written for it, the rest
+                # of the run goes on, and the refusal is counted and logged.
+                refused += 1
+                # A later entry that cites this one is derived from it too.
+                erasure_class_slugs.add(entry.topic_slug)
+                log.error("merge: %s: %s", entry.filename, exc)
+                write_heartbeat.tick(entry.cluster_id or entry.topic_slug, error=1)
+                continue
+            if page_path is not None:
+                written.append(entry)
             log.info(
                 "merge: wrote %s (cluster %s, %d source(s)) "
                 "[write-before-detect retired, athenaeum#1256]",
@@ -1683,6 +1686,9 @@ def merge_clusters_to_wiki(
             )
             write_heartbeat.tick(entry.cluster_id or entry.topic_slug, compiled=1)
         write_heartbeat.done()
+        if out_stats is not None:
+            out_stats["erasure_refused"] = refused
+            out_stats["erasure_routed_off_corpus"] = len(entries) - len(written) - refused
 
     if dry_run:
         for entry in entries:
@@ -1697,9 +1703,10 @@ def merge_clusters_to_wiki(
         return entries
 
     if out_stats is not None:
-        out_stats.update({"entries_merged": len(entries)})
+        # Pages written under the wiki root: a refused or off-corpus-routed page is not one.
+        out_stats.update({"entries_merged": len(written)})
 
-    return entries
+    return written
 
 
 def compile_as_of(

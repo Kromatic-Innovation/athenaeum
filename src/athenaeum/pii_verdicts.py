@@ -91,7 +91,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.off_corpus import OffCorpusConfigError, append_verdict_off_corpus, off_corpus_root
+from athenaeum.off_corpus import OffCorpusConfigError, off_corpus_root
 from athenaeum.pii_classification_decision import (
     CLASS_IS_PII,
     NOT_PII_CLASSES,
@@ -233,15 +233,13 @@ def record_is_pii(
             "knowledge_root",
         )
         try:
-            root = off_corpus_root(config, kroot)
+            storage.append_erasure_class_verdict(config, kroot, entry.to_dict(), at=entry.at)
         except OffCorpusConfigError:
-            root = None
-        if root is not None:
-            try:
-                append_verdict_off_corpus(config, kroot, entry.to_dict(), at=entry.at)
-            except Exception:  # noqa: BLE001 - never-raise contract; reported via error_code
-                return {"ok": False, "error_code": "off_corpus_write_failed", "pair": None}
-            return {"ok": True, "error_code": None, "pair": pair_key}
+            # Off-corpus unconfigured or misconfigured: the seam refuses (athenaeum#3526).
+            return {"ok": False, "error_code": "erasure_class_refused", "pair": None}
+        except Exception:  # noqa: BLE001 - never-raise contract; reported via error_code
+            return {"ok": False, "error_code": "off_corpus_write_failed", "pair": None}
+        return {"ok": True, "error_code": None, "pair": pair_key}
 
     return {"ok": False, "error_code": "erasure_class_refused", "pair": None}
 

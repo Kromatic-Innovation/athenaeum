@@ -1446,7 +1446,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=(),
         private=True,
         owners=(
-            "off_corpus.py:LEDGER_DIRNAME",
+            "storage/off_corpus_route.py:LEDGER_DIRNAME",
         ),
     ),
     ArtifactDeclaration(

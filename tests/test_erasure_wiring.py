@@ -306,43 +306,45 @@ class TestAC2AnswersLaneClassification:
         text = answer_files[0].read_text(encoding="utf-8")
         assert "source: pending_question_answer\n" in text
 
-    def test_off_corpus_not_configured_still_stamps_provenance_with_warning(
+    def test_off_corpus_not_configured_refuses_and_leaves_the_answer_pending(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """Operator ruling (athenaeum#3526): refuse, never write to ordinary raw intake.
+
+        The answer is not lost: its block stays in the pending file, unarchived, and
+        the run reports the refusal.
+        """
         import logging
+
+        from athenaeum.answers import IngestAnswersReport
 
         knowledge_root = tmp_path / "knowledge"
         raw_root = knowledge_root / "raw"
         raw_root.mkdir(parents=True)
-        # Issue athenaeum#1804: the source ref must resolve, or this non-empty
-        # -answer/detector-raised block is now HELD instead of archived —
-        # this test is about the off-corpus-not-configured warning, not the
-        # hold path.
         (raw_root / "recall-offcorpus:jane-doe").write_text(
             "Jane Doe off-corpus recall.\n", encoding="utf-8"
         )
         pending_path = knowledge_root / "wiki" / "_pending_questions.md"
         pending_path.parent.mkdir(parents=True)
-        pending_path.write_text(
-            "# Pending Questions\n\n" + _answered_block(source="recall-offcorpus:jane-doe"),
-            encoding="utf-8",
+        pending_text = "# Pending Questions\n\n" + _answered_block(
+            source="recall-offcorpus:jane-doe"
         )
+        pending_path.write_text(pending_text, encoding="utf-8")
 
-        with caplog.at_level(logging.WARNING, logger="athenaeum.answers"):
-            count = ingest_answers(pending_path, raw_root)
-        assert count == 1
+        report = IngestAnswersReport()
+        with caplog.at_level(logging.ERROR, logger="athenaeum.answers"):
+            count = ingest_answers(pending_path, raw_root, report=report)
 
-        answer_files = list((raw_root / "answers").glob("*.md"))
-        assert len(answer_files) == 1, (
-            "reversible default (issue athenaeum#1116): no off-corpus surface "
-            "configured -> the answer still lands in the ordinary raw intake tree"
+        assert count == 0, "a refused answer is not ingested"
+        assert report.erasure_refused == 1
+        assert list((raw_root / "answers").rglob("*")) == []
+        assert list(knowledge_root.rglob("*.md")) == [pending_path], (
+            "nothing about the answer landed in the corpus or raw intake"
         )
-        text = answer_files[0].read_text(encoding="utf-8")
-        assert "source: recall-offcorpus:jane-doe" in text, (
-            "provenance is stamped regardless of whether routing was possible "
-            "-- never re-guessed from content"
+        assert "Confirmed: yes, still active." in pending_path.read_text(encoding="utf-8"), (
+            "the answered block stays pending, not archived"
         )
-        assert any("erasure-taint-not-routed" in rec.message for rec in caplog.records)
+        assert any("erasure-class write refused" in rec.message for rec in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -455,10 +457,70 @@ class TestAC3RetentionPackAuthority:
         assert len(report.kill) == 1
         assert report.kill[0].path.name == "status-monday.md"
 
-    def test_off_corpus_not_configured_falls_back_to_valid_until_logic_with_warning(
+    def test_off_corpus_not_configured_refuses_an_erasure_class_page(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """Operator ruling (athenaeum#3526): refuse, never fall back to the valid_until sweep."""
         import logging
+
+        knowledge_root = tmp_path / "knowledge"
+        wiki = knowledge_root / "wiki"
+        wiki.mkdir(parents=True)
+        # Expired, so the old fallback would have archived the page into git history.
+        (wiki / "subject-status.md").write_text(
+            _page(
+                name="Subject status",
+                bucket="daily",
+                valid_until="2020-01-01",
+                memory_class="entity",
+                data_class="pii",
+                body="Erasure-class and expired.",
+            ),
+            encoding="utf-8",
+        )
+        _git_init(knowledge_root)
+
+        with caplog.at_level(logging.ERROR, logger="athenaeum.decay_sweep"):
+            report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=None)
+
+        assert report.routed_off_corpus == []
+        assert report.kill == [], "an erasure-class page is not archived as an ordinary expiry"
+        assert [p.name for p, _ in report.refused] == ["subject-status.md"]
+        assert report.errors == [], "a standing refusal is not an error: it must not fail the run"
+        assert (wiki / "subject-status.md").exists()
+        assert any("erasure-class-refused" in rec.message for rec in caplog.records)
+
+    def test_page_without_data_class_is_unchanged_when_off_corpus_is_not_configured(
+        self, tmp_path: Path
+    ) -> None:
+        knowledge_root = tmp_path / "knowledge"
+        wiki = knowledge_root / "wiki"
+        wiki.mkdir(parents=True)
+        (wiki / "plain.md").write_text(
+            _page(
+                name="Plain",
+                bucket="daily",
+                valid_until="2020-01-01",
+                memory_class=None,
+                data_class=None,
+                body="Ordinary and expired.",
+            ),
+            encoding="utf-8",
+        )
+        _git_init(knowledge_root)
+
+        report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=None)
+
+        assert report.errors == []
+        assert [c.path.name for c in report.kill] == ["plain.md"]
+
+    def test_a_refused_page_is_printed_and_does_not_fail_the_decay_command(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A standing refusal is listed, not an error: exit 0 and the run is not skipped."""
+        import argparse
+
+        from athenaeum._cmd_decay import cmd_decay_sweep
 
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
@@ -470,20 +532,17 @@ class TestAC3RetentionPackAuthority:
                 valid_until="2099-01-01",
                 memory_class="entity",
                 data_class="pii",
-                body="Not yet expired.",
+                body="Erasure-class.",
             ),
             encoding="utf-8",
         )
         _git_init(knowledge_root)
 
-        with caplog.at_level(logging.WARNING, logger="athenaeum.decay_sweep"):
-            report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=None)
-
-        assert report.routed_off_corpus == []
-        assert report.kill == []
-        assert len(report.retained) == 1, (
-            "reversible default (issue athenaeum#1116): no off-corpus surface "
-            "configured -> falls back to the original bucket:daily/valid_until "
-            "logic byte-identically (not-yet-expired -> retained)"
+        code = cmd_decay_sweep(
+            argparse.Namespace(path=knowledge_root, apply=False, as_of=None)
         )
-        assert any("erasure-taint-not-routed" in rec.message for rec in caplog.records)
+
+        out = capsys.readouterr()
+        assert code == 0
+        assert "REFUSED" in out.out and "subject-status.md" in out.out
+        assert "ERR" not in out.err

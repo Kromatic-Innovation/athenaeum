@@ -384,6 +384,7 @@ wb09-retire-erasure,tests/test_erasure.py
 wb09-retire-erasure,tests/test_erasure_key_path_guards.py
 wb09-retire-erasure,tests/test_erasure_key_source.py
 wb09-retire-erasure,tests/test_erasure_key_sources_external.py
+wb09-retire-erasure,tests/test_erasure_refusal.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py
@@ -532,6 +533,7 @@ wb11-fold-repair,tests/test_name_structure_rejoin_bound.py
 wb14-intake,tests/test_native_memory_source_recovery.py
 wx-shared,tests/test_network_guard.py
 wb14-intake,tests/test_never_ingest.py
+wx-shared,tests/test_no_caller_side_routing.py
 wx-shared,tests/test_no_external_adapters_citation.py
 wx-shared,tests/test_no_triplicated_helpers.py
 wb08-corrections,tests/test_note_corrections.py

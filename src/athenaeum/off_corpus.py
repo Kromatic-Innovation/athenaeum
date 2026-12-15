@@ -82,47 +82,33 @@ never form an import cycle.
 
 from __future__ import annotations
 
-import json
 import logging
-from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
 from athenaeum import storage
-from athenaeum.config import (
-    resolve_off_corpus_adapter_name,
-    resolve_off_corpus_enabled,
-)
-from athenaeum.storage import (
-    FilesystemStore,
+from athenaeum.storage import (  # noqa: F401  (the first three are this module's public names)
+    LEDGER_DIRNAME,
+    ErasureRouteRefused,
+    OffCorpusConfigError,
     Ref,
     StorageAdapter,
     Store,
     StoreKey,
-    available_adapters,
+    append_erasure_class_verdict,
     forget_undo,
-    local,
+    off_corpus_adapter_for,
+    off_corpus_root_for,
+    off_corpus_store_for,
 )
 
 log = logging.getLogger(__name__)
-
-
-class OffCorpusConfigError(ValueError):
-    """Raised when ``off_corpus.*`` config is missing, unknown, or names a
-    surface that resolves inside the git working tree (D6: fail closed,
-    loudly — mirrors :class:`athenaeum.storage.StorageConfigError`)."""
 
 
 #: Cache-dir subdirectory the off-corpus FTS5 db + vector collection live
 #: under — a sibling of the main corpus index, never git-tracked (see
 #: module docstring).
 _OFF_CORPUS_CACHE_SUBDIR = "off-corpus"
-
-#: Ledger-shard directory name, mirroring :data:`athenaeum.verdicts.LEDGER_DIRNAME`
-#: (the in-git ledger's own directory name) so the two shards are
-#: recognizable as the same concept at two locations, never confusable as
-#: two different concepts.
-LEDGER_DIRNAME = "_verdicts"
 
 
 def off_corpus_adapter(config: dict[str, Any] | None) -> StorageAdapter | None:
@@ -136,24 +122,7 @@ def off_corpus_adapter(config: dict[str, Any] | None) -> StorageAdapter | None:
     ``storage.adapters``/``storage.mapping`` does not know about — never a
     silent fallback (D6).
     """
-    if not resolve_off_corpus_enabled(config):
-        return None
-    name = resolve_off_corpus_adapter_name(config)
-    if not name:
-        raise OffCorpusConfigError(
-            "off_corpus.enabled is true but off_corpus.adapter names no "
-            "storage.adapters entry — set off_corpus.adapter to the name of "
-            "the storage.adapters surface that backs the off-corpus store "
-            "(see docs/reference/configuration.md 'Off-corpus store')"
-        )
-    adapters = available_adapters(config)
-    adapter = adapters.get(name)
-    if adapter is None:
-        raise OffCorpusConfigError(
-            f"off_corpus.adapter names unknown storage adapter {name!r}; "
-            f"known adapters: {sorted(adapters)}"
-        )
-    return adapter
+    return off_corpus_adapter_for(config)
 
 
 def off_corpus_root(
@@ -174,21 +143,7 @@ def off_corpus_root(
         storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
         "knowledge_root",
     )
-    adapter = off_corpus_adapter(config)
-    if adapter is None:
-        return None
-    resolved_knowledge_root = local.probe(Path(knowledge_dir)).resolved
-    root = local.probe(adapter.resolve_root(resolved_knowledge_root)).resolved
-    if root == resolved_knowledge_root or resolved_knowledge_root in root.parents:
-        raise OffCorpusConfigError(
-            f"off_corpus adapter {adapter.name!r} surface_root {root} resolves "
-            f"inside knowledge_root {resolved_knowledge_root} — an off-corpus "
-            "surface must live OUTSIDE the git working tree for a delete to be "
-            "a true erasure (docs/extending/whole-store-adapter-design.md §4.4/§8); set "
-            "storage.adapters.<name>.surface_root to an absolute path outside "
-            "the knowledge root"
-        )
-    return root
+    return off_corpus_root_for(config, knowledge_dir)
 
 
 def off_corpus_store(
@@ -209,12 +164,7 @@ def off_corpus_store(
         storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
         "knowledge_root",
     )
-    adapter = off_corpus_adapter(config)
-    if adapter is None:
-        return None
-    root = off_corpus_root(config, knowledge_dir)
-    assert root is not None  # off_corpus_adapter already returned non-None
-    return FilesystemStore(root, {adapter.name: root})
+    return off_corpus_store_for(config, knowledge_dir)
 
 
 def off_corpus_cache_dir(cache_dir: Path) -> Path:
@@ -448,21 +398,4 @@ def append_verdict_off_corpus(
         storage.merge_legacy(knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root),
         "knowledge_root",
     )
-    adapter = off_corpus_adapter(config)
-    if adapter is None:
-        raise OffCorpusConfigError("off_corpus is not enabled/configured")
-    month = (at or date.today().isoformat())[:7]
-    line = json.dumps(entry_dict, separators=(",", ":")) + "\n"
-    if store is not None:
-        off_corpus_root(config, knowledge_dir)
-        store.pages.append(
-            f"{LEDGER_DIRNAME}/{month}.jsonl", line.encode("utf-8"), location=adapter.name
-        )
-    else:
-        legacy = off_corpus_store(config, knowledge_dir)
-        assert legacy is not None
-        key = StoreKey(surface=adapter.name, key=f"{LEDGER_DIRNAME}/{month}.jsonl")
-        legacy.append(key, line.encode("utf-8"))
-    root = off_corpus_root(config, knowledge_dir)
-    assert root is not None
-    return root / LEDGER_DIRNAME / f"{month}.jsonl"
+    return append_erasure_class_verdict(config, knowledge_dir, entry_dict, at=at, facade=store)

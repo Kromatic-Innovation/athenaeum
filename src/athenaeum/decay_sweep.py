@@ -109,7 +109,6 @@ from athenaeum.storage import (
     BackendKeyError,
     HistoryError,
     Repository,
-    StoreKey,
     dir_view,
     has_repository,
     local,
@@ -236,6 +235,11 @@ class SweepReport:
     #: Pages an ``always`` relevance-policy rule protects (athenaeum#3152):
     #: skipped, neither archived nor routed off-corpus. ``(path, rule label)``.
     protected: list[tuple[Path, str]] = field(default_factory=list)
+    #: Erasure-class pages refused because no off-corpus surface is configured
+    #: (athenaeum#3526): neither swept, archived nor routed. ``(path, reason)``.
+    #: Kept apart from ``errors`` so a standing refusal does not fail every run or skip
+    #: the recall-index rebuild; the CLI prints the list.
+    refused: list[tuple[Path, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -329,19 +333,19 @@ def build_sweep_report(
     through to the existing ``valid_until_expired`` check unchanged, same as
     a page with no ``data_class`` at all.
 
-    Requires a real off-corpus surface to route to
-    (:func:`athenaeum.off_corpus.off_corpus_store` against *knowledge_root*,
-    default the parent of the wiki directory, and *config*) — when none is configured
-    (the common case today), pack consultation is skipped entirely and this
-    function's behavior is BYTE-IDENTICAL to before this issue: no existing
-    write path stamps ``data_class`` yet, so this gate does not fire on any
-    corpus produced by shipped code regardless.
+    **Refusal (operator ruling, athenaeum#3526).** Routing needs a real off-corpus
+    surface (:func:`athenaeum.storage.off_corpus_configured` against
+    *knowledge_root*, default the parent of the wiki directory, and *config*).
+    When none is configured, an erasure-class page is refused: it is not swept,
+    not archived and not routed, it stays where it is, and ``report.refused``
+    names it (not ``report.errors``, so it does not fail the run).
+    It used to fall back to the ``valid_until`` logic, which archived an
+    erasure-class page into git history. A page the pack does not call
+    erasure-class is unaffected, configured or not.
 
     Makes ZERO LLM calls — no ``client``/model parameter exists on this
     function to make one with (see module docstring).
     """
-    from athenaeum.off_corpus import off_corpus_store
-
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     if knowledge_root is not None:
@@ -349,7 +353,7 @@ def build_sweep_report(
         kroot = storage.legacy_path(kres, "knowledge_root")
     else:
         kroot = wiki_path.parent
-    off_corpus_configured = off_corpus_store(config, kroot) is not None
+    off_corpus_configured = storage.off_corpus_configured(config, kroot)
 
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
@@ -384,19 +388,41 @@ def build_sweep_report(
 
         memory_class = meta.get("memory_class")
         data_class = meta.get("data_class")
-        if off_corpus_configured and isinstance(memory_class, str) and isinstance(
-            data_class, str
-        ):
+        if isinstance(memory_class, str) and isinstance(data_class, str):
             from athenaeum.erasure import (
+                RetentionPackError,
                 reconcile_bucket_daily_with_pack,
                 resolve_active_retention_pack,
             )
 
-            pack = resolve_active_retention_pack(config)
+            try:
+                pack = resolve_active_retention_pack(config)
+            except RetentionPackError as exc:
+                if off_corpus_configured:
+                    raise
+                # Nothing can be classified, so nothing erasure-class may be swept
+                # or archived as ordinary: retained, reported (athenaeum#3526).
+                report.refused.append(
+                    (path, f"retention pack unusable - retained for safety: {exc}")
+                )
+                continue
             rule = reconcile_bucket_daily_with_pack(
                 memory_class=memory_class, data_class=data_class, pack=pack
             )
             if rule.is_erasure_class():
+                if not off_corpus_configured:
+                    # Operator ruling (athenaeum#3526): refuse. An erasure-class page
+                    # with no off-corpus location is neither routed nor swept: it
+                    # stays where it is and the refusal is reported.
+                    msg = (
+                        f"{path.name}: erasure-class (memory_class={memory_class!r}, "
+                        f"data_class={data_class!r}, retention pack {pack.name!r}: "
+                        f"{rule.action}) but no off-corpus surface is configured "
+                        "(off_corpus.enabled=false) - refused, not swept"
+                    )
+                    log.error("erasure-class-refused: %s", msg)
+                    report.refused.append((path, msg.split(": ", 1)[1]))
+                    continue
                 report.routed_off_corpus.append(
                     SweepCandidate(
                         path,
@@ -411,17 +437,6 @@ def build_sweep_report(
                     )
                 )
                 continue
-        elif not off_corpus_configured and isinstance(memory_class, str) and isinstance(
-            data_class, str
-        ):
-            log.warning(
-                "erasure-taint-not-routed: %s carries memory_class=%r data_class=%r "
-                "but no off-corpus surface is configured (off_corpus.enabled=false) "
-                "- falling back to bucket:daily/valid_until sweep logic (athenaeum#1116)",
-                path.name,
-                memory_class,
-                data_class,
-            )
 
         if valid_until_expired(meta, as_of):
             raw_valid_until = meta.get("valid_until")
@@ -667,21 +682,17 @@ def _apply_off_corpus_routing(
     if not report.routed_off_corpus:
         return
 
-    from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     knowledge_path = storage.legacy_path(res, "knowledge_root")
-    off_store = off_corpus_store(config, knowledge_path)
-    if off_store is None:
+    if not storage.off_corpus_configured(config, knowledge_path):
         # Config changed between build_sweep_report and apply_sweep (or a
         # caller built the report by hand) — refuse rather than doing
-        # anything destructive with nowhere to route to.
+        # anything destructive with nowhere to route to (athenaeum#3526: the
+        # refusal is the rule; the page stays in the corpus, reported).
         msg = "off-corpus surface not configured at apply time - not routing"
-        log.warning("decay-sweep: %s", msg)
+        log.error("decay-sweep: %s", msg)
         report.errors.append(msg)
         return
-    adapter = off_corpus_adapter(config)
-    assert adapter is not None  # off_corpus_store already returned non-None
 
     repo = _repository_at(knowledge_path)
     if repo is None:
@@ -749,7 +760,9 @@ def _apply_off_corpus_routing(
         return
     rel_paths = [rel for _, rel in pairs]
     for rel in rel_paths:
-        off_store.put(StoreKey(surface=adapter.name, key=rel), contents[rel])
+        storage.route_erasure_class_write(
+            config, knowledge_path, rel, contents[rel], subject=f"erasure-class page {rel}"
+        )
 
     # Ledger write BEFORE removal from the ordinary corpus (same fail-closed
     # ordering as the kill-list flow's issue athenaeum#969 AC1 discipline).
