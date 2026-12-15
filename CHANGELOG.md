@@ -366,6 +366,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `athenaeum.pending_merges.write_pending_merge` takes an optional `store` keyword: the store whose wiki holds the ledger. With it, the write-kind classification reads the wiki through the store; without it, the call is as before (athenaeum#3919).
 - Separately held stores sign what they write and check what arrives
   (`athenaeum.access.arrival`, athenaeum#3300). Only a store whose block in the local `access:`
   policy says `held: true` is affected. Such a store gets a `signed` block on every raw item it

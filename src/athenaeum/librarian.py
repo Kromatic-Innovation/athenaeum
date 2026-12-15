@@ -16234,19 +16234,33 @@ def session_end(
     caller's responsibility — the CLI wrapper holds the run lock across both
     steps.
     """
+    # athenaeum#3919: stores in, stores on -- the composition hands the steps the stores it
+    # was given; it falls back to the directories only for a caller that gave paths.
+    stores = (raw_store, wiki_store, store)
+    if all(isinstance(each, _storage.StorageFacade) for each in stores):
+        ingest_roots: dict[str, Any] = {
+            "raw_store": raw_store,
+            "wiki_store": wiki_store,
+            "store": store,
+        }
+        reindex_roots: dict[str, Any] = {"store": store, "wiki_store": wiki_store}
+    else:
+        ingest_roots = reindex_roots = {}
     raw_root = _root_arg(raw_store, raw_root, "raw_root", default=DEFAULT_RAW_ROOT)
     wiki_root = _root_arg(wiki_store, wiki_root, "wiki_root", default=DEFAULT_WIKI_ROOT)
     knowledge_root = _root_arg(
         store, knowledge_root, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    would_change_roots = (store, wiki_store) if reindex_roots else (knowledge_root, wiki_root)
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
 
     ingest_result = ingest(
-        raw_root=raw_root,
-        wiki_root=wiki_root,
-        knowledge_root=knowledge_root,
+        **(
+            ingest_roots
+            or {"raw_root": raw_root, "wiki_root": wiki_root, "knowledge_root": knowledge_root}
+        ),
         incremental=incremental,
         session=session,
         cache_dir=cache_dir,
@@ -16307,8 +16321,8 @@ def session_end(
     should_reindex = gate_open and compile_ran
     if gate_open and not compile_ran:
         reindex_would_change = _reindex_would_change(
-            knowledge_root,
-            wiki_root,
+            would_change_roots[0],
+            would_change_roots[1],
             cache_dir=cache_dir,
             config=config,
             backend=backend,
@@ -16341,8 +16355,7 @@ def session_end(
         sys.stderr.flush()
         try:
             backend_name, reindex_pages = reindex(
-                knowledge_root=knowledge_root,
-                wiki_root=wiki_root,
+                **(reindex_roots or {"knowledge_root": knowledge_root, "wiki_root": wiki_root}),
                 cache_dir=cache_dir,
                 config=config,
                 backend=backend,
@@ -16364,8 +16377,8 @@ def session_end(
         # WOULD touch via a manifest hash-diff (the SAME delta reindex applies)
         # WITHOUT opening chromadb or loading any embedding model.
         reindex_would_change = _reindex_would_change(
-            knowledge_root,
-            wiki_root,
+            would_change_roots[0],
+            would_change_roots[1],
             cache_dir=cache_dir,
             config=config,
             backend=backend,

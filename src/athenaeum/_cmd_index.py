@@ -593,6 +593,19 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # athenaeum#3919: the pull and the index builds read the store, not the folder. An
+    # as-of rewind never opened one and still does not; a store that cannot be opened
+    # leaves the folder as it was: the pull is skipped and the last good copy indexed.
+    store: Any = None
+    if getattr(args, "as_of", None) is None:
+        try:
+            store = facade_for(knowledge_root, cfg)
+        except Exception as exc:  # noqa: BLE001 -- the pull step's own rule: never fatal
+            print(
+                f"[warn] could not open the store ({exc}); skipping the pull of "
+                "read-only surfaces and indexing the last good copy.",
+                file=sys.stderr,
+            )
     if args.backend is not None:
         backend = args.backend
     else:
@@ -603,10 +616,10 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#2621: pull read-only mounts before building; a failed
     # pull is reported and the last good copy is indexed.
-    if getattr(args, "as_of", None) is None:
+    if store is not None:
         from athenaeum.librarian import pull_read_only_surfaces
 
-        for _surface, _ok in pull_read_only_surfaces(knowledge_root, cfg).items():
+        for _surface, _ok in pull_read_only_surfaces(store, cfg).items():
             if not _ok:
                 print(
                     f"[warn] pull of read-only surface {_surface!r} failed; "
@@ -657,7 +670,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
             if backend == "vector":
                 try:
                     count = build_vector_index(
-                        wiki_root,
+                        store or wiki_root,
                         cache_dir,
                         indexed_roots=indexed_roots,
                         incremental=incremental,
@@ -695,14 +708,14 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                         f"(wiki + {len(indexed_roots)} extra root(s))"
                     )
                     _rebuild_off_corpus_index_if_live(
-                        cfg, knowledge_root, cache_dir, as_of, incremental
+                        cfg, store or knowledge_root, cache_dir, as_of, incremental
                     )
                     _reindex_summary(command, backend, mode, count, t0, 0)
                     return 0
 
             if backend == "fts5":
                 count = build_fts5_index(
-                    wiki_root,
+                    store or wiki_root,
                     cache_dir,
                     indexed_roots=indexed_roots,
                     incremental=incremental,
@@ -713,7 +726,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, knowledge_root, cache_dir, as_of, incremental
+                    cfg, store or knowledge_root, cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
@@ -1308,7 +1321,6 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     knowledge_root = (
         local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
     )
-    raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
     incremental = True if args.incremental is None else args.incremental
 
@@ -1407,6 +1419,8 @@ def cmd_session_end(args: argparse.Namespace) -> int:
         return 0
 
     cfg = load_config(knowledge_root)
+    # athenaeum#3919: the one store the compile and the reindex run under.
+    store = facade_for(knowledge_root, cfg)
 
     # Issue athenaeum#309 single-flight: the compile + reindex both mutate on-disk state
     # (wiki/ and the index) and share the nightly-run lock. A --dry-run reads
@@ -1426,9 +1440,9 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # nightly-run defaults (see the constants' docstrings in librarian.py).
     try:
         result = session_end(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             incremental=incremental,
             session=args.session,
             cache_dir=args.cache_dir,

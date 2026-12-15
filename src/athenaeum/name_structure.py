@@ -675,7 +675,7 @@ def propose_qualified_name_merges(
     ``queued`` is 0 on a dry run, and
     ``splits == queued + unfoldable + ruled_out`` on a real one.
     """
-    from athenaeum.pending_merges import write_pending_merge
+    from athenaeum.pending_merges import _wiki_store_of, write_pending_merge
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
@@ -765,6 +765,7 @@ def propose_qualified_name_merges(
             draft_merged_body=build_draft_body(bare.text, split.qualified_name, qualified.body),
             confidence=QUALIFIED_NAME_CONFIDENCE,
             write_kind=None,
+            store=_wiki_store_of(res),
         )
         queued += 1
 
