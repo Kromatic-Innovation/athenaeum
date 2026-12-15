@@ -262,7 +262,8 @@ def test_a_facade_directory_in_the_wrong_namespace_is_refused(
             store.ensure_dir(ref)
         with pytest.raises(BackendKeyError):
             store.remove_empty_dir(ref)
-    assert sorted(p.name for p in root.rglob("*")) == before
+    # Nothing changed but the store's marker, written on its first write (athenaeum#3646).
+    assert sorted(p.name for p in root.rglob("*") if p.name != "athenaeum.yaml") == before
     assert store.ensure_dir(Ref("config", "wiki/_schema")) is True
 
 

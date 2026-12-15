@@ -840,6 +840,31 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     _forget_described_stores()
 
 
+@pytest.fixture(autouse=True)
+def _no_store_marker_in_the_shared_base_temp(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Fail a test that leaves a store marker in the base directory every test shares.
+
+    A store writes ``athenaeum.yaml`` at its root on its first write (athenaeum#3646), and
+    an unbound write anywhere under a marked directory is refused. Code that opens its
+    store at the parent of the directory it is given (``wiki_root.parent``) would mark the
+    shared pytest base directory when a test passes ``tmp_path`` as the wiki root, and
+    every later test in the worker would then fail in a way that looks like a writer bug.
+    The marker is removed so later tests are unaffected, and this test fails, named.
+    """
+    yield
+    marker = tmp_path_factory.getbasetemp() / "athenaeum.yaml"
+    if marker.exists():
+        marker.unlink()
+        pytest.fail(
+            "this test left a store marker (athenaeum.yaml) in the shared pytest base "
+            "directory: give the code under test a knowledge root inside tmp_path "
+            "(for example tmp_path / 'kb' / 'wiki' as the wiki root)",
+            pytrace=False,
+        )
+
+
 def _forget_described_stores() -> None:
     """Drop the facade layer's process-wide record of the stores opened so far.
 

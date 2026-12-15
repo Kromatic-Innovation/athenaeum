@@ -2700,8 +2700,12 @@ def ensure_config_marker(root: Path | str) -> bool:
 
 
 def is_config_marker(root: Path | str) -> bool:
-    """Whether ``athenaeum.yaml`` at *root* is exactly the marker a store opening wrote."""
-    return read_config(root) == STORE_MARKER_CONFIG
+    """Whether ``athenaeum.yaml`` at *root* is exactly the marker a store opening wrote;
+    ``False`` for anything that cannot be read as that file (a directory of that name)."""
+    try:
+        return read_config(root) == STORE_MARKER_CONFIG
+    except OSError:
+        return False
 
 
 #: Named system files :func:`system_file_target` may resolve. Callers name the

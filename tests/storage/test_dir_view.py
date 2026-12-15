@@ -1833,7 +1833,7 @@ def test_a_listing_walk_asks_every_facade_reopened_for_its_start_gate(
     monkeypatch.setattr(wiki_dir.DirView, "_access", gc_after_the_gate)
     with acting_as(Caller.system("cli")):
         listed = names(storage.dir_view(root).files.list())
-    assert listed == ["athenaeum.yaml", "wiki/a.md"]  # with the store marker
+    assert listed == ["wiki/a.md"]
     del held
 
 

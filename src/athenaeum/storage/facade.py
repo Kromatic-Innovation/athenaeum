@@ -61,6 +61,7 @@ from athenaeum.storage import txn as _txn
 from athenaeum.storage import undo as _undo
 from athenaeum.storage.authz import (
     OWNER_CALLERS,
+    WRITE_OPERATIONS,
     AccessDenied,
     Authorizer,
     Decision,
@@ -473,7 +474,8 @@ def _with_modes(
 
 def _mark_store_root(locations: Mapping[str, _Location]) -> Path | None:
     """Write the store's marker (a minimal ``athenaeum.yaml``) at the knowledge root when
-    it has none (operator ruling on athenaeum#3646, 2026-12-14).
+    it has none (operator ruling on athenaeum#3646, 2026-12-14): called on a store's first
+    allowed write, so a store opened only to read writes nothing.
 
     Every store in use then carries its marker, so a write under it through a view no
     open store owns is refused (:func:`athenaeum.storage.wiki_dir._store_root_of`). An
@@ -655,7 +657,6 @@ def open_store(
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
         _describe(store, config, Path(os.path.abspath(root)), options)
-        store._created_marker = _mark_store_root(locations)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -1668,8 +1669,10 @@ class StorageFacade:
         self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
         self._created_root_dirs: tuple[_Created, ...] = ()
-        #: The knowledge root whose marker (``athenaeum.yaml``) this open wrote, if any.
+        #: The knowledge root whose marker (``athenaeum.yaml``) this store wrote, if any,
+        #: and whether it has tried yet: on its first write (athenaeum#3646).
         self._created_marker: Path | None = None
+        self._marker_tried = False
         self._tokens = sorted(
             (
                 (root, loc.name)
@@ -1789,6 +1792,11 @@ class StorageFacade:
             for name, decision in decisions:
                 if not decision.allowed:
                     raise AccessDenied(op, name, decision.reason)
+        if allowed and op in WRITE_OPERATIONS and not self._marker_tried:
+            # Opened for writing: the store marks its root on its first allowed write
+            # (operator ruling on athenaeum#3646), so a read-only use writes nothing.
+            self._marker_tried = True
+            self._created_marker = _mark_store_root(self._locations)
         return allowed
 
     def _view_gate(self, op: str, location: str) -> RequestContext:

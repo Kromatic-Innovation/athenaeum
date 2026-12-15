@@ -404,7 +404,9 @@ class TestApplySafetyRules:
 
         assert raw.exists()
         assert _git(kr, "rev-parse", "HEAD").stdout == head
-        assert _git(kr, "status", "--porcelain").stdout == ""
+        # Nothing changed but the store's marker, written on its first write (athenaeum#3646).
+        status = _git(kr, "status", "--porcelain").stdout.splitlines()
+        assert [line for line in status if line != "?? athenaeum.yaml"] == []
 
 
 # -- parked recovery reaches git and raw files through the storage package ----------------
