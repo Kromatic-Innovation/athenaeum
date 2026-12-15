@@ -405,8 +405,10 @@ def screen_raw_for_read(
                     decision = route_for(raw_type, str(key), config=config)
                     if decision.discarded and decision.rule is not None:
                         discarded_keys[str(key)] = decision.rule
-        except StorageConfigError:
-            discarded_keys = {}
+        except StorageConfigError as exc:
+            # A rule that cannot be read must not read as "no rule": the file would
+            # go on unscreened. Fail closed.
+            raise SensitivityRoutingError(f"storage.routes is invalid: {exc}") from exc
     if discarded_keys:
         for rule in discarded_keys.values():
             note_discard(rule)
@@ -497,8 +499,9 @@ def screen_note_for_intake(
             # Writing the note unscreened would put values on disk the previous
             # release kept off it. Refuse instead (athenaeum#3173).
             raise
-        except StorageConfigError:
-            discarded, routed = {}, {}
+        except StorageConfigError as exc:
+            # Not "no rule": the note would be written with its routed values on it.
+            raise SensitivityRoutingError(f"storage.routes is invalid: {exc}") from exc
 
     if not discarded and not routed:
         try:
