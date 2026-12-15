@@ -7425,7 +7425,10 @@ def resolve_storage_routes(config: dict[str, Any] | None) -> Any:
     ``T``, then the value stays on the page. With the contact class mapped in
     ``storage.mapping``, the contact writers' fields are placed at that location for
     every page type by a default rule, as they have been; the field list is in
-    ``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``.
+    ``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. This release compiles and
+    validates the table and its order (``athenaeum doctor`` reports a conflict); the
+    writers and readers adopt it in a follow-up change, so an all-types field rule is
+    checked for conflicts but not yet acted on.
 
     **A class with no rule is refused.** With ``sensitivity.routing.enabled`` on,
     every sensitivity class that has a recogniser and is not switched ``off``

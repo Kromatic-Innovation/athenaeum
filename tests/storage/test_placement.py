@@ -260,13 +260,12 @@ def test_a_rule_for_every_page_type_must_name_fields() -> None:
 def test_conflict_refused(
     cfg: dict[str, Any], settings: tuple[str, str], locations: tuple[str, str]
 ) -> None:
-    with pytest.raises(StorageConfigError) as caught:
+    with pytest.raises(PlacementConflictError) as caught:
         configured_routes(cfg)
     message = str(caught.value)
     for text in (*settings, *locations):
         assert text in message
-    if isinstance(caught.value, PlacementConflictError):
-        assert "Nothing was moved" in message
+    assert "Nothing was moved" in message
 
 
 @pytest.mark.parametrize("id_", ["mapping-vs-route-class", "two-wildcards", "contact_details"])
@@ -300,6 +299,77 @@ def test_two_rules_for_one_field_stay_refused() -> None:
 
 
 # --- a placement conflict fails closed in the readers that read the rules ----
+
+# Every refusal shape, through the readers, for a typed and an untyped note.
+_SHAPES = {
+    "mapping-vs-route-class": _cfg(
+        [{"sensitivity_class": "secret", "to": "vault"}], mapping={"secret": "archive"}
+    ),
+    "contact_details-vs-value-class": _cfg(
+        [{"sensitivity_class": "pii", "to": "archive"}], protect="vault"
+    ),
+    "mapping-pii-vs-contact_details": _cfg(mapping={"pii": "vault2"}, protect="vault"),
+    "two-wildcards": _cfg(
+        [{"page_type": "*", "fields": ["emails"], "to": "vault"}], mapping={"pii": "vault2"}
+    ),
+    "discard-vs-mapping": _cfg(
+        [{"sensitivity_class": "secret", "to": []}], mapping={"secret": "archive"}
+    ),
+}
+_NOTES = {
+    "typed": "---\ntype: person\nemails: [a@example.com]\n---\nbody\n",
+    "untyped": "---\nname: Alex\n---\nreach me at a@example.com\n",
+}
+
+
+@pytest.mark.parametrize("note", sorted(_NOTES))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_every_refusal_shape_fails_closed_in_both_screens(
+    shape: str, note: str, tmp_path: Path
+) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
+    from athenaeum.storage.value_routing import screen_note_for_intake, screen_raw_for_read
+    from tests.reader_support import reader_over
+
+    cfg = {**_SHAPES[shape], "sensitivity": {"routing": {"enabled": True}}}
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_note_for_intake(_NOTES[note], raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path)
+    path = tmp_path / "x.md"
+    path.write_text(_NOTES[note], encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_raw_for_read(raw, config=cfg, knowledge_root=tmp_path)
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_class_route_lookup_refuses_every_shape(shape: str) -> None:
+    from athenaeum.storage import route_for_sensitivity_class
+
+    for cls in ("pii", "secret"):
+        with pytest.raises(PlacementConflictError):
+            route_for_sensitivity_class(cls, _SHAPES[shape])
+
+
+def test_remember_refuses_an_untyped_conflict_and_writes_nothing(tmp_path: Path) -> None:
+    from athenaeum.init import init_knowledge_dir
+    from athenaeum.mcp_server import remember_write
+
+    kb = init_knowledge_dir(tmp_path / "kb")
+    cfg = {**_cfg(mapping={"pii": "vault2"}, protect="vault"), "sensitivity": {"routing": {"enabled": True}}}
+    cfg["storage"]["adapters"] = {
+        name: {**spec, "surface_root": str(tmp_path / name)}
+        for name, spec in cfg["storage"]["adapters"].items()
+    }
+    before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
+    result = remember_write(
+        kb / "raw", _NOTES["untyped"], "sessions", wiki_root=kb / "wiki",
+        sources="user-stated:test", config=cfg, knowledge_root=kb,
+    )  # fmt: skip
+    assert not result.startswith("Saved to") and "Nothing was moved" in result
+    assert "a@example.com" not in result
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
+
 
 _CONFLICT = _cfg(
     [

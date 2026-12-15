@@ -1378,6 +1378,10 @@ def route_for_sensitivity_class(
         StorageConfigError: ``access.contact_details`` is malformed, or names an
             unknown location.
     """
+    # Validate every placement setting first: the protect branch below returns before
+    # any rule is read, and two settings that place one class apart must be refused
+    # whichever of them this call would have used (athenaeum#3526).
+    routes = configured_routes(config)
     if sensitivity_class == CONTACT_DETAILS_CLASS:
         try:
             choice = resolve_contact_details(config)
@@ -1387,7 +1391,7 @@ def route_for_sensitivity_class(
             return _decision_for_adapter_names(
                 (choice[1],), CONTACT_DETAILS_PROTECT_RULE, config
             )
-    for route in configured_routes(config):
+    for route in routes:
         if route.sensitivity_class == sensitivity_class:
             if route.discard:
                 return RouteDecision((), route.rule_name, False)

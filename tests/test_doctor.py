@@ -196,6 +196,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "merge_rejected_with_targets",
         "page_dedup",
         "removed_config_keys",
+        "placement_conflicts",
         "unmarked_vault_locations",
         "undeclared_vault_data",
         "storage_history",
@@ -1140,6 +1141,59 @@ def test_removed_and_unknown_keys_together_fail_naming_both(healthy_install: dic
     )
     assert row.status == "fail"
     assert "serve.excluded_fields" in row.detail and "`libarian`" in row.detail
+
+
+_PLACEMENT_CONFLICT_YAML = (
+    "storage:\n"
+    "  adapters:\n"
+    "    vault_a: {backing_store: markdown, surface_root: vault_a, sensitive: true,\n"
+    "              corpus_policy: {embedded: false, recallable: false, merge_eligible: false}}\n"
+    "    vault_b: {backing_store: markdown, surface_root: vault_b, sensitive: true,\n"
+    "              corpus_policy: {embedded: false, recallable: false, merge_eligible: false}}\n"
+    "  mapping: {pii: vault_a}\n"
+    "access:\n"
+    "  version: 2\n"
+    "  contact_details: {protect: vault_b}\n"
+)
+
+
+def test_placement_conflict_fails_doctor_and_exits_non_zero(healthy_install: dict) -> None:
+    """athenaeum#3526: a config every reader refuses must not read as healthy."""
+    _append_yaml(healthy_install, _PLACEMENT_CONFLICT_YAML)
+    results = _run_healthy(healthy_install)
+    row = next(r for r in results if r.name == "placement_conflicts")
+    assert row.status == "fail" and row.fix
+    for text in ("storage.mapping.pii", "access.contact_details.protect", "vault_a", "vault_b"):
+        assert text in row.detail
+    assert "Nothing was moved" in row.detail
+    assert doctor.exit_code(results) != 0
+
+
+def test_placement_conflict_cli_exits_non_zero(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import __version__ as installed_version
+
+    monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
+    _append_yaml(healthy_install, _PLACEMENT_CONFLICT_YAML)
+    rc, out = _run_cli(
+        [
+            "doctor",
+            "--path",
+            str(healthy_install["knowledge_root"]),
+            "--cache-dir",
+            str(healthy_install["cache_dir"]),
+            "--claude-config-dir",
+            str(healthy_install["claude_dir"]),
+        ]
+    )
+    assert rc != 0
+    assert "Nothing was moved" in out
+
+
+def test_no_placement_conflict_is_ok(healthy_install: dict) -> None:
+    row = next(r for r in _run_healthy(healthy_install) if r.name == "placement_conflicts")
+    assert row.status == "ok"
 
 
 def test_page_dedup_is_reported_as_always_on(healthy_install: dict) -> None:
