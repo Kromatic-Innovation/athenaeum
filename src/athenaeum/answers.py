@@ -2140,6 +2140,10 @@ class IngestAnswersReport:
             blocks archived this run whose answer could not be applied
             because neither a retained copy nor the source raw note exists.
             Reported here (and logged as a warning) instead of held.
+        erasure_refused: athenaeum#3526 -- answered blocks left pending this run
+            because they re-ingest an off-corpus recall and no off-corpus
+            location is configured (the answer is never written to the ordinary
+            raw intake tree). Not archived, not counted as ingested.
     """
 
     files_written: int = 0
@@ -2154,6 +2158,7 @@ class IngestAnswersReport:
     reingested: int = 0
     reingest_dismissed: int = 0
     unrecoverable: int = 0
+    erasure_refused: int = 0
 
 
 def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> bool:
@@ -2596,39 +2601,39 @@ def ingest_answers(
                 raw_text = _render_answer_raw_file(
                     pq, iso_ts, source_field=off_corpus_recall_source(recall_ref)
                 )
-                # Reversible default (issue athenaeum#1116, matching AC1's posture):
-                # when an off-corpus surface IS configured, the re-ingested answer
-                # is routed there instead of the ordinary raw intake tree. When it
-                # is NOT configured, there is nothing to route to — the answer
-                # still lands in the ordinary raw intake tree exactly as before
-                # this wiring (breaking every deployment that has not configured
-                # off-corpus would be worse than the gap this issue closes), but a
-                # structured, greppable WARNING names the taint and the file.
-                from athenaeum.off_corpus import off_corpus_root
-
-                off_root = off_corpus_root(config, knowledge_root)
-                if off_root is not None:
-                    # The name is chosen against the ordinary answers/ directory, as
-                    # it always was; the note itself is written to the surface.
-                    answer_filename = _free_answer_name(raw_root, filename_ts, slug)
-                    relpath = f"answers/{answer_filename}"
-                    storage.dir_view(off_root).files.put(relpath, raw_text.encode("utf-8"))
-                    log.info(
-                        "answers: routed re-ingested off-corpus recall %s off-corpus "
-                        "(athenaeum#1116 AC2, source=%s)",
+                # Operator ruling (athenaeum#3526): a re-ingested off-corpus recall is
+                # written to the off-corpus location the storage seam resolves, or the
+                # write is refused. It never lands in the ordinary raw intake tree.
+                # The name is chosen against the ordinary answers/ directory, as it
+                # always was; the note itself is written to the surface.
+                answer_filename = _free_answer_name(raw_root, filename_ts, slug)
+                relpath = f"answers/{answer_filename}"
+                try:
+                    storage.route_erasure_class_write(
+                        config,
+                        Path(knowledge_root),
                         relpath,
+                        raw_text.encode("utf-8"),
+                        subject=f"answer for entity {pq.entity!r} (off-corpus recall)",
+                    )
+                except storage.ErasureRouteRefused as exc:
+                    # Refused, not lost: the answered block stays in the pending file
+                    # (never archived), is retried on the next run, and is counted.
+                    log.error(
+                        "answers: %s (source=%s) - left pending (athenaeum#3526)",
+                        exc,
                         pq.source,
                     )
-                else:
-                    log.warning(
-                        "erasure-taint-not-routed: answer for entity=%s re-ingests an "
-                        "off-corpus recall (source=%s) but no off-corpus surface is "
-                        "configured (off_corpus.enabled=false) - writing to the "
-                        "ordinary raw intake corpus (athenaeum#1116)",
-                        pq.entity,
-                        pq.source,
-                    )
-                    _write_new_answer_note(raw_root, filename_ts, slug, raw_text)
+                    unanswered.append(pq)
+                    if report is not None:
+                        report.erasure_refused += 1
+                    continue
+                log.info(
+                    "answers: routed re-ingested off-corpus recall %s off-corpus "
+                    "(athenaeum#1116 AC2, source=%s)",
+                    relpath,
+                    pq.source,
+                )
             else:
                 _write_new_answer_note(
                     raw_root, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)

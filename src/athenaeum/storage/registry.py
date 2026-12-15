@@ -286,13 +286,26 @@ def canonical_ledger(name: str) -> str:
     return name
 
 
-#: The name of a vault record: ``sensitivity/<class>/<record id>.md`` at any depth, the
-#: layout the value-routing writers use (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`).
-#: A record is a private value by design and is never screened when a declared vault
-#: location holds it; one written where no namespace owns it (a vault directory that is
-#: not a declared location of the store that owns the tree) gets the same treatment
-#: instead of the undeclared ``verify`` that would refuse every record (athenaeum#3225).
-VAULT_RECORD_NAME = re.compile(r"(?:^|/)sensitivity/[A-Za-z0-9_-]+/[0-9a-f]{32}\.md$")
+#: The name of a vault record, at any depth, in either of its two layouts: the unowned
+#: ``sensitivity/<class>/<record id>.md`` the value-routing writers use
+#: (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`), and the page-owned
+#: ``records/<page type>/<uid>/<record id>.md``
+#: (:func:`athenaeum.storage.screen.owner_record_key`, athenaeum#3664). The owned form ends
+#: in ``.md``, which a transaction vault version (``records/<type>/<uid>/<content hash>``,
+#: no suffix) never does, so the two never match each other. A record is a private value by
+#: design and is never screened when a declared vault location holds it; one written where
+#: no namespace owns it (a vault directory that is not a declared location of the store
+#: that owns the tree) gets the same treatment instead of the undeclared ``verify`` that
+#: would refuse every record (athenaeum#3225).
+VAULT_RECORD_NAME = re.compile(
+    r"(?:^|/)(?:sensitivity/[A-Za-z0-9_-]+|records/[A-Za-z0-9_-]+/(?:[0-9a-f]{8}|[0-9a-f]{16}))"
+    r"/[0-9a-f]{32}\.md$"
+)
+
+
+def is_vault_record_name(name: str) -> bool:
+    """Whether *name* is a vault record in either layout (:data:`VAULT_RECORD_NAME`)."""
+    return VAULT_RECORD_NAME.search(name) is not None
 
 
 def privacy_treatment(namespace: str, name: str) -> str:
@@ -1446,7 +1459,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=(),
         private=True,
         owners=(
-            "off_corpus.py:LEDGER_DIRNAME",
+            "storage/off_corpus_route.py:LEDGER_DIRNAME",
         ),
     ),
     ArtifactDeclaration(
