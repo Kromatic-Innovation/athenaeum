@@ -38,12 +38,23 @@ PRESENTATIONS_FILENAME = "_decision_presentations.jsonl"
 _SAVE_ATTEMPTS = 5
 
 
-def load_presentations(wiki_root: Path) -> dict[str, dict[str, Any]]:
+def load_presentations(
+    store: storage.StoreArg | None = None,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> dict[str, dict[str, Any]]:
     """``{id: {"state_digest", "presentation"}}``; ``{}`` when absent.
 
     Malformed lines are skipped: a damaged sidecar re-frames, it never breaks
     the read.
     """
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    try:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError:  # an unusable store argument reads as a missing sidecar
+        return {}
+    wiki_root = res.store.directory("wiki", location=res.location)
     try:
         raw = storage.dir_view(wiki_root).files.read(PRESENTATIONS_FILENAME)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
