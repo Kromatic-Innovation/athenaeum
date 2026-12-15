@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_undo_window_days
 from athenaeum.storage import UndoError, load_config, open_facade, put_undo, restore_undo
 
@@ -58,34 +59,51 @@ class FoldBodyAgedOut(Exception):
     """The undo entry is gone (older than the window, or never written)."""
 
 
-def window_days(knowledge_root: Path) -> int:
-    """The shared undo window in days, as configured for *knowledge_root*."""
+def window_days(
+    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+) -> int:
+    """The shared undo window in days, as configured for *store*."""
     try:
-        return resolve_undo_window_days(load_config(knowledge_root))
+        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+        return resolve_undo_window_days(load_config(storage.legacy_path(res, "knowledge_root")))
     except Exception:  # noqa: BLE001 - a broken config must not hide the window from a message
         return resolve_undo_window_days(None)
 
 
-def knowledge_root_of(wiki_root: Path) -> Path:
-    """The knowledge root of *wiki_root* (conventionally ``<knowledge root>/wiki``)."""
-    return Path(wiki_root).parent
+def knowledge_root_of(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> Path:
+    """The knowledge root of *store* (conventionally ``<knowledge root>/wiki``)."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    return storage.legacy_path(res, "wiki_root").parent
 
 
-def _open(wiki_root: Path, cache_dir: Path | None) -> Any:
-    root = knowledge_root_of(wiki_root)
+def _open(
+    store: storage.StoreArg | None,
+    cache_dir: Path | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> Any:
+    root = knowledge_root_of(store, wiki_root=wiki_root)
     return open_facade(load_config(root), root, cache_dir=cache_dir)
 
 
-def stash_page(wiki_root: Path, page_path: Path, cache_dir: Path | None) -> str:
+def stash_page(
+    store: storage.StoreArg | None,
+    page_path: Path,
+    cache_dir: Path | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> str:
     """Copy the page at *page_path* into the undo area and return the entry id.
 
     Raises :class:`FoldBodyUndoError` for any failure (an unmapped path, an unreadable
     page, an area that cannot be written): the caller then leaves the body in the tree.
     """
     try:
-        store = _open(wiki_root, cache_dir)
-        ref = store.ref_for_path(Path(page_path).absolute())
-        return put_undo(store, ref, cache_dir=cache_dir)
+        opened = _open(store, cache_dir, wiki_root=wiki_root)
+        ref = opened.ref_for_path(Path(page_path).absolute())
+        return put_undo(opened, ref, cache_dir=cache_dir)
     except Exception as exc:
         raise FoldBodyUndoError(
             f"could not write the undo copy of {Path(page_path).name} "
@@ -93,17 +111,26 @@ def stash_page(wiki_root: Path, page_path: Path, cache_dir: Path | None) -> str:
         ) from exc
 
 
-def restore_page(wiki_root: Path, undo_id: str, cache_dir: Path | None) -> None:
+def restore_page(
+    store: storage.StoreArg | None,
+    undo_id: str,
+    cache_dir: Path | None,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> None:
     """Write undo entry *undo_id* back over the page it was taken from.
 
     Raises :class:`FoldBodyAgedOut` when the entry is gone, with the window and the way to
     recover through the storage medium in the message.
     """
-    store = _open(wiki_root, cache_dir)
+    wiki_path = storage.legacy_path(
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    )
+    opened = _open(wiki_path, cache_dir)
     try:
-        restore_undo(store, undo_id, cache_dir=cache_dir)
+        restore_undo(opened, undo_id, cache_dir=cache_dir)
     except UndoError as exc:
-        days = window_days(knowledge_root_of(wiki_root))
+        days = window_days(knowledge_root_of(wiki_path))
         raise FoldBodyAgedOut(
             f"the body of this folded page is no longer in the undo area ({exc}). "
             f"The undo window is {days} day(s) (librarian.undo_window_days); after it, "
