@@ -301,29 +301,47 @@ def test_two_rules_for_one_field_stay_refused() -> None:
 
 # --- a placement conflict fails closed in the readers that read the rules ----
 
-_CONFLICT = _cfg(mapping={"pii": "excluded"}, protect="vault")
+_CONFLICT = _cfg(
+    [
+        {"page_type": "person", "fields": ["emails"], "to": "vault"},
+        {"sensitivity_class": "secret", "to": "vault"},
+    ],
+    mapping={"secret": "archive"},
+)
+_NOTE = "---\ntype: person\nemails: [a@example.com]\n---\nbody\n"
 
 
 def test_intake_screen_refuses_a_placement_conflict(tmp_path: Path) -> None:
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
     from athenaeum.storage.value_routing import screen_note_for_intake
 
-    note = "---\ntype: person\nemails: [a@example.com]\n---\nbody\n"
-    with pytest.raises(StorageConfigError):
-        screen_note_for_intake(note, config=_CONFLICT, knowledge_root=tmp_path)
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_note_for_intake(_NOTE, raw_ref="raw:x.md", config=_CONFLICT, knowledge_root=tmp_path)
 
 
-def test_raw_screening_whole_page_types_refuses_a_placement_conflict() -> None:
+def test_compile_read_screen_refuses_a_placement_conflict(tmp_path: Path) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
+    from athenaeum.storage.value_routing import screen_raw_for_read
+    from tests.reader_support import reader_over
+
+    path = tmp_path / "x.md"
+    path.write_text(_NOTE, encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_raw_for_read(raw, config=_CONFLICT, knowledge_root=tmp_path)
+
+
+def test_raw_screening_whole_page_types_holds_everything_on_a_placement_conflict() -> None:
     from athenaeum.raw_screening import whole_page_types
 
-    with pytest.raises(StorageConfigError):
-        whole_page_types(_CONFLICT)
+    assert whole_page_types(_CONFLICT) == frozenset({"*"})
 
 
-def test_store_screen_whole_page_types_refuses_a_placement_conflict() -> None:
-    from athenaeum.storage.screen import whole_page_types
+def test_store_screen_whole_page_types_holds_everything_on_a_placement_conflict() -> None:
+    from athenaeum.storage.screen import HOLD_ALL, whole_page_types
 
-    with pytest.raises(StorageConfigError):
-        whole_page_types(_CONFLICT)
+    assert whole_page_types(_CONFLICT) == frozenset({HOLD_ALL})
 
 
 def test_the_same_destination_from_two_settings_is_not_a_conflict() -> None:
