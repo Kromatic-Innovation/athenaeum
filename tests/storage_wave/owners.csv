@@ -785,6 +785,7 @@ wb19-sync-federation,tests/test_store_intake_dispatch.py
 wx-shared,tests/test_store_layering.py
 wl1-wl3-librarian,tests/test_store_per_surface.py
 wb08-corrections,tests/test_store_reference_corrections.py
+wb11-fold-repair,tests/test_store_reference_fold_repair.py
 wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
 wb19-sync-federation,tests/test_store_reviews.py
