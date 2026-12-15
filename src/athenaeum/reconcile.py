@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.storage import (
@@ -121,18 +122,26 @@ class ReconcileReport:
     errors: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _versioned_repository(knowledge_root: Path) -> Any:
+def _versioned_repository(
+    store: storage.StoreArg | None = None,
+    *,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> Any:
     """The git repository whose top level IS *knowledge_root*, else ``None``.
 
     Checked ONCE, upfront. A repository that merely CONTAINS the knowledge root (a
     parent checkout) is not the knowledge root's own history, so it counts as none.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     from athenaeum.storage import local, repository
 
-    repo = repository(knowledge_root)
+    repo = repository(knowledge_dir)
     if repo is None:
         return None
-    if local.probe(repo.root).resolved != local.probe(knowledge_root).resolved:
+    if local.probe(repo.root).resolved != local.probe(knowledge_dir).resolved:
         return None
     return repo
 
@@ -186,22 +195,27 @@ def resolve_entity_path(index: EntityIndex, meta: dict[str, Any]) -> Path | None
 
 
 def plan_reconcile(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     source: str,
     import_commit: str,
     config: dict[str, Any] | None = None,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ReconcileReport:
     """Compute the reconcile plan for every pending ``raw/<source>/`` file.
 
     Read-only — never touches disk or git state. :func:`run_reconcile` is
     the write-capable wrapper that enacts a plan's ``removed`` set.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     report = ReconcileReport()
-    raw_root = knowledge_root / "raw"
-    wiki_root = knowledge_root / "wiki"
-    resolved_config = config if config is not None else load_config(knowledge_root)
-    reader = content_reader_for(knowledge_root, resolved_config)
+    raw_root = knowledge_dir / "raw"
+    wiki_root = knowledge_dir / "wiki"
+    resolved_config = config if config is not None else load_config(knowledge_dir)
+    reader = content_reader_for(knowledge_dir, resolved_config)
     index = load_entity_index(wiki_root, reader=reader)
     # Checked ONCE, upfront — never inferred from a git command's exit code.
     # A knowledge_root that is not a repository's own top level could still sit
@@ -210,8 +224,8 @@ def plan_reconcile(
     # git-only (mirrors athenaeum.retire's identical rule), so a missing
     # repository here fails closed and explicitly (NOT_VERSIONED, reported per
     # file) rather than falling through to per-file lookups against the wrong tree.
-    repo = _versioned_repository(knowledge_root)
-    files = dir_view(knowledge_root).files
+    repo = _versioned_repository(knowledge_dir)
+    files = dir_view(knowledge_dir).files
 
     candidates = [
         raw
@@ -219,7 +233,7 @@ def plan_reconcile(
         if raw.source == source
     ]
     for raw in sorted(candidates, key=lambda r: r.path):
-        rel_raw = _rel_to(knowledge_root, raw.path)
+        rel_raw = _rel_to(knowledge_dir, raw.path)
         if rel_raw is None:
             report.errors.append((raw.ref, "raw file is outside knowledge_root"))
             continue
@@ -302,7 +316,7 @@ def plan_reconcile(
             )
             continue
 
-        rel_wiki = _rel_to(knowledge_root, wiki_path)
+        rel_wiki = _rel_to(knowledge_dir, wiki_path)
         if rel_wiki is None:
             report.errors.append((raw.ref, "resolved wiki path is outside knowledge_root"))
             continue
@@ -356,12 +370,13 @@ def plan_reconcile(
 
 
 def run_reconcile(
-    knowledge_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     source: str,
     import_commit: str,
     config: dict[str, Any] | None = None,
     dry_run: bool = True,
+    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ReconcileReport:
     """Plan, then (unless ``dry_run``) enact the reconcile via ``git rm``.
 
@@ -375,8 +390,12 @@ def run_reconcile(
     has no separate versioned check of its own to defend a git operation
     that can never run.
     """
+    knowledge_dir = storage.legacy_path(
+        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+        "knowledge_root",
+    )
     report = plan_reconcile(
-        knowledge_root, source=source, import_commit=import_commit, config=config
+        knowledge_dir, source=source, import_commit=import_commit, config=config
     )
     report.dry_run = dry_run
     if dry_run or not report.removed:
@@ -385,13 +404,13 @@ def run_reconcile(
     rel_paths = [
         rel
         for disp in report.dispositions
-        if disp.disposition == REMOVED and (rel := _rel_to(knowledge_root, disp.path)) is not None
+        if disp.disposition == REMOVED and (rel := _rel_to(knowledge_dir, disp.path)) is not None
     ]
-    repo = _versioned_repository(knowledge_root)
+    repo = _versioned_repository(knowledge_dir)
     if repo is None:
         # plan_reconcile only lists a removal for a versioned root; the repository
         # vanished between the plan and now, so nothing is removed.
-        raise HistoryError(f"{knowledge_root} is no longer a git repository")
+        raise HistoryError(f"{knowledge_dir} is no longer a git repository")
     repo.remove_paths(
         rel_paths,
         f"reconcile: retire {len(rel_paths)} {source} raw file(s) already "
