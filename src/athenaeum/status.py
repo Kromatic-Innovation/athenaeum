@@ -303,8 +303,9 @@ class StatusInfo(TypedDict):
     # above for that distinction).
     recent_drop_count: int | None
     # Issue athenaeum#3169: one row per ``storage.routes`` rule -- ``rule``,
-    # ``targets``, ``target_count`` and ``in_git`` (the targets inside a git
-    # repository, where an erasure does not reach history). Empty without routes.
+    # ``subject``, ``destination`` (``None`` when the rule discards) and ``in_git``
+    # (the destination is inside a git repository, where an erasure does not reach
+    # history). Empty without routes.
     storage_routes: list[dict[str, Any]]
     # Issue athenaeum#3179: the registered names of the sections an entity's vault
     # record can hold (``pii.RECORD_SECTIONS``).
@@ -1434,20 +1435,19 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
             f"{hook_degradation.get('detail', '')}"
         )
 
-    # Issue athenaeum#3169: targets per storage rule. ``.get`` keeps an older
-    # status dict formatting cleanly.
+    # Issue athenaeum#3169: the destination of each storage rule. ``.get`` keeps an
+    # older status dict formatting cleanly.
     storage_routes = info.get("storage_routes") or []
     if storage_routes:
         lines.append("Storage routes:")
         for row in storage_routes:
-            count = row["target_count"]
-            noun = "target" if count == 1 else "targets"
-            where = ", ".join(row["targets"]) if row["targets"] else "discarded"
-            lines.append(f"  {row['rule']} ({row['subject']}): {count} {noun} [{where}]")
-            for name in row["in_git"]:
+            lines.append(
+                f"  {row['rule']} ({row['subject']}): {row.get('destination') or 'discarded'}"
+            )
+            if row.get("in_git"):
                 lines.append(
-                    f"    [warn] target {name!r} is inside a git repository: an erasure "
-                    "does not reach its history"
+                    f"    [warn] destination {row['destination']!r} is inside a git repository: "
+                    "an erasure does not reach its history"
                 )
 
     # Issue athenaeum#3298: emergency read grants in force. ``.get`` keeps an older status

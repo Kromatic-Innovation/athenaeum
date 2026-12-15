@@ -564,27 +564,6 @@ def test_a_failed_vault_write_leaves_the_file_untouched_unscreened_uncommitted_a
     assert not _committed(kb, RAW_REL) and ROUTED not in _all_history(kb)
 
 
-def test_one_of_several_vault_targets_failing_leaves_the_file_unscreened(tmp_path: Path) -> None:
-    good, bad = tmp_path / "vault", tmp_path / "vault2"
-    bad.write_text("blocker", encoding="utf-8")
-    cfg = _cfg(good)
-    cfg["storage"]["adapters"]["vault2"] = {
-        "backing_store": "markdown",
-        "surface_root": str(bad),
-        "corpus_policy": _NOT_CORPUS,
-        "sensitive": True,
-    }
-    cfg["storage"]["routes"][0] = {"sensitivity_class": "pii", "to": ["vault", "vault2"]}
-    kb = _kb(tmp_path, cfg)
-    raw = _put_raw(kb, f"Mail {ROUTED}.\n")
-    original = raw.read_bytes()
-    report = raw_screening.screen_raw_intake(kb, cfg)
-    assert report.failed == [RAW_REL]
-    assert raw.read_bytes() == original
-    assert open_store(cfg, kb).snapshot("snap") is None
-    assert not _committed(kb, RAW_REL)
-
-
 # ---------------------------------------------------------------------------
 # The stuck-file ledger across the rewrite
 # ---------------------------------------------------------------------------

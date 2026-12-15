@@ -1086,10 +1086,12 @@ class StorageRoute:
     """One validated ``storage.routes`` rule.
 
     Exactly one of ``page_type`` / ``sensitivity_class`` is set. ``fields`` is
-    ``None`` for a whole-page-type rule. ``to`` holds the target location, or
-    nothing for a rule that discards (``to: []``, athenaeum#3168). Several names
-    (athenaeum#3169) are vaults the value is written to in order; the first is the
-    primary. ``index`` is the rule's position in ``storage.routes``.
+    ``None`` for a whole-page-type rule. ``to`` holds the one destination, or
+    nothing for a rule that discards (``to: []``, athenaeum#3168). A rule has one
+    destination (athenaeum#3526): :func:`configured_routes` refuses a list of
+    several, and only :func:`legacy_multi_destination_routes` (for ``athenaeum
+    doctor``) returns a rule with more. ``index`` is the rule's position in
+    ``storage.routes``.
     """
 
     to: tuple[str, ...]
@@ -1132,11 +1134,15 @@ def _parse_route(index: int, raw: Any) -> StorageRoute:
     if not isinstance(key_value, str) or not key_value.strip():
         raise _route_error(index, f"{key_name} must be a non-empty string, got {key_value!r}")
     to = raw.get("to")
+    if isinstance(to, str):
+        # ``to: vault`` is the one destination; ``to: [vault]`` says the same.
+        to = [to]
     if not isinstance(to, list) or not all(isinstance(t, str) and t.strip() for t in to):
-        raise _route_error(index, f"to must be a list of location names, got {to!r}")
-    # The one place the number of targets is read. An empty list discards; two
-    # or more name several vaults (athenaeum#3169), checked in configured_routes
-    # where the adapters are known.
+        raise _route_error(
+            index, f"to must be a location name or a list of at most one, got {raw.get('to')!r}"
+        )
+    # An empty list discards. Two or more are refused in configured_routes; doctor's
+    # one-release reader (legacy_multi_destination_routes) takes them as they stand.
     fields: tuple[str, ...] | None = None
     if "fields" in raw:
         if sens_class is not None:
@@ -1160,39 +1166,38 @@ def _parse_route(index: int, raw: Any) -> StorageRoute:
     )
 
 
-def _check_multi_target(route: StorageRoute, adapters: Mapping[str, StorageAdapter]) -> None:
-    """Refuse a ``to`` list of several names unless every one is a vault (athenaeum#3169).
-
-    A vault here is :func:`is_sensitive`'s notion: ``sensitive: true``, which
-    already requires every corpus capability off. A location in the index is
-    refused by name: two writable indexed copies of a page have no rule for which
-    one wins. A ``read_only`` target can never accept the write.
-    """
+def _multi_destination_error(route: StorageRoute) -> StorageConfigError:
+    """The refusal of a rule that names several destinations, with the fix printed."""
     subject = route.page_type or route.sensitivity_class
-    if len(set(route.to)) != len(route.to):
+    kept = route.to[0]
+    return _route_error(
+        route.index,
+        f"({subject}) names {len(route.to)} destinations {list(route.to)}; a route takes one "
+        "destination, because one piece of information has one place. Keep one: "
+        f"`to: [{kept}]` (reads already used {kept!r}, the first). Run `athenaeum doctor` to "
+        "list copies left on the others.",
+    )
+
+
+def legacy_multi_destination_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]:
+    """The ``storage.routes`` rules that name several destinations, read as they stand.
+
+    For ``athenaeum doctor`` alone, for one release after multi-destination routes
+    were removed (athenaeum#3526): :func:`configured_routes` refuses such a config,
+    and doctor still has to find the copies it left. Each rule is parsed but not
+    checked against the locations; ``to`` keeps its order, the first being the one
+    reads used. Empty when no rule names more than one. Raises
+    :class:`StorageConfigError` for a malformed rule or list.
+    """
+    raw = resolve_storage_routes(config)
+    if not raw:
+        return ()
+    if not isinstance(raw, list):
         raise StorageConfigError(
-            f"storage.routes rule for {subject!r} names a location more than once in `to`: "
-            f"{list(route.to)}"
+            f"storage.routes must be a list of rules, got {type(raw).__name__}"
         )
-    for name in route.to:
-        adapter = adapters[name]
-        if adapter.corpus_policy.in_corpus:
-            raise StorageConfigError(
-                f"storage.routes rule for {subject!r} lists location {name!r}, which is in "
-                "the index, among several targets; a list of several targets takes vaults "
-                "only (two writable indexed copies of a page have no rule for which one wins)"
-            )
-        if not adapter.sensitive:
-            raise StorageConfigError(
-                f"storage.routes rule for {subject!r} lists location {name!r}, which is not "
-                "a vault (sensitive: true), among several targets; every target of a list "
-                "of several must be a vault"
-            )
-        if adapter.read_only:
-            raise StorageConfigError(
-                f"storage.routes rule for {subject!r} lists location {name!r}, which is "
-                "read_only, as a target; a read-only location can never accept the write"
-            )
+    parsed = (_parse_route(i, item) for i, item in enumerate(raw))
+    return tuple(route for route in parsed if len(route.to) > 1)
 
 
 def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]:
@@ -1200,8 +1205,8 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
 
     A rule with ``to: []`` discards: what it names is stored nowhere
     (athenaeum#3168). Raises :class:`StorageConfigError` for: a malformed rule; a
-    ``to`` list of several names unless every one is a vault (``sensitive: true``,
-    outside the corpus, not ``read_only``, no name repeated; athenaeum#3169); two rules
+    ``to`` naming more than one location (a route has one destination;
+    athenaeum#3526); two rules
     naming the same page type and field, the same whole page type, or the same sensitivity
     class (there is no ordering between rules); a page type named both in ``storage.routes`` and in
     ``storage.mapping``; a ``to`` that is not a known location; a field rule whose target is not
@@ -1219,6 +1224,9 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
             f"storage.routes must be a list of rules, got {type(raw).__name__}"
         )
     routes = tuple(_parse_route(i, item) for i, item in enumerate(raw))
+    for route in routes:
+        if len(route.to) > 1:
+            raise _multi_destination_error(route)
 
     seen: set[tuple[str, str, str | None]] = set()
     for route in routes:
@@ -1245,8 +1253,6 @@ def configured_routes(config: dict[str, Any] | None) -> tuple[StorageRoute, ...]
                     f"storage.routes routes {route.page_type or route.sensitivity_class!r} to "
                     f"unknown location {target!r}; known locations: {sorted(adapters)}"
                 )
-        if len(route.to) > 1:
-            _check_multi_target(route, adapters)
         if route.page_type is None:
             continue
         if route.page_type in mapping:
@@ -1428,16 +1434,17 @@ def reset_discard_counts() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Several targets (athenaeum#3169)
+# Applying a change to named targets
 # ---------------------------------------------------------------------------
 #
-# A rule whose ``to`` names several vaults has them written in the same call, in
-# order; the first is the primary and is the only one read. No replication
-# service: the loop lives at the one place each writer asks the resolver.
+# A route has one destination (athenaeum#3526), so storage no longer copies a
+# value to several. These two stay exported because athenaeum-trust's
+# ``trust_repair`` calls them with a list of targets of its own; callers in this
+# package pass one.
 
 
 class StorageTargetError(RuntimeError):
-    """A write, removal or erasure on one target of a multi-target rule failed.
+    """A write, removal or erasure on one of the named targets failed.
 
     Names the target and the failure class, never a value. Targets earlier in the
     list may already hold the change; every operation is idempotent per target,
@@ -1490,24 +1497,22 @@ def inside_git_repository(path: Path) -> bool:
 def route_target_summary(
     config: dict[str, Any] | None, knowledge_root: Path
 ) -> list[dict[str, Any]]:
-    """One row per ``storage.routes`` rule: its targets and which sit inside git.
+    """One row per ``storage.routes`` rule: its destination and whether it sits inside git.
 
-    ``in_git`` names the targets inside a git repository, where an erasure does
-    not reach history (athenaeum#3169). Read-only; no value is read.
+    ``destination`` is ``None`` for a rule that discards. ``in_git`` is true when the
+    destination is inside a git repository, where an erasure does not reach history
+    (athenaeum#3169). Read-only; no value is read.
     """
     rows: list[dict[str, Any]] = []
     for route in configured_routes(config):
+        destination = route.to[0] if route.to else None
         rows.append(
             {
                 "rule": route.rule_name,
                 "subject": route.page_type or route.sensitivity_class,
-                "targets": list(route.to),
-                "target_count": len(route.to),
-                "in_git": [
-                    name
-                    for name in route.to
-                    if inside_git_repository(target_root(name, config, knowledge_root))
-                ],
+                "destination": destination,
+                "in_git": destination is not None
+                and inside_git_repository(target_root(destination, config, knowledge_root)),
             }
         )
     return rows
@@ -1533,26 +1538,7 @@ def _decision_for_class(
     entity_class: str, rule: str | None, config: dict[str, Any] | None
 ) -> RouteDecision:
     adapter = resolve_adapter_for_class(entity_class, config)
-    # A rule with several vault targets answers with all of them, in order
-    # (athenaeum#3169); every other class has the one location it resolved to.
-    return _decision_for_adapter_names(
-        _multi_targets(entity_class, config) or (adapter.name,), rule, config
-    )
-
-
-def _multi_targets(entity_class: str, config: dict[str, Any] | None) -> tuple[str, ...]:
-    """The ordered targets of a ``storage.routes`` rule with several, else ``()``.
-
-    *entity_class* is a page type (a whole-type rule) or the derived surface
-    class a page type's field rules were folded into.
-    """
-    for route in configured_routes(config):
-        if len(route.to) < 2 or route.page_type is None:
-            continue
-        key = route.page_type if route.fields is None else _route_surface_class(route.page_type)
-        if key == entity_class:
-            return route.to
-    return ()
+    return _decision_for_adapter_names((adapter.name,), rule, config)
 
 
 def _pii_policy() -> Any:

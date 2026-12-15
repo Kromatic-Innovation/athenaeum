@@ -64,8 +64,6 @@ from athenaeum.storage.markers import (
 from athenaeum.storage.routing import (
     RemovedRoutingKeysError,
     RouteDecision,
-    StorageTargetError,
-    apply_to_targets,
     available_adapters,
     note_discard,
     route_for,
@@ -131,12 +129,12 @@ def refuse_unrouted_value_classes(config: dict[str, Any] | None) -> None:
         _class_decision(name, config)
 
 
-def _vault_targets_for_class(
+def _vault_root_for_class(
     sensitivity_class: str,
     config: dict[str, Any] | None,
     knowledge_root: Path,
-) -> list[tuple[str, Path]]:
-    """``(name, vault root)`` for every target of *sensitivity_class*, primary first.
+) -> Path:
+    """The vault root of *sensitivity_class*'s one destination.
 
     Fails closed on a location that participates in the corpus, and on a class
     whose rule discards (it has no vault).
@@ -147,42 +145,29 @@ def _vault_targets_for_class(
             f"sensitivity class {sensitivity_class!r} is discarded ({decision.rule}); "
             "there is no vault root"
         )
-    roots: list[tuple[str, Path]] = []
-    for name in decision.targets:
-        try:
-            adapter = available_adapters(config)[name]
-        except (StorageConfigError, KeyError) as exc:
-            raise SensitivityRoutingError(
-                f"sensitivity class {sensitivity_class!r} storage.mapping is invalid: {exc}"
-            ) from exc
-        # Outside the corpus, NOT ``decision.sensitive`` (athenaeum#3161).
-        if adapter.corpus_policy.in_corpus:
-            raise SensitivityRoutingError(
-                f"storage.mapping routes sensitivity class {sensitivity_class!r} "
-                f"to adapter {adapter.name!r}, which participates in the "
-                "corpus — refusing to write a routed sensitive value there "
-                "(fail closed)"
-            )
-        vault = adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
-        roots.append((name, vault))
-    return roots
-
-
-def _vault_root_for_class(
-    sensitivity_class: str,
-    config: dict[str, Any] | None,
-    knowledge_root: Path,
-) -> Path:
-    """The primary target's vault root."""
-    return _vault_targets_for_class(sensitivity_class, config, knowledge_root)[0][1]
+    name = decision.targets[0]
+    try:
+        adapter = available_adapters(config)[name]
+    except (StorageConfigError, KeyError) as exc:
+        raise SensitivityRoutingError(
+            f"sensitivity class {sensitivity_class!r} storage.mapping is invalid: {exc}"
+        ) from exc
+    # Outside the corpus, NOT ``decision.sensitive`` (athenaeum#3161).
+    if adapter.corpus_policy.in_corpus:
+        raise SensitivityRoutingError(
+            f"storage.mapping routes sensitivity class {sensitivity_class!r} "
+            f"to adapter {adapter.name!r}, which participates in the "
+            "corpus — refusing to write a routed sensitive value there "
+            "(fail closed)"
+        )
+    return adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
 
 
 def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
     """Write one vault record atomically through the storage seam (parents are created).
 
-    The name and the ``(path, text)`` call shape are a test seam
-    (tests/test_storage_multi_target.py replaces this function on this module to
-    inject a failing target); change that test with this function.
+    The name and the ``(path, text)`` call shape are a test seam (tests replace this
+    function on this module to inject a failing write); change them with this function.
     """
     target = Path(path)
     dir_view(target.parent).pages.put(target.name, text.encode("utf-8"))
@@ -204,47 +189,46 @@ def _route_one_field(
     page_type: str,
     key: str,
     value: Any,
-    targets: tuple[str, ...],
+    target: str,
     config: dict[str, Any] | None,
     knowledge_root: Path,
 ) -> str:
-    """Write one routed frontmatter field's value to its vault(s); return the pointer."""
+    """Write one routed frontmatter field's value to its vault; return the pointer."""
     sensitivity_class = field_class_name(page_type)
     text = field_text(value)
     record_id = field_record_id_for(raw_ref, sensitivity_class, key)
-    vaults: dict[str, Path] = {}
     try:
-        adapters = available_adapters(config)
-        for name in targets:
-            adapter = adapters[name]
-            if adapter.corpus_policy.in_corpus:
-                raise SensitivityRoutingError(
-                    f"storage rule routes field {key!r} of page type {page_type!r} to "
-                    f"adapter {adapter.name!r}, which participates in the corpus — "
-                    "refusing to write a routed value there (fail closed)"
-                )
-            vaults[name] = adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
+        adapter = available_adapters(config)[target]
+        if adapter.corpus_policy.in_corpus:
+            raise SensitivityRoutingError(
+                f"storage rule routes field {key!r} of page type {page_type!r} to "
+                f"adapter {adapter.name!r}, which participates in the "
+                "corpus — refusing to write a routed value there (fail closed)"
+            )
+        vault = adapter.resolve_root(knowledge_root) / "sensitivity" / sensitivity_class
     except (StorageConfigError, KeyError) as exc:
         raise SensitivityRoutingError(
             f"field {key!r} of page type {page_type!r}: storage configuration is invalid"
         ) from exc
-    primary = vaults[targets[0]]
-    record_id = _collision_free_record_id(record_id, value=text, vault=primary)
+    record_id = _collision_free_record_id(record_id, value=text, vault=vault)
     rendered = render_vault_record(
         record_id=record_id,
         sensitivity_class=sensitivity_class,
         source_ref=raw_ref,
         value=text,
     )
-
-    def _write(name: str) -> None:
-        atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
-
-    try:
-        apply_to_targets(tuple(vaults), _write)
-    except StorageTargetError as exc:
-        raise SensitivityRoutingError(f"{raw_ref}: {exc}") from exc
+    _write_vault_record(raw_ref, vault / f"{record_id}.md", rendered, target)
     return pointer_text(sensitivity_class, record_id)
+
+
+def _write_vault_record(raw_ref: str, path: Path, rendered: str, target: str) -> None:
+    """Write one vault record; a failure raises, naming the destination (never a value)."""
+    try:
+        atomic_write_text(path, rendered)
+    except Exception as exc:
+        raise SensitivityRoutingError(
+            f"{raw_ref}: write on storage target {target!r} failed ({type(exc).__name__})"
+        ) from exc
 
 
 def _route_one(
@@ -264,29 +248,16 @@ def _route_one(
         note_discard(decision.rule)
         return discard_marker(sensitivity_class)
     record_id = record_id_for(raw_ref, sensitivity_class, start, end)
+    vault = _vault_root_for_class(sensitivity_class, config, knowledge_root)
     if probe_collisions:
-        record_id = _collision_free_record_id(
-            record_id,
-            value=value,
-            vault=_vault_root_for_class(sensitivity_class, config, knowledge_root),
-        )
-    # Every target in order, each write idempotent; a failure names the target and
-    # raises (athenaeum#3169).
+        record_id = _collision_free_record_id(record_id, value=value, vault=vault)
     rendered = render_vault_record(
         record_id=record_id,
         sensitivity_class=sensitivity_class,
         source_ref=raw_ref,
         value=value,
     )
-    vaults = dict(_vault_targets_for_class(sensitivity_class, config, knowledge_root))
-
-    def _write(name: str) -> None:
-        atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
-
-    try:
-        apply_to_targets(tuple(vaults), _write)
-    except StorageTargetError as exc:
-        raise SensitivityRoutingError(f"{raw_ref}: {exc}") from exc
+    _write_vault_record(raw_ref, vault / f"{record_id}.md", rendered, decision.targets[0])
     return pointer_text(sensitivity_class, record_id)
 
 
@@ -570,7 +541,7 @@ def screen_note_for_intake(
                 page_type=raw_type,
                 key=k,
                 value=value,
-                targets=routed[k],
+                target=routed[k][0],
                 config=config,
                 knowledge_root=knowledge_root,
             )

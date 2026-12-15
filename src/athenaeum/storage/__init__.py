@@ -77,6 +77,7 @@ __all__ = [
     "is_read_only_path",
     "is_recallable",
     "is_sensitive",
+    "legacy_multi_destination_routes",
     "known_backing_stores",
     "load_config",
     "load_entity_index",
