@@ -314,7 +314,7 @@ def _check_locked(
             if (
                 row.get("store_id") == store_id
                 and row.get("request_id") == rid
-                and row.get("verdict") in (Verdict.ACCEPTED.value, Verdict.UNRECOGNISED.value)
+                and row.get("verdict") == Verdict.ACCEPTED.value
                 and (row.get("path"), row.get("content_digest")) != (path, core["content_digest"])
             ):
                 verdict, reason = Verdict.REFUSED, "duplicate-request-id"

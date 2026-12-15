@@ -1688,8 +1688,9 @@ def git_pull(
         # lands after the guard cannot reach the tree unrecorded.
         result = repo.pull(ff_only=True, autostash=True, branch=branch, rev=tip)
         if result.ok and not sync_integrate.note_pulled_declarations(repo, old_head):
-            # A push that raced in between the fetch and the pull brought a declaration
-            # that is in the tree and not recorded as arrived; nothing records it later.
+            # The pull merges the tip that was fetched and recorded, so this is only reached
+            # when it landed more than that tip; a declaration in the tree is not recorded
+            # as arrived and nothing records it later.
             log.error(
                 "athenaeum-pull-failed: the pull landed a store declaration that could not "
                 "be recorded as arrived; treat the pull as failed"

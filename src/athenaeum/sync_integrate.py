@@ -65,6 +65,7 @@ import logging
 import random
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -854,10 +855,20 @@ def _is_declaration(path: str) -> bool:
     )
 
 
+def _scope_of(surface: Path) -> str:
+    """The key a surface's declaration pin and arrivals live under.
+
+    Folded for case and Unicode normalisation, so the spelling history gives the
+    directory (``Wiki/``) and the one the install configures (``wiki/``) are one key on a
+    volume that reads them as one directory.
+    """
+    resolved = str(storage_local.probe(surface).resolved)
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", resolved).casefold())
+
+
 def _declaration_scope(repo_root: Path, declaration_path: str) -> str:
     """The key the pin of the declaration at *declaration_path* (in the repository) lives under."""
-    surface = repo_root / PurePosixPath(declaration_path).parent.parent
-    return str(storage_local.probe(surface).resolved)
+    return _scope_of(repo_root / PurePosixPath(declaration_path).parent.parent)
 
 
 def _declaration_versions(
@@ -944,9 +955,10 @@ def declaration_pull_guard(repo: Repository, tip: str) -> str | None:
 def note_pulled_declarations(repo: Repository, old_head: str | None) -> bool:
     """Record every ``_store/access.yaml`` version between *old_head* and the new ``HEAD``.
 
-    For after a pull has landed: it covers what the pull brought beyond the tip
-    :func:`declaration_pull_guard` recorded (a push that raced in between). ``False`` when a
-    record could not be made; the file is then already in the tree and unrecorded.
+    For after a pull has landed, as a check. The pull merges the tip that
+    :func:`declaration_pull_guard` fetched and recorded, so this finds nothing new unless the
+    pull brought more than that tip (a hook, a rewritten ref). ``False`` when a record could not
+    be made; the file is then already in the tree and unrecorded.
     """
     new_head = repo.head()
     if new_head is None or new_head == old_head:
@@ -1002,7 +1014,7 @@ def _load_trusted_declaration(root: Path) -> StoreDeclaration | StoreDeclaration
     used; one that is a recorded arrival gives the earlier pin, or no declaration when
     there is none.
     """
-    scope = str(storage_local.probe(root).resolved)
+    scope = _scope_of(root)
     return load_store_declaration(
         root, trust=lambda raw: access.arrival.trusted_declaration(scope, raw)
     )

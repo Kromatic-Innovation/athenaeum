@@ -454,7 +454,7 @@ installation key under a domain-separation prefix.
 
 - Unsigned: quarantined.
 - Unknown signer: `unrecognised`, held out of compile.
-- A core for another store, or a repeated `request_id`: refused.
+- A core for another store, or a `request_id` an accepted item already used at another path or with other content: refused. An `unrecognised` item reserves no `request_id`, so a stranger cannot get a recognised writer's item refused.
 - A citation of another person's statement is verified against that person's
   retained signed raw core (kept under `raw_retention: keep-signed-cores`). If
   it is missing or invalid, the citation is downgraded to the page signer's own

@@ -239,6 +239,17 @@ def test_a_duplicate_request_id_with_different_content_is_refused() -> None:
     assert (result.verdict, result.reason) == (arrival.Verdict.REFUSED, "duplicate-request-id")
 
 
+def test_an_unrecognised_item_cannot_get_a_recognised_one_refused() -> None:
+    squatter = stamp(body="- from a stranger\n", request_id="req_visible")
+    genuine = stamp(body="- from a member\n", request_id="req_visible")
+    # a stranger's item reusing a visible request id sorts first and is only unrecognised ...
+    assert check(squatter, path="raw/a.md", known=lambda fp: None).verdict is (
+        arrival.Verdict.UNRECOGNISED
+    )
+    # ... so it burns nothing: the recognised writer's item is accepted
+    assert check(genuine, path="raw/b.md").accepted
+
+
 def test_a_copy_of_an_item_at_another_path_is_refused_as_a_duplicate() -> None:
     text = stamp()
     assert check(text).accepted

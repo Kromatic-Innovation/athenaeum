@@ -379,9 +379,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   person's statement is kept only when a retained signed core backs it, and is otherwise downgraded
   to the page signer's `agent-inference` at `declared`. Holding such items out of compile is not
   part of this change.
-- A store's `_store/access.yaml` that arrived by sync is no longer the declaration this install
-  reads, for every store, held or not, and with or without an `access:` block (athenaeum#3300). It
-  reads a machine-local pin instead: a working-tree file that is not a recorded arrival becomes
+- A store's `_store/access.yaml` that arrived by sync is no longer the declaration the sync reads
+  (its mode, and the rights it answers held pages with), for every store, held or not, and with or
+  without an `access:` block (athenaeum#3300). Those reads use a machine-local pin instead; other
+  readers of the file (store-rights and raise paths outside the sync) still read the file in the
+  tree. The pin: a working-tree file that is not a recorded arrival becomes
   the pin. An arriving deletion of the file is recorded as an arrival and keeps the pin, and every
   version in a pulled range is recorded, not only the last. A declaration both sides changed is
   never text-merged: the remote's file is taken whole and stays an arrival. Arrivals are recorded
@@ -391,7 +393,6 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   Upgrading: a declaration already in the working tree is pinned as this install's own on first
   load; one that first arrives by sync afterwards is not authority until it is edited locally, and
   resolves as no declaration (`fast_forward`, read-only) until then.
-- First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is rewritten after each accept or remove as a derived view that is never read back. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is rewritten after each accept or remove as a derived view that is never read back. `writers remove` commits the removal to the store's git history (a store without history refuses): records the removed key pushed before it stay honoured, later ones are not, by commit order and never by a signer's date; revoke its push access at the host as well. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter
