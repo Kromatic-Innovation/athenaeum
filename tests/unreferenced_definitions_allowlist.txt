@@ -30,6 +30,9 @@ remove_surface_derived_data, planned federation work (index separable by surface
 store_raw_dir, planned federation work (per-store intake)
 stores_with_queue, planned federation work (per-store decision queues)
 
+# --- public compatibility: a name callers outside the package may import ---
+append_verdict_off_corpus, public compatibility (athenaeum.off_corpus keeps its pre-athenaeum#3526 name; it delegates to storage.append_erasure_class_verdict and only tests call it)
+
 # --- pins a documented contract; the test that reads it is the point ---
 READER_CONTRACT_FIELDS, drift guard (spend reader contract in docs/reference/data-formats.md)
 SCHEMA_HISTORY, drift guard (sidecar envelope version snapshots)

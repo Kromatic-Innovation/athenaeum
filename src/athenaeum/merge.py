@@ -1470,7 +1470,8 @@ def merge_clusters_to_wiki(
         out_stats: Issue athenaeum#464 (slice E of athenaeum#460). Optional mutable out-param
             (mirrors :func:`athenaeum.librarian._compile_auto_memory`'s
             ``out_delta_taken`` convention). When given, populated immediately
-            before return with ``entries_merged`` (``len(entries)``) so the
+            before return with ``entries_merged`` (the entries written under the wiki
+            root; every entry on a dry run) so the
             run-level profile summary (athenaeum#464) can thread this counter up
             without recomputing it. Issue athenaeum#1256 retired the other nine
             keys this used to carry (``haiku_calls``, ``resolve_calls``,
@@ -1702,7 +1703,8 @@ def merge_clusters_to_wiki(
         return entries
 
     if out_stats is not None:
-        out_stats.update({"entries_merged": len(entries)})
+        # Pages written under the wiki root: a refused or off-corpus-routed page is not one.
+        out_stats.update({"entries_merged": len(written)})
 
     return written
 

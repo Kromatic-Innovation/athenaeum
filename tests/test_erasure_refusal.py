@@ -151,6 +151,7 @@ def test_a_refused_page_does_not_stop_the_merge_run(
         merge.merge_clusters_to_wiki(root, out_stats=stats)
 
     assert stats["erasure_refused"] == 1
+    assert stats["entries_merged"] == 0, "a refused page is not counted as merged"
     assert sorted((root / "wiki").glob("*.md")) == []
     assert any("erasure-class write refused" in r.message for r in caplog.records)
 

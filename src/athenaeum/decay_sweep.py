@@ -337,8 +337,9 @@ def build_sweep_report(
     surface (:func:`athenaeum.storage.off_corpus_configured` against
     *knowledge_root*, default the parent of the wiki directory, and *config*).
     When none is configured, an erasure-class page is refused: it is not swept,
-    not archived and not routed, it stays retained, and ``report.errors`` names
-    it. It used to fall back to the ``valid_until`` logic, which archived an
+    not archived and not routed, it stays where it is, and ``report.refused``
+    names it (not ``report.errors``, so it does not fail the run).
+    It used to fall back to the ``valid_until`` logic, which archived an
     erasure-class page into git history. A page the pack does not call
     erasure-class is unaffected, configured or not.
 
