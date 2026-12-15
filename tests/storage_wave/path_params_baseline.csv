@@ -1,9 +1,6 @@
 module,function,parameter
 _cmd_access,_reindex_after_migrate,knowledge_root
 _cmd_audit,_cmd_audit_stale,wiki_root
-_cmd_calibration,_reasoning_tier_activity,wiki_root
-_cmd_fold_migrate,_dry_run,wiki_root
-_cmd_fold_migrate,_mutate,wiki_root
 _cmd_index,_evaluate_ingest_trigger,config
 _cmd_index,_evaluate_ingest_trigger,knowledge_root
 _cmd_index,_evaluate_ingest_trigger,raw_root
@@ -13,9 +10,6 @@ _cmd_quiesce,_read_on_disk_holder,knowledge_root
 _cmd_recovery_yield,_scan_corpus,knowledge_root
 _cmd_repair,_cmd_repair_board_retellings,wiki_root
 _cmd_repair,_cmd_repair_legacy_slugs,wiki_root
-_cmd_run,_purge_undo_area,knowledge_root
-_cmd_run,_record_intake_roots,knowledge_root
-_cmd_run,_warn_removed_config_keys,knowledge_root
 _cmd_storage,_apply_move_plan,knowledge_root
 _cmd_storage,_load_migrate_pii_allowlist,wiki_root
 _cmd_storage,_post_apply_index_step,knowledge_root
@@ -55,7 +49,6 @@ audit,identity_key,wiki_root
 audit,select_audit_pages,wiki_root
 audit_queue,compute_stale_pages,wiki_root
 audit_queue,run_nightly_drain,wiki_root
-auto_apply,enact_verdict_effect,wiki_root
 backlog_price_sheet,build_price_sheet,knowledge_root
 batch,_estimate_batch_tokens,wiki_root
 batch,_retire_uncollected,wiki_root
@@ -126,9 +119,6 @@ decision_budget,default_shapes_path,wiki_root
 decision_budget,read_decision_budget_events,wiki_root
 decision_budget,record_decision_answered,wiki_root
 decision_budget,record_overflow_shapes,wiki_root
-decision_digest,_answered_today,wiki_root
-decision_digest,_page_recompile_backlog,wiki_root
-decision_digest,queue_digest,wiki_root
 decision_notify,_load_state,wiki_root
 decision_notify,_save_state,wiki_root
 decision_notify,maybe_notify,wiki_root
@@ -177,24 +167,8 @@ entity_index_cache,page_by_uid_filename,wiki_root
 entity_schema,declared_entity_classes,wiki_root
 entity_schema,resolve_entity_classes,wiki_root
 entity_schema,resolve_entity_classes_cached,wiki_root
-filing_checks,file_findings,knowledge_root
-fold_bodies,_open,wiki_root
-fold_bodies,knowledge_root_of,wiki_root
-fold_bodies,restore_page,wiki_root
-fold_bodies,stash_page,wiki_root
-fold_bodies,window_days,knowledge_root
 fold_graph_lint,_scan_pages,wiki_root
 fold_graph_lint,scan_fold_graph,wiki_root
-fold_migrate,_fingerprint,wiki_root
-fold_migrate,_merge_restored_archive,wiki_root
-fold_migrate,_page_names,wiki_root
-fold_migrate,_read_archive,wiki_root
-fold_migrate,_read_page,wiki_root
-fold_migrate,_restore_archive,wiki_root
-fold_migrate,_scan,wiki_root
-fold_migrate,apply_migration,wiki_root
-fold_migrate,plan_migration,wiki_root
-fold_migrate,restore_migration,wiki_root
 fold_target_repair,_repair_one,wiki_root
 fold_target_repair,_rewrite_ledger_canonical_slugs,wiki_root
 fold_target_repair,repair_dangling_fold_targets,wiki_root
@@ -226,9 +200,7 @@ intake_audit,run_intake_audit,knowledge_root
 intake_audit,run_intake_audit,raw_root
 intake_audit,run_intake_audit,wiki_root
 intake_check,_files_in,directory
-intake_check,check_paths,knowledge_root
 intake_check,load_vocabulary,config
-intake_check,load_vocabulary,knowledge_root
 layout_migrate,cache_dir_inside_store_message,knowledge_root
 layout_migrate,open_context,knowledge_root
 layout_migrate,refuse_if_migration_pending,knowledge_root
@@ -325,9 +297,6 @@ ordinary_night_table,measure_files_per_day,knowledge_root
 owner_page,_find_page,wiki_root
 owner_page,set_owner,knowledge_root
 pending_merges,_list_files,root
-prior_rulings,all_pairs_rejection_lapsed,wiki_root
-prior_rulings,load_prior_rulings,wiki_root
-prior_rulings,rejection_still_binds,wiki_root
 push_metrics,_determine_references_with_reason,wiki_root
 push_metrics,_pushed_page_texts,wiki_root
 push_metrics,build_coverage_worksheet,wiki_root
@@ -366,7 +335,6 @@ quarantine,release_quarantine,raw_root
 quarantine,release_quarantine,wiki_root
 quarantine,requeue_legacy_quarantine,raw_root
 quarantine,requeue_legacy_quarantine,wiki_root
-query_topics,extract_topics,wiki_root
 quiesce,_marker,knowledge_root
 quiesce,quiesce_path,knowledge_root
 quiesce,read_quiesce_state,knowledge_root
@@ -385,7 +353,6 @@ raise_retract,apply_retract,knowledge_root
 raw_screening,make_raw_hold.hold,repo
 raw_screening,register_raw_root,raw_root
 raw_screening,screen_raw_intake,raw_root
-reasoning_screens,t1_screen_rejects_merge_proposal,wiki_root
 recurring_claims,extract_claim_occurrences,wiki_root
 relatedness,build_index_from_wiki,wiki_root
 relatedness,run_index,wiki_root
@@ -529,9 +496,6 @@ tiers,tier3_merge_append_params,wiki_root
 tiers,tier3_merge_full,wiki_root
 tiers,tier3_merge_full_params,wiki_root
 tiers,tier3_merge_params,wiki_root
-tombstone_repair,_apply_removal,wiki_root
-tombstone_repair,repair_tombstone_pairs,wiki_root
-tombstone_repair,repair_tombstone_status,wiki_root
 transcript_receipts,ReceiptRun.__init__,wiki_root
 transcript_receipts,_read_jsonl_tolerant,wiki_root
 transcript_receipts,append_ledger_bytes,wiki_root
@@ -558,8 +522,6 @@ unfold,_wiki_relpath,wiki_root
 unfold,find_fold_record,wiki_root
 unfold,unfold_page,wiki_root
 unfold,unsupersede_page,wiki_root
-usage_report,compute_usage_report,wiki_root
-usage_report,get_claim_usage,wiki_root
 vault_declaration,_is_page_root,knowledge_root
 vault_declaration,previous_field_list,knowledge_root
 vault_declaration,refusal_message,knowledge_root

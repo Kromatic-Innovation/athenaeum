@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_migrate import (
@@ -59,9 +60,17 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
     return _dry_run(wiki_root, emit)
 
 
-def _mutate(args: argparse.Namespace, wiki_root: Path, emit: Any) -> int:
+def _mutate(
+    args: argparse.Namespace,
+    store: storage.StoreArg,
+    emit: Any,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
+) -> int:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     if args.restore:
-        report = restore_migration(wiki_root)
+        report = restore_migration(wiki_path)
         return emit(
             {
                 "mode": "restore",
@@ -82,7 +91,7 @@ def _mutate(args: argparse.Namespace, wiki_root: Path, emit: Any) -> int:
 
     if args.apply:
         try:
-            applied = apply_migration(wiki_root, fingerprint=args.fingerprint)
+            applied = apply_migration(wiki_path, fingerprint=args.fingerprint)
         except MigrationRefused as exc:
             return emit({"ok": False, "error": str(exc)}, f"error: {exc}", EXIT_REFUSED)
         return emit(
@@ -106,8 +115,11 @@ def _mutate(args: argparse.Namespace, wiki_root: Path, emit: Any) -> int:
     raise AssertionError("unreachable: _mutate runs only for --apply or --restore")
 
 
-def _dry_run(wiki_root: Path, emit: Any) -> int:
-    plan = plan_migration(wiki_root)
+def _dry_run(
+    store: storage.StoreArg, emit: Any, *, wiki_root: storage.LegacyWikiRoot = None
+) -> int:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    plan = plan_migration(storage.legacy_path(res, "wiki_root"))
     lines = [
         f"dry run: {len(plan.tombstones)} tombstone(s) with a body, "
         f"{len(plan.archive_blocks)} archived merge block(s) with a draft body",

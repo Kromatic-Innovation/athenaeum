@@ -23,11 +23,11 @@ ledger rewrite it reuses.
 
 from __future__ import annotations
 
-import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.fold_target_repair import _rewrite_ledger_canonical_slugs
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
@@ -96,12 +96,16 @@ def _read(view: DirView, name: str):
 
 
 def repair_tombstone_status(
-    wiki_root: str | os.PathLike[str], *, apply: bool = False
+    store: storage.StoreArg | None = None,
+    *,
+    apply: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> TombstoneRepairReport:
     """Restore ``status: folded`` on every page with ``folded_into:`` but another status."""
     report = TombstoneRepairReport()
-    wiki_root = Path(wiki_root)
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return report
     for name in _names(view):
@@ -123,7 +127,7 @@ def repair_tombstone_status(
             if not apply:
                 report.status_changes.append((name, old))
                 break
-            require_writable_paths([wiki_root / name], wiki_root.parent, op="tombstone repair")
+            require_writable_paths([wiki_path / name], wiki_path.parent, op="tombstone repair")
             new_meta = dict(meta)
             new_meta["status"] = TOMBSTONE_STATUS
             try:
@@ -157,12 +161,16 @@ def _target_key(target: str | None, uids: set[str]) -> str | None:
 
 
 def repair_tombstone_pairs(
-    wiki_root: str | os.PathLike[str], *, apply: bool = False
+    store: storage.StoreArg | None = None,
+    *,
+    apply: bool = False,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> TombstoneRepairReport:
     """Drop the unprefixed duplicate of each both-tombstone same-uid pair (see module doc)."""
     report = TombstoneRepairReport()
-    wiki_root = Path(wiki_root)
-    view = dir_view(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    view = dir_view(wiki_path)
     if not view.present():
         return report
     by_uid: dict[str, list[tuple[str, dict]]] = defaultdict(list)
@@ -209,12 +217,12 @@ def repair_tombstone_pairs(
             report.removed.append((dup, kept))
             _plan_repoints(view, dup, kept, report)
             continue
-        _apply_removal(view, wiki_root, dup, kept, report)
+        _apply_removal(view, wiki_path, dup, kept, report)
     renames = {Path(d).stem: Path(k).stem for d, k in report.removed}
     if renames and apply:
         try:
             report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-                wiki_root, renames, apply=True
+                wiki_path, renames, apply=True
             )
         except _REFUSALS:
             raise
@@ -249,12 +257,20 @@ def _as_prefixed_pair(uid: str, pages: list[tuple[str, dict]]):
 
 
 def _apply_removal(
-    view: DirView, wiki_root: Path, dup: str, kept: str, report: TombstoneRepairReport
+    view: DirView,
+    store: storage.StoreArg,
+    dup: str,
+    kept: str,
+    report: TombstoneRepairReport,
+    *,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> None:
     """Repoint every ``folded_into`` naming *dup*'s stem, then delete *dup*."""
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     old, new = Path(dup).stem, Path(kept).stem
     require_writable_paths(
-        [wiki_root / dup, wiki_root / kept], wiki_root.parent, op="tombstone repair"
+        [wiki_path / dup, wiki_path / kept], wiki_path.parent, op="tombstone repair"
     )
     failed = False
     for name in _names(view):
