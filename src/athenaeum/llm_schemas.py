@@ -596,9 +596,9 @@ def _classify_validation_errors(raw_errors: list[Mapping[str, Any]]) -> list[str
 # `observe` and
 # `observe_parse_failure` below still validate every call and emit the
 # greppable WARNING marker (`SCHEMA_MISMATCH_MARKER`) on a mismatch; only the
-# durable per-observation record is gone. `wiki_root` stays on every
-# `observe*` signature below for call-signature stability (every production
-# and test caller still passes it) but is now entirely unused.
+# durable per-observation record is gone. The unused `wiki_root` parameter
+# those writers took was dropped from every `observe*` signature below
+# (athenaeum#3954, store-reference rename); no caller passes it any more.
 
 
 def observe(
@@ -608,7 +608,6 @@ def observe(
     contract: str,
     call_site: str,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
 ) -> None:
     """Validate ``payload`` against ``model`` for OBSERVATION ONLY.
 
@@ -628,7 +627,6 @@ def observe(
         cache_dir: unused (issue athenaeum#2468 removed the durable
             observation ledger this used to select); kept for
             call-signature stability.
-        wiki_root: unused, same reason; kept for call-signature stability.
     """
     try:
         errors: list[str] = []
@@ -674,7 +672,6 @@ def observe_parse_failure(
     call_site: str,
     detail: str | None = None,
     cache_dir: Path | None = None,
-    wiki_root: Path | None = None,
 ) -> None:
     """Count a TOTAL parse failure as a ``parse-fail`` mismatch (athenaeum#724 defect 1).
 
@@ -684,9 +681,9 @@ def observe_parse_failure(
     exactly the class the pre-athenaeum#724 instrument could not see. Emits the
     same WARNING marker. Never raises.
 
-    *cache_dir* / *wiki_root*: unused (issue athenaeum#2468 removed the
-    durable observation ledger these used to select); kept for
-    call-signature stability.
+    *cache_dir*: unused (issue athenaeum#2468 removed the durable
+    observation ledger it used to select); kept for call-signature
+    stability.
     """
     try:
         log.warning(
@@ -707,74 +704,68 @@ def observe_parse_failure(
 
 
 def observe_query_topics(
-    payload: Any, *, call_site: str, wiki_root: Path | None = None
+    payload: Any, *, call_site: str
 ) -> None:
     observe(
         QueryTopicsResponse,
         payload,
         contract="query_topics",
         call_site=call_site,
-        wiki_root=wiki_root,
     )
 
 
-def observe_claim_kind(payload: Any, *, call_site: str, wiki_root: Path | None = None) -> None:
+def observe_claim_kind(payload: Any, *, call_site: str) -> None:
     observe(
-        ClaimKindResponse, payload, contract="claim_kind", call_site=call_site, wiki_root=wiki_root
+        ClaimKindResponse, payload, contract="claim_kind", call_site=call_site
     )
 
 
-def observe_decay_bucket(payload: Any, *, call_site: str, wiki_root: Path | None = None) -> None:
+def observe_decay_bucket(payload: Any, *, call_site: str) -> None:
     observe(
         DecayBucketResponse,
         payload,
         contract="decay_bucket",
         call_site=call_site,
-        wiki_root=wiki_root,
     )
 
 
 def observe_contradictions(
-    payload: Any, *, call_site: str, wiki_root: Path | None = None
+    payload: Any, *, call_site: str
 ) -> None:
     observe(
         ContradictionResponse,
         payload,
         contract="contradictions",
         call_site=call_site,
-        wiki_root=wiki_root,
     )
 
 
-def observe_resolutions(payload: Any, *, call_site: str, wiki_root: Path | None = None) -> None:
+def observe_resolutions(payload: Any, *, call_site: str) -> None:
     observe(
         ResolutionResponse,
         payload,
         contract="resolutions",
         call_site=call_site,
-        wiki_root=wiki_root,
     )
 
 
 def observe_tier2_classify(
-    payload: Any, *, call_site: str, wiki_root: Path | None = None
+    payload: Any, *, call_site: str
 ) -> None:
     observe(
         Tier2ClassifyResponse,
         payload,
         contract="tiers.tier2",
         call_site=call_site,
-        wiki_root=wiki_root,
     )
 
 
 def observe_tier3_merge_ops(
-    payload: Any, *, call_site: str, wiki_root: Path | None = None
+    payload: Any, *, call_site: str
 ) -> None:
     observe(
         Tier3MergeOpsResponse,
         payload,
         contract="tiers.tier3-merge",
         call_site=call_site,
-        wiki_root=wiki_root,
     )

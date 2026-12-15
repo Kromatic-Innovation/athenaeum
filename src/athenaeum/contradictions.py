@@ -306,12 +306,10 @@ def _parse_response(
     - ``conflict_type`` values outside the allowed literal -- falls back to
       ``detected=False`` with a warning.
     """
-    res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
-    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
+    # The observation sink no longer takes a directory (athenaeum#3954); the seam
+    # still validates the store arguments, so a refused one raises as before.
+    if store is not None or wiki_root is not None:
+        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     payload = extract_json_object(text)
     if payload is None:
         log.warning(
@@ -327,7 +325,6 @@ def _parse_response(
             contract="contradictions",
             call_site="contradictions._parse_response",
             detail="detector-returned-no-json",
-            wiki_root=wiki_path,
         )
         return ContradictionResult(
             detected=False,
@@ -339,9 +336,7 @@ def _parse_response(
     # below. Lazy import keeps pydantic off the import graph until first use.
     from athenaeum.llm_schemas import observe_contradictions
 
-    observe_contradictions(
-        payload, call_site="contradictions._parse_response", wiki_root=wiki_path
-    )
+    observe_contradictions(payload, call_site="contradictions._parse_response")
 
     detected = bool(payload.get("detected"))
     if not detected:

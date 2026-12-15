@@ -114,15 +114,6 @@ librarian,_capture_head,knowledge_root
 librarian,_own_repository,knowledge_root
 librarian,git_pull,knowledge_root
 librarian,git_push,knowledge_root
-llm_schemas,observe,wiki_root
-llm_schemas,observe_claim_kind,wiki_root
-llm_schemas,observe_contradictions,wiki_root
-llm_schemas,observe_decay_bucket,wiki_root
-llm_schemas,observe_parse_failure,wiki_root
-llm_schemas,observe_query_topics,wiki_root
-llm_schemas,observe_resolutions,wiki_root
-llm_schemas,observe_tier2_classify,wiki_root
-llm_schemas,observe_tier3_merge_ops,wiki_root
 merge,_route_merged_entry_write,wiki_root
 merge,compile_as_of,out_dir
 name_collisions,_fold_target_matches_canonical,wiki_root

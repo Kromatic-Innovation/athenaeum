@@ -163,7 +163,9 @@ def classify_claim_kind(
     if not snippet:
         return ""
 
-    wiki_path = _wiki_path(store, wiki_root)
+    # Validates the store arguments only: the observation sink takes no directory
+    # any more (athenaeum#3954), but a refused argument still raises or logs as before.
+    _wiki_path(store, wiki_root)
     model = _get_classify_model(config)
     # Fence the untrusted snippet via the shared prompt_safety helper (athenaeum#687)
     # instead of a hand-rolled f-string, so this site tracks the canonical
@@ -233,7 +235,6 @@ def classify_claim_kind(
             contract="claim_kind",
             call_site="claim_kind.classify_claim_kind",
             detail="malformed-classify-response",
-            wiki_root=wiki_path,
         )
         return ""
 
@@ -248,7 +249,6 @@ def classify_claim_kind(
             contract="claim_kind",
             call_site="claim_kind.classify_claim_kind",
             detail="no-json-object",
-            wiki_root=wiki_path,
         )
         return ""
     # Observe-only schema validation (athenaeum#570, M17 phase 1): log any delta from the
@@ -257,9 +257,7 @@ def classify_claim_kind(
     # import graph until first use.
     from athenaeum.llm_schemas import observe_claim_kind
 
-    observe_claim_kind(
-        payload, call_site="claim_kind.classify_claim_kind", wiki_root=wiki_path
-    )
+    observe_claim_kind(payload, call_site="claim_kind.classify_claim_kind")
     value = payload.get("claim_kind")
     if isinstance(value, str) and value in CLAIM_KINDS:
         return value

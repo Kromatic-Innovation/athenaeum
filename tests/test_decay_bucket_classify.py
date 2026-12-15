@@ -802,7 +802,7 @@ class TestWikiDirectoryArgument:
                 finally:
                     llm_schemas.observe_parse_failure = real  # type: ignore[assignment]
                 assert out == ""
-                assert seen and seen[0]["wiki_root"] is None
+                assert seen and "wiki_root" not in seen[0]
                 assert (
                     classify_decay_bucket("text", _client('{"bucket": "weekly"}'), wiki_root=inside)
                     == "weekly"
