@@ -873,3 +873,49 @@ def test_a_held_correction_batch_is_removed_with_an_undo_copy_and_never_committe
     assert len(entries) == 1
     restore_undo(facade_for(kb, cfg), entries[0].stem, cache_dir=entries[0].parent.parent)
     assert batch.read_bytes() == b"no declared type here\n"
+
+
+# ---------------------------------------------------------------------------
+# A route that names several destinations fails closed (athenaeum#3526)
+# ---------------------------------------------------------------------------
+
+_TWO = {"page_type": "person", "fields": ["emails"], "to": ["vault", "vault_b"]}
+_PERSON_NOTE = "---\ntype: person\nname: Alex\nemails: [alex@example.org]\n---\nbody\n"
+
+
+def _multi_cfg(tmp_path: Path) -> dict:
+    cfg = _cfg(tmp_path / "vault", extra_routes=[_TWO])
+    cfg["storage"]["adapters"]["vault_b"] = {
+        "backing_store": "markdown",
+        "surface_root": str(tmp_path / "vault_b"),
+        "corpus_policy": _NOT_CORPUS,
+        "sensitive": True,
+    }
+    return cfg
+
+
+def test_a_multi_destination_config_leaves_the_raw_file_held_and_unchanged(
+    tmp_path: Path,
+) -> None:
+    cfg = _multi_cfg(tmp_path)
+    kb = _kb(tmp_path, cfg)
+    raw = _put_raw(kb, _PERSON_NOTE)
+    original = raw.read_bytes()
+    report = raw_screening.screen_raw_intake(kb, cfg)
+    assert report.rewritten == [] and report.screened == 0
+    assert report.unscreened == [RAW_REL]
+    assert raw.read_bytes() == original
+    assert not (tmp_path / "vault").exists() and not (tmp_path / "vault_b").exists()
+
+
+def test_whole_page_type_hold_does_not_lapse_on_a_multi_destination_config(
+    tmp_path: Path,
+) -> None:
+    cfg = _multi_cfg(tmp_path)
+    cfg["storage"]["routes"].append({"page_type": "diary", "to": ["vault", "vault_b"]})
+    whole = raw_screening.whole_page_types(cfg)
+    for meta in ({"type": "diary"}, {"type": "note"}, {}):
+        assert raw_screening._needs_processing(meta, whole)
+    from athenaeum.storage import screen
+
+    assert screen.needs_processing({"type": "note"}, screen.whole_page_types(cfg))

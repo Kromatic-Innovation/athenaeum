@@ -307,6 +307,9 @@ class StatusInfo(TypedDict):
     # (the destination is inside a git repository, where an erasure does not reach
     # history). Empty without routes.
     storage_routes: list[dict[str, Any]]
+    # Why ``storage_routes`` is empty when the rules could not be read (for example a
+    # route that still names several destinations); ``None`` when they were read.
+    storage_routes_error: str | None
     # Issue athenaeum#3179: the registered names of the sections an entity's vault
     # record can hold (``pii.RECORD_SECTIONS``).
     record_sections: list[str]
@@ -1061,10 +1064,14 @@ def status(
     # Issue athenaeum#3169: targets per storage rule, naming any inside git.
     # Best-effort, same discipline as every other advisory read above.
     storage_routes: list[dict[str, Any]] = []
+    storage_routes_error: str | None = None
     try:
-        from athenaeum.storage import route_target_summary
+        from athenaeum.storage import StorageConfigError, route_target_summary
 
-        storage_routes = route_target_summary(config, knowledge_dir)
+        try:
+            storage_routes = route_target_summary(config, knowledge_dir)
+        except StorageConfigError as exc:
+            storage_routes_error = str(exc)
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: storage-route summary skipped (%s): %s", type(exc).__name__, exc)
 
@@ -1129,6 +1136,7 @@ def status(
         "drop_log_enabled": drop_log_enabled,
         "recent_drop_count": recent_drop_count,
         "storage_routes": storage_routes,
+        "storage_routes_error": storage_routes_error,
         "record_sections": _record_section_names(),
         "break_glass_grants": break_glass_grants,
         "contact_details": _contact_details_line(config),
@@ -1438,6 +1446,8 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     # Issue athenaeum#3169: the destination of each storage rule. ``.get`` keeps an
     # older status dict formatting cleanly.
     storage_routes = info.get("storage_routes") or []
+    if info.get("storage_routes_error"):
+        lines.append(f"Storage routes: [warn] not read: {info['storage_routes_error']}")
     if storage_routes:
         lines.append("Storage routes:")
         for row in storage_routes:

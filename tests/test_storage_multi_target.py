@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from athenaeum import doctor
+from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.status import format_status, status
 from athenaeum.storage import (
     StorageConfigError,
@@ -23,6 +24,7 @@ from athenaeum.storage import (
     route_for_sensitivity_class,
     route_target_summary,
 )
+from tests.reader_support import reader_over
 
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
@@ -294,3 +296,77 @@ def test_status_names_the_destination_per_rule_and_one_inside_git(tmp_path: Path
     assert "storage.routes[2] (secret): discarded" in text
     assert "'vault_git' is inside a git repository" in text
     assert text.count("is inside a git repository") == 1
+
+
+# --- a route that cannot be read never reads as "no rule" ---------------------------------
+
+_NOTE = "---\ntype: person\nname: Alex\nemails: [alex@example.org]\n---\nbody\n"
+
+
+def test_the_intake_screen_refuses_a_multi_destination_field_rule(tmp_path: Path) -> None:
+    from athenaeum.storage import screen_note_for_intake
+
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    with pytest.raises(SensitivityRoutingError, match="one destination"):
+        screen_note_for_intake(_NOTE, raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path)
+    assert not (tmp_path / "vault_a").exists() and not (tmp_path / "vault_b").exists()
+
+
+def test_the_compile_read_screen_refuses_a_multi_destination_config(tmp_path: Path) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.storage.value_routing import screen_raw_for_read
+
+    path = tmp_path / "x.md"
+    path.write_text(_NOTE, encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="one destination"):
+        screen_raw_for_read(raw, config=_cfg(tmp_path, [FIELD_RULE]), knowledge_root=tmp_path)
+
+
+def test_remember_refuses_a_multi_destination_config_and_writes_nothing(tmp_path: Path) -> None:
+    from athenaeum.init import init_knowledge_dir
+    from athenaeum.mcp_server import remember_write
+
+    kb = init_knowledge_dir(tmp_path / "kb")
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    before = sorted(p for p in (kb / "raw").rglob("*") if p.is_file())
+    result = remember_write(
+        kb / "raw", _NOTE, "sessions", wiki_root=kb / "wiki", sources="user-stated:test",
+        config=cfg, knowledge_root=kb,
+    )  # fmt: skip
+    assert not result.startswith("Saved to") and "one destination" in result
+    assert "alex@example.org" not in result
+    assert sorted(p for p in (kb / "raw").rglob("*") if p.is_file()) == before
+
+
+def test_a_failed_vault_write_names_the_destination_and_never_the_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.storage.value_routing as sr
+    from athenaeum.storage.value_routing import _route_one
+
+    cfg = _cfg(tmp_path, [{"sensitivity_class": "secret", "to": ["vault_a"]}])
+
+    def boom(path: Path, text: str) -> None:
+        raise OSError("disk said hunter2")
+
+    monkeypatch.setattr(sr, "atomic_write_text", boom)
+    with pytest.raises(SensitivityRoutingError) as err:
+        _route_one(
+            raw_ref="raw/a.md", sensitivity_class="secret", start=0, end=7, value="hunter2",
+            config=cfg, knowledge_root=tmp_path,
+        )  # fmt: skip
+    text = str(err.value)
+    assert "vault_a" in text and "raw/a.md" in text and "OSError" in text
+    assert "hunter2" not in text
+
+
+def test_status_says_why_the_routes_are_missing_on_an_old_config(tmp_path: Path) -> None:
+    root = _knowledge(tmp_path)
+    (root / "athenaeum.yaml").write_text(
+        __import__("yaml").safe_dump(_cfg(tmp_path, [FIELD_RULE])), encoding="utf-8"
+    )
+    info = status(root)
+    assert info["storage_routes"] == []
+    assert "one destination" in (info["storage_routes_error"] or "")
+    assert "not read" in format_status(info)
