@@ -513,26 +513,6 @@ def test_vault_records_and_off_corpus_paths_are_where_they_have_always_been(
     assert not (off / ".git").exists() and not (tmp_path / "vault" / ".git").exists()
 
 
-def test_the_screen_writes_what_sensitivity_routing_has_always_written() -> None:
-    rid = "0123456789abcdef0123456789abcdef"
-    assert screen_mod.pointer_text("pii", rid) == sensitivity_routing._pointer_text("pii", rid)
-    assert screen_mod.discard_marker("pii") == sensitivity_routing._discard_marker("pii")
-    assert screen_mod._record_id_for(
-        "raw:raw/a.md", "pii", 3, 9
-    ) == sensitivity_routing._record_id_for("raw:raw/a.md", "pii", 3, 9)
-    assert screen_mod.render_vault_record(
-        record_id=rid, sensitivity_class="pii", source_ref="raw:raw/a.md", value="v\nw"
-    ) == sensitivity_routing._render_vault_record(
-        record_id=rid, sensitivity_class="pii", source_ref="raw:raw/a.md", value="v\nw"
-    )
-    body = "prose\n\nv\nw\n"
-    assert screen_mod.value_from_vault_body(body) == sensitivity_routing._value_from_vault_body(
-        body
-    )
-    assert screen_mod._POINTER_RE.pattern == sensitivity_routing._POINTER_RE.pattern
-    assert screen_mod.SENSITIVITY_ROUTED_FLAG == sensitivity_routing.SENSITIVITY_ROUTED_FLAG
-
-
 # -- the vault read join -----------------------------------------------------------------
 
 

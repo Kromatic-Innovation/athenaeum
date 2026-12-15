@@ -231,7 +231,6 @@ context,record_context_push,legacy_path,1
 context,record_context_push,param:wiki_root,1
 context,record_context_skip,legacy_path,1
 context,record_context_skip,param:wiki_root,1
-contradictions,_parse_response,legacy_path,1
 contradictions,_parse_response,param:wiki_root,1
 contradictions,detect_contradictions,param:wiki_root,1
 convergence,_demand_series,legacy_path,1
@@ -1239,13 +1238,6 @@ search,build_fts5_index,param:wiki_root,1
 search,build_vector_index,param:wiki_root,1
 search,find_personal_page_by_exact_name,legacy_path,1
 search,find_personal_page_by_exact_name,param:wiki_root,1
-sensitivity_routing,_route_one,param:knowledge_root,1
-sensitivity_routing,_route_one_field,legacy_path,1
-sensitivity_routing,_route_one_field,param:knowledge_root,1
-sensitivity_routing,_vault_targets_for_class,legacy_path,1
-sensitivity_routing,route_sensitive_values,param:knowledge_root,1
-sensitivity_routing,screen_intake_content,param:knowledge_root,1
-sensitivity_routing,screen_raw_for_compile,param:knowledge_root,1
 shadow_linkage,run_shadow_linkage,legacy_path,1
 shadow_linkage,run_shadow_linkage,param:knowledge_root,1
 signal_mining,_meta_for_page_id,legacy_path,1

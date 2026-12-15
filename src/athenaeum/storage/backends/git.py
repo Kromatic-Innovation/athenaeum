@@ -1944,6 +1944,42 @@ class Repository:
         revs = out.split()
         return revs[-1] if revs else None
 
+    def is_shallow(self) -> bool:
+        """Whether this is a shallow clone: its oldest commits are cut off, so a file added
+        before the cut is listed as added by the cut commit and history order is lost."""
+        self._ask("history.read")
+        out = run_git(self.root, "rev-parse", "--is-shallow-repository", text=True).stdout
+        return out.strip() == "true"
+
+    def addition_order(self, directory: str | os.PathLike[str]) -> dict[str, int]:
+        """``{name: n}`` for every file under *directory* that a commit of ``HEAD`` added.
+
+        Names are relative to *directory*. *n* is the place of the earliest commit that
+        added the file in a topological walk of the history (parents before children,
+        deterministic for one history), so a file added in an ancestor commit has a smaller
+        *n* than one added later in its descendants; files added in one commit share an *n*.
+        A file not in the result is not in this repository's history (untracked, or only in
+        the working tree); a repository with no commit has an empty result.
+        """
+        self._ask("history.read")
+        if repo_head(self.root) is None:
+            return {}
+        prefix = self._rel(directory).rstrip("/") + "/"
+        tokens = _git_z(
+            self.root,
+            "log", "--root", "--reverse", "--topo-order", "--diff-filter=A", "--name-only",
+            "--format=@@%H", "-z", "--", _literal(prefix),
+        )
+        order: dict[str, int] = {}
+        place = -1
+        for token in tokens:
+            name = token.lstrip("\n")
+            if name.startswith("@@"):
+                place += 1
+            elif name.startswith(prefix):
+                order.setdefault(name[len(prefix) :], place)
+        return order
+
     def log(self, path: str | os.PathLike[str], *, follow: bool = True) -> list[tuple[str, str]]:
         """``(revision, the path's name at that revision)`` for each commit that changed
         *path*, newest first. With *follow* the history continues across renames."""

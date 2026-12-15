@@ -3,8 +3,9 @@
 
 Slices 2/4 and 3/4 of athenaeum#949's design note
 (`docs/design/sensitivity-value-routing.md`):
-:func:`athenaeum.sensitivity_routing.route_sensitive_values` (write path,
-athenaeum#1023) and ``store.vault.read`` on the storage facade (read path,
+:func:`athenaeum.storage.value_routing._route_values` (write path,
+athenaeum#1023; in the storage package since athenaeum#3523) and
+``store.vault.read`` on the storage facade (read path,
 athenaeum#1024; the one read seam, athenaeum#3524) — kept in one file because
 the read tests share the write path's fixtures (a routed record must exist before it can be
 resolved), per the issue's own "Plan" section.
@@ -34,10 +35,8 @@ import pytest
 
 from athenaeum import sensitivity
 from athenaeum.models import is_page_authorized
-from athenaeum.sensitivity_routing import (
-    SensitivityRoutingError,
-    route_sensitive_values,
-)
+from athenaeum.sensitivity_routing import SensitivityRoutingError
+from athenaeum.storage.value_routing import _route_values
 from tests.storage.facade_support import resolve_record
 
 SYNTHETIC_EMAIL = "test.user.demo@example.invalid"
@@ -68,7 +67,7 @@ def _isolate_registered_recognizers() -> None:
 class TestRouteSensitiveValues:
     def test_disabled_by_default_is_a_no_op(self, tmp_path: Path) -> None:
         text = f"Reach out to {SYNTHETIC_EMAIL} about the offsite."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -80,14 +79,14 @@ class TestRouteSensitiveValues:
     def test_disabled_explicitly_is_a_no_op(self, tmp_path: Path) -> None:
         text = f"Reach out to {SYNTHETIC_EMAIL}."
         cfg = {"sensitivity": {"routing": {"enabled": False}}}
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md", text=text, frontmatter={}, config=cfg, knowledge_root=tmp_path
         )
         assert out == text
 
     def test_no_match_returns_text_unchanged(self, tmp_path: Path) -> None:
         text = "Nothing sensitive here at all."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -98,7 +97,7 @@ class TestRouteSensitiveValues:
 
     def test_routes_and_redacts_a_match(self, tmp_path: Path) -> None:
         text = f"Reach out to {SYNTHETIC_EMAIL} about the offsite."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -111,7 +110,7 @@ class TestRouteSensitiveValues:
     def test_pointer_does_not_leak_the_value(self, tmp_path: Path) -> None:
         """AC2/AC12: the pointer string itself must never contain the value."""
         text = f"Contact {SYNTHETIC_EMAIL} directly."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -128,7 +127,7 @@ class TestRouteSensitiveValues:
     def test_vault_record_holds_the_value_and_no_usage_class(self, tmp_path: Path) -> None:
         """AC9: routed values are never auto-stamped with a usage_class."""
         text = f"Contact {SYNTHETIC_EMAIL} directly."
-        route_sensitive_values(
+        _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -143,7 +142,7 @@ class TestRouteSensitiveValues:
 
     def test_distinct_values_get_distinguishable_pointers(self, tmp_path: Path) -> None:
         text = f"{SYNTHETIC_EMAIL} and {SYNTHETIC_EMAIL_2} were both cc'd."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -161,7 +160,7 @@ class TestRouteSensitiveValues:
         can).
         """
         text = f"{SYNTHETIC_EMAIL} ... and again, {SYNTHETIC_EMAIL}."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -175,7 +174,7 @@ class TestRouteSensitiveValues:
     def test_per_class_action_off_skips_that_class(self, tmp_path: Path) -> None:
         text = f"Reach {SYNTHETIC_EMAIL} please."
         cfg = {"sensitivity": {"routing": {"enabled": True, "classes": {"pii": {"action": "off"}}}}}
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md", text=text, frontmatter={}, config=cfg, knowledge_root=tmp_path
         )
         assert out == text
@@ -187,14 +186,14 @@ class TestRouteSensitiveValues:
         """AC11: re-running the sweep over the same raw content must not
         double-redact or create duplicate vault records."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out1 = route_sensitive_values(
+        out1 = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
             config=ROUTING_ON,
             knowledge_root=tmp_path,
         )
-        out2 = route_sensitive_values(
+        out2 = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -208,14 +207,14 @@ class TestRouteSensitiveValues:
     def test_different_raw_ref_gets_a_different_record_id(self, tmp_path: Path) -> None:
         """Same value, different source file -> different (non-colliding) pointer."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out1 = route_sensitive_values(
+        out1 = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
             config=ROUTING_ON,
             knowledge_root=tmp_path,
         )
-        out2 = route_sensitive_values(
+        out2 = _route_values(
             raw_ref="src/b.md",
             text=text,
             frontmatter={},
@@ -240,7 +239,7 @@ class TestRouteSensitiveValues:
             "storage": {"mapping": {"pii": "wiki-markdown-embedded"}},
         }
         with pytest.raises(SensitivityRoutingError) as excinfo:
-            route_sensitive_values(
+            _route_values(
                 raw_ref="src/a.md",
                 text=text,
                 frontmatter={},
@@ -261,7 +260,7 @@ class TestRouteSensitiveValues:
             "storage": {"mapping": {"pii": "does-not-exist"}},
         }
         with pytest.raises(SensitivityRoutingError) as excinfo:
-            route_sensitive_values(
+            _route_values(
                 raw_ref="src/a.md",
                 text=text,
                 frontmatter={},
@@ -292,7 +291,7 @@ class TestRouteSensitiveValues:
                 },
             },
         }
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -310,7 +309,7 @@ class TestRouteSensitiveValues:
         for the class, the vault root resolves to the built-in `excluded`
         adapter directly — never the generic layer's own wiki default."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -330,7 +329,7 @@ class TestRouteSensitiveValues:
         vault_root.chmod(0o400)
         try:
             with pytest.raises(SensitivityRoutingError) as excinfo:
-                route_sensitive_values(
+                _route_values(
                     raw_ref="src/a.md",
                     text=text,
                     frontmatter={},
@@ -376,7 +375,7 @@ class TestRouteSensitiveValues:
             },
         }
         with pytest.raises(SensitivityRoutingError) as excinfo:
-            route_sensitive_values(
+            _route_values(
                 raw_ref="src/a.md",
                 text="irrelevant body",
                 frontmatter={"token": "secret-value"},
@@ -395,7 +394,7 @@ class TestRouteSensitiveValues:
         text = f"Reach {SYNTHETIC_EMAIL} please."
         cfg = {"sensitivity": {"routing": {"enabled": "not-a-bool"}}}
         with pytest.raises(SensitivityRoutingError):
-            route_sensitive_values(
+            _route_values(
                 raw_ref="src/a.md",
                 text=text,
                 frontmatter={},
@@ -442,7 +441,7 @@ class TestRouteSensitiveValues:
             },
         }
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md", text=text, frontmatter={}, config=cfg, knowledge_root=tmp_path
         )
         # Exactly one pointer for the one span — not two overlapping ones —
@@ -457,7 +456,7 @@ class TestRouteSensitiveValues:
         their own class — precedence only arbitrates when spans actually
         overlap."""
         text = f"{SYNTHETIC_EMAIL} then later {SYNTHETIC_EMAIL_2}."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -522,7 +521,7 @@ def _route_secret(
     sensitivity.register_recognizer(_SecretRecognizer(), replace=True)
     cfg = _secret_class_config(access=access, audience=audience)
     text = f"token={SYNTHETIC_SECRET} — do not share."
-    out = route_sensitive_values(
+    out = _route_values(
         raw_ref="src/secret.md", text=text, frontmatter={}, config=cfg, knowledge_root=tmp_path
     )
     match = _POINTER_RE.search(out)
@@ -533,10 +532,10 @@ def _route_secret(
 class TestResolveSensitiveRecord:
     """The read path (athenaeum#1024). See the module docstring for scope."""
 
-    def test_round_trips_a_value_written_by_route_sensitive_values(self, tmp_path: Path) -> None:
+    def test_round_trips_a_value_written_by__route_values(self, tmp_path: Path) -> None:
         """AC5: the value resolved back must equal the original value routed."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -605,7 +604,7 @@ class TestResolveSensitiveRecord:
     def test_record_under_a_different_class_is_not_resolvable(self, tmp_path: Path) -> None:
         """AC3: a record_id that resolves under a DIFFERENT class than requested."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        out = route_sensitive_values(
+        out = _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -635,7 +634,7 @@ class TestResolveSensitiveRecord:
         physical root), this function refuses rather than trusting path
         placement alone."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        route_sensitive_values(
+        _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},
@@ -658,7 +657,7 @@ class TestResolveSensitiveRecord:
         but no `sensitivity_routed: true` flag is not treated as a routed
         record."""
         text = f"Reach {SYNTHETIC_EMAIL} please."
-        route_sensitive_values(
+        _route_values(
             raw_ref="src/a.md",
             text=text,
             frontmatter={},

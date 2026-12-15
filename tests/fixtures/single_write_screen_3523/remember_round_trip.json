@@ -1,0 +1,8 @@
+{
+  "content": "---\ntype: reference\nname: Round trip\nrouted_field: zz-field-routed-3523\n---\nWrite to zz-routed-3523@example.invalid about the round trip.\n",
+  "raw": "---\ntype: reference\nname: Round trip\nrouted_field: '[sensitive:field_reference:7d3c4b02649d59708c9270bbfd4a2694 \u2014 value\n  withheld; read this page with include_sensitive=true to resolve]'\nsource: user-stated:test\n---\nWrite to [sensitive:pii:df6f87e356aa504e9ca0823ffd67bf9d \u2014 value withheld; read this page with include_sensitive=true to resolve] about the round trip.\n",
+  "vault": {
+    "sensitivity/field_reference/7d3c4b02649d59708c9270bbfd4a2694.md": "---\nrecord_id: 7d3c4b02649d59708c9270bbfd4a2694\nsensitivity_class: field_reference\nsensitivity_routed: true\nsource_ref: intake:19c8736f37665a66e64adf0178a83565889c84e29f98c00440f5a1fb6c65158e\ncreated: <today>\n---\n\nSensitive value routed off raw intake 'intake:19c8736f37665a66e64adf0178a83565889c84e29f98c00440f5a1fb6c65158e' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nzz-field-routed-3523\n",
+    "sensitivity/pii/df6f87e356aa504e9ca0823ffd67bf9d.md": "---\nrecord_id: df6f87e356aa504e9ca0823ffd67bf9d\nsensitivity_class: pii\nsensitivity_routed: true\nsource_ref: intake:19c8736f37665a66e64adf0178a83565889c84e29f98c00440f5a1fb6c65158e\ncreated: <today>\n---\n\nSensitive value routed off raw intake 'intake:19c8736f37665a66e64adf0178a83565889c84e29f98c00440f5a1fb6c65158e' to the secret vault (issue athenaeum#1023). This record is outside the corpus: not embedded, recalled, or merge-eligible.\n\nzz-routed-3523@example.invalid\n"
+  }
+}

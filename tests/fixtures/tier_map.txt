@@ -87,6 +87,7 @@ _cmd_uid_collision_lint 8 surfaces
 _cmd_usage_report 8 surfaces
 _cmd_verdicts 8 surfaces
 _cmd_viewer 8 surfaces
+_cmd_writers 8 surfaces
 _lint 0 foundation
 _retry 3 provider
 _yesno_worker 3 provider
@@ -120,6 +121,7 @@ access.providers.local 3 access
 access.providers.oidc 3 access
 access.source 3 access
 access.vocab 0 foundation
+access.writers 3 access
 access.xqueue 3 access
 adapter_provenance 4 records
 answers 4 records
@@ -370,6 +372,7 @@ storage.lease 3 storage
 storage.ledger_text 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
+storage.markers 3 storage
 storage.paths 0 foundation
 storage.registry 3 storage
 storage.routing 3 storage
@@ -379,6 +382,7 @@ storage.sync_lease 3 storage
 storage.transition 3 storage
 storage.txn 3 storage
 storage.undo 3 storage
+storage.value_routing 3 storage
 storage.vault_records 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines

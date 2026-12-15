@@ -47,18 +47,22 @@ disposition, section 6: a classifier input the seam calls, which stays.
 
 ## 2. Group A: marker vocabulary
 
-Two vocabularies exist today, and the seam's own pointer and discard marker
-are defined twice: once in `src/athenaeum/storage/screen.py:pointer_text`,
-`src/athenaeum/storage/screen.py:discard_marker` and
-`src/athenaeum/storage/screen.py:POINTER_PREFIX`, and again, byte for byte, in
-`sensitivity_routing.py`. Each copy also carries its own `_POINTER_RE` parser.
+Two vocabularies existed, and the seam's own pointer and discard marker were
+defined twice, in `storage/screen.py` and again, byte for byte, in
+`sensitivity_routing.py`. **Done in athenaeum#3523:** every routed-value format is
+defined once, in `src/athenaeum/storage/markers.py:pointer_text`,
+`src/athenaeum/storage/markers.py:discard_marker`,
+`src/athenaeum/storage/markers.py:render_vault_record`,
+`src/athenaeum/storage/markers.py:POINTER_PREFIX` and
+`src/athenaeum/storage/markers.py:POINTER_RE`; the rows below record where the
+second copies were.
 
 | Symbol | Lane | Today | Replacement |
 |---|---|---|---|
-| `src/athenaeum/sensitivity_routing.py:POINTER_PREFIX` | wb21-storage-ops | Second definition of the pointer prefix `sensitive`. | Import from the one marker module in the storage package. Step 2. |
-| `src/athenaeum/sensitivity_routing.py:_pointer_text` | wb21-storage-ops | Second copy of the seam's pointer text. | `storage/screen.py:pointer_text`, re-exported by the marker module. Step 2. |
-| `src/athenaeum/sensitivity_routing.py:_discard_marker` | wb21-storage-ops | Second copy of the discard marker. | `storage/screen.py:discard_marker`. Step 2. |
-| `src/athenaeum/sensitivity_routing.py:_POINTER_RE` | wb21-storage-ops | Second pointer parser (also used by `routed_classes_in`). | The marker module's one parser. Step 2. |
+| `sensitivity_routing.py` `POINTER_PREFIX` | wb21-storage-ops | Second definition of the pointer prefix `sensitive`. | Done (athenaeum#3523): imported from `storage/markers.py`. |
+| `sensitivity_routing.py` `_pointer_text` (removed) | wb21-storage-ops | Second copy of the seam's pointer text. | Done (athenaeum#3523): `storage/markers.py`. |
+| `sensitivity_routing.py` `_discard_marker` (removed) | wb21-storage-ops | Second copy of the discard marker. | Done (athenaeum#3523): `storage/markers.py`. |
+| `src/athenaeum/sensitivity_routing.py:_POINTER_RE` | wb21-storage-ops | Was a second pointer parser (used by `routed_classes_in`). | Done (athenaeum#3523): now the name of `storage/markers.py`'s one parser. |
 | `src/athenaeum/storage_migrate.py:INLINE_REDACTION_MARKER` | wb21-storage-ops | The contact-migration marker `[contact redacted → excluded surface]`, written into page text. | Moves into the marker module as the legacy redaction marker. Text already on disk stays readable and is not rewritten. Step 2. |
 | `src/athenaeum/storage_migrate.py:_redact_inline_tokens` | wb21-storage-ops | Replaces each migrated token with `INLINE_REDACTION_MARKER`. | Uses the marker module's renderer. Step 2 (marker); the caller is a backfill, section 3. |
 | `src/athenaeum/storage_migrate.py:_migrate_str_value` | wb21-storage-ops | Redacts a frontmatter string value with the legacy marker. | Marker module's renderer. Step 2. |
@@ -109,18 +113,11 @@ using the writer's classification as an input.
 | `src/athenaeum/off_corpus.py:erase_off_corpus_record` | wb16-search-index | Deletes from the off-corpus store and both index shards. | Called by the seam, not by retire. Step 3. |
 | `src/athenaeum/off_corpus.py:off_corpus_store` | wb16-search-index | Builds the store a caller writes off-corpus through. | Resolved by the seam's routing only. Step 3. |
 | `src/athenaeum/off_corpus.py:off_corpus_root` | wb16-search-index | The path a caller writes off-corpus under. | Read-side callers keep it (section 4a); write callers lose it. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:route_sensitive_values` | wb21-storage-ops | Detects classed values in text, writes each value's vault record itself, returns the text with pointers. | The facade's `put` screening (`storage/screen.py`) does the same in the seam. Callers (`screen_intake_content`, `screen_raw_for_compile`) move to the facade. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:_route_one` | wb21-storage-ops | Writes the vault record with `atomic_write_text`, outside the store. | Removed; the seam writes vault records. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:_route_one_field` | wb21-storage-ops | Field-level variant of the above. | `build_job(fields=True)` in the seam. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:_vault_targets_for_class` | wb21-storage-ops | Resolves vault roots per class (fail closed). | `storage/screen.py` vault target resolution. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:_vault_root_for_class` | wb21-storage-ops | Primary vault root per class. | As above. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:_render_vault_record` | wb21-storage-ops | Second copy of `storage/screen.py:render_vault_record`. | The seam's renderer. Steps 2 and 3. |
-| `src/athenaeum/sensitivity_routing.py:screen_intake_content` | wb21-storage-ops | Intake screening entry, called by `mcp_server.remember_write` and `raw_screening.screen_raw_intake`. | Those writers put through the facade, which screens. Step 3. |
-| `src/athenaeum/sensitivity_routing.py:screen_raw_for_compile` | wb21-storage-ops | Compile-time screening entry, called by `librarian.process_one` and `batch.process_batch_run`. | As above. Step 3. |
-| `src/athenaeum/librarian.py:process_one` | wl1-wl3-librarian | Calls `screen_raw_for_compile` on each raw before the tiers. | Reads the raw through the facade's screened read. Step 3. |
-| `src/athenaeum/batch.py:process_batch_run` and `src/athenaeum/batch.py:_states_for_classify_handle` | wb23-spend-batch | Same call on the batch transport. | As above. Step 3. |
-| `src/athenaeum/mcp_server.py:remember_write` | wb05-mcp-memory | Calls `screen_intake_content` before writing. | Write through the facade. Step 3. |
-| `src/athenaeum/raw_screening.py:screen_raw_intake` | wb28-raw-screening | Calls `screen_intake_content` on raw files. | Facade-screened raw writes; the hold and ledger stay. Step 3. |
+| `sensitivity_routing.py` `route_sensitive_values`, `_route_one`, `_route_one_field`, `_vault_targets_for_class`, `_vault_root_for_class`, `_render_vault_record`, `screen_intake_content`, `screen_raw_for_compile` (all removed) | wb21-storage-ops | The legacy screen: detected classed values, wrote each vault record itself and returned the text with pointers. | Done (athenaeum#3523): moved into the storage package as `src/athenaeum/storage/value_routing.py:screen_note_for_intake` (intake) and `src/athenaeum/storage/value_routing.py:screen_raw_for_read` (the compile read, in memory). Both take the caller's configuration and a stable ref, so their output is byte-identical to the legacy screen's. Operator ruling on athenaeum#3523: store-owned entry points, not a removal. |
+| `src/athenaeum/librarian.py:process_one` | wl1-wl3-librarian | Called the legacy compile screen on each raw before the tiers. | Done (athenaeum#3523): calls `storage.screen_raw_for_read`. |
+| `src/athenaeum/batch.py:process_batch_run` and `src/athenaeum/batch.py:_states_for_classify_handle` | wb23-spend-batch | Same call on the batch transport. | Done (athenaeum#3523): as above. |
+| `src/athenaeum/mcp_server.py:remember_write` | wb05-mcp-memory | Called the legacy intake screen before writing. | Done (athenaeum#3523): calls `storage.value_routing.screen_note_for_intake`. |
+| `src/athenaeum/raw_screening.py:screen_raw_intake` | wb28-raw-screening | Called the legacy intake screen on raw files. | Done (athenaeum#3523): calls `storage.screen_note_for_intake`; the hold and ledger stay. |
 
 ### 4a. Reads that name a private location (not writers; no change)
 

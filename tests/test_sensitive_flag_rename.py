@@ -27,7 +27,7 @@ from athenaeum.config import (
     resolve_serve_sensitive_reads,
 )
 from athenaeum.remote_policy import RemotePolicyError
-from athenaeum.sensitivity_routing import route_sensitive_values
+from athenaeum.storage.value_routing import _route_values
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -348,7 +348,7 @@ class TestPointerResolution:
     }
 
     def _page_with_pointer(self, knowledge: Path) -> str:
-        pointered = route_sensitive_values(
+        pointered = _route_values(
             raw_ref="src/a.md",
             text=f"Reach {EMAIL} please.",
             frontmatter={},

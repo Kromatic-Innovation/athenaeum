@@ -83,6 +83,16 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Removed
 
+- Storage: `athenaeum.sensitivity_routing` no longer has `route_sensitive_values`,
+  `screen_intake_content` or `screen_raw_for_compile`, nor its own copies of the
+  pointer, discard marker and vault record formats. Value routing on intake and the
+  compile run's in-memory read screen are now the storage package's
+  `athenaeum.storage.screen_note_for_intake` and `athenaeum.storage.screen_raw_for_read`,
+  which take the same arguments and write the same bytes; every format is defined once,
+  in `athenaeum.storage.markers`. `sensitivity_routing` keeps the classifier,
+  `routed_classes_in`, `class_read_authorized`, `refuse_unrouted_value_classes` and
+  `SensitivityRoutingError`. None of the removed names was in `athenaeum.__all__`
+  (athenaeum#3523).
 - `athenaeum.trust_graph` no longer has `ATTESTATION_STRENGTHS`,
   `NO_ATTESTATION`, `AttestedClaim`, `attestation_for` or
   `attestation_tiebreak`. Nothing called them once attestation stopped
@@ -354,6 +364,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is rewritten after each accept or remove as a derived view that is never read back. `writers remove` commits the removal to the store's git history (a store without history refuses): records the removed key pushed before it stay honoured, later ones are not, by commit order and never by a signer's date; revoke its push access at the host as well. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter
   already told users to run it (athenaeum#3392).

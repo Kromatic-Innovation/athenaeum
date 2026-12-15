@@ -1123,7 +1123,7 @@ def resolve_person_mention(
     — *knowledge_root* is required in that case (``wiki_root.parent`` when
     the caller has no other knowledge root at hand, matching the convention
     :func:`athenaeum.librarian.process_one` already uses for
-    ``route_sensitive_values``).
+    ``screen_raw_for_read``).
 
     Returns the matched :class:`~athenaeum.person_registry.PersonRegistryEntry`,
     or ``None`` when *mention* belongs to a different, non-person entity, or
