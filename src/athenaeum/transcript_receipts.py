@@ -80,7 +80,15 @@ from athenaeum.config import (
     resolve_witness_attestation_enabled,
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
-from athenaeum.storage import BackendKeyError, RunLock, dir_view, local, read_file
+from athenaeum.storage import (
+    BackendKeyError,
+    RunLock,
+    StoreArg,
+    dir_view,
+    local,
+    merge_legacy,
+    read_file,
+)
 from athenaeum.transcript_verify import (
     BackfillClassification,
     _is_human_record,
@@ -380,13 +388,26 @@ class ReceiptEntry:
 # ---------------------------------------------------------------------------
 
 
-def ledger_dir(wiki_root: Path) -> Path:
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
+
+def ledger_dir(store: StoreArg | None = None, *, wiki_root: StoreArg | None = None) -> Path:
+    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     return Path(wiki_root) / RECEIPTS_DIRNAME
 
 
-def partition_path(wiki_root: Path, month: str) -> Path:
+def partition_path(
+    store: StoreArg | None = None,
+    month: str = _MISSING,
+    *,
+    wiki_root: StoreArg | None = None,
+) -> Path:
     """Live partition path for ``month`` (``"YYYY-MM"``)."""
-    return ledger_dir(wiki_root) / f"{month}.jsonl"
+    if month is _MISSING:
+        raise TypeError("partition_path() missing required argument: 'month'")
+    return ledger_dir(store, wiki_root=wiki_root) / f"{month}.jsonl"
 
 
 #: What a degrading ledger read swallows: the old ``OSError`` plus the storage
@@ -394,21 +415,49 @@ def partition_path(wiki_root: Path, month: str) -> Path:
 _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 
 
-def read_ledger_bytes(wiki_root: Path, name: str) -> bytes | None:
+def read_ledger_bytes(
+    store: StoreArg | None = None,
+    name: str = _MISSING,
+    *,
+    wiki_root: StoreArg | None = None,
+) -> bytes | None:
     """The ledger file *name* (relative to *wiki_root*) as bytes.
 
     ``None`` when there is no such file or it cannot be read. The receipts ledger is
     sealed by PHYSICAL line range, so it is read and appended through the
     directory view's ``files`` door (byte-exact), never a screened store write.
     """
+    if name is _MISSING:
+        raise TypeError("read_ledger_bytes() missing required argument: 'name'")
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    try:
+        res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError:  # an unusable store argument reads as an unreadable ledger
+        return None
+    wiki_root = res.store.directory("wiki", location=res.location)
     try:
         return dir_view(wiki_root).files.read(name)
     except _LEDGER_READ_ERRORS:
         return None
 
 
-def list_ledger_names(wiki_root: Path, dirname: str) -> list[str]:
+def list_ledger_names(
+    store: StoreArg | None = None,
+    dirname: str = _MISSING,
+    *,
+    wiki_root: StoreArg | None = None,
+) -> list[str]:
     """Names (relative to *wiki_root*) of the ``*.jsonl`` files directly in *dirname*, sorted."""
+    if dirname is _MISSING:
+        raise TypeError("list_ledger_names() missing required argument: 'dirname'")
+    if store is None and wiki_root is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    try:
+        res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    except TypeError:  # an unusable store argument lists as an unreadable ledger
+        return []
+    wiki_root = res.store.directory("wiki", location=res.location)
     try:
         metas = dir_view(wiki_root).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
     except _LEDGER_READ_ERRORS:
@@ -693,8 +742,12 @@ def append_receipt(
 # ---------------------------------------------------------------------------
 
 
-def iter_receipts(wiki_root: Path) -> list[ReceiptEntry]:
+def iter_receipts(
+    store: StoreArg | None = None, *, wiki_root: StoreArg | None = None
+) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
+    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_root = res.store.directory("wiki", location=res.location)
     out: list[ReceiptEntry] = []
     for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME):
         for record in _read_jsonl_tolerant(wiki_root, name):

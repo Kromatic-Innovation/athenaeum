@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -22,6 +23,7 @@ from athenaeum.verdicts import (
     duty_cycle,
     ensure_ledger_initialized,
     get_verdict_status,
+    iter_live_entries,
     ledger_count,
     list_by_verdict,
     lookup_pair,
@@ -1159,3 +1161,85 @@ class TestConflictInjection:
         assert calls["n"] >= 2
         assert set(registry) == {"main", "other"}
 
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_ledger_functions_accept_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    entry = _entry()
+    with RunLock(tmp_path) as lock:
+        path = append_verdict(*args, entry=entry, lock=lock, **kw)
+        assert path.parent == wiki / "_verdicts"
+        assert mark_pairs_stale(*args, pair_reasons={entry.pair: "why"}, lock=lock, **kw) == 1
+    assert lookup_pair(*args, pair_key=entry.pair, **kw) is not None
+    assert get_verdict_status(*args, pair_key=entry.pair, **kw)["stale_reason"] == "why"
+    assert len(iter_live_entries(*args, **kw)) == 1
+    assert [d["pair"] for d in list_by_verdict(*args, verdict="duplicate", **kw)] == [entry.pair]
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_record_pair_decision_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    (wiki / "a.md").write_text("---\nname: a\n---\nfact a\n", encoding="utf-8")
+    (wiki / "b.md").write_text("---\nname: b\n---\nfact b\n", encoding="utf-8")
+    args, kw = _forms(store, wiki)[form]
+    with RunLock(tmp_path) as lock:
+        result = record_pair_decision(
+            *args,
+            source_a=str(wiki / "a.md"),
+            source_b=str(wiki / "b.md"),
+            verdict="duplicate",
+            decided_by="pipeline:merge-approve",
+            lock=lock,
+            **kw,
+        )
+    assert result["ok"] is True
+    assert len(iter_live_entries(*args, **kw)) == 1
+
+
+def test_ledger_functions_refuse_both_or_neither_of_store_and_old_keyword(
+    store: Any, tmp_path: Path
+) -> None:
+    wiki = tmp_path / "wiki"
+    with pytest.raises(TypeError):
+        iter_live_entries(store, wiki_root=wiki)
+    with pytest.raises(TypeError):
+        iter_live_entries()
+    with pytest.raises(TypeError):
+        lookup_pair(store)  # the pair key is still required
+    with pytest.raises(TypeError):
+        record_pair_decision(
+            source_a="a", source_b="b", verdict="duplicate", decided_by="x", lock=RunLock(tmp_path)
+        )
+
+
+def test_record_pair_decision_reports_a_path_the_seam_refuses_like_any_ledger_failure(
+    store: Any, tmp_path: Path
+) -> None:
+    inside = tmp_path / "wiki" / "sub"
+    inside.mkdir(parents=True)
+    (inside / "a.md").write_text("---\nname: a\n---\nfact\n", encoding="utf-8")
+    with RunLock(tmp_path) as lock:
+        result = record_pair_decision(
+            inside,
+            source_a=str(inside / "a.md"),
+            source_b=str(inside / "a.md"),
+            verdict="duplicate",
+            decided_by="x",
+            lock=lock,
+        )
+    assert result == {"ok": False, "error_code": "ledger_write_failed", "pair": None}

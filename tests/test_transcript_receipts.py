@@ -2176,3 +2176,49 @@ class TestWitnessPasteReceipt:
         d = ReceiptEntry(origin_scope="s", memory_digest="m", channel="user-stated").to_dict()
         d.pop("witness_paste")
         assert ReceiptEntry.from_dict(d).witness_paste is None
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_receipt_ledger_readers_accept_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    from athenaeum.transcript_receipts import ledger_dir, list_ledger_names, read_ledger_bytes
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    entry = ReceiptEntry(
+        origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10-09"
+    )
+    with RunLock(tmp_path) as lock:
+        append_receipt(wiki, entry, lock=lock)
+    assert ledger_dir(*args, **kw) == wiki / "_transcript_receipts"
+    assert partition_path(*args, month="2026-10", **kw).name == "2026-10.jsonl"
+    assert list_ledger_names(*args, dirname="_transcript_receipts", **kw) == [
+        "_transcript_receipts/2026-10.jsonl"
+    ]
+    assert read_ledger_bytes(*args, name="_transcript_receipts/2026-10.jsonl", **kw)
+    assert len(iter_receipts(*args, **kw)) == 1
+
+
+def test_receipt_ledger_reads_degrade_on_a_path_the_seam_refuses(
+    store: Any, tmp_path: Path
+) -> None:
+    from athenaeum.transcript_receipts import list_ledger_names, read_ledger_bytes
+
+    inside = tmp_path / "wiki" / "sub"
+    inside.mkdir(parents=True)
+    assert read_ledger_bytes(inside, "x.jsonl") is None
+    assert list_ledger_names(inside, "d") == []
+    with pytest.raises(TypeError):
+        read_ledger_bytes(name="x.jsonl")
+    with pytest.raises(TypeError):
+        iter_receipts(store, wiki_root=tmp_path / "wiki")
