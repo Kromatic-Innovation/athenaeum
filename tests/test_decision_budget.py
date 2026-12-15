@@ -541,3 +541,18 @@ def test_record_decision_answered_never_raises_for_a_path_the_seam_refuses(
     )
     assert record["decision_id"] == "d1"
     assert not (inside / "_decision_budget_events.jsonl").exists()
+
+
+def test_budget_report_with_an_events_path_override_needs_no_store(tmp_path: Path) -> None:
+    report = budget_report(
+        None,
+        pending_items=[],
+        events_path=tmp_path / "events.jsonl",
+        items_per_day_max=99,
+        decision_minutes_p50_max=99,
+        decision_minutes_p95_max=99,
+        item_age_p95_days_max=99,
+        window_days=7,
+        record_shapes=False,
+    )
+    assert report["items_per_day_max"] == 99

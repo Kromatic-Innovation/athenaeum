@@ -167,14 +167,17 @@ def ingest_resolution_claim(
     """
     if decision_type not in RESOLUTION_CLAIM_DECISION_TYPES:
         return None
-    if store is None and wiki_root is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError as exc:  # never raises: an unusable store argument is logged
-        log.warning("resolution_claims: failed to ingest claim for %s: %s", decision_id, exc)
-        return None
-    wiki_root = res.store.directory("wiki", location=res.location)
+    if claims_path is None:
+        if store is None and wiki_root is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        try:
+            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        except TypeError as exc:  # never raises: an unusable store argument is logged
+            log.warning("resolution_claims: failed to ingest claim for %s: %s", decision_id, exc)
+            return None
+        wiki_root = res.store.directory("wiki", location=res.location)
+    else:  # the override names the ledger; no store is needed
+        wiki_root = Path()
     try:
         target = (
             claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
@@ -220,8 +223,11 @@ def list_active_resolution_claims(
     Claims are never deleted (see module docstring); this is the "live
     view" filter a reader uses instead of hand-filtering revocations.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
+    if claims_path is None:
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_root = res.store.directory("wiki", location=res.location)
+    else:  # the override names the ledger; no store is needed to read it
+        wiki_root = Path()
     records = read_resolution_claims(wiki_root, claims_path=claims_path)
     revoked_ids = {r.get("decision_id") for r in records if r.get("kind") == REVOCATION_KIND}
     return [

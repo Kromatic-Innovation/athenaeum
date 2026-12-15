@@ -265,3 +265,15 @@ def test_ingest_resolution_claim_never_raises_for_a_path_the_seam_refuses(
         )
     with pytest.raises(TypeError):
         list_active_resolution_claims(store, wiki_root=tmp_path / "wiki")
+
+
+def test_a_claims_path_override_needs_no_store(tmp_path: Path) -> None:
+    ledger = tmp_path / "claims.jsonl"
+    record = ingest_resolution_claim(
+        None, decision_id="d1", decision_type="dimension-proposal", verdict="approve",
+        claims_path=ledger,
+    )
+    assert record is not None and ledger.exists()
+    assert [r["id"] for r in list_active_resolution_claims(None, claims_path=ledger)] == [
+        record["id"]
+    ]
