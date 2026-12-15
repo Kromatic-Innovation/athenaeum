@@ -8440,35 +8440,42 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
     byte-for-byte default behaviour holds regardless of how many unclaimed
     files exist.
     """
-    _shape_rules_share = resolve_shape_rules_runtime_share(ctx.config)
-    shape_rules_deadline: float | None = None
-    if (
-        ctx.run_deadline is not None
-        and _shape_rules_share > 0.0
-        and ctx.max_runtime is not None
-    ):
-        shape_rules_deadline = time.monotonic() + _shape_rules_share * ctx.max_runtime
+    from athenaeum.store_decisions import open_store_scope
 
-    def _deadline_check() -> bool:
-        return (
-            shape_rules_deadline is not None
-            and time.monotonic() >= shape_rules_deadline
+    # The correction batch write, the disposition prune, the raw-file retirement and
+    # the exempt-manifest and ledger appends are gated by the open store
+    # (athenaeum#3862). Opened before the phase's runtime share starts, so opening the
+    # store is not charged to it.
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        _shape_rules_share = resolve_shape_rules_runtime_share(ctx.config)
+        shape_rules_deadline: float | None = None
+        if (
+            ctx.run_deadline is not None
+            and _shape_rules_share > 0.0
+            and ctx.max_runtime is not None
+        ):
+            shape_rules_deadline = time.monotonic() + _shape_rules_share * ctx.max_runtime
+
+        def _deadline_check() -> bool:
+            return (
+                shape_rules_deadline is not None
+                and time.monotonic() >= shape_rules_deadline
+            )
+
+        unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
+            ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
         )
-
-    unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-        ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
-    )
-    _shape_rules_calls_before = ctx.usage.api_calls
-    summary = run_shape_rule_phase(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        config=ctx.config,
-        deadline_check=_deadline_check,
-        dry_run=ctx.dry_run,
-        unclaimed_candidates=unclaimed_candidates,
-        cache_dir=_resolve_cache_dir(ctx.cache_dir),
-    )
+        _shape_rules_calls_before = ctx.usage.api_calls
+        summary = run_shape_rule_phase(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            config=ctx.config,
+            deadline_check=_deadline_check,
+            dry_run=ctx.dry_run,
+            unclaimed_candidates=unclaimed_candidates,
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
+        )
     assert ctx.usage.api_calls == _shape_rules_calls_before, (
         "shape-rule phase must make zero LLM calls (issue athenaeum#901) -- "
         f"api_calls moved from {_shape_rules_calls_before} to {ctx.usage.api_calls}"
@@ -9690,34 +9697,41 @@ def _run_correction_phase(ctx: RunContext) -> None:
         escalated_this_run.add(marker_id)
         return True
 
-    _corrections_share = resolve_corrections_runtime_share(ctx.config)
-    corrections_deadline: float | None = None
-    if (
-        ctx.run_deadline is not None
-        and _corrections_share > 0.0
-        and ctx.max_runtime is not None
-    ):
-        corrections_deadline = time.monotonic() + _corrections_share * ctx.max_runtime
+    from athenaeum.store_decisions import open_store_scope
 
-    def _deadline_check() -> bool:
-        return (
-            corrections_deadline is not None
-            and time.monotonic() >= corrections_deadline
+    # The handoff, the parked-corrections update, the batch retirement, the exempt
+    # manifest, the ledger appends and the escalation callback's writes are gated by the
+    # open store (athenaeum#3862). Opened before the phase's runtime share starts, so
+    # opening the store is not charged to it.
+    with open_store_scope(ctx.knowledge_root, ctx.config):
+        _corrections_share = resolve_corrections_runtime_share(ctx.config)
+        corrections_deadline: float | None = None
+        if (
+            ctx.run_deadline is not None
+            and _corrections_share > 0.0
+            and ctx.max_runtime is not None
+        ):
+            corrections_deadline = time.monotonic() + _corrections_share * ctx.max_runtime
+
+        def _deadline_check() -> bool:
+            return (
+                corrections_deadline is not None
+                and time.monotonic() >= corrections_deadline
+            )
+
+        index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
+        _corrections_calls_before = ctx.usage.api_calls
+        summary = run_correction_phase(
+            raw_root=ctx.raw_root,
+            wiki_root=ctx.wiki_root,
+            knowledge_root=ctx.knowledge_root,
+            index=index,
+            config=ctx.config,
+            escalate_one=_escalate_one,
+            deadline_check=_deadline_check,
+            dry_run=ctx.dry_run,
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
         )
-
-    index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
-    _corrections_calls_before = ctx.usage.api_calls
-    summary = run_correction_phase(
-        raw_root=ctx.raw_root,
-        wiki_root=ctx.wiki_root,
-        knowledge_root=ctx.knowledge_root,
-        index=index,
-        config=ctx.config,
-        escalate_one=_escalate_one,
-        deadline_check=_deadline_check,
-        dry_run=ctx.dry_run,
-        cache_dir=_resolve_cache_dir(ctx.cache_dir),
-    )
     assert ctx.usage.api_calls == _corrections_calls_before, (
         "field-correction phase must make zero LLM calls (issue athenaeum#797) — "
         f"api_calls moved from {_corrections_calls_before} to {ctx.usage.api_calls}"

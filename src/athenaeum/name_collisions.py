@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, compare_pages, page_from_path
 from athenaeum.config import (
     resolve_rejected_merge_cooldown_days,
@@ -120,11 +121,13 @@ def _normalize_body(body: str) -> str:
     return body.strip()
 
 
-def scan_name_collisions(wiki_root: Path) -> list[NameCollision]:
-    """Scan ``wiki_root`` for pages that share a ``(name, type)`` key.
+def scan_name_collisions(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+) -> list[NameCollision]:
+    """Scan the store's wiki for pages that share a ``(name, type)`` key.
 
     Mirrors :meth:`athenaeum.models.EntityIndex._load`'s traversal exactly: a
-    flat (non-recursive) glob of ``*.md`` directly under ``wiki_root``,
+    flat (non-recursive) glob of ``*.md`` directly under the wiki,
     skipping ``_``-prefixed sidecars (``_pending_merges.md``,
     ``_pending_questions.md``, ...); a page that cannot be read (``OSError``/
     ``UnicodeDecodeError``) or carries no parseable/no frontmatter at all is
@@ -171,15 +174,17 @@ def scan_name_collisions(wiki_root: Path) -> list[NameCollision]:
     ordered: pages within a group sorted by path, and groups themselves
     sorted by ``(name, type)``.
     """
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
     groups: dict[tuple[str, str | None], list[CollisionPage]] = {}
-    view = dir_view(wiki_root)
+    view = dir_view(wiki_path)
     names = sorted(
         m.key.name
         for m in view.pages.list(hidden=True)
         if "/" not in m.key.name and not m.key.name.startswith("_")
     )
     for page_name in names:
-        fpath = wiki_root / page_name
+        fpath = wiki_path / page_name
         try:
             text = _read_page_text(fpath)
         except (*_READ_ERRORS, UnicodeDecodeError):
@@ -353,7 +358,7 @@ def _collision_pages_still_live(collision: NameCollision) -> bool:
     return all(local.probe(page.path).is_file for page in collision.pages)
 
 
-def _fold_target_matches_canonical(wiki_root: Path, canonical: CollisionPage) -> bool:
+def _fold_target_matches_canonical(store: storage.StoreArg, canonical: CollisionPage) -> bool:
     """Backstop check: does the fold TARGET :func:`resolve_name_collisions`
     is about to pass actually resolve to the canonical page's own file
     (issue athenaeum#1170 safety guard)?
@@ -395,10 +400,11 @@ def _fold_target_matches_canonical(wiki_root: Path, canonical: CollisionPage) ->
     ``write_kind=None`` deriving ``create-merged`` and minting a spurious
     near-duplicate page at the wrong path.
     """
-    target_path = wiki_root / f"{slugify(canonical.path.stem)}.md"
     try:
+        wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+        target_path = wiki_root / f"{slugify(canonical.path.stem)}.md"
         return local.probe(target_path).resolved == local.probe(canonical.path).resolved
-    except OSError:
+    except (OSError, TypeError):
         return False
 
 
@@ -482,7 +488,7 @@ def _content_comparator_confidence(
 
 
 def resolve_name_collisions(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     *,
     auto_merge: bool,
     dry_run: bool,
@@ -493,6 +499,7 @@ def resolve_name_collisions(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
+    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, int]:
     """Scan, propose, and (when enabled) auto-resolve name collisions.
 
@@ -625,7 +632,9 @@ def resolve_name_collisions(
     plus any unambiguous collision not auto-merged this run, MINUS any
     vanished collision, which was never written at all).
     """
-    collisions = scan_name_collisions(wiki_root)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    collisions = scan_name_collisions(wiki_path)
     unambiguous = 0
     ambiguous = 0
     merged = 0
@@ -642,7 +651,7 @@ def resolve_name_collisions(
     # and consulted BEFORE any write, so a ruled-on group costs no
     # ``write_pending_merge`` call, no audit-on-touch re-audit of its pages
     # and no comparator confidence computation.
-    rulings = load_prior_rulings(wiki_root)
+    rulings = load_prior_rulings(wiki_path)
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
 
     if dry_run:
@@ -660,7 +669,7 @@ def resolve_name_collisions(
                 continue
             verdict = classify_collision(collision)
             if verdict == "unambiguous" and not _fold_target_matches_canonical(
-                wiki_root, canonical
+                wiki_path, canonical
             ):
                 verdict = "ambiguous"
             if verdict == "unambiguous":
@@ -676,7 +685,7 @@ def resolve_name_collisions(
             "queued": len(collisions) - ruled_out,
         }
 
-    merges_path = wiki_root / "_pending_merges.md"
+    merges_path = wiki_path / "_pending_merges.md"
     vanished = 0
     for collision in collisions:
         if not _collision_pages_still_live(collision):
@@ -711,7 +720,7 @@ def resolve_name_collisions(
             continue
         verdict = classify_collision(collision)
         if verdict == "unambiguous" and not _fold_target_matches_canonical(
-            wiki_root, canonical
+            wiki_path, canonical
         ):
             log.warning(
                 "name-collision-fold-target-mismatch name=%r canonical=%s — "
@@ -804,13 +813,13 @@ def resolve_name_collisions(
                         merge_id,
                         "approve",
                         note="athenaeum#1170 nightly name-collision auto-merge",
-                        wiki_root=wiki_root,
+                        wiki_root=wiki_path,
                         auto_applied=True,
                         # Issue athenaeum#2546 review finding: `sources` may
                         # carry more than two pages (a name collision among
                         # 3+ pages), so this checks every pair.
                         rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                            wiki_root,
+                            wiki_path,
                             [Path(s).name for s in sources],
                             cooldown_days=cooldown_days,
                         ),
@@ -878,10 +887,10 @@ def resolve_name_collisions(
                         "verdict against the canonical page "
                         "(librarian.reversible_verdict_auto_apply_enabled)."
                     ),
-                    wiki_root=wiki_root,
+                    wiki_root=wiki_path,
                     auto_applied=True,
                     rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                        wiki_root,
+                        wiki_path,
                         [Path(s).name for s in sources],
                         cooldown_days=cooldown_days,
                     ),
