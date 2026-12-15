@@ -421,10 +421,10 @@ def budget_report(
     """
     if pending_items is _MISSING:
         raise TypeError("budget_report() missing required argument: 'pending_items'")
-    if events_path is None:
+    if events_path is None or store is not None or wiki_root is not None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         wiki_root = res.store.directory("wiki", location=res.location)
-    else:  # the override names the ledger; no store is needed to read it
+    else:  # only the override names a ledger: no store is needed to read it
         wiki_root = Path()
     events = read_decision_budget_events(wiki_root, events_path=events_path)
     items_day = items_per_day(events, window_days=window_days, now=now)

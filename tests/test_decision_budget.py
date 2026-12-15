@@ -556,3 +556,30 @@ def test_budget_report_with_an_events_path_override_needs_no_store(tmp_path: Pat
         record_shapes=False,
     )
     assert report["items_per_day_max"] == 99
+
+
+def test_budget_report_with_a_wiki_and_events_path_records_shapes_under_the_wiki(
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    events = tmp_path / "events.jsonl"
+    record_decision_answered(
+        wiki, events_path=events, decision_id="d1", decision_type="merge", raised_at=""
+    )
+    report = budget_report(
+        store,
+        pending_items=[{"type": "merge", "summary": "x"}],
+        events_path=events,
+        items_per_day_max=0,
+        decision_minutes_p50_max=99,
+        decision_minutes_p95_max=99,
+        item_age_p95_days_max=99,
+        window_days=7,
+    )
+    assert report["breach"]
+    assert (wiki / "_decision_budget_shapes.jsonl").exists()
+    assert list(cwd.iterdir()) == []
