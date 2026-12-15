@@ -366,6 +366,35 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- Separately held stores sign what they write and check what arrives
+  (`athenaeum.access.arrival`, athenaeum#3300). Only a store whose block in the local `access:`
+  policy says `held: true` is affected. Such a store gets a `signed` block on every raw item it
+  writes: a core of `store_id`, `signed_at`, `content_digest`, the full installation fingerprint, a
+  per-store `writer_seq` and `request_id`, signed with the installation key. `sync.mode: integrate`
+  checks each raw item that arrives from the remote: an unsigned or tampered one is `quarantined`,
+  one signed for another store or repeating a `request_id` is `refused`, one from an installation
+  that is not known is `unrecognised`; each is reported as a held `arrival` item and recorded in a
+  machine-local ledger, and the file still lands in the tree. A signer is known when the principals
+  registry lists it, when it is this installation, or when a signed introduction in the store is
+  honoured (athenaeum#3301); a key flagged as in use in two places holds its items as
+  `unrecognised`. With `access.arrival.raw_retention: keep-signed-cores`, a citation of another
+  person's statement is kept only when a retained signed core backs it, and is otherwise downgraded
+  to the page signer's `agent-inference` at `declared`. Holding such items out of compile is not
+  part of this change.
+- A store's `_store/access.yaml` that arrived by sync is no longer the declaration the sync reads
+  (its mode, and the rights it answers held pages with), for every store, held or not, and with or
+  without an `access:` block (athenaeum#3300). Those reads use a machine-local pin instead; other
+  readers of the file (store-rights and raise paths outside the sync) still read the file in the
+  tree. The pin: a working-tree file that is not a recorded arrival becomes
+  the pin. An arriving deletion of the file is recorded as an arrival and keeps the pin, and every
+  version in a pulled range is recorded, not only the last. A declaration both sides changed is
+  never text-merged: the remote's file is taken whole and stays an arrival. Arrivals are recorded
+  by `sync.mode: integrate` and by the plain `git pull --ff-only`
+  before a run, which now fetches first and does not pull when the fetch fails, when an incoming
+  declaration cannot be recorded, or when an incoming declaration has uncommitted local changes.
+  Upgrading: a declaration already in the working tree is pinned as this install's own on first
+  load; one that first arrives by sync afterwards is not authority until it is edited locally, and
+  resolves as no declaration (`fast_forward`, read-only) until then.
 - First-seen writers for shared stores: `athenaeum writers list|accept|remove|link` and `athenaeum.access.writers` (athenaeum#3301). A new writer is announced in `athenaeum status` with its full fingerprint, first-seen date, self-given label (marked unverified) and introducer. `writers accept SHA256:<full fingerprint> --as <person>` is a `manage-identities` act on a local channel (a prefix is refused) and writes a signed introduction to the store's `_store/introductions/`; peers honour it under `access.arrival.acceptance` (`any-member` by default, `self-only` or `{quorum: k}`), and `_store/members.yaml` is rewritten after each accept or remove as a derived view that is never read back. `writers remove` commits the removal to the store's git history (a store without history refuses): records the removed key pushed before it stay honoured, later ones are not, by commit order and never by a signer's date; revoke its push access at the host as well. Two different content digests under one `(fingerprint, writer_seq)` flag "key in use in two places" and hold new items from that key; out-of-order arrival is never flagged. A peer's answer is applied only if the local policy grants that peer `approve`, and is otherwise shown as "not honoured here". `writers link` ties two installations of one person with a countersigned statement.
 - `python -m athenaeum` now works, and runs the same entry point as the
   `athenaeum` console script; the adapter contract and the example adapter

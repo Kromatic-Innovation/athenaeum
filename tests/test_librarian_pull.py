@@ -107,19 +107,38 @@ def origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 # ---------------------------------------------------------------------------
 
 
-def _capture_pull(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, bool, bool]]:
-    """Replace the storage pull with a recorder: ``(remote, branch, ff_only, autostash)``."""
+def _capture_pull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str | None, bool, bool, bool]]:
+    """Replace the storage pull with a recorder.
+
+    ``(remote, branch, ff_only, autostash, rev_is_the_fetched_tip)``: the pull merges the
+    tip that was fetched and recorded rather than fetching again (athenaeum#3300).
+    """
     from athenaeum.storage.backends import git as storage_git
 
-    captured: list[tuple[str, str | None, bool, bool]] = []
+    captured: list[tuple[str, str | None, bool, bool, bool]] = []
 
     def fake_pull(
-        root: Path, remote: str, branch: str | None, *, ff_only: bool, autostash: bool
+        root: Path,
+        remote: str,
+        branch: str | None,
+        *,
+        ff_only: bool,
+        autostash: bool,
+        rev: str | None = None,
     ) -> Any:
-        captured.append((remote, branch, ff_only, autostash))
+        captured.append((remote, branch, ff_only, autostash, rev == storage_git.repo_head(root)))
         return storage_git.PullResult(ok=True, returncode=0)
 
+    def fake_fetch(root: Path, *args: Any, **kwargs: Any) -> str:
+        # The pull is preceded by a fetch (athenaeum#3300); nothing is incoming here.
+        head = storage_git.repo_head(root)
+        assert head is not None
+        return head
+
     monkeypatch.setattr(storage_git, "pull_branch", fake_pull)
+    monkeypatch.setattr(storage_git, "fetch_remote_branch", fake_fetch)
     return captured
 
 
@@ -155,7 +174,7 @@ class TestGitPullUnit:
         captured = _capture_pull(monkeypatch)
         ok = librarian.git_pull(pull_root, remote="backup", branch="develop")
         assert ok is True
-        assert captured == [("backup", "develop", True, True)]
+        assert captured == [("backup", "develop", True, True, True)]
 
     def test_default_remote_and_no_branch(
         self, pull_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -165,7 +184,7 @@ class TestGitPullUnit:
         captured = _capture_pull(monkeypatch)
         ok = librarian.git_pull(pull_root)
         assert ok is True
-        assert captured == [("origin", None, True, True)]
+        assert captured == [("origin", None, True, True, True)]
 
     def test_real_fast_forward_pull_succeeds(
         self, origin_and_clone: tuple[Path, Path]

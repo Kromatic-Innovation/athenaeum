@@ -686,6 +686,28 @@ def _write_remove_by(cache: Path, shared: Path, fingerprint: str, at: str) -> No
     )
 
 
+@pytest.mark.parametrize(
+    "at", ["2999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999Z"]
+)
+def test_a_max_dated_introduction_from_a_stranger_cannot_block_a_removal(
+    install: Any, shared: Path, at: str
+) -> None:
+    cache_a, fp_a = install("a")
+    cache_x, _ = install("x")  # a signer nobody honours
+    _, fp_c = install("c")
+    _accept(cache_a, shared, fp_c, "carol")
+    _write_accept_by(cache_x, shared, fp_c, "carol", at)  # valid signature, far-future date
+    _commit_all(shared)
+    _remove(cache_a, shared, fp_c)  # must not raise OverflowError
+    assert fp_c not in _members(shared, fp_a, "any-member")
+    if at.startswith("9999"):  # beyond the accepted dates: ignored, a clean refusal, no crash
+        with pytest.raises(writers.WritersRefused):
+            _accept(cache_a, shared, fp_c, "carol", at=at)
+    else:
+        _accept(cache_a, shared, fp_c, "carol", at=at)
+        assert _members(shared, fp_a, "any-member")[fp_c] == "carol"
+
+
 def test_the_result_does_not_depend_on_listing_order(
     install: Any, shared: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

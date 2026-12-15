@@ -1645,6 +1645,14 @@ def git_pull(
     When *branch* is ``None``, ``git pull`` defaults to the configured
     upstream for the current branch. Passing an explicit branch makes the
     refspec deterministic.
+
+    Before pulling it fetches, and refuses to pull (returns ``False``, logged) when the
+    fetch fails, when an incoming ``_store/access.yaml`` has uncommitted local changes
+    (the autostash would merge them into bytes no one recorded), or when an incoming
+    ``_store/access.yaml`` version cannot be recorded as arrived (athenaeum#3300). After a
+    successful pull it records every ``_store/access.yaml`` version between the old and
+    new ``HEAD`` as a check. The pull merges the tip that was fetched and recorded, so a
+    push that lands in between is not pulled this time (the next run fetches it).
     """
     repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
@@ -1652,7 +1660,43 @@ def git_pull(
         return False
 
     try:
-        result = repo.pull(ff_only=True, autostash=True, branch=branch)
+        # A store declaration that arrives here is recorded before it lands in the tree
+        # (athenaeum#3300): fetch first, so the incoming range is known. A fetch that
+        # fails means no pull, because the range cannot be recorded.
+        old_head = repo.head()
+        try:
+            tip = repo.fetch(branch)
+        except _storage.HistoryError as exc:
+            record_fetch(knowledge_root, remote, False)
+            log.warning(
+                "athenaeum-pull-failed: git fetch %s%s raised %s, so nothing was pulled "
+                "(run proceeds against local tree): %s",
+                remote,
+                f" {branch}" if branch else "",
+                type(exc).__name__,
+                exc,
+            )
+            return False
+        refusal = sync_integrate.declaration_pull_guard(repo, tip)
+        if refusal is not None:
+            log.warning(
+                "athenaeum-pull-failed: nothing was pulled (run proceeds against local tree): %s",
+                refusal,
+            )
+            return False
+        # Merge the tip that was fetched and recorded, not a second fetch: a push that
+        # lands after the guard cannot reach the tree unrecorded.
+        result = repo.pull(ff_only=True, autostash=True, branch=branch, rev=tip)
+        if result.ok and not sync_integrate.note_pulled_declarations(repo, old_head):
+            # The pull merges the tip that was fetched and recorded, so this is only reached
+            # when it landed more than that tip; a declaration in the tree is not recorded
+            # as arrived and nothing records it later.
+            log.error(
+                "athenaeum-pull-failed: the pull landed a store declaration that could not "
+                "be recorded as arrived; treat the pull as failed"
+            )
+            record_fetch(knowledge_root, remote, False)
+            return False
     except _storage.HistoryError as exc:  # a timeout or a git that would not run
         record_fetch(knowledge_root, remote, False)
         log.warning(
