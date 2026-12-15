@@ -250,7 +250,7 @@ def resolve_store_arg(
         raise ValueError(f"kind must be one of {_KINDS}, not {kind!r}")
     if isinstance(arg, StorageFacade):
         return Resolved(arg, None if kind == "knowledge_root" else DEFAULT_ADAPTER_NAME)
-    path = os.path.abspath(os.fspath(arg))
+    path = os.path.abspath(os.path.expanduser(os.fspath(arg)))
     if kind == "knowledge_root":
         live = _live_root(path)
         if live is not None:
@@ -339,7 +339,7 @@ def _one_knowledge_root(
     for (name, value), (_, got) in zip(legacy, resolved):
         if isinstance(value, StorageFacade) or got.store._detached is None:
             return None
-        path = os.path.abspath(os.fspath(value))
+        path = os.path.abspath(os.path.expanduser(os.fspath(value)))
         if name != "knowledge_root":
             if os.path.basename(path) != _SUBDIR[name]:
                 return None
