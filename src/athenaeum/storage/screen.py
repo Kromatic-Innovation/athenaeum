@@ -296,7 +296,9 @@ def unowned_record_key(sensitivity_class: str, record_id: str) -> Key:
 #: The long-standing name of :func:`unowned_record_key`.
 vault_record_key = unowned_record_key
 
-_PAGE_TYPE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+#: Canonical page-type grammar: lowercase, starts with a letter (so ``_schema`` is refused), at
+#: most 64 characters; case can never make two spellings of one type on a case-sensitive disk.
+_PAGE_TYPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _OWNER_UID_RE = re.compile(r"^(?:[0-9a-f]{8}|[0-9a-f]{16})$")
 _RECORD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 

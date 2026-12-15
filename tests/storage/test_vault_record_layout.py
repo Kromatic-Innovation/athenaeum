@@ -52,7 +52,24 @@ def test_the_unowned_key_is_unchanged_and_vault_record_key_is_its_alias() -> Non
 
 @pytest.mark.parametrize(
     "page_type",
-    ["", "..", "a/b", "../x", "a b", "a\\b", "a\x00b", ".", "é", "a.b"],
+    [
+        "",
+        "..",
+        "a/b",
+        "../x",
+        "a b",
+        "a\\b",
+        "a\x00b",
+        ".",
+        "é",
+        "a.b",
+        "Person",
+        "PERSON",
+        "_schema",
+        "-x",
+        "1type",
+        "a" * 65,
+    ],
 )
 def test_owner_refuses_unsafe_page_type(page_type: str) -> None:
     with pytest.raises(ScreeningError):
@@ -139,3 +156,63 @@ def test_sweep_vault_never_deletes_a_routed_value_record(tmp_path: Path) -> None
     assert removed == [txn.vault_name("note", "o1", orphan)]  # the orphan version still goes
     assert env.vault.read(owned) == b"value-owned"
     assert env.vault.read(unowned) == b"value-unowned"
+
+
+def test_the_sweep_guard_also_covers_unowned_records_when_the_prefix_reaches_them(
+    tmp_path: Path,
+) -> None:
+    """The default prefix never lists ``sensitivity/``; a wider one does, and the guard holds."""
+    env = make_env("memory", tmp_path)
+    unowned = unowned_record_key("secret", CLASS_RID)
+    env.vault.put(unowned, b"value-unowned", expect=None)
+    removed = txn.sweep(
+        env.vault,
+        VAULT,
+        env.take,
+        page_sources={HOME: env.home},
+        extract=extract_hash,
+        home=env.home,
+        prefix="",
+        now=time.time() + txn.GRACE_SECONDS + 10,
+        pause=0,
+    )
+    assert removed == []
+    assert env.vault.read(unowned) == b"value-unowned"
+
+
+def test_delete_batch_skips_record_names_even_when_handed_them(tmp_path: Path) -> None:
+    """The second guard, at the delete: a record name given to ``_delete_batch`` survives."""
+    env = make_env("memory", tmp_path)
+    owned = owner_record_key(PageOwner("person", UID), RID)
+    data = b"orphan version"
+    version = vault_key("note", "o1", data)
+    env.vault.put(owned, b"value-owned", expect=None)
+    env.vault.put(version, data, expect=None)
+    cursors = {HOME: b_changes(env.home)}
+    held = env.take()
+    try:
+        removed = txn._delete_batch(
+            env.vault,
+            VAULT,
+            held,
+            [owned.name, version.name],
+            set(),
+            cursors,
+            {HOME: env.home},
+            extract_hash,
+            env.home,
+            "pages",
+            (env.vault, "pages", "records/"),
+            time.time() + txn.GRACE_SECONDS + 10,
+            txn.GRACE_SECONDS,
+        )
+    finally:
+        held.release()
+    assert removed == [version.name]
+    assert env.vault.read(owned) == b"value-owned"
+
+
+def b_changes(backend: object) -> str:
+    from athenaeum.storage import backend as b
+
+    return b.changes(backend, "pages").cursor  # type: ignore[arg-type]

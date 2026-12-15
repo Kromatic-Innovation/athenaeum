@@ -85,6 +85,7 @@ from athenaeum import storage
 from athenaeum.clock import parse_ts_utc
 from athenaeum.config import parse_config_env
 from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
+from athenaeum.storage.registry import VAULT_RECORD_NAME
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
@@ -1830,8 +1831,13 @@ def check_intake_roots(
     )
 
 
-def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
-    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory)."""
+def _vault_records(
+    root: Path, scope: str | None, *, only: re.Pattern[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory).
+
+    With *only*, a name that does not match it is never read or parsed.
+    """
     from athenaeum.models import parse_frontmatter
 
     base = root / scope if scope else root
@@ -1841,6 +1847,8 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
         return records
     for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
         name = path.relative_to(base).as_posix()
+        if only is not None and not only.search(path.relative_to(root).as_posix()):
+            continue
         try:
             # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
             head, _, rest = name.partition("/")
@@ -1862,7 +1870,7 @@ def _vault_class_records(root: Path, sensitivity_class: str) -> dict[str, dict[s
     by the ``sensitivity_class`` field of its own frontmatter.
     """
     found = _vault_records(root, f"sensitivity/{sensitivity_class}")
-    for rel, meta in _vault_records(root, "records").items():
+    for rel, meta in _vault_records(root, "records", only=VAULT_RECORD_NAME).items():
         held = str(meta.get("sensitivity_class", "")).strip()
         if rel.endswith(".md") and held == sensitivity_class:
             found[rel] = meta
