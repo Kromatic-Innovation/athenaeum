@@ -15,7 +15,6 @@ A row is a ``(module, function)`` write site, not a whole module: ``librarian.py
 from __future__ import annotations
 
 import contextlib
-
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator

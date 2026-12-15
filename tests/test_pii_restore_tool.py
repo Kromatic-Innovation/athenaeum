@@ -31,7 +31,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.store_decisions import open_store_scope
 from athenaeum.pii_restore import (
     _RETRO_FRAGMENT_RE,
     GIT_HISTORY_UNAVAILABLE_REASON,
@@ -53,6 +52,7 @@ from athenaeum.pii_restore import (
     find_markers,
     safe_email_exact,
 )
+from athenaeum.store_decisions import open_store_scope
 
 # --------------------------------------------------------------------------- #
 # classify() golden fixture -- mirrors the same boundary pinned independently

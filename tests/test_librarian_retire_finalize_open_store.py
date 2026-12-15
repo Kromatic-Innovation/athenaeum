@@ -13,7 +13,6 @@ recorder then sees the same runs write unbound, so the assertions can fail.
 from __future__ import annotations
 
 import contextlib
-
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator

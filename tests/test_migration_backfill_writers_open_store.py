@@ -14,7 +14,6 @@ sees those same writes, so the assertion can fail.
 from __future__ import annotations
 
 import contextlib
-
 import json
 from pathlib import Path
 

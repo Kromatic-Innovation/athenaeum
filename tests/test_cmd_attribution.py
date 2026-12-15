@@ -26,13 +26,13 @@ from typing import Any
 
 import pytest
 
-from athenaeum.store_decisions import open_store_scope
 from athenaeum import pii, pii_attribution
 from athenaeum._cmd_attribution import _AS_FORMS
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 from athenaeum.storage import load_entity_index
+from athenaeum.store_decisions import open_store_scope
 from tests.conftest import init_git_repo
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.

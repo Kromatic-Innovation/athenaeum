@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
-from athenaeum.request_context import Caller, acting_as
 from athenaeum.config import write_default_config
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local, wiki_dir
 from athenaeum.storage.loading import load_config
 

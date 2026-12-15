@@ -21,9 +21,8 @@ write (it holds the store's facade across its writes). Their scenarios stay as g
 
 from __future__ import annotations
 
-import contextlib
-
 import argparse
+import contextlib
 import dataclasses
 import gc
 from collections.abc import Callable, Iterator

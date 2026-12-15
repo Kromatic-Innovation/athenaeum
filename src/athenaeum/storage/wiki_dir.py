@@ -108,8 +108,8 @@ Privacy (athenaeum#3221)
     whatever the name, is refused
     (:func:`_refuse_unbound_store_write`, athenaeum#3646) and writes nothing. A store
     writes a minimal ``athenaeum.yaml`` at its root on its first write when it has none,
-    so every store written through carries its marker. A write outside every store's root is not store content and is
-    stored as given. Just before
+    so every store written through carries its marker. A write outside every store's
+    root is not store content and is stored as given. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never

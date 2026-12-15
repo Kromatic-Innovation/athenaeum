@@ -16,7 +16,6 @@ counts an unbound run reports.
 from __future__ import annotations
 
 import contextlib
-
 import json
 from collections.abc import Callable
 from pathlib import Path

@@ -21,9 +21,8 @@ happened to open one first.
 
 from __future__ import annotations
 
-import contextlib
-
 import asyncio
+import contextlib
 import dataclasses
 import gc
 import json

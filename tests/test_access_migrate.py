@@ -1027,7 +1027,6 @@ def test_rollback_leaves_the_store_marker_where_the_migration_created_the_config
     """The migration's config is taken back, but the store's marker stays: a store root
     without its athenaeum.yaml would no longer refuse unbound writes (athenaeum#3646)."""
     from athenaeum.storage import local
-
     from athenaeum.storage.filestore import FilesystemStore
 
     root = tmp_path / "kb"
