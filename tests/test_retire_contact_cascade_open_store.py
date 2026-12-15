@@ -220,7 +220,6 @@ def _ack_scenario(root: Path) -> tuple[list[str], Callable[[], None]]:
     from athenaeum import pii_attribution
     from athenaeum.pii import contacts_surface_root
     from athenaeum.storage import load_config
-
     from athenaeum.store_decisions import open_store_scope
 
     contacts = contacts_surface_root(root, load_config(root))
