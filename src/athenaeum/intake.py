@@ -1340,6 +1340,21 @@ def discover_store_raw_dirs(
     return stores, invalid
 
 
+def _knowledge_arg(store: Any, res: storage.Resolved, raw_dir: Path) -> Any:
+    """What a function that resolved its raw root to *res* hands a reader of the knowledge
+    root (athenaeum#3919): the store the caller passed when it names the default raw
+    directory, so the read crosses no path seam; otherwise the directory above *raw_dir*,
+    because a raw path alone resolves to a store rooted at the raw directory, not at the
+    knowledge root, and a surface's parent is not the store's root either."""
+    if (
+        store is not None
+        and res.store is store
+        and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+    ):
+        return store
+    return raw_dir.parent
+
+
 def discover_raw_files(
     store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
@@ -1426,10 +1441,8 @@ def discover_raw_files(
     :func:`_raise_if_raw_root_is_actually_knowledge_root`) -- the shape
     only the knowledge root, never a genuine raw root, ever has.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_dir = storage.legacy_path(res, "raw_root")
     files: list[RawFile] = []
     raw_view = _raw_view(store, raw_root=raw_root)
     if not raw_view.present():
@@ -1444,7 +1457,7 @@ def discover_raw_files(
     # — is what makes "skipped by discovery on EVERY subsequent run" true for
     # the entity loop, the drain backlog count and `status` alike, without
     # touching a single caller. Fails open to an empty set.
-    exempt_refs = load_exempt(raw_dir.parent)
+    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir))
     # Issue athenaeum#974: resolved once, same `raw_root.parent`-as-knowledge-root
     # convention `load_exempt` above already uses in this function -- the
     # trees this function's new subdir descent must never enter (see
@@ -1682,10 +1695,8 @@ def discover_shape_rule_extra_intake_files(
     :func:`discover_raw_files` (issue athenaeum#1134); raises ``ValueError``
     naming ``raw_root`` under the same condition.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
+    raw_dir = storage.legacy_path(res, "raw_root")
     files: list[RawFile] = []
     raw_view = _raw_view(store, raw_root=raw_root)
     if not raw_view.present():
@@ -1694,7 +1705,7 @@ def discover_shape_rule_extra_intake_files(
 
     non_intake = resolve_non_intake_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
-    exempt_refs = load_exempt(raw_dir.parent)
+    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir))
     extra_intake_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(raw_dir.parent, config)
     }
@@ -1745,10 +1756,6 @@ def discover_raw_backlog_bytes(
     adjacent-wrong-root guard on ``raw_root`` (issue athenaeum#1134) applies
     here too, transitively -- no separate check needed.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
     total = 0
     for raw in discover_raw_files(store, config, reader=reader, raw_root=raw_root):
         size = local.probe(raw.path).size
