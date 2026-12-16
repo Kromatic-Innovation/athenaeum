@@ -62,6 +62,28 @@ _FULL_SAMPLE_CONFIG = {
 }
 
 
+@pytest.fixture
+def store(tmp_path: Path):
+    """A store over the knowledge root ``_make_ctx`` builds (``tmp_path / "knowledge"``).
+
+    The ledgers a test seeds or reads are written through it; the phase under test
+    reads them through the paths of its ``RunContext``, which name the same files.
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade(
+            {"storage": {"history": "none"}}, tmp_path / "knowledge", create=True
+        )
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
     knowledge_root = overrides.pop("knowledge_root", tmp_path / "knowledge")
     wiki_root = overrides.pop("wiki_root", knowledge_root / "wiki")
@@ -301,10 +323,12 @@ class TestAutoApplyPhaseMasterGate:
 
 
 class TestAutoApplyPhaseDryRun:
-    def test_enabled_dry_run_default_populates_summary_no_ledger(self, tmp_path: Path) -> None:
+    def test_enabled_dry_run_default_populates_summary_no_ledger(
+        self, tmp_path: Path, store
+    ) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=_master_config(enabled=True))
-        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)  # 75% disagreement
+        _seed_t1_disagreement(store, overturned=3, confirmed=1)  # 75% disagreement
 
         _run_auto_apply_proposals_phase(ctx)
 
@@ -312,16 +336,16 @@ class TestAutoApplyPhaseDryRun:
         assert ctx.auto_apply_proposals_summary["dry_run"] is True
         assert ctx.auto_apply_proposals_summary["proposed"] == 0
         assert ctx.auto_apply_proposals_summary["drafted_ids"], "expected real drafts in dry-run"
-        assert not default_auto_apply_proposals_ledger_path(wiki_root).exists()
+        assert not default_auto_apply_proposals_ledger_path(store).exists()
 
-    def test_enabled_live_writes_ledger(self, tmp_path: Path) -> None:
+    def test_enabled_live_writes_ledger(self, tmp_path: Path, store) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         ctx = _make_ctx(
             tmp_path,
             wiki_root=wiki_root,
             config=_master_config(enabled=True, dry_run=False),
         )
-        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)  # 75% disagreement
+        _seed_t1_disagreement(store, overturned=3, confirmed=1)  # 75% disagreement
 
         _run_auto_apply_proposals_phase(ctx)
 
@@ -329,11 +353,11 @@ class TestAutoApplyPhaseDryRun:
         assert ctx.auto_apply_proposals_summary["proposed"] == len(
             DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION
         )
-        records = read_auto_apply_proposals_ledger(wiki_root)
+        records = read_auto_apply_proposals_ledger(store)
         assert len(records) == len(DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION)
 
     def test_global_run_dry_run_forces_dry_run_even_if_knob_says_false(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         ctx = _make_ctx(
@@ -342,12 +366,12 @@ class TestAutoApplyPhaseDryRun:
             config=_master_config(enabled=True, dry_run=False),
             dry_run=True,
         )
-        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)
+        _seed_t1_disagreement(store, overturned=3, confirmed=1)
 
         _run_auto_apply_proposals_phase(ctx)
 
         assert ctx.auto_apply_proposals_summary["dry_run"] is True
-        assert read_auto_apply_proposals_ledger(wiki_root) == []
+        assert read_auto_apply_proposals_ledger(store) == []
 
 
 class TestAutoApplyPhaseActionListDerivation:
@@ -532,7 +556,7 @@ class TestAttributionThresholdPhaseRoundTrip:
     queue, real approval path, real ``threshold_for_class`` read-back."""
 
     def test_full_round_trip_through_the_production_phase_and_decisions_queue(
-        self, tmp_path: Path, monkeypatch
+        self, tmp_path: Path, monkeypatch, store
     ) -> None:
         from athenaeum.auto_apply_proposals import approve_auto_apply_threshold_proposal
         from athenaeum.calibration import attribution_threshold_action_id
@@ -559,7 +583,7 @@ class TestAttributionThresholdPhaseRoundTrip:
         # 0/10 overturned -> 0.0, strictly below the 0.05 target (1 -
         # accuracy_floor) -> the real sampler + the real phase should widen.
         _seed_attribution_disagreement(
-            wiki_root, question_class=question_class, overturned=0, confirmed=10
+            store, question_class=question_class, overturned=0, confirmed=10
         )
 
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
@@ -575,7 +599,7 @@ class TestAttributionThresholdPhaseRoundTrip:
 
         # The draft is visible in the REAL decisions queue, as the SAME
         # `type: "auto-apply-threshold"` item the merge-dedupe rail uses.
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         drafted = next(d for d in decisions if d["id"] == proposal_id)
         assert drafted["type"] == "auto-apply-threshold"
         assert drafted["payload"]["direction"] == "widen"
@@ -586,15 +610,15 @@ class TestAttributionThresholdPhaseRoundTrip:
         # Nothing changed yet -- AC5's "no threshold changes without
         # approval" -- the shipped entry's own threshold still reads back.
         assert threshold_for_class(
-            question_class, config, wiki_root=wiki_root
+            question_class, config, wiki_root=store
         ) == pytest.approx(0.9)
 
         # Approve through the REAL approval path.
-        approve_auto_apply_threshold_proposal(wiki_root, proposal_id=proposal_id)
+        approve_auto_apply_threshold_proposal(store, proposal_id=proposal_id)
 
         # NOW the real reader honours the approved ledger override -- no
         # explicit config exists to outrank it.
-        overridden = threshold_for_class(question_class, config, wiki_root=wiki_root)
+        overridden = threshold_for_class(question_class, config, wiki_root=store)
         assert overridden == pytest.approx(0.85)  # 0.9 - the default widen step (0.05)
         assert overridden < 0.9
 
@@ -602,7 +626,7 @@ class TestAttributionThresholdPhaseRoundTrip:
         # wins UNCONDITIONALLY (AC5's own precedence).
         config_with_explicit = _attribution_threshold_config(question_class, 0.9)
         assert threshold_for_class(
-            question_class, config_with_explicit, wiki_root=wiki_root
+            question_class, config_with_explicit, wiki_root=store
         ) == pytest.approx(0.9)
 
 
@@ -617,12 +641,12 @@ class TestAttributionThresholdPhasePinnedByConfig:
     rail's suppression tracks PENDING and REJECTED ids, never APPROVED
     ones. The fix: a pinned class is never even handed to the drafter."""
 
-    def test_pinned_class_never_drafts_at_all(self, tmp_path: Path) -> None:
+    def test_pinned_class_never_drafts_at_all(self, tmp_path: Path, store) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         question_class = "held-elsewhere"
         config = _attribution_threshold_config(question_class, 0.9)
         _seed_attribution_disagreement(
-            wiki_root, question_class=question_class, overturned=0, confirmed=10
+            store, question_class=question_class, overturned=0, confirmed=10
         )
 
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
@@ -640,7 +664,7 @@ class TestAttributionThresholdPhasePinnedByConfig:
         assert summary["drafted_ids"] == []
 
     def test_a_second_run_never_re_drafts_an_approval_made_before_pinning(
-        self, tmp_path: Path, monkeypatch
+        self, tmp_path: Path, monkeypatch, store
     ) -> None:
         """The exact scenario the coordinator asked to settle empirically:
         a store carries an APPROVED attribution-threshold proposal (from
@@ -656,7 +680,7 @@ class TestAttributionThresholdPhasePinnedByConfig:
         wiki_root = tmp_path / "knowledge" / "wiki"
         question_class = "held-elsewhere"
         _seed_attribution_disagreement(
-            wiki_root, question_class=question_class, overturned=0, confirmed=10
+            store, question_class=question_class, overturned=0, confirmed=10
         )
 
         # Run 1, unpinned: a real draft, which we approve for realism.
@@ -672,8 +696,8 @@ class TestAttributionThresholdPhasePinnedByConfig:
         summary1 = ctx1.attribution_threshold_proposals_summary
         assert summary1["proposed"] == 1
         proposal_id = summary1["drafted_ids"][0]
-        approve_auto_apply_threshold_proposal(wiki_root, proposal_id=proposal_id)
-        ledger_after_approval = read_auto_apply_proposals_ledger(wiki_root)
+        approve_auto_apply_threshold_proposal(store, proposal_id=proposal_id)
+        ledger_after_approval = read_auto_apply_proposals_ledger(store)
         assert len(ledger_after_approval) == 2  # one proposal + one approve
 
         # The operator now ALSO pins an explicit config value for the
@@ -690,24 +714,24 @@ class TestAttributionThresholdPhasePinnedByConfig:
         assert summary2["drafted_ids"] == []
         # The ledger is byte-for-byte unchanged -- no duplicate proposal
         # record for the already-approved id.
-        assert read_auto_apply_proposals_ledger(wiki_root) == ledger_after_approval
+        assert read_auto_apply_proposals_ledger(store) == ledger_after_approval
 
 
 class TestAutoApplyOwnSwitch:
     """athenaeum#3647: the phase needs its own switch on top of signal mining."""
 
-    def test_own_switch_off_runs_neither_drafter(self, tmp_path: Path) -> None:
+    def test_own_switch_off_runs_neither_drafter(self, tmp_path: Path, store) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         config = _master_config(enabled=True, dry_run=False)
         config["librarian"]["auto_apply_proposals"] = {"enabled": False}
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
-        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)
+        _seed_t1_disagreement(store, overturned=3, confirmed=1)
 
         _run_auto_apply_proposals_phase(ctx)
 
         assert ctx.auto_apply_proposals_summary is None
         assert ctx.attribution_threshold_proposals_summary is None
-        assert read_auto_apply_proposals_ledger(wiki_root) == []
+        assert read_auto_apply_proposals_ledger(store) == []
 
     def test_own_switch_default_is_off(self, tmp_path: Path) -> None:
         config = {"librarian": {"signal_mining": {"enabled": True, "dry_run": False}}}
@@ -717,7 +741,7 @@ class TestAutoApplyOwnSwitch:
         assert ctx.attribution_threshold_proposals_summary is None
 
     def test_signal_mining_off_runs_nothing_even_with_own_switch_on(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         wiki_root = tmp_path / "knowledge" / "wiki"
         config = {
@@ -727,13 +751,13 @@ class TestAutoApplyOwnSwitch:
             }
         }
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
-        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)
+        _seed_t1_disagreement(store, overturned=3, confirmed=1)
 
         _run_auto_apply_proposals_phase(ctx)
 
         assert ctx.auto_apply_proposals_summary is None
         assert ctx.attribution_threshold_proposals_summary is None
-        assert read_auto_apply_proposals_ledger(wiki_root) == []
+        assert read_auto_apply_proposals_ledger(store) == []
 
     def test_env_var_turns_own_switch_on(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setenv("ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED", "true")
