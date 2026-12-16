@@ -1083,8 +1083,12 @@ def apply_name_email_rename(
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.
+    # athenaeum#3919: the store when the wiki is its default location; a surface keeps its path.
+    wiki_arg: storage.StoreArg = (
+        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    )
     return _rewrite_inbound_wikilinks(
-        wiki_path, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
+        wiki_arg, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
     )
 
 
@@ -1126,7 +1130,11 @@ def bulk_rename_name_email_pages(
         knowledge = res.store
     else:
         knowledge = storage.merge_legacy(knowledge_store, knowledge_root=knowledge_root).store
-    for page_path in iter_entity_pages(wiki_path) if pages is None else pages:
+    # athenaeum#3919: the store when the wiki is its default location; a surface keeps its path.
+    wiki_arg: storage.StoreArg = (
+        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    )
+    for page_path in iter_entity_pages(wiki_arg) if pages is None else pages:
         report.scanned += 1
         try:
             plan = plan_name_email_rename(
@@ -1146,7 +1154,7 @@ def bulk_rename_name_email_pages(
         report.renamed += 1
         report.renames.append((page_path.stem, plan.new_slug))
         if apply:
-            report.links_rewritten += apply_name_email_rename(plan, wiki_path)
+            report.links_rewritten += apply_name_email_rename(plan, wiki_arg)
     return report
 
 

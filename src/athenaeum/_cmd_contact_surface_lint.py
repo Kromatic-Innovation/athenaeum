@@ -74,7 +74,7 @@ from athenaeum.librarian import librarian_max_api_calls
 from athenaeum.models import TokenUsage
 from athenaeum.provider import build_llm_client
 from athenaeum.provider_gate import store_allowed_providers
-from athenaeum.storage import load_config, local
+from athenaeum.storage import facade_for, load_config, local
 
 #: Exit code when a finding is reported (the issue's own AC5: "1 means
 #: findings" — distinct from this repo's more common 0/2 "found something"
@@ -241,8 +241,9 @@ def cmd_contact_surface_lint(args: argparse.Namespace) -> int:
         # The attribution key it may mint and the escalation writes are gated and
         # screened by the open store of the knowledge root (athenaeum#3646).
         with open_store_scope(knowledge_root, config):
+            # athenaeum#3919: the lint reads through the scope's store.
             result = run_contact_surface_lint(
-                knowledge_root,
+                facade_for(knowledge_root, config),
                 config,
                 contacts_root=args.contacts_root,
                 run_attribution=args.attribution,

@@ -636,7 +636,7 @@ def _reindex_after_move(store: storage.StoreArg, config: dict[str, Any] | None) 
     try:
         from athenaeum.librarian import reindex as _reindex
 
-        backend_name, pages = _reindex(knowledge_root, config=config)
+        backend_name, pages = _reindex(store, config=config)
     except Exception as exc:  # noqa: BLE001 - the move is done; only the index is stale
         print(
             f"warning: reindex failed ({exc}); recall will not see the new locations "
@@ -669,7 +669,8 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
             storage_move.undo_move(record, force=args.force, config=config)
             for role, info in record.repos.items():
                 print(f"undone: {role} repo {info['repo']} restored to {info['before']}")
-            _reindex_after_move(knowledge_root, config)
+            # athenaeum#3919: the undo has written; the reindex reads through the store.
+            _reindex_after_move(facade_for(knowledge_root, config), config)
             return 0
         if not args.entity_type or not args.to_surface:
             print("error: TYPE and --to SURFACE are required.", file=sys.stderr)
@@ -682,7 +683,8 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
             refused = refuse_if_undeclared(config, knowledge_root)
             if refused is not None:
                 return refused
-            return _apply_move_plan(plan, config, knowledge_root, cache_dir)
+            # athenaeum#3919: an apply writes, so it runs through the knowledge root's store.
+            return _apply_move_plan(plan, config, facade_for(knowledge_root, config), cache_dir)
     except storage_move.MoveRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
@@ -938,7 +940,7 @@ def _post_apply_index_step(
         )
         return
     try:
-        backend_name, pages = _reindex(knowledge_root, config=config)
+        backend_name, pages = _reindex(store, config=config)
     except ImportError as exc:
         # e.g. the `vector` backend configured but chromadb not installed.
         # Issue athenaeum#2458: name the backend `reindex` actually tried to
@@ -1084,7 +1086,8 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    # The knowledge root; an apply opens its store below, a dry run opens none.
+    # The knowledge root; an apply opens its store below and passes it on
+    # (athenaeum#3919), a dry run opens none.
     store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
@@ -1095,7 +1098,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
             return refused
         # Open the store of the knowledge root so the record, page, rename and
         # pending-merge sidecar writes below are gated by it (athenaeum#3853).
-        facade_for(knowledge_root, config)
+        store = facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: consult the adjudicated allowlist BEFORE planning
     # anything, so a value the operator has already ruled is not PII is never
@@ -1233,7 +1236,8 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
-    # The knowledge root; an apply opens its store below, a dry run opens none.
+    # The knowledge root; an apply opens its store below and passes it on
+    # (athenaeum#3919), a dry run opens none.
     store: storage.StoreArg = knowledge_root
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
@@ -1244,7 +1248,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
             return refused
         # Open the store of the knowledge root so the record, page, rename and
         # pending-merge sidecar writes below are gated by it (athenaeum#3853).
-        facade_for(knowledge_root, config)
+        store = facade_for(knowledge_root, config)
 
     # issue athenaeum#1275: same allowlist consultation as the single-page path —
     # see _load_migrate_pii_allowlist for the missing-vs-malformed distinction.
