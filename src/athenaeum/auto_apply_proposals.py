@@ -319,14 +319,13 @@ def draft_auto_apply_threshold_proposal(
     already at or below it) — see module docstring's "Never narrows".
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
     wiki = _wiki_arg(res)
     rate = disagreement_rate(wiki, tier=tier)
     trigger = resolve_auto_apply_proposals_disagreement_trigger(config)
     if rate is None or rate < trigger:
         return None
 
-    current = resolve_auto_apply_threshold_for(config, action, wiki_root=Path(wiki_dir))
+    current = resolve_auto_apply_threshold_for(config, action, wiki_root=wiki)
     if current is None:
         return None
 

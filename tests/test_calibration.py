@@ -71,18 +71,16 @@ class TestSampling:
         assert should_sample("T1", "x", rate=0.0) is False
         assert should_sample("T1", "x", rate=1.0) is True
 
-    def test_sampler_selects_exactly_the_expected_items(self, tmp_path: Path) -> None:
+    def test_sampler_selects_exactly_the_expected_items(self, store) -> None:
         # "Seeded randomness": at a fixed rate, sample_tier_decision must fire
         # for exactly those proposals should_sample marks — no more, no less.
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         rate = 0.5
         config = {"librarian": {"audit_sample_rate_t1_rejects": rate}}
         expected_sampled = set()
         for i in range(40):
             pid = f"prop-{i}"
             rec = sample_tier_decision(
-                wiki, tier="T1", verdict="reject", proposal_id=pid, reason="r", config=config
+                store, tier="T1", verdict="reject", proposal_id=pid, reason="r", config=config
             )
             if should_sample("T1", pid, rate=rate):
                 assert rec is not None, pid
@@ -90,21 +88,19 @@ class TestSampling:
             else:
                 assert rec is None, pid
         # Ledger holds exactly the expected set.
-        ledger_ids = {r["proposal_id"] for r in read_calibration_ledger(wiki)}
+        ledger_ids = {r["proposal_id"] for r in read_calibration_ledger(store)}
         assert ledger_ids == expected_sampled
         # And a non-trivial split actually happened (guards a degenerate all/none).
         assert 0 < len(expected_sampled) < 40
 
-    def test_only_watched_verdicts_are_sampled(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_only_watched_verdicts_are_sampled(self, store) -> None:
         config = _sample_all_config()  # rate 1.0 — sample everything watched
         # Watched: T1 reject, T2 approve.
         assert sample_tier_decision(
-            wiki, tier="T1", verdict="reject", proposal_id="a", reason="r", config=config
+            store, tier="T1", verdict="reject", proposal_id="a", reason="r", config=config
         ) is not None
         assert sample_tier_decision(
-            wiki, tier="T2", verdict="approve", proposal_id="b", reason="r", config=config
+            store, tier="T2", verdict="approve", proposal_id="b", reason="r", config=config
         ) is not None
         # Not watched: T1 pass_up, T2 escalate/amend/draft.
         for tier, verdict in (
@@ -114,28 +110,26 @@ class TestSampling:
             ("T2", "draft"),
         ):
             assert sample_tier_decision(
-                wiki, tier=tier, verdict=verdict, proposal_id="z", reason="r", config=config
+                store, tier=tier, verdict=verdict, proposal_id="z", reason="r", config=config
             ) is None
 
-    def test_sampling_is_idempotent(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_sampling_is_idempotent(self, store) -> None:
         config = _sample_all_config()
         first = sample_tier_decision(
-            wiki, tier="T2", verdict="approve", proposal_id="p", reason="r", config=config
+            store, tier="T2", verdict="approve", proposal_id="p", reason="r", config=config
         )
         assert first is not None
         second = sample_tier_decision(
-            wiki, tier="T2", verdict="approve", proposal_id="p", reason="r", config=config
+            store, tier="T2", verdict="approve", proposal_id="p", reason="r", config=config
         )
         assert second is None  # already sampled
-        assert len([r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]) == 1
+        assert len([r for r in read_calibration_ledger(store) if r["kind"] == "audit"]) == 1
 
     def test_audit_item_surfaces_in_decisions_distinct_from_escalations(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         # An ordinary escalation (a pending question) coexists in the queue.
         (wiki / "_pending_questions.md").write_text(
             "# Pending Questions\n\n"
@@ -146,14 +140,14 @@ class TestSampling:
             encoding="utf-8",
         )
         sample_tier_decision(
-            wiki,
+            store,
             tier="T2",
             verdict="approve",
             proposal_id="prop-9",
             reason="looked safe",
             config=_sample_all_config(),
         )
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(store)
         types = {d["type"] for d in decisions}
         assert "question" in types and "audit" in types  # distinguishable
         audit = next(d for d in decisions if d["type"] == "audit")
@@ -172,9 +166,7 @@ class TestClusterStratification:
     samples came from one such burst family.
     """
 
-    def test_one_cluster_is_capped_even_at_rate_one(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_one_cluster_is_capped_even_at_rate_one(self, store) -> None:
         config = {
             "librarian": {
                 "audit_sample_rate_t1_rejects": 1.0,
@@ -184,7 +176,7 @@ class TestClusterStratification:
         sampled = []
         for i in range(20):
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier="T1",
                 verdict="reject",
                 proposal_id=f"burst-{i}",
@@ -198,14 +190,12 @@ class TestClusterStratification:
         # stops this one cluster at exactly 3 audit records.
         assert len(sampled) == 3
         assert all(r["cluster_id"] == "burst-cluster" for r in sampled)
-        audit_records = [r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]
+        audit_records = [r for r in read_calibration_ledger(store) if r["kind"] == "audit"]
         assert len(audit_records) == 3
 
     def test_a_second_small_cluster_is_unaffected_by_the_first_clusters_cap(
-        self, tmp_path: Path
+        self, store
     ) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         config = {
             "librarian": {
                 "audit_sample_rate_t1_rejects": 1.0,
@@ -214,7 +204,7 @@ class TestClusterStratification:
         }
         for i in range(10):
             sample_tier_decision(
-                wiki,
+                store,
                 tier="T1",
                 verdict="reject",
                 proposal_id=f"burst-{i}",
@@ -223,7 +213,7 @@ class TestClusterStratification:
                 cluster_id="burst-cluster",
             )
         rec = sample_tier_decision(
-            wiki,
+            store,
             tier="T1",
             verdict="reject",
             proposal_id="unrelated-pair",
@@ -232,20 +222,18 @@ class TestClusterStratification:
             cluster_id="small-cluster",
         )
         assert rec is not None  # a different, small cluster is never capped out
-        audit_records = [r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]
+        audit_records = [r for r in read_calibration_ledger(store) if r["kind"] == "audit"]
         by_cluster: dict[str, int] = {}
         for r in audit_records:
             by_cluster[r["cluster_id"]] = by_cluster.get(r["cluster_id"], 0) + 1
         assert by_cluster == {"burst-cluster": 2, "small-cluster": 1}
 
     def test_no_cluster_id_is_never_capped_backward_compatible(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         # Every pre-athenaeum#2521 call site (and the ATTRIBUTION tier today)
         # passes no cluster_id at all — the cap must stay fully inert there,
         # matching test_sampler_selects_exactly_the_expected_items above.
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         config = {
             "librarian": {
                 "audit_sample_rate_t1_rejects": 1.0,
@@ -254,7 +242,7 @@ class TestClusterStratification:
         }
         for i in range(5):
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier="T1",
                 verdict="reject",
                 proposal_id=f"no-cluster-{i}",
@@ -262,13 +250,11 @@ class TestClusterStratification:
                 config=config,
             )
             assert rec is not None
-        audit_records = [r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]
+        audit_records = [r for r in read_calibration_ledger(store) if r["kind"] == "audit"]
         assert len(audit_records) == 5
         assert all("cluster_id" not in r for r in audit_records)
 
-    def test_cap_disabled_when_non_positive(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_cap_disabled_when_non_positive(self, store) -> None:
         config = {
             "librarian": {
                 "audit_sample_rate_t1_rejects": 1.0,
@@ -277,7 +263,7 @@ class TestClusterStratification:
         }
         for i in range(10):
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier="T1",
                 verdict="reject",
                 proposal_id=f"burst-{i}",
@@ -286,7 +272,7 @@ class TestClusterStratification:
                 cluster_id="burst-cluster",
             )
             assert rec is not None
-        audit_records = [r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]
+        audit_records = [r for r in read_calibration_ledger(store) if r["kind"] == "audit"]
         assert len(audit_records) == 10
 
 
@@ -304,16 +290,14 @@ class TestReviewAndSummary:
         assert rec is not None
         return rec["id"]
 
-    def test_overturn_recorded_and_in_summary(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        audit_id = self._seed_audit(wiki, tier="T2", verdict="approve", pid="p1")
+    def test_overturn_recorded_and_in_summary(self, store) -> None:
+        audit_id = self._seed_audit(store, tier="T2", verdict="approve", pid="p1")
         # Human disagrees with the approve → overturn.
-        review = record_audit_review(wiki, audit_id=audit_id, human_verdict="reject")
+        review = record_audit_review(store, audit_id=audit_id, human_verdict="reject")
         assert review["overturned"] is True
         assert review["tier"] == "T2"
 
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert summary["T2"] == {
             "sampled": 1, "reviewed": 1, "overturned": 1,
             "applied": 0, "overturned_applied": 0,
@@ -323,15 +307,15 @@ class TestReviewAndSummary:
             "applied": 0, "overturned_applied": 0,
         }
         # A reviewed item leaves the pending queue.
-        assert list_pending_audit(wiki) == []
+        assert list_pending_audit(store) == []
 
-    def test_confirm_leaves_original_untouched(self, tmp_path: Path) -> None:
+    def test_confirm_leaves_original_untouched(self, tmp_path: Path, store) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        audit_id = self._seed_audit(wiki, tier="T1", verdict="reject", pid="p2")
-        review = record_audit_review(wiki, audit_id=audit_id, human_verdict="reject")
+        wiki.mkdir(exist_ok=True)
+        audit_id = self._seed_audit(store, tier="T1", verdict="reject", pid="p2")
+        review = record_audit_review(store, audit_id=audit_id, human_verdict="reject")
         assert review["overturned"] is False
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert summary["T1"] == {
             "sampled": 1, "reviewed": 1, "overturned": 0,
             "applied": 0, "overturned_applied": 0,
@@ -339,22 +323,20 @@ class TestReviewAndSummary:
         # No merge sidecars were written — a review is a calibration signal only.
         assert not (wiki / "_pending_merges.md").exists()
 
-    def test_double_review_and_unknown_id_raise(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        audit_id = self._seed_audit(wiki, tier="T2", verdict="approve", pid="p3")
-        record_audit_review(wiki, audit_id=audit_id, human_verdict="approve")
+    def test_double_review_and_unknown_id_raise(self, store) -> None:
+        audit_id = self._seed_audit(store, tier="T2", verdict="approve", pid="p3")
+        record_audit_review(store, audit_id=audit_id, human_verdict="approve")
         with pytest.raises(ValueError):
-            record_audit_review(wiki, audit_id=audit_id, human_verdict="reject")
+            record_audit_review(store, audit_id=audit_id, human_verdict="reject")
         with pytest.raises(ValueError):
-            record_audit_review(wiki, audit_id="nope", human_verdict="reject")
+            record_audit_review(store, audit_id="nope", human_verdict="reject")
 
-    def test_summary_empty_ledger_is_zeroed_both_tiers(self, tmp_path: Path) -> None:
+    def test_summary_empty_ledger_is_zeroed_both_tiers(self, store) -> None:
         empty_bucket = {
             "sampled": 0, "reviewed": 0, "overturned": 0,
             "applied": 0, "overturned_applied": 0,
         }
-        assert calibration_summary(tmp_path / "wiki") == {
+        assert calibration_summary(store) == {
             "T1": empty_bucket,
             "T2": empty_bucket,
         }
@@ -427,17 +409,17 @@ class TestAuditMaxPerClusterConfig:
 
 
 class TestLedgerReader:
-    def test_missing_ledger_returns_empty(self, tmp_path: Path) -> None:
-        assert read_calibration_ledger(tmp_path / "wiki") == []
+    def test_missing_ledger_returns_empty(self, store) -> None:
+        assert read_calibration_ledger(store) == []
 
-    def test_reader_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
+    def test_reader_tolerates_torn_trailing_line(self, tmp_path: Path, store) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         (wiki / "_calibration.jsonl").write_text(
             '{"kind":"audit","id":"a"}\n{"kind":"audit","id":',  # torn 2nd line
             encoding="utf-8",
         )
-        recs = read_calibration_ledger(wiki)
+        recs = read_calibration_ledger(store)
         assert len(recs) == 1
         assert recs[0]["id"] == "a"
 
@@ -457,12 +439,10 @@ def _sample_all_default_acceptance_config() -> dict:
 
 class TestDefaultAcceptanceSampling:
     def test_sampled_record_lands_in_the_same_ledger_under_its_own_tier(
-        self, tmp_path: Path
+        self, store
     ) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         record = sample_default_acceptance(
-            wiki,
+            store,
             decision_id="merge-1",
             answer_source="rule",
             config=_sample_all_default_acceptance_config(),
@@ -472,76 +452,68 @@ class TestDefaultAcceptanceSampling:
         assert record["verdict"] == "accept"
         assert record["kind"] == "audit"
 
-        ledger = read_calibration_ledger(wiki)
+        ledger = read_calibration_ledger(store)
         assert len(ledger) == 1
         assert ledger[0]["id"] == record["id"]
 
-    def test_zero_rate_samples_nothing(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_zero_rate_samples_nothing(self, store) -> None:
         record = sample_default_acceptance(
-            wiki,
+            store,
             decision_id="merge-1", answer_source="rule",
             config={"librarian": {"default_acceptance_audit_sample_rate": 0.0}},
         )
         assert record is None
-        assert read_calibration_ledger(wiki) == []
+        assert read_calibration_ledger(store) == []
 
-    def test_resampling_the_same_decision_is_idempotent(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_resampling_the_same_decision_is_idempotent(self, store) -> None:
         config = _sample_all_default_acceptance_config()
         kw = {"decision_id": "merge-1", "answer_source": "rule", "config": config}
-        first = sample_default_acceptance(wiki, **kw)
-        second = sample_default_acceptance(wiki, **kw)
+        first = sample_default_acceptance(store, **kw)
+        second = sample_default_acceptance(store, **kw)
         assert first is not None
         assert second is None  # already recorded — no duplicate row
-        assert len(read_calibration_ledger(wiki)) == 1
+        assert len(read_calibration_ledger(store)) == 1
 
-    def test_never_collides_with_a_t1_or_t2_tier_bucket(self, tmp_path: Path) -> None:
+    def test_never_collides_with_a_t1_or_t2_tier_bucket(self, store) -> None:
         """Issue athenaeum#1995 (sibling lane, concurrent) also samples through
         should_sample/record_audit_review, into the SAME ledger, for a
         DIFFERENT population (agent triage resolutions). This pins that the
         two coexist without one's count leaking into the other's bucket."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         sample_tier_decision(
-            wiki, tier="T2", verdict="approve", proposal_id="p1", reason="r",
+            store, tier="T2", verdict="approve", proposal_id="p1", reason="r",
             config=_sample_all_config(),
         )
         sample_default_acceptance(
-            wiki,
+            store,
             decision_id="merge-1",
             answer_source="rule",
             config=_sample_all_default_acceptance_config(),
         )
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert summary["T2"]["sampled"] == 1
         assert summary[DEFAULT_ACCEPTANCE_TIER]["sampled"] == 1
         assert summary["T1"]["sampled"] == 0
 
 
 class TestDefaultAcceptanceRubberStampRate:
-    def test_no_reviews_yet_rate_is_none(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_no_reviews_yet_rate_is_none(self, store) -> None:
         sample_default_acceptance(
-            wiki,
+            store,
             decision_id="merge-1",
             answer_source="rule",
             config=_sample_all_default_acceptance_config(),
         )
-        result = default_acceptance_rubber_stamp_rate(wiki)
+        result = default_acceptance_rubber_stamp_rate(store)
         assert result["sampled"] == 1
         assert result["reviewed"] == 0
         assert result["rate"] is None
 
-    def test_no_samples_at_all_rate_is_none(self, tmp_path: Path) -> None:
-        result = default_acceptance_rubber_stamp_rate(tmp_path / "wiki")
+    def test_no_samples_at_all_rate_is_none(self, store) -> None:
+        result = default_acceptance_rubber_stamp_rate(store)
         assert result == {"sampled": 0, "reviewed": 0, "overturned": 0, "rate": None}
 
     def test_known_overridden_fraction_produces_the_expected_rate(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         """Required test (issue athenaeum#1996): a fixture set of
         default-acceptances with a KNOWN fraction of "would have been
@@ -551,13 +523,11 @@ class TestDefaultAcceptanceRubberStampRate:
         3 of them (confirms the other 7) -- the measured rubber-stamp rate
         must be exactly 7/10 = 0.7, the CONFIRMED fraction, never the
         overturned one."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         config = _sample_all_default_acceptance_config()
         audit_ids = []
         for i in range(10):
             record = sample_default_acceptance(
-                wiki, decision_id=f"merge-{i}", answer_source="rule", config=config
+                store, decision_id=f"merge-{i}", answer_source="rule", config=config
             )
             assert record is not None
             audit_ids.append(record["id"])
@@ -567,25 +537,23 @@ class TestDefaultAcceptanceRubberStampRate:
         overridden_on_review = set(audit_ids[:3])
         for audit_id in audit_ids:
             human_verdict = "reject" if audit_id in overridden_on_review else "accept"
-            record_audit_review(wiki, audit_id=audit_id, human_verdict=human_verdict)
+            record_audit_review(store, audit_id=audit_id, human_verdict=human_verdict)
 
-        result = default_acceptance_rubber_stamp_rate(wiki)
+        result = default_acceptance_rubber_stamp_rate(store)
         assert result["sampled"] == 10
         assert result["reviewed"] == 10
         assert result["overturned"] == 3
         assert result["rate"] == pytest.approx(0.7)
 
-    def test_rate_never_counts_toward_t1_t2_buckets(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_rate_never_counts_toward_t1_t2_buckets(self, store) -> None:
         config = _sample_all_default_acceptance_config()
         record = sample_default_acceptance(
-            wiki, decision_id="merge-1", answer_source="rule", config=config
+            store, decision_id="merge-1", answer_source="rule", config=config
         )
         assert record is not None
-        record_audit_review(wiki, audit_id=record["id"], human_verdict="accept")
+        record_audit_review(store, audit_id=record["id"], human_verdict="accept")
 
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert summary["T1"] == {
             "sampled": 0, "reviewed": 0, "overturned": 0,
             "applied": 0, "overturned_applied": 0,
@@ -608,13 +576,11 @@ def _sample_all_attribution_config() -> dict:
 
 
 class TestAttributionTierSampling:
-    def test_watched_verdicts_are_sampled(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_watched_verdicts_are_sampled(self, store) -> None:
         config = _sample_all_attribution_config()
         for verdict in ("own", "other-known", "alias"):
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict=verdict,
                 proposal_id=f"suspect-{verdict}",
@@ -626,13 +592,11 @@ class TestAttributionTierSampling:
             assert rec["tier"] == ATTRIBUTION_TIER_NAME
             assert rec["question_class"] == "held-elsewhere"
 
-    def test_unwatched_verdicts_are_never_sampled(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_unwatched_verdicts_are_never_sampled(self, store) -> None:
         config = _sample_all_attribution_config()
         for verdict in ("other-unknown", "same-entity", "non-personal", "unclear"):
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict=verdict,
                 proposal_id=f"suspect-{verdict}",
@@ -640,11 +604,9 @@ class TestAttributionTierSampling:
                 config=config,
             )
             assert rec is None, verdict
-        assert read_calibration_ledger(wiki) == []
+        assert read_calibration_ledger(store) == []
 
-    def test_sampling_is_idempotent(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_sampling_is_idempotent(self, store) -> None:
         config = _sample_all_attribution_config()
         kw = dict(
             tier=ATTRIBUTION_TIER_NAME,
@@ -654,22 +616,20 @@ class TestAttributionTierSampling:
             config=config,
             question_class="role-unmatched",
         )
-        first = sample_tier_decision(wiki, **kw)
-        second = sample_tier_decision(wiki, **kw)
+        first = sample_tier_decision(store, **kw)
+        second = sample_tier_decision(store, **kw)
         assert first is not None
         assert second is None
-        assert len([r for r in read_calibration_ledger(wiki) if r["kind"] == "audit"]) == 1
+        assert len([r for r in read_calibration_ledger(store) if r["kind"] == "audit"]) == 1
 
-    def test_sampler_selects_exactly_the_expected_items(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_sampler_selects_exactly_the_expected_items(self, store) -> None:
         rate = 0.5
         config = {"librarian": {"audit_sample_rate_attribution": rate}}
         expected_sampled = set()
         for i in range(40):
             pid = f"suspect-{i}"
             rec = sample_tier_decision(
-                wiki,
+                store,
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict="own",
                 proposal_id=pid,
@@ -682,20 +642,18 @@ class TestAttributionTierSampling:
             else:
                 assert rec is None, pid
         ledger_ids = {
-            r["proposal_id"] for r in read_calibration_ledger(wiki) if r["kind"] == "audit"
+            r["proposal_id"] for r in read_calibration_ledger(store) if r["kind"] == "audit"
         }
         assert ledger_ids == expected_sampled
         assert 0 < len(expected_sampled) < 40
 
     def test_reason_never_carries_a_question_class_default_when_omitted(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         """No ``question_class`` key at all when the caller omits it (T1/T2
         never pass one) -- the stored shape stays unchanged for them."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         rec = sample_tier_decision(
-            wiki,
+            store,
             tier="T1",
             verdict="reject",
             proposal_id="p1",
@@ -706,21 +664,19 @@ class TestAttributionTierSampling:
         assert "question_class" not in rec
 
     def test_existing_t1_t2_tests_are_unaffected_by_the_new_tier(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         """A sanity check that T1/T2 sampling (AC1: 'unchanged') still reads
         _WATCHED_VERDICT's new frozenset shape correctly."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         config = _sample_all_config()
         assert sample_tier_decision(
-            wiki, tier="T1", verdict="reject", proposal_id="a", reason="r", config=config
+            store, tier="T1", verdict="reject", proposal_id="a", reason="r", config=config
         ) is not None
         assert sample_tier_decision(
-            wiki, tier="T1", verdict="pass_up", proposal_id="b", reason="r", config=config
+            store, tier="T1", verdict="pass_up", proposal_id="b", reason="r", config=config
         ) is None
         assert sample_tier_decision(
-            wiki, tier="T2", verdict="approve", proposal_id="c", reason="r", config=config
+            store, tier="T2", verdict="approve", proposal_id="c", reason="r", config=config
         ) is not None
 
 
@@ -770,20 +726,18 @@ class TestAttributionCalibrationSummaryByClass:
             wiki, audit_id=audit_id, human_verdict=human_verdict
         )["id"]
 
-    def test_breakdown_is_per_question_class(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_breakdown_is_per_question_class(self, store) -> None:
         # held-elsewhere: one confirmed own.
         self._seed(
-            wiki, question_class="held-elsewhere", verdict="own",
+            store, question_class="held-elsewhere", verdict="own",
             proposal_id="s1", human_verdict="own",
         )
         # role-unmatched: one overturned alias (human says own instead).
         self._seed(
-            wiki, question_class="role-unmatched", verdict="alias",
+            store, question_class="role-unmatched", verdict="alias",
             proposal_id="s2", human_verdict="own",
         )
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         attribution = summary[ATTRIBUTION_TIER_NAME]
         assert attribution["sampled"] == 2
         assert attribution["reviewed"] == 2
@@ -798,24 +752,20 @@ class TestAttributionCalibrationSummaryByClass:
             "applied": 1, "overturned_applied": 1,
         }
 
-    def test_t1_t2_buckets_never_gain_a_by_class_key(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+    def test_t1_t2_buckets_never_gain_a_by_class_key(self, store) -> None:
         sample_tier_decision(
-            wiki, tier="T1", verdict="reject", proposal_id="p1", reason="r",
+            store, tier="T1", verdict="reject", proposal_id="p1", reason="r",
             config=_sample_all_config(),
         )
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert "by_class" not in summary["T1"]
         assert "by_class" not in summary["T2"]
 
     def test_record_with_no_question_class_buckets_as_unclassified(
-        self, tmp_path: Path
+        self, store
     ) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
         rec = sample_tier_decision(
-            wiki,
+            store,
             tier=ATTRIBUTION_TIER_NAME,
             verdict="own",
             proposal_id="s1",
@@ -823,7 +773,7 @@ class TestAttributionCalibrationSummaryByClass:
             config=_sample_all_attribution_config(),
         )
         assert rec is not None
-        summary = calibration_summary(wiki)
+        summary = calibration_summary(store)
         assert summary[ATTRIBUTION_TIER_NAME]["by_class"]["unclassified"]["sampled"] == 1
 
 
