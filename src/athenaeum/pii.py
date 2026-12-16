@@ -3053,6 +3053,9 @@ class ExcludedRecordIndex:
         self.contacts_root = Path(contacts_root)
         self._by_uid: dict[str, list[Path]] = {}
         self._by_identifier: dict[str, list[Path]] = {}
+        # athenaeum#3995: which keys each path is listed under, so a rewrite can
+        # drop the keys it removed without walking every key.
+        self._keys_of: dict[Path, set[tuple[bool, str]]] = {}
         self._loaded = False
 
     def _ensure_loaded(self) -> None:
@@ -3072,20 +3075,28 @@ class ExcludedRecordIndex:
         Append-only per key: the first path seen for a key stays first, which
         is what makes first-match-wins survive a mid-batch :meth:`register`.
         """
-        meta = read_bounce_record(path)
-        uid = str(meta.get("uid", "")).strip()
-        if uid:
-            self._append(self._by_uid, uid, path)
-        for identifier in identifiers_on_record(meta):
-            key = normalize_identifier(identifier)
-            if key:
-                self._append(self._by_identifier, key, path)
+        for by_uid, key in self._record_keys(read_bounce_record(path)):
+            self._append(self._by_uid if by_uid else self._by_identifier, key, path)
+            self._keys_of.setdefault(path, set()).add((by_uid, key))
         # A slug-keyed bounce record carries its address in `identifier:`
         # rather than in a list, so `identifiers_on_record` returns [] for it
         # (documented there). `record_lists_identifier` agrees — it reads the
         # same helper — so indexing it here would resolve an address the
         # unindexed function does not, which is the one divergence this class
         # must never have.
+
+    @staticmethod
+    def _record_keys(meta: dict[str, Any]) -> list[tuple[bool, str]]:
+        """``(is_uid_key, key)`` for every key a record with *meta* is indexed under."""
+        keys: list[tuple[bool, str]] = []
+        uid = str(meta.get("uid", "")).strip()
+        if uid:
+            keys.append((True, uid))
+        for identifier in identifiers_on_record(meta):
+            key = normalize_identifier(identifier)
+            if key:
+                keys.append((False, key))
+        return keys
 
     @staticmethod
     def _append(target: dict[str, list[Path]], key: str, path: Path) -> None:
@@ -3223,6 +3234,7 @@ class ExcludedRecordIndex:
         """
         self._ensure_loaded()
         target = Path(path)
+        self._keys_of.pop(target, None)
         for mapping in (self._by_uid, self._by_identifier):
             for key in list(mapping):
                 if target in mapping[key]:
@@ -3231,6 +3243,28 @@ class ExcludedRecordIndex:
                         mapping[key] = kept
                     else:
                         del mapping[key]
+
+    def reindex(self, path: Path) -> None:
+        """Re-index *path* after a write that may also have REMOVED keys (athenaeum#3995).
+
+        :meth:`register` only adds, so a record that stopped listing an address
+        would still resolve by it. This drops *path* from every key the record no
+        longer carries, then registers it. A key the record still carries keeps its
+        position, so first-match-wins is unchanged for it. Costs the record's own
+        keys, not a walk of the index.
+        """
+        self._ensure_loaded()
+        target = Path(path)
+        current = set(self._record_keys(read_bounce_record(target)))
+        for by_uid, key in self._keys_of.get(target, set()) - current:
+            mapping = self._by_uid if by_uid else self._by_identifier
+            kept = [p for p in mapping.get(key, ()) if p != target]
+            if kept:
+                mapping[key] = kept
+            else:
+                mapping.pop(key, None)
+            self._keys_of[target].discard((by_uid, key))
+        self._index_record(target)
 
 
 def resolve_contact_record(
@@ -5731,6 +5765,38 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     return matches[0]
 
 
+def _indexed_record_for_uid(index: ExcludedRecordIndex, uid: str) -> Path | None:
+    """:func:`resolve_contact_record_for_uid` answered from *index* (athenaeum#3995).
+
+    Each candidate the index lists is read again and compared with
+    :func:`_normalize_frontmatter_uid`, so a key the index holds under its own
+    ``str(...).strip()`` coercion, or a uid a later write changed, never matches
+    where the scan would not. First match in scan order, with the same warning
+    for several matches.
+    """
+    wanted = _normalize_frontmatter_uid(uid)
+    if not wanted:
+        return None
+    with internal_listing():
+        matches = [
+            path
+            for path in index.all_by_uid(wanted)
+            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
+        ]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        log.warning(
+            "uid %r resolves to %d contact records; annotating the first "
+            "(%s). See resolve_contact_record's docstring for the same "
+            "shared-value posture.",
+            wanted,
+            len(matches),
+            matches[0].name,
+        )
+    return matches[0]
+
+
 def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     """Map every ``uid`` on the contacts surface to its record, in ONE scan.
 
@@ -6447,7 +6513,9 @@ def record_section_names() -> tuple[str, ...]:
     return tuple(sorted(RECORD_SECTIONS))
 
 
-def read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, Any], str]:
+def read_surface_record(
+    surface_root: Path, uid: str, *, index: "ExcludedRecordIndex | None" = None
+) -> tuple[Path, dict[str, Any], str]:
     """Resolve *uid*'s record under *surface_root* (athenaeum#872, moved from corrections).
 
     Reached through :func:`resolve_contact_record_for_uid` -- the SAME uid-keyed
@@ -6463,8 +6531,17 @@ def read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, A
       untouched; or
     - the deterministic ``{uid}.md`` path with empty ``meta``/``body`` when
       neither exists (the mint case).
+
+    *index* (athenaeum#3995) is an already-built :class:`ExcludedRecordIndex` over
+    *surface_root*, so a caller reading many records pays the surface scan once
+    rather than once per call. It resolves the same record the unindexed scan
+    does (:func:`_indexed_record_for_uid`); the caller must register every record
+    it writes back onto it.
     """
-    existing_path = resolve_contact_record_for_uid(surface_root, uid)
+    if index is not None:
+        existing_path = _indexed_record_for_uid(index, uid)
+    else:
+        existing_path = resolve_contact_record_for_uid(surface_root, uid)
     if existing_path is not None:
         meta, body = parse_frontmatter(_read_page_text(existing_path))
         return existing_path, (meta if isinstance(meta, dict) else {}), body

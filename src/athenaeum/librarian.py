@@ -309,6 +309,11 @@ from athenaeum.rule_proposals import (
 )
 from athenaeum.rules import run_shape_rule_phase
 from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home now
+    CORRECTIONS_BACKLOG_ALERT_PREFIX,
+    CORRECTIONS_BACKLOG_GROWTH_THRESHOLD,
+    CORRECTIONS_CARRIED_FIELD,
+    CORRECTIONS_PHASE,
+    CORRECTIONS_PROCESSED_FIELD,
     REASON_SKIPPED_DEADLINE,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
@@ -321,6 +326,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     build_economics_and_alerts,
     build_page_recompile_entry,
     read_combined_starvation_priority,
+    read_corrections_backlog_growth_streak,
     read_stall_streaks,
     read_starvation_streaks,
     render_unsupported_format_fields,
@@ -9807,6 +9813,43 @@ def _run_correction_phase(ctx: RunContext) -> None:
             summary["batches_processed"],
             summary["batches_carried_over"],
             summary["dispositions"],
+        )
+        _note_correction_backlog(ctx, summary)
+
+
+def _note_correction_backlog(ctx: RunContext, summary: dict[str, Any]) -> None:
+    """Record the correction backlog on the run summary, and warn when it keeps growing.
+
+    Issue athenaeum#3995: a backlog that grew a little every night was silent. The
+    counts go on a ``correction`` run-profile segment, which the durable
+    run-summary ledger copies verbatim; the streak of runs whose carried-over count
+    grew is read back from that ledger (before this run's record is appended), and
+    a WARNING fires once it reaches
+    :data:`~athenaeum.run_summary_log.CORRECTIONS_BACKLOG_GROWTH_THRESHOLD`.
+    Observability only: nothing here changes what the phase did.
+    """
+    carried = int(summary.get("batches_carried_over") or 0)
+    ctx.run_profile.append(
+        (
+            CORRECTIONS_PHASE,
+            0.0,
+            {
+                "reason": "completed",
+                CORRECTIONS_PROCESSED_FIELD: int(summary.get("batches_processed") or 0),
+                CORRECTIONS_CARRIED_FIELD: carried,
+            },
+        )
+    )
+    streak = read_corrections_backlog_growth_streak(carried)
+    if streak >= CORRECTIONS_BACKLOG_GROWTH_THRESHOLD:
+        log.warning(
+            "%s carried_over=%d consecutive_runs=%d (threshold %d) — the field-correction "
+            "backlog grew on every one of those runs; raise "
+            "librarian.corrections.runtime_share or run the librarian more often to drain it",
+            CORRECTIONS_BACKLOG_ALERT_PREFIX,
+            carried,
+            streak,
+            CORRECTIONS_BACKLOG_GROWTH_THRESHOLD,
         )
 
 

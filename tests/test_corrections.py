@@ -19,6 +19,7 @@ from athenaeum import pii, pii_attribution
 from athenaeum.corrections import (
     BatchOutcome,
     CorrectionRecordResult,
+    SurfaceRecordIndexes,
     TargetResolution,
     _retire_batch,
     build_ledger_record,
@@ -28,6 +29,7 @@ from athenaeum.corrections import (
     hoist_record,
     load_parked_corrections,
     load_registry,
+    order_batches_by_source,
     parse_batch_envelope,
     previously_handed_off_refs,
     process_batch_file,
@@ -5679,3 +5681,299 @@ class TestAttestationEndToEnd:
         )
         assert result.disposition == "deferred-lower-precedence"
         assert result.reason == "equal rank, existing is newer"
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3995: a batch's cost must not grow with the size of the contacts
+# surface. Resolving an `email` handle, and reading a routed field's record by
+# uid, each scanned the whole surface once PER RECORD; the run now shares one
+# index per surface.
+# ---------------------------------------------------------------------------
+
+
+class TestSurfaceScanPerBatchNotPerRecord:
+    _W = "contact-linker"
+
+    def _config(self) -> dict:
+        return {
+            "storage": {
+                "mapping": {"pii": "excluded"},
+                "routes": [{"page_type": "person", "fields": _CF, "to": ["excluded"]}],
+            },
+            "librarian": {
+                "hold_unscreened_raw": False,
+                "corrections": {
+                    "fields": {
+                        "gmail_last_message_date": {"shape": "scalar", "writers": [self._W]},
+                        "emails": {"shape": "list", "writers": [self._W]},
+                    }
+                },
+            },
+        }
+
+    def _seed(self, tmp_path: Path, n_people: int) -> dict:
+        _git_init(tmp_path)
+        config = self._config()
+        for i in range(n_people):
+            _write_page(
+                tmp_path / "wiki", f"p{i}.md", {"uid": f"p{i}", "type": "person", "name": f"P {i}"}
+            )
+            _write_contact_record(
+                tmp_path, config, f"p{i}-contact.md", uid=f"p{i}", emails=[f"p{i}@example.org"]
+            )
+        return config
+
+    @staticmethod
+    def _record(target: dict, field: str, value: str, op: str = "set") -> dict:
+        return {
+            "record": "correction",
+            "target": target,
+            "op": op,
+            "field": field,
+            "value": value,
+            "source": "script:contact-linker",
+            "observed_at": "2026-12-01T00:00:00Z",
+        }
+
+    def _run_batch(self, tmp_path: Path, config: dict, records: list[dict], content_reader):
+        raw = tmp_path / "raw" / self._W
+        raw.mkdir(parents=True, exist_ok=True)
+        batch = raw / "20261201T000000Z-3995aaaa.jsonl"
+        batch.write_text(
+            _corrections_batch(*records, submitter=self._W, batch_id="20261201T000000Z-3995aaaa")
+        )
+        ((path, source, envelope),) = find_correction_batches(tmp_path / "raw")
+        return process_batch_file(
+            path,
+            envelope,
+            source,
+            index=load_entity_index(tmp_path / "wiki", reader=content_reader),
+            knowledge_root=tmp_path,
+            config=config,
+            registry_entities={},
+        )
+
+    def _count_scans(self, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        calls = [0]
+        real = pii.iter_contact_records
+
+        def _counting(root: Path) -> list[Path]:
+            calls[0] += 1
+            return real(root)
+
+        monkeypatch.setattr(pii, "iter_contact_records", _counting)
+        return calls
+
+    @pytest.mark.parametrize(
+        "make_target, field",
+        [
+            (lambda i: {"type": "person", "handle": {"email": f"p{i}@example.org"}},
+             "gmail_last_message_date"),
+            (lambda i: {"uid": f"p{i}"}, "emails"),
+        ],
+        ids=["email-handle", "routed-field-by-uid"],
+    )
+    def test_scans_do_not_grow_with_the_number_of_records(
+        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch, make_target, field
+    ) -> None:
+        scans = self._count_scans(monkeypatch)
+        counts = []
+        for n in (2, 12):
+            root = tmp_path / f"n{n}"
+            root.mkdir()
+            config = self._seed(root, 12)
+            records = [
+                self._record(make_target(i), field, f"new-{i}@example.org", op="add")
+                if field == "emails"
+                else self._record(make_target(i), field, "2026-12-01T00:00:00Z")
+                for i in range(n)
+            ]
+            scans[0] = 0
+            outcome = self._run_batch(root, config, records, content_reader)
+            assert all(
+                r.disposition in ("applied", "routed-elsewhere") for r in outcome.results
+            ), [(r.disposition, r.reason) for r in outcome.results]
+            counts.append(scans[0])
+        # One scan per surface for the batch, whatever the batch size: before
+        # athenaeum#3995 this was one (or two) per record.
+        assert counts[0] == counts[1], counts
+        assert counts[1] <= 2, counts
+
+    def test_an_address_added_earlier_in_the_batch_resolves_later_in_it(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        config = self._seed(tmp_path, 3)
+        outcome = self._run_batch(
+            tmp_path,
+            config,
+            [
+                # Warm the index before the write, so a stale index would miss it.
+                self._record(
+                    {"type": "person", "handle": {"email": "p0@example.org"}},
+                    "gmail_last_message_date",
+                    "2026-12-01T00:00:00Z",
+                ),
+                self._record({"uid": "p1"}, "emails", "new@example.org", op="add"),
+                self._record(
+                    {"type": "person", "handle": {"email": "new@example.org"}},
+                    "gmail_last_message_date",
+                    "2026-12-02T00:00:00Z",
+                ),
+            ],
+            content_reader,
+        )
+        assert [r.disposition for r in outcome.results] == [
+            "applied",
+            "routed-elsewhere",
+            "applied",
+        ], [(r.disposition, r.reason) for r in outcome.results]
+        assert "2026-12-02T00:00:00Z" in (tmp_path / "wiki" / "p1.md").read_text()
+
+    def test_an_address_removed_earlier_in_the_batch_no_longer_resolves(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        config = self._seed(tmp_path, 3)
+        outcome = self._run_batch(
+            tmp_path,
+            config,
+            [
+                self._record(
+                    {"type": "person", "handle": {"email": "p2@example.org"}},
+                    "gmail_last_message_date",
+                    "2026-12-01T00:00:00Z",
+                ),
+                self._record({"uid": "p2"}, "emails", "p2@example.org", op="remove"),
+                self._record(
+                    {"type": "person", "handle": {"email": "p2@example.org"}},
+                    "gmail_last_message_date",
+                    "2026-12-02T00:00:00Z",
+                ),
+            ],
+            content_reader,
+        )
+        dispositions = [r.disposition for r in outcome.results]
+        assert dispositions[:2] == ["applied", "routed-elsewhere"], dispositions
+        assert dispositions[2] == "parked", (dispositions, outcome.results[2].reason)
+        assert "2026-12-02T00:00:00Z" not in (tmp_path / "wiki" / "p2.md").read_text()
+
+    def test_a_minted_record_is_found_by_a_later_record_for_the_same_uid(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        # p0 has a page but no contact record: the first routed write mints one,
+        # and the second must merge onto it rather than mint over it.
+        config = self._config()
+        _git_init(tmp_path)
+        _write_page(tmp_path / "wiki", "p0.md", {"uid": "p0", "type": "person", "name": "P 0"})
+        _write_contact_record(tmp_path, config, "other.md", uid="other", emails=["o@example.org"])
+        outcome = self._run_batch(
+            tmp_path,
+            config,
+            [
+                self._record({"uid": "p0"}, "emails", "a@example.org", op="add"),
+                self._record({"uid": "p0"}, "emails", "b@example.org", op="add"),
+            ],
+            content_reader,
+        )
+        assert [r.disposition for r in outcome.results] == ["routed-elsewhere"] * 2
+        surface = pii.contacts_surface_root(tmp_path, config)
+        records = [p for p in pii.iter_contact_records(surface) if p.name != "other.md"]
+        assert len(records) == 1, records
+        listed = pii.read_bounce_record(records[0]).get("emails")
+        assert listed == ["a@example.org", "b@example.org"]
+
+
+class TestSurfaceRecordIndexes:
+    def test_one_index_per_surface_whatever_the_spelling_of_its_root(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "surface").mkdir()
+        indexes = SurfaceRecordIndexes()
+        first = indexes.for_root(tmp_path / "surface")
+        assert indexes.for_root(tmp_path / "surface" / ".." / "surface") is first
+
+    def test_a_write_to_a_surface_never_looked_up_creates_no_index(
+        self, tmp_path: Path
+    ) -> None:
+        indexes = SurfaceRecordIndexes()
+        indexes.note_write(tmp_path, tmp_path / "x.md")
+        assert indexes._by_root == {}
+
+
+class TestOrderBatchesBySource:
+    @staticmethod
+    def _b(name: str, source: str) -> tuple[Path, str, dict]:
+        return (Path("/raw") / source / name, source, {})
+
+    def test_round_robin_across_sources_oldest_first_within_each(self) -> None:
+        deep = [self._b(f"2026120{d}T000000Z-aaaaaaaa.jsonl", "voltaire") for d in range(1, 6)]
+        lone = self._b("20261209T000000Z-bbbbbbbb.jsonl", "apollo-enrich")
+        mid = [self._b(f"2026120{d}T120000Z-cccccccc.jsonl", "contact-sync") for d in (2, 3)]
+        ordered = order_batches_by_source([*reversed(deep), lone, *mid])
+        assert [(c[1], c[0].name[:11]) for c in ordered] == [
+            ("voltaire", "20261201T00"),
+            ("contact-sync", "20261202T12"),
+            ("apollo-enrich", "20261209T00"),
+            ("voltaire", "20261202T00"),
+            ("contact-sync", "20261203T12"),
+            ("voltaire", "20261203T00"),
+            ("voltaire", "20261204T00"),
+            ("voltaire", "20261205T00"),
+        ]
+
+    def test_a_single_batch_source_is_processed_in_one_pass_behind_a_deep_backlog(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        _git_init(tmp_path)
+        wiki = tmp_path / "wiki"
+        _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        config = {
+            "librarian": {
+                "corrections": {
+                    "fields": {
+                        "backlinks": {"shape": "list", "writers": ["deep", "lone"]}
+                    },
+                    # Room for two batches this pass, out of eleven.
+                    "max_records_per_run": 2,
+                }
+            }
+        }
+
+        def _write(source: str, stamp: str, value: str) -> Path:
+            raw = tmp_path / "raw" / source
+            raw.mkdir(parents=True, exist_ok=True)
+            batch_id = f"{stamp}-1a2b3c4d"
+            path = raw / f"{batch_id}.jsonl"
+            path.write_text(
+                _corrections_batch(
+                    {
+                        "record": "correction",
+                        "target": {"uid": "person-a"},
+                        "op": "add",
+                        "field": "backlinks",
+                        "value": value,
+                        "source": f"script:{source}",
+                        "observed_at": "2026-12-01T00:00:00Z",
+                    },
+                    submitter=source,
+                    batch_id=batch_id,
+                )
+            )
+            return path
+
+        for day in range(1, 11):
+            _write("deep", f"202612{day:02d}T000000Z", f"deep-{day}")
+        lone = _write("lone", "20261215T000000Z", "lone-1")
+
+        summary = run_correction_phase(
+            raw_root=tmp_path / "raw",
+            wiki_root=wiki,
+            knowledge_root=tmp_path,
+            index=load_entity_index(wiki, reader=content_reader),
+            config=config,
+            escalate_one=lambda r, o: True,
+        )
+
+        assert summary["batches_processed"] == 2, summary
+        assert summary["batches_carried_over"] == 9, summary
+        assert not lone.exists()  # applied and retired in this pass
+        assert "lone-1" in (wiki / "p.md").read_text()

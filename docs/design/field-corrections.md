@@ -996,7 +996,21 @@ path's budget, which is the correct accounting: they cost what reasoning costs.
 | Parked email-no-match retry window (days) | `librarian.corrections.retry_days` | 30 |
 
 Over a size bound, the batch is not refused — it is deferred whole to the next run and
-reported as carry-over. Batches apply FIFO by filename across submitters.
+reported as carry-over.
+
+Batches are ordered so one source's backlog cannot starve another: oldest first (by
+filename) within each `raw/<source>/`, and round-robin across sources, the source with
+the older batch first in each round. A source with a single batch is reached in the
+first round however many batches another source has queued; one submitter's batches
+still apply in the order it wrote them.
+
+A batch's cost does not grow with the size of the contacts surface: the phase builds one
+index per excluded surface for the run, on first use, and resolves `email` handles and
+reads routed fields' records through it, re-indexing every record it writes.
+
+When the carried-over count grows on three consecutive runs, the librarian logs a
+WARNING prefixed `librarian-corrections-backlog-growing`. The counts are recorded on the
+run summary's `correction` segment, so the streak survives between runs.
 
 The escalation cap is a flood guard: a writer with a systematic disagreement could
 otherwise fill the human queue with thousands of near-identical questions in one run. On
