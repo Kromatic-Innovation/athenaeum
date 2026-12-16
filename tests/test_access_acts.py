@@ -190,16 +190,13 @@ def kb(tmp_path: Path, store: Any) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("audience", [None, {"team"}])
 @pytest.mark.parametrize("profile", [None, REMOTE_PROFILE])
 @pytest.mark.parametrize("config", [None, _policy()])
 def test_an_http_process_never_lists_an_act(
-    kb: Path, profile: str | None, audience: set[str] | None, config: dict[str, Any] | None
+    kb: Path, profile: str | None, config: dict[str, Any] | None
 ) -> None:
     policy = build_remote_policy(profile=profile) if profile else None
-    server = _server(
-        kb, transport="http", remote_policy=policy, caller_audience=audience, config=config
-    )
+    server = _server(kb, transport="http", remote_policy=policy, config=config)
     served = _tool_names(server)
     assert served, "the server serves tools"
     assert not served & ACT_TOOLS
@@ -211,8 +208,7 @@ def test_an_http_process_never_lists_an_act(
 
 
 def test_an_http_process_with_no_pins_does_not_list_the_owner_only_tools(kb: Path) -> None:
-    # "audience: owner without the remote profile" used to serve them.
-    assert not _tool_names(_server(kb, transport="http", caller_audience=None)) & ACT_TOOLS
+    assert not _tool_names(_server(kb, transport="http")) & ACT_TOOLS
 
 
 @pytest.mark.parametrize("config", [None, _policy()])

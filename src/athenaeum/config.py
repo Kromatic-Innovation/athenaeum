@@ -1163,89 +1163,10 @@ def resolve_attribution_mode(config: dict[str, Any] | None) -> str:
 
 
 def _normalize_audience_roles(values: Any) -> set[str]:
-    """Case-fold, trim, and drop empties from an iterable of role ids (athenaeum#312)."""
+    """Case-fold, trim, and drop empties from an iterable of names or ids."""
     if not isinstance(values, (list, tuple, set)):
         return set()
     return {v.strip().lower() for v in values if isinstance(v, str) and v.strip()}
-
-
-def _configured_audience_roles(
-    config: dict[str, Any] | None,
-    cli_value: str | None,
-    section: str,
-    key: str,
-) -> set[str] | None:
-    """Return the normalized audience roles from the first tier that sets one.
-
-    CLI > env > yaml. ``None`` means no tier set the key at all; an empty set
-    means a tier set it blank (athenaeum#312).
-    """
-    if cli_value is not None:
-        return _normalize_audience_roles(cli_value.split(","))
-
-    env = os.environ.get("ATHENAEUM_AUDIENCE")
-    if env is not None:
-        return _normalize_audience_roles(env.split(","))
-
-    if isinstance(config, dict):
-        section_cfg = config.get(section)
-        if isinstance(section_cfg, dict):
-            raw = section_cfg.get(key)
-            if isinstance(raw, str):
-                return _normalize_audience_roles(raw.split(","))
-            return _normalize_audience_roles(raw)
-    return None
-
-
-def resolve_audience(
-    config: dict[str, Any] | None,
-    cli_value: str | None = None,
-) -> set[str] | None:
-    """Resolve the serve-time read-scope audience pin (issue athenaeum#312).
-
-    Returns the role set this ``serve`` / ``recall`` process is pinned to, or
-    ``None`` for the owner / default caller (FULL access — every page,
-    untagged included). ``None`` keeps existing single-user installs unchanged.
-
-    Precedence follows the repo convention CLI > env > yaml > default:
-
-    - ``cli_value`` — the ``--audience`` flag's comma-separated value.
-    - ``ATHENAEUM_AUDIENCE`` — comma-separated env var.
-    - ``serve.audience`` — a yaml list (or comma string).
-    - ``None`` — owner, unfiltered.
-
-    An explicitly EMPTY value at any tier (blank flag, ``ATHENAEUM_AUDIENCE=``,
-    empty yaml list) resolves to ``None`` = owner: to RESTRICT a caller you must
-    name at least one non-empty role. Role ids are opaque, case-folded, and
-    whitespace-trimmed; athenaeum assigns them no meaning (they map onto the
-    operator's external RBAC). No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    """
-    return _configured_audience_roles(config, cli_value, "serve", "audience") or None
-
-
-def resolve_audience_choice(
-    config: dict[str, Any] | None,
-    cli_value: str | None = None,
-) -> str:
-    """Classify the configured audience as ``unset``, ``owner`` or ``roles`` (athenaeum#2604).
-
-    Same tiers as :func:`resolve_audience` (CLI > env > ``serve.audience``):
-
-    - ``"unset"`` -- nothing configured, or only blank values.
-    - ``"owner"`` -- the value is exactly ``owner`` (case-folded, the SOLE
-      role): a deliberate choice to serve every page.
-    - ``"roles"`` -- one or more role ids.
-
-    ``resolve_audience`` keeps its contract for its other callers; only
-    ``serve --transport http --profile remote`` reads the distinction, to
-    refuse "unset" and to treat ``owner`` as full access.
-    """
-    roles = _configured_audience_roles(config, cli_value, "serve", "audience")
-    if not roles:
-        return "unset"
-    if roles == {"owner"}:
-        return "owner"
-    return "roles"
 
 
 def resolve_google_contact_keys(config: dict[str, Any] | None) -> list[str]:
@@ -3924,7 +3845,7 @@ def resolve_recall_sub_pages_cap(config: dict[str, Any] | None) -> int:
     yaml > ``5``. A malformed env value WARNs and falls through (see
     :func:`_env_number`); a non-int / ``<= 0`` yaml value falls through to
     the default. No seed in ``_DEFAULTS`` (issue athenaeum#231). The cap is
-    applied AFTER the same audience/policy filter the hit itself passed
+    applied AFTER the same read filters the hit itself passed
     through (:func:`athenaeum.mcp_server._render_relation_lines`) — a
     sub-page the caller may not see is excluded before this cap, and
     therefore before the remainder count, ever sees it.
@@ -6486,20 +6407,9 @@ search_backend: vector
 #   provider: chromadb
 #   collection: wiki
 
-# Serve-time read-scope audience (issue athenaeum#312). Pins the MCP `serve` process
-# (and `athenaeum recall`) to a RESTRICTED read scope so a secondary agent or
-# scheduled routine can recall operational knowledge but never PII /
-# confidential / financial pages. Values are OPAQUE role/group ids the operator
-# maps onto their external RBAC (a Microsoft AD group, an app role, a routine
-# name). A restricted caller receives a page only when it is `access: open`
-# (world-readable) OR carries an `audience:` list granting one of these roles;
-# untagged and confidential/personal pages are withheld. UNSET / empty = owner
-# = full access, so existing single-user installs are unchanged. Precedence:
-# `serve --audience` flag > ATHENAEUM_AUDIENCE env > this key > owner.
-# serve:
-#   audience:
-#     - operations
-#     - support-bot
+# Reads are decided by the `access:` policy block (see
+# docs/guides/access-migration.md). The old `serve.audience` pin is gone;
+# `athenaeum access migrate` turns an existing one into a policy.
 
 # Intake screening at remember() time (issue athenaeum#320). The write-side complement
 # to athenaeum#312's read-time scoping: classifies sensitive raw intake and stamps a
@@ -10738,7 +10648,7 @@ def resolve_serve_profile(
 
     if raw is None or not raw.strip():
         # An explicitly EMPTY value at any tier means "no profile", matching
-        # `resolve_audience`'s empty-means-unset convention rather than
+        # the empty-means-unset convention of the sibling serve knobs rather than
         # erroring on a blank flag.
         return None
     profile = raw.strip().lower()
@@ -10776,7 +10686,7 @@ def resolve_serve_tools(
     :meth:`athenaeum.remote_policy.RemotePolicy.validate_tool_names` rather
     than against a constant in this module that could drift. An explicitly
     EMPTY value resolves to ``None`` (no allowlist) for the same reason
-    :func:`resolve_audience` treats a blank flag as unset — to narrow the
+    the sibling serve knobs treat a blank flag as unset — to narrow the
     served surface you must name at least one tool. No seed in ``_DEFAULTS``.
     """
     if cli_value is not None:
@@ -10892,7 +10802,7 @@ def resolve_serve_sensitive_reads(
 
     if raw is None or not raw.strip():
         # An explicitly EMPTY value at any tier means "not set", matching
-        # `resolve_serve_profile` and `resolve_audience` rather than erroring
+        # `resolve_serve_profile` rather than erroring
         # on the `ATHENAEUM_SERVE_SENSITIVE_READS=` unset idiom.
         return None
     value = raw.strip().lower()
@@ -10950,8 +10860,7 @@ def resolve_serve_transport(
     """Resolve the ``athenaeum serve`` transport (issue athenaeum#2382).
 
     Precedence follows the repo convention CLI > env > yaml > default — the
-    same shape :func:`resolve_audience` uses for the sibling ``serve``
-    section's audience pin:
+    same shape the sibling ``serve`` knobs use:
 
     - ``cli_value`` — the ``--transport`` flag.
     - ``ATHENAEUM_SERVE_TRANSPORT`` — env var.

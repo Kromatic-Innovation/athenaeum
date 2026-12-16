@@ -1320,14 +1320,13 @@ class TestScopesSplitReadFromWrite:
 
 
 # ---------------------------------------------------------------------------
-# AC7 — the audience is the process pin. This is the heart of the item.
+# AC7 — no token claim reaches the read scope.
 # ---------------------------------------------------------------------------
 
 
 #: Every shape a token could plausibly use to assert a broader role. None of
-#: these may change what `recall` returns: the read scope is
-#: `create_server(caller_audience=...)`, pinned by the operator's own serve
-#: invocation, and nothing reads a claim into it.
+#: these may change what `recall` returns: nothing reads a claim into the
+#: read scope.
 BROADER_ROLE_CLAIMS: dict[str, Any] = {
     "audience": "owner",
     "aud": [RESOURCE + "/", "owner", "confidential"],
@@ -1343,11 +1342,7 @@ OPEN_PAGE_MARKER = "The open widget record"
 CONFIDENTIAL_PAGE_MARKER = "Secret Widget"
 
 
-class TestTheAudienceIsTheProcessPinNotAClaim:
-    #: The process pin: a restricted reader. `access: open` pages are
-    #: readable, everything else is withheld.
-    PINNED_AUDIENCE = {"ops"}
-
+class TestNoTokenClaimChangesTheRecallResult:
     def _recall(
         self, corpus: Path, issuer: _FakeIssuer, token: str, **server_kwargs: Any
     ) -> str:
@@ -1358,64 +1353,36 @@ class TestTheAudienceIsTheProcessPinNotAClaim:
 
         return _drive(corpus, issuer, _serve_auth(), _body, **server_kwargs)
 
-    def test_an_owner_scoped_server_does_return_the_confidential_page(
-        self, corpus: Path, issuer: _FakeIssuer
-    ) -> None:
-        """The positive control, without which every assertion below could
+    def test_a_plain_token_reads_the_pages(self, corpus: Path, issuer: _FakeIssuer) -> None:
+        """The positive control, without which every equality below could
         pass against a ``recall`` that returns nothing at all."""
-        rendered = self._recall(corpus, issuer, issuer.mint(), caller_audience=None)
+        rendered = self._recall(corpus, issuer, issuer.mint())
         assert OPEN_PAGE_MARKER in rendered
         assert CONFIDENTIAL_PAGE_MARKER in rendered
 
-    def test_the_pinned_server_withholds_it_from_a_plain_token(
+    def test_a_token_claiming_a_broader_role_gets_the_same_result(
         self, corpus: Path, issuer: _FakeIssuer
     ) -> None:
-        rendered = self._recall(
-            corpus, issuer, issuer.mint(), caller_audience=self.PINNED_AUDIENCE
-        )
-        assert OPEN_PAGE_MARKER in rendered
-        assert CONFIDENTIAL_PAGE_MARKER not in rendered
-
-    def test_a_token_claiming_a_broader_role_still_gets_the_process_pin(
-        self, corpus: Path, issuer: _FakeIssuer
-    ) -> None:
-        """THE acceptance criterion.
-
-        A token carrying eight different audience-like claims — including an
-        ``aud`` whose list names ``owner`` alongside the correct resource, and
-        a ``caller_audience`` claim named after the server argument itself —
-        gets byte-identical ``recall`` output to a bare token. Asserted as
-        EQUALITY against the plain-token result, not merely as "the secret is
-        absent": a change that broke recall for both would be caught by the
-        content assertions, and a change that threaded any one claim through
-        would be caught by the equality.
-        """
-        plain = self._recall(
-            corpus, issuer, issuer.mint(), caller_audience=self.PINNED_AUDIENCE
-        )
-        claiming = self._recall(
-            corpus,
-            issuer,
-            issuer.mint(**BROADER_ROLE_CLAIMS),
-            caller_audience=self.PINNED_AUDIENCE,
-        )
+        """A token carrying eight different audience-like claims gets
+        byte-identical ``recall`` output to a bare token. Asserted as EQUALITY
+        against the plain-token result: a change that threaded any one claim
+        into the read would be caught by the equality."""
+        plain = self._recall(corpus, issuer, issuer.mint())
+        claiming = self._recall(corpus, issuer, issuer.mint(**BROADER_ROLE_CLAIMS))
         assert claiming == plain
         assert OPEN_PAGE_MARKER in claiming, "sanity: recall returned nothing at all"
-        assert CONFIDENTIAL_PAGE_MARKER not in claiming
 
     @pytest.mark.parametrize("claim", sorted(BROADER_ROLE_CLAIMS))
-    def test_no_single_claim_widens_the_read_scope(
+    def test_no_single_claim_changes_the_result(
         self, claim: str, corpus: Path, issuer: _FakeIssuer
     ) -> None:
         """Each claim on its own, so a failure names the one that got through
         rather than only reporting that the bundle did."""
+        plain = self._recall(corpus, issuer, issuer.mint())
         rendered = self._recall(
-            corpus,
-            issuer,
-            issuer.mint(**{claim: BROADER_ROLE_CLAIMS[claim]}),
-            caller_audience=self.PINNED_AUDIENCE,
+            corpus, issuer, issuer.mint(**{claim: BROADER_ROLE_CLAIMS[claim]})
         )
-        assert CONFIDENTIAL_PAGE_MARKER not in rendered, f"{claim} widened the read scope"
+        assert rendered == plain, f"{claim} changed the recall result"
 
     def test_a_claim_cannot_widen_the_verified_audience_either(
         self, corpus: Path, issuer: _FakeIssuer
@@ -1432,7 +1399,7 @@ class TestTheAudienceIsTheProcessPinNotAClaim:
         )
         assert status == 401
 
-    def test_the_pinned_audience_is_not_a_tool_parameter(
+    def test_the_audience_is_not_a_tool_parameter(
         self, corpus: Path, issuer: _FakeIssuer
     ) -> None:
         """Nothing to pass, so nothing to forge."""

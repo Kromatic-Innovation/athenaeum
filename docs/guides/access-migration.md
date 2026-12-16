@@ -49,8 +49,10 @@ the policy.
 
 ## Where the audience pin is read from
 
-A served process takes its audience from `--audience`, then `ATHENAEUM_AUDIENCE`,
-then `serve.audience` in `athenaeum.yaml`. The migration writes a policy that has to
+Earlier releases took a served process's audience from `--audience`, then
+`ATHENAEUM_AUDIENCE`, then `serve.audience` in `athenaeum.yaml`; the server no longer
+reads any of them, and `--audience` no longer exists. The migration still reads the
+old settings so it can write the equivalent policy. It writes a policy that has to
 hold for the server, so it reads the pin from the file, and:
 
 - If `ATHENAEUM_AUDIENCE` is set where you run the migration and names roles other

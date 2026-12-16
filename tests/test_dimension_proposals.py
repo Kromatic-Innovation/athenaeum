@@ -396,15 +396,6 @@ class TestQueueVisibility:
         assert len(dp_items) == 1
         assert dp_items[0]["payload"]["name"] == "jurisdiction"
 
-    def test_restricted_caller_never_sees_dimension_proposal_items(self, store) -> None:
-        from athenaeum.decisions import list_pending_decisions
-
-        shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], store=store)
-
-        items = list_pending_decisions(store, caller_audience=set())
-        assert not [i for i in items if i["type"] == "dimension-proposal"]
-
 
 # ---------------------------------------------------------------------------
 # Misroute guard (issue athenaeum#2015): framed + visible, but NOT answerable.

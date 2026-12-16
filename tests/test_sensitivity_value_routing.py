@@ -34,7 +34,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum import sensitivity
-from athenaeum.models import is_page_authorized
 from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage.value_routing import _route_values
 from tests.storage.facade_support import resolve_record
@@ -696,82 +695,39 @@ class TestResolveSensitiveRecord:
             is None
         )
 
-    def test_owner_caller_resolves_regardless_of_class_audience(self, tmp_path: Path) -> None:
-        """``caller_audience=None`` is the owner/trusted default (issue
-        athenaeum#312/#538 convention) — authorized for everything."""
+    def test_owner_caller_resolves_regardless_of_class_policy(self, tmp_path: Path) -> None:
+        """The default (class read policy skipped) is the owner/trusted read."""
         cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
-        assert (
-            resolve_record(cls, record_id, cfg, tmp_path, caller_audience=None)
-            == SYNTHETIC_SECRET
-        )
+        assert resolve_record(cls, record_id, cfg, tmp_path) == SYNTHETIC_SECRET
 
-    def test_restricted_caller_with_granted_role_resolves(self, tmp_path: Path) -> None:
-        cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
-        assert (
-            resolve_record(cls, record_id, cfg, tmp_path, caller_audience={"ops"})
-            == SYNTHETIC_SECRET
-        )
-
-    def test_restricted_caller_without_granted_role_is_refused(self, tmp_path: Path) -> None:
-        """AC2: gates on the matched class's read_policy — access control,
-        not merely existence."""
+    def test_a_store_that_keeps_the_class_policy_refuses_a_restricted_class(
+        self, tmp_path: Path
+    ) -> None:
+        """Gates on the matched class's read_policy: a store that does not skip the
+        class check refuses a class whose policy is not ``open`` -- never widens."""
         cls, record_id, cfg = _route_secret(tmp_path, access="confidential", audience=["ops"])
         assert (
             resolve_record(
-                cls, record_id, cfg, tmp_path, caller_audience={"someone-else"}
+                cls,
+                record_id,
+                cfg,
+                tmp_path,
+                class_read_policy_unrestricted=False,
+                vault_read_allowed=lambda _vault: True,
             )
             is None
         )
-        assert (
-            resolve_record(cls, record_id, cfg, tmp_path, caller_audience=set())
-            is None
-        )
 
-    def test_open_access_class_resolves_for_any_restricted_caller(self, tmp_path: Path) -> None:
+    def test_open_access_class_resolves_when_the_policy_is_kept(self, tmp_path: Path) -> None:
         cls, record_id, cfg = _route_secret(tmp_path, access="open", audience=None)
         assert (
-            resolve_record(cls, record_id, cfg, tmp_path, caller_audience={"anyone"})
+            resolve_record(
+                cls,
+                record_id,
+                cfg,
+                tmp_path,
+                class_read_policy_unrestricted=False,
+                vault_read_allowed=lambda _vault: True,
+            )
             == SYNTHETIC_SECRET
         )
-
-    def test_access_decision_matches_the_shared_is_page_authorized_gate(
-        self, tmp_path: Path
-    ) -> None:
-        """The issue's own athenaeum#1024 comment thread ("AC14"): the two
-        permanently-independent excluded-surface read paths must not be able
-        to silently drift on the access-control DECISION. This function
-        gates through `models.is_page_authorized` — the SAME function the
-        existing uid-keyed path's caller (`mcp_server`'s Layer C) already
-        gates on — rather than a parallel re-implementation, so the two
-        cannot diverge on how an access/audience decision is computed, only
-        on which policy each supplies to it (an accepted, documented
-        consequence of design note §2, not the thing this test guards).
-        Proven here across an access/audience/caller matrix by checking this
-        function's allow/deny outcome against `is_page_authorized` called
-        directly with the equivalent policy shape."""
-        cases: list[tuple[str, list[str], set[str] | None]] = [
-            ("open", [], None),
-            ("open", [], set()),
-            ("open", [], {"anyone"}),
-            ("internal", [], None),
-            ("internal", [], set()),
-            ("confidential", ["ops"], {"ops"}),
-            ("confidential", ["ops"], {"finance"}),
-            ("personal", ["ops", "finance"], {"finance"}),
-            ("personal", [], {"finance"}),
-        ]
-        for access, audience, caller_audience in cases:
-            cls, record_id, cfg = _route_secret(
-                tmp_path, access=access, audience=audience or None
-            )
-            expected_allowed = is_page_authorized(
-                {"access": access, "audience": audience}, caller_audience
-            )
-            resolved = resolve_record(
-                cls, record_id, cfg, tmp_path, caller_audience=caller_audience
-            )
-            assert (resolved == SYNTHETIC_SECRET) == expected_allowed, (
-                access,
-                audience,
-                caller_audience,
-            )

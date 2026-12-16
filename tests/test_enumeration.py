@@ -277,34 +277,6 @@ class TestLimitAndUnlimited:
         assert result.next_cursor is None
 
 
-class TestAudienceScoping:
-    def test_restricted_caller_never_sees_unauthorized_page(
-        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
-    ) -> None:
-        # Carol is scoped to `audience: [ops]`; Alice/Bob carry no audience
-        # grant at all, so a restricted caller without the `ops` role must
-        # see NEITHER of them either (fail-closed default: untagged pages
-        # are owner-only).
-        result = enumerate_entities(
-            store,
-            _cache(tmp_path),
-            entity_type="person",
-            caller_audience={"someone-else"},
-        )
-        assert result.hits == ()
-
-    def test_restricted_caller_with_matching_role_sees_that_page(
-        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
-    ) -> None:
-        result = enumerate_entities(
-            store,
-            _cache(tmp_path),
-            entity_type="person",
-            caller_audience={"ops"},
-        )
-        assert [h["uid"] for h in result.hits] == ["u-carol"]
-
-
 class TestPiiGatedFields:
     def test_is_pii_gated_field(self) -> None:
         # athenaeum#1122: `do_not_email` (and its reason/date) are NOT gated —
@@ -413,42 +385,6 @@ class TestPiiGatedFields:
         )
         by_uid = {h["uid"]: h for h in result.hits}
         assert by_uid["u-alice"]["google_contact_kromatic"] == "gc-alice"
-
-    def test_do_not_email_predicate_still_respects_audience_scoping(
-        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
-    ) -> None:
-        # AC: audience scoping (athenaeum#538, fail-closed) is unaffected by
-        # ungating do_not_email — a restricted caller_audience must never
-        # receive a page it may not read, predicate or not.
-        pred = FieldPredicate(
-            fields=("do_not_email",), kind="eq", value="true", negate=True
-        )
-        result = enumerate_entities(
-            store,
-            _cache(tmp_path),
-            entity_type="person",
-            predicates=[pred],
-            caller_audience={"someone-else"},
-        )
-        # Bob (do_not_email: false) would match the predicate, but carries no
-        # audience grant, so a caller restricted to "someone-else" must still
-        # see nothing.
-        assert result.hits == ()
-
-        # Positive half, so a vacuous pass (predicate matched nothing at all)
-        # can't masquerade as scoping working: with the SAME predicate but a
-        # caller_audience that DOES grant access, Carol (audience: [ops],
-        # do_not_email unset so `!= true` matches) comes back. That proves
-        # the empty result above came from audience scoping, not the
-        # predicate.
-        scoped_result = enumerate_entities(
-            store,
-            _cache(tmp_path),
-            entity_type="person",
-            predicates=[pred],
-            caller_audience={"ops"},
-        )
-        assert [h["uid"] for h in scoped_result.hits] == ["u-carol"]
 
 
 class TestPagination:
@@ -817,21 +753,6 @@ class TestPastValidUntilIsListed:
         )
         assert {h["uid"] for h in result.hits} == {"person-ended"}
 
-    def test_audience_scoping_applies_to_ended_page(
-        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
-    ) -> None:
-        _write_page(
-            ended_wiki,
-            "ended-restricted.md",
-            uid="company-restricted",
-            page_type="company",
-            name="Restricted Co",
-            extra_lines=["valid_until: '2018-12-31'", "audience: [finance]"],
-        )
-        owner = self._uids(store, tmp_path)
-        assert "company-restricted" in owner
-        restricted = self._uids(store, tmp_path, caller_audience={"public"})
-        assert "company-restricted" not in restricted
 
     def test_ended_split_child_hidden_by_default(
         self, ended_wiki: Path, store: StorageFacade, tmp_path: Path

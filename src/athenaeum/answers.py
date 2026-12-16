@@ -3001,9 +3001,6 @@ def ingest_answers(
 def list_unanswered(
     pending_path: Path,
     *,
-    caller_audience: set[str] | None = None,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     offset: int = 0,
     limit: int | None = None,
 ) -> list[dict]:
@@ -3012,15 +3009,9 @@ def list_unanswered(
     Each dict has: ``id``, ``entity``, ``source``, ``question``,
     ``conflict_type``, ``description``, ``created_at``.
 
-    Issue athenaeum#538: a restricted ``caller_audience`` (non-owner) sees only questions
-    whose originating ``source`` memory it is authorized to read — the same
-    fail-closed predicate ``recall`` applies. Owner (``None``, the default)
-    sees everything, preserving existing behavior. ``knowledge_root`` is the
-    base a relative source path is resolved against.
-
     Issue athenaeum#1431: ``offset``/``limit`` page over the result. The
-    slice is applied AFTER the ``answered``/authorization filtering above, so
-    a page contains exactly the items a given caller is entitled to see —
+    slice is applied AFTER the ``answered`` filtering above, so
+    a page contains exactly the unanswered items —
     never a raw slice of the unfiltered file that then gets filtered down to
     fewer items than the caller asked for. ``offset`` defaults to ``0`` and
     is clamped to ``0`` if negative. ``limit`` defaults to ``None``, which
@@ -3032,23 +3023,6 @@ def list_unanswered(
     an empty page. Ordering is the file's block order, which is stable for a
     static backing file — consecutive pages neither duplicate nor skip items.
     """
-    from typing import cast
-
-    from athenaeum.models import ContentReader
-    from athenaeum.storage import content_reader_for, is_page_authorized_at
-
-    res = (
-        None
-        if store is None and knowledge_root is None
-        else storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    )
-    knowledge_path = None if res is None else storage.legacy_path(res, "knowledge_root")
-    # The owner is authorized without a read, so no store is opened for one.
-    reader = (
-        content_reader_for(knowledge_path if knowledge_path is not None else pending_path.parent)
-        if caller_audience is not None
-        else cast(ContentReader, None)
-    )
     items = [
         {
             "id": pq.id,
@@ -3066,7 +3040,6 @@ def list_unanswered(
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered
-        and is_page_authorized_at(reader, pq.source, caller_audience, base=knowledge_path)
     ]
 
     return paginate(items, offset=offset, limit=limit)["items"]
@@ -3211,11 +3184,7 @@ def raise_pending_question(
         source: Optional free-text provenance ref for the header's
             ``(from ...)`` field (mirrors a detector item's originating raw
             file). Defaults to the literal ``"agent-raised"`` when omitted.
-            Because this is not generally a readable wiki-page path, a
-            RESTRICTED ``caller_audience`` (issue athenaeum#538) will not see this
-            item via ``list_pending_decisions`` unless the supplied
-            ``source`` happens to resolve to a page it is authorized to
-            read — fail-closed, same as every other decision-queue item.
+            This is cosmetic provenance; it does not gate who sees the item.
         now: Injectable clock for tests. Defaults to the real UTC time.
         kind: ``"question"`` (default, unchanged behaviour) or
             ``"confirmation"`` (issue athenaeum#1290) — an agent-raised

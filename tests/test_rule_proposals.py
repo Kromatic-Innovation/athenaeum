@@ -458,20 +458,6 @@ class TestMapper:
         types = {d["type"] for d in decisions}
         assert "proposed-rule" in types
 
-    def test_list_pending_decisions_withholds_proposed_rule_for_restricted_caller(
-        self, tmp_path: Path
-    ) -> None:
-        (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
-        _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
-        run_rule_proposal_detection(
-            store=_store(tmp_path),
-            config=_SMALL_CONFIG,
-            client=_fake_client(),
-            now=_NOW,
-        )
-        decisions = list_pending_decisions(_store(tmp_path), caller_audience={"someone"})
-        assert all(d["type"] != "proposed-rule" for d in decisions)
-
 
 # ---------------------------------------------------------------------------
 # AC5: approve -> observe-mode rule write, never live

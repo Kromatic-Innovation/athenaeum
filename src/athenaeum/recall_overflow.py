@@ -21,9 +21,9 @@ one did.
 
 Issue athenaeum#1967 (AC2) added a SECOND, distinct breadcrumb —
 :func:`render_access_withheld_line` — for a different removal reason: a
-restricted caller's Layer-C audience/``recallable`` drop (``athenaeum.mcp_server``'s
-and ``athenaeum._cmd_query``'s own fail-closed re-check against fresh on-disk
-frontmatter), never the relevance cap. The two are kept as separate
+filter drop that is not the relevance cap. Since the per-page audience read
+filter was removed, no recall surface calls it; the template and renderer
+stay so a future access-withheld count can reuse them. The two are kept as separate
 functions/templates rather than folded into one: the cap's "why" is a type
 breakdown (safe to disclose — entity types are not sensitive), while an
 access-withheld "why" is deliberately a single opaque reason with no type or
@@ -151,25 +151,20 @@ def render_access_withheld_line(count: int) -> str:
 
     Issue athenaeum#1967 (AC2) — the operator ruling: "When any filter removes
     results after ranking, the output states how many were withheld and
-    why." This is the "why" for a RESTRICTED caller's Layer-C audience/
-    ``recallable`` drop (:func:`athenaeum.models.is_page_authorized` /
-    :func:`athenaeum.storage.is_recallable`, re-checked against fresh
-    on-disk frontmatter by both the MCP ``recall`` tool and the CLI
-    ``athenaeum recall`` command) — never the owner/default caller, who is
-    authorized for everything and never reaches that branch, and never the
+    why." This is the "why" for an access-based drop — never the
     relevance-cap breadcrumb :func:`render_overflow_line` already covers.
+    No recall surface calls it at present: the per-page audience filter it
+    reported on was removed.
 
     Deliberately reports ONLY a count, never a type/page/access-level
     breakdown (contrast :func:`render_overflow_line`'s ``types`` field,
     which IS safe to disclose) — see this module's docstring for why a
-    restricted caller must not be able to infer anything about what, or how
-    much, sits behind their own scope beyond "something was here".
+    caller must not be able to infer anything about what, or how
+    much, sits behind its own scope beyond "something was here".
 
     *count* <= 0 returns ``""`` (AC2's honesty requirement: a count of 0
     must never be printed as noise) — the caller is responsible for passing
-    an ACTUAL pre/post-filter delta (the number of candidate hits this same
-    call's Layer-C check actually dropped), never a second guess at the
-    filter.
+    an ACTUAL pre/post-filter delta, never a second guess at the filter.
     """
     if count <= 0:
         return ""

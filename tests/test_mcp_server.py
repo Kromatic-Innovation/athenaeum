@@ -638,28 +638,6 @@ class TestRecallHeaderRendering:
         assert "**Tags:** plain\n**Uid:** —\n**Type:** —\n\n" in result
         assert "**Tier:**" not in result
 
-    def test_withheld_contested_page_leaks_no_status(self, tmp_path: Path) -> None:
-        # Safety lock (athenaeum#325 raison d'etre): a restricted caller must not see a
-        # withheld page's Status line. The Layer-C fail-closed `continue` runs
-        # BEFORE the metadata header is built; this pins that ordering so a
-        # future refactor moving the header build above the withhold cannot
-        # leak a contested (or any) page's existence to an unauthorized caller.
-        wiki = self._wiki(tmp_path)
-        (wiki / "secret_dispute.md").write_text(
-            "---\n"
-            "name: Secret dispute\n"
-            "tags:\n  - contested\n"
-            "status: contradiction-flagged\n"
-            "---\n\n"
-            "A restricted, disputed fact about the secret roadmap.\n"
-        )
-        # Untagged for access -> empty grant set -> fail-closed withheld from
-        # any restricted (non-owner) caller.
-        result = recall_search(
-            wiki, "secret roadmap dispute", caller_audience={"secondary"}
-        )
-        assert "**Status:**" not in result
-        assert "Secret dispute" not in result
 
 
 # ---------------------------------------------------------------------------
@@ -1249,7 +1227,7 @@ class TestCreateServer:
 
 
 class TestEntitySchemaToolAndConfigDerivedSchema:
-    def _build(self, tmp_path: Path, *, caller_audience: set[str] | None = None):
+    def _build(self, tmp_path: Path):
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
@@ -1257,9 +1235,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        return create_server(
-            raw_root=raw, wiki_root=wiki, caller_audience=caller_audience
-        ), wiki
+        return create_server(raw_root=raw, wiki_root=wiki), wiki
 
     def _get_fn(self, server, name: str):
         import asyncio
@@ -1382,25 +1358,6 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         recall_result = recall_search(wiki, "widgets", type_filter="auto-memory")
         assert "Auto Memory Page" in recall_result
 
-    def test_entity_schema_tool_respects_caller_audience(self, tmp_path: Path) -> None:
-        raw = tmp_path / "raw"
-        wiki = tmp_path / "wiki"
-        raw.mkdir()
-        wiki.mkdir()
-        (wiki / "a.md").write_text(
-            "---\nuid: u1\ntype: person\nname: Alice\naudience: [finance]\n---\n\n"
-            "Body.\n"
-        )
-        pytest.importorskip("fastmcp")
-        from athenaeum.mcp_server import create_server
-
-        server = create_server(
-            raw_root=raw, wiki_root=wiki, caller_audience={"ops"}
-        )
-        schema_fn = self._get_fn(server, "entity_schema")
-        result = schema_fn()
-        by_name = {c["name"]: c for c in result["classes"]}
-        assert by_name["person"]["count"] == 0
 
     def test_instructions_mention_entity_schema(self, tmp_path: Path) -> None:
         server, _wiki = self._build(tmp_path)
@@ -1769,7 +1726,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         # Confirm the raw note really does outscore the wiki page on pure
         # relevance, so the demotion asserted below is proven, not vacuous.
         raw_hits = FTS5Backend().query(
-            "zephyr launch code", cache, n=5, wiki_root=wiki, caller_audience=None
+            "zephyr launch code", cache, n=5, wiki_root=wiki
         )
         assert raw_hits[0][1] != "Project Overview"
 
@@ -1856,46 +1813,6 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert "[uncompiled]" not in out
         assert "claude-session" not in out
 
-    def test_restricted_caller_gets_no_raw_results(self, tmp_path: Path) -> None:
-        """AC8: a restricted (non-owner) caller receives ZERO raw results,
-        even querying text VERBATIM present in the raw note -- raw notes
-        carry no audience/sensitivity tags, so the SAME fail-closed audience
-        predicate that already gates compiled wiki pages (issue
-        athenaeum#312/#538) withholds them too. Negative control: the owner
-        (``caller_audience=None``) sees the hit; a restricted caller does
-        not.
-        """
-        from athenaeum.config import resolve_extra_intake_roots
-        from athenaeum.mcp_server import _refresh_extra_root_index
-
-        knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
-        remember_write(raw, "The secret launch code is ZX-9942.", sources="user-stated:test")
-        _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
-        indexed_roots = resolve_extra_intake_roots(knowledge)
-
-        owner_out = recall_search(
-            wiki,
-            "secret launch code ZX-9942",
-            top_k=5,
-            search_backend="fts5",
-            cache_dir=cache,
-            indexed_roots=indexed_roots,
-        )
-        assert "ZX-9942" in owner_out
-
-        restricted_out = recall_search(
-            wiki,
-            "secret launch code ZX-9942",
-            top_k=5,
-            search_backend="fts5",
-            cache_dir=cache,
-            indexed_roots=indexed_roots,
-            caller_audience={"secondary"},
-        )
-        # Not a naive content-absence check: the query text itself (echoed
-        # back verbatim in the "no match" message) also contains
-        # "ZX-9942" -- assert the no-match shape instead.
-        assert restricted_out.startswith("No wiki pages matched")
 
     def test_remember_refresh_does_not_trigger_periodic_full_rehash(
         self, tmp_path: Path
@@ -3361,7 +3278,7 @@ class TestParentAndSubPagesLines:
         assert "other-page" in links_line
 
 
-class TestParentSubPagesAudienceFilter:
+class TestParentSubPagesOwnerView:
     """AC3: both lines pass through the SAME audience/policy filter as the
     hit. A sub-page the caller may not see is neither named nor counted --
     the remainder count is computed AFTER filtering, never before."""
@@ -3395,39 +3312,7 @@ class TestParentSubPagesAudienceFilter:
         assert "Acme Restricted" in line
         assert "more)" not in line
 
-    def test_restricted_audience_sees_one_name_and_no_remainder_count(
-        self, tmp_path: Path
-    ) -> None:
-        wiki = self._wiki(tmp_path)
-        result = recall_search(
-            wiki, "Acme Corp company", caller_audience={"secondary"}
-        )
-        line = _relation_line(result, "Sub-pages")
-        assert "Acme Visible" in line
-        assert "Acme Restricted" not in line
-        assert "company-acme-restricted" not in line
-        # Load-bearing discriminator: no remainder count leaking the
-        # restricted sub-page's existence.
-        assert "more)" not in line
-        assert "(+1" not in result
 
-    def test_restricted_audience_with_no_visible_children_renders_no_line(
-        self, tmp_path: Path
-    ) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        _write_parent_and_children(
-            wiki, children=[("company-acme-restricted", "Acme Restricted", "other-role")]
-        )
-        (wiki / "company-acme.md").write_text(
-            "---\nuid: company-acme\ntype: company\nname: Acme Corp\naccess: open\n"
-            "related:\n  - uid: company-acme-restricted\n    role: child\n    via: attach\n"
-            "---\n\nAcme Corp is a company.\n"
-        )
-        result = recall_search(
-            wiki, "Acme Corp company", caller_audience={"secondary"}
-        )
-        assert "**Sub-pages:**" not in result
 
 
 class TestParentSubPagesRankingUnchanged:

@@ -289,11 +289,5 @@ class TestScreenerAccessPropagation:
         # personal is authoritative and stuck.
         assert page_meta.get("access") == "personal"
 
-        # Read-time gate (athenaeum#312): a restricted caller is withheld the page; the
-        # owner (caller_audience=None) still receives it.
-        restricted = recall_search(
-            wiki_root, "diabetes health status", caller_audience={"secondary"}
-        )
-        assert "Owner health status" not in restricted
         owner_view = recall_search(wiki_root, "diabetes health status")
         assert "Owner health status" in owner_view

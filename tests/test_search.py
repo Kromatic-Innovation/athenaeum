@@ -570,7 +570,7 @@ class TestHitsFromQueryResults:
             "metadatas": [[None, {"name": "Bee"}]],
             "distances": [[0.1, 0.9]],
         }
-        hits = _hits_from_query_results(results, n=5, caller_audience=None)
+        hits = _hits_from_query_results(results, n=5)
         assert hits == [("a.md", "a", 0.1), ("b.md", "Bee", 0.9)]
 
     def test_none_metadatas_list_does_not_crash(self) -> None:
@@ -581,7 +581,7 @@ class TestHitsFromQueryResults:
             "metadatas": None,
             "distances": [[0.2]],
         }
-        hits = _hits_from_query_results(results, n=5, caller_audience=None)
+        hits = _hits_from_query_results(results, n=5)
         assert hits == [("a.md", "a", 0.2)]
 
     def test_flat_scores_raise_degraded(self) -> None:
@@ -595,7 +595,7 @@ class TestHitsFromQueryResults:
             "distances": [[1.5] * 6],
         }
         with pytest.raises(DegradedIndexError, match="degraded"):
-            _hits_from_query_results(results, n=5, caller_audience=None)
+            _hits_from_query_results(results, n=5)
 
     def test_distinct_scores_are_ranked_normally(self) -> None:
         from athenaeum.search import _hits_from_query_results
@@ -605,7 +605,7 @@ class TestHitsFromQueryResults:
             "metadatas": [[{"name": "A"}, {"name": "B"}]],
             "distances": [[0.3, 0.7]],
         }
-        hits = _hits_from_query_results(results, n=5, caller_audience=None)
+        hits = _hits_from_query_results(results, n=5)
         assert [h[0] for h in hits] == ["a.md", "b.md"]
 
     def test_single_hit_is_not_treated_as_degraded(self) -> None:
@@ -616,14 +616,14 @@ class TestHitsFromQueryResults:
             "metadatas": [[{"name": "Only"}]],
             "distances": [[1.5]],
         }
-        hits = _hits_from_query_results(results, n=5, caller_audience=None)
+        hits = _hits_from_query_results(results, n=5)
         assert hits == [("only.md", "Only", 1.5)]
 
     def test_empty_results(self) -> None:
         from athenaeum.search import _hits_from_query_results
 
-        assert _hits_from_query_results({"ids": [[]]}, 5, None) == []
-        assert _hits_from_query_results({}, 5, None) == []
+        assert _hits_from_query_results({"ids": [[]]}, 5) == []
+        assert _hits_from_query_results({}, 5) == []
 
 
 class TestReindexUnderLiveServer:

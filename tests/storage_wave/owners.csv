@@ -137,7 +137,6 @@ wb26-ops-health,tests/test_2762_key_mode_login.py
 wb25-ops-host,tests/test_2763_claude_cli_failure_reporting.py
 wx-shared,tests/test_2765_doctor_stock_install.py
 wa1-config,tests/test_2766_init_disclosure_magnitude.py
-wb05-mcp-memory,tests/test_2779_remote_remember_audience.py
 wb05-mcp-memory,tests/test_2781_remember_reply_path.py
 wa1-config,tests/test_3042_remember_recall_uncompiled.py
 wb29-uncovered-modules,tests/test_3090_recall_after_run.py
@@ -498,7 +497,6 @@ wb29-uncovered-modules,tests/test_llm_schemas.py
 wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_logconf.py
-wb04-pending-merges,tests/test_mcp_audience_scoping.py
 wa2-models,tests/test_mcp_caller_authz_e2e.py
 wa1-config,tests/test_mcp_handshake_latency.py
 wa1-config,tests/test_mcp_oauth_resource_server.py
@@ -650,7 +648,7 @@ wx-shared,tests/test_recall_eval_call_count.py
 wa2-models,tests/test_recall_frontmatter_tag_coercion.py
 wb16-search-index,tests/test_recall_identity_resolution.py
 wb17-recall-surfaces,tests/test_recall_metrics.py
-wb17-recall-surfaces,tests/test_recall_personal_name_reachability.py
+wa2-models,tests/test_recall_personal_name_reachability.py
 wb05-mcp-memory,tests/test_recall_session_attribution.py
 wb05-mcp-memory,tests/test_recall_tool_schema_parity.py
 wb05-mcp-memory,tests/test_recall_unmatched_names.py
@@ -727,7 +725,7 @@ wa1-config,tests/test_schema_migrate.py
 wx-shared,tests/test_schema_migrations.py
 wa2-models,tests/test_schemas.py
 wa1-config,tests/test_scope_aware_recall_removed.py
-wb16-search-index,tests/test_scoped_access.py
+wa2-models,tests/test_scoped_access.py
 wa2-models,tests/test_scoped_claims.py
 wa2-models,tests/test_screening.py
 wx-shared,tests/test_scripts_are_referenced.py
@@ -739,7 +737,7 @@ wb05-mcp-memory,tests/test_sensitive_flag_rename.py
 wa1-config,tests/test_sensitivity.py
 wb21-storage-ops,tests/test_sensitivity_lint.py
 wb21-storage-ops,tests/test_sensitivity_routing.py
-wa2-models,tests/test_sensitivity_value_routing.py
+wb21-storage-ops,tests/test_sensitivity_value_routing.py
 wa1-config,tests/test_serve_auth_allowed_clients.py
 wb05-mcp-memory,tests/test_serve_host_origin_guard.py
 wb05-mcp-memory,tests/test_serve_transport.py

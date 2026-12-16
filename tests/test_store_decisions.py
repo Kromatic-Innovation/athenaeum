@@ -268,9 +268,6 @@ def test_collect_never_opens_the_queue_of_a_store_without_answer(
     assert CHARLIE not in opened
 
 
-def test_store_queue_is_withheld_from_a_restricted_caller(kr: Path, kstore: Any) -> None:
-    file_decision(kstore, store_id=ALPHA, question="alpha q")
-    assert list_pending_decisions(kstore, caller_audience={"someone"}) == []
 
 
 def test_listing_is_unchanged_when_no_store_is_declared(store: Any, tmp_path: Path) -> None:

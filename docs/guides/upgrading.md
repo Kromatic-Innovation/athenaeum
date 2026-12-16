@@ -282,21 +282,23 @@ refuses to run and never changes a file.
 
 ## I want to know why `serve --profile remote` now refuses to start
 
-`athenaeum serve --transport http --profile remote` now exits non-zero when no
-audience is configured. An unset audience has always meant
-owner, the whole corpus, and a remote server should not serve that by omission.
-An existing remote deployment that never set `serve.audience` must choose one
-before it will start again:
+`athenaeum serve --transport http --profile remote` exits non-zero when the
+config has no `access:` policy. The per-process read pin that earlier releases
+asked for (`serve.audience`, `--audience`, `ATHENAEUM_AUDIENCE`) is gone: who may
+read what is now decided by the `access:` policy alone, and a remote server
+should not serve the whole corpus by omission. An existing remote deployment
+must write that policy before it will start again:
 
-- a role: `--audience <role>`, `serve.audience: <role>` or
-  `ATHENAEUM_AUDIENCE=<role>` (comma-separate several); or
-- owner, deliberately: the same three spellings with the value `owner`. It
-  starts as before and prints
-  `[audience] owner — every page is readable by authenticated remote callers`
-  to stderr. A blank value counts as unset.
+```bash
+athenaeum access migrate
+```
 
-stdio serving, and HTTP without `--profile remote`, are unchanged; there
-`owner` remains an ordinary role id, as before.
+The command reads the old settings and drafts the policy that grants the same
+reads; see [Moving to an access policy](access-migration.md). Remove
+`serve.audience` and `ATHENAEUM_AUDIENCE` from the deployment, and drop
+`--audience` from any service unit, because the flag no longer exists.
+
+stdio serving, and HTTP without `--profile remote`, start as before.
 
 ## I want to know what's gone in 0.24.0
 

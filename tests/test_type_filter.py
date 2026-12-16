@@ -317,11 +317,11 @@ class TestHitsFromQueryResultsTypeNarrowed:
         from athenaeum.search import DegradedIndexError
 
         with pytest.raises(DegradedIndexError):
-            _hits_from_query_results(self._tied_results(3), 3, None)
+            _hits_from_query_results(self._tied_results(3), 3)
 
     def test_type_narrowed_tie_does_not_raise(self) -> None:
         hits = _hits_from_query_results(
-            self._tied_results(2), 2, None, type_narrowed=True
+            self._tied_results(2), 2, type_narrowed=True
         )
         assert len(hits) == 2
         assert {h[0] for h in hits} == {"p0.md", "p1.md"}

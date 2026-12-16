@@ -2867,7 +2867,7 @@ class TestStoreAboveTheKnowledgeRoot:
         )
 
         assert ingest_answers(pending, kr / "raw") == 0
-        listed = list_unanswered(pending, caller_audience={"public"}, knowledge_root=kr)
+        listed = list_unanswered(pending)
         assert len(listed) == 1
 
 

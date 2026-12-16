@@ -42,12 +42,6 @@ def _config() -> dict[str, Any]:
     return cfg
 
 
-def _audience(caller: RequestContext) -> set[str] | None:
-    if caller.transport == "system":
-        return None  # the install's owner, as the default provider treats it
-    return {"reader"} if caller == ALICE else set()
-
-
 def _world(tmp_path: Path) -> tuple[Any, str]:
     """A store where only Alice holds the vault and the audience; a page holding a pointer."""
     store = facade(
@@ -55,7 +49,7 @@ def _world(tmp_path: Path) -> tuple[Any, str]:
         _config(),
         classifier=SentinelClassifier(),
         vault_read_allowed=lambda caller, location: caller == ALICE,
-        caller_audience=_audience,
+        class_read_policy_unrestricted=True,
     )
     with acting_as(Caller.system("cli")):
         store.pages.put("p.md", NOTE.encode())
@@ -263,18 +257,15 @@ def test_revealed_text_cannot_be_written_back(tmp_path: Path) -> None:
 # -- 7. the served store's class decision (Quine review of PR athenaeum#3776) ---------
 
 
-@pytest.mark.parametrize("pinned", [None, {"reader"}, {"someone-else"}])
-def test_the_served_store_applies_the_class_policy_the_legacy_resolver_did(
-    tmp_path: Path, pinned: set[str] | None
+@pytest.mark.parametrize("unrestricted", [True, False])
+def test_the_served_store_applies_the_class_policy_without_widening(
+    tmp_path: Path, unrestricted: bool
 ) -> None:
-    """``create_server`` gives its store the server's pinned audience, so nothing widens.
+    """``create_server`` opens its store with the class read-policy check skipped.
 
-    Before athenaeum#3524 the served reveal (``read_entity`` with ``include_sensitive``)
-    called the legacy resolver with ``caller_audience=<the server's pin>``, and the class
-    gate was ``class_read_authorized(cls, config, pin)`` (``None`` is the owner, the
-    unpinned server's meaning everywhere in ``mcp_server``). The served store must answer
-    exactly that for a request principal: no wider on an unpinned server, no narrower on a
-    pinned one.
+    The served store's own access decision is the gate, so the class check answers
+    exactly ``class_read_authorized(cls, config, unrestricted=...)`` for a request
+    principal: the check is skipped on the served store and applies on any other.
     """
     from athenaeum.mcp_server import create_server
     from athenaeum.sensitivity_routing import class_read_authorized
@@ -287,12 +278,13 @@ def test_the_served_store_applies_the_class_policy_the_legacy_resolver_did(
         wiki_root=tmp_path / "wiki",
         cache_dir=tmp_path / "cache",
         config=cfg,
-        caller_audience=pinned,
     )
     store = server.store  # type: ignore[attr-defined]
+    if not unrestricted:
+        store = facade(tmp_path / "plain", cfg, classifier=SentinelClassifier())
     for request in (ALICE, BOB):
         assert store._class_read_allowed(request, "pii") is class_read_authorized(
-            "pii", cfg, pinned
+            "pii", cfg, unrestricted=unrestricted
         )
     assert store._class_read_allowed(ALICE, "no-such-class") is False
 
@@ -315,12 +307,12 @@ def _calls_by_function(path: Path, predicate: Any) -> set[str]:
     return found
 
 
-def test_only_the_delivery_edges_consult_the_class_audience() -> None:
-    """The store's audience is read by ``VaultSpace.read`` alone, reached only from the edges.
+def test_only_the_delivery_edges_consult_the_class_policy() -> None:
+    """The store's class policy is read by ``VaultSpace.read`` alone, reached only from the edges.
 
-    The served store's audience provider therefore decides nothing for recall, decision or
+    The class policy therefore decides nothing for recall, decision or
     listing reads: those ask ``vault.read_check()`` / ``may_read``, the location authorizer,
-    which no audience changes.
+    which the class policy does not change.
     """
 
     def class_check(func: ast.expr) -> bool:

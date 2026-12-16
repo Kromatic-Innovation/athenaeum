@@ -4,8 +4,8 @@
 Shell-accessible CLI surface over :func:`athenaeum.enumeration.enumerate_entities`
 — the MCP tool of the same name (registered in :mod:`athenaeum.mcp_server`)
 wraps the identical function, so the two entry points cannot drift. See that
-module's docstring for the full contract (backend, PII gating, audience
-scoping, pagination).
+module's docstring for the full contract (backend, PII gating,
+pagination).
 
 Factoring rule (L5 presentation, per ``_cmd_query.py``'s own docstring): a
 self-contained CLI subcommand lives in its own ``_cmd_<name>.py`` and
@@ -143,13 +143,6 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
         "inherit their parent's type. Pages attached via attach/fold/manual are always listed.",
     )
     parser.add_argument(
-        "--audience",
-        type=str,
-        default=None,
-        help="Run under a restricted read scope, matching `recall --audience`. Unset = owner = "
-        "full access.",
-    )
-    parser.add_argument(
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
@@ -166,7 +159,6 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 def cmd_enumerate(args: argparse.Namespace) -> int:
     """Print one JSON document: ``{hits, next_cursor, known_classes}``."""
-    from athenaeum.config import resolve_audience
     from athenaeum.enumeration import enumerate_entities
     from athenaeum.storage import facade_for, load_config, local
 
@@ -181,8 +173,6 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     from athenaeum.storage import resolve_indexed_surfaces
 
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
-    caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
-
 
     include_sensitive = bool(getattr(args, "include_sensitive", False))
     # athenaeum#3919: the store, not the wiki path, is what enumeration reads.
@@ -199,7 +189,6 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
             cursor=args.cursor,
             fields=args.field,
             with_pii=include_sensitive,
-            caller_audience=caller_audience,
             indexed_roots=indexed_roots,
             config=cfg,
             include_split=args.include_split,

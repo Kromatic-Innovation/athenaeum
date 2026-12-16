@@ -62,9 +62,9 @@ Each claim below was read at `origin/develop` 0d63b08c.
 
 - **Transport.** `src/athenaeum/_cmd_serve.py:cmd_serve` builds the server
   with `athenaeum.mcp_server.create_server` and calls `server.run()` with no
-  transport argument: stdio only, no listener, no authentication. `--audience`
-  is an operator-pinned read filter, not an identity
-  ([security posture §2](security-posture.md)).
+  transport argument: stdio only, no listener, no authentication. Reads are
+  decided by the `access:` policy, not by a per-process pin
+  ([access](access.md)).
 - **Per-turn push (Claude Code only).**
   `src/athenaeum/claude_code_adapter.py:main` is the `UserPromptSubmit` hook,
   installed as the `athenaeum-claude-hook` console script. In order, it:
@@ -403,7 +403,7 @@ the editor is observed.
 - **Audience.** The `sessionStart` adapter inherits `codex-context`'s
   fail-closed egress rule: if any candidate's audience is non-public, the
   whole snapshot is withheld (`codex_adapter.py` module docstring). The stdio
-  `--audience` flag applies to `athenaeum serve` exactly as for other stdio
+  server's reads are decided by the `access:` policy exactly as for other stdio
   clients.
 
 ### 5.4 Cloud agents are a non-goal

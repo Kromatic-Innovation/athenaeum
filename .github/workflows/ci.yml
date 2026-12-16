@@ -495,7 +495,6 @@ jobs:
             tests/test_mcp_server.py \
             tests/test_mcp_remote_mode_safety.py \
             tests/test_mcp_oauth_resource_server.py \
-            tests/test_mcp_audience_scoping.py \
             tests/test_mcp_remote_profile.py \
             tests/test_mcp_steered_recall.py \
             tests/test_serve_host_origin_guard.py \

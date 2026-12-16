@@ -497,7 +497,7 @@ class TestRoutedValuePointer:
                 tmp_path,
                 cache_dir=cache,
                 vault_read_allowed=grant,
-                caller_audience=lambda _c: None,
+                class_read_policy_unrestricted=True,
             )
             location = store.vault.locations(cls)[0]
             backend = store._locations[location].backend

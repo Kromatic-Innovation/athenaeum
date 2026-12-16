@@ -19,8 +19,8 @@ does not pull it in and the retrieval-path import budget
 
 **Unforgeable from the client side.** A :class:`RemotePolicy` is built once,
 by the operator's ``athenaeum serve`` invocation, and handed to
-``create_server`` as an ARGUMENT — exactly where ``caller_audience`` and
-``screening`` already sit, and deliberately NOT as a tool parameter. A remote
+``create_server`` as an ARGUMENT — exactly where
+``screening`` already sits, and deliberately NOT as a tool parameter. A remote
 caller therefore has nothing to pass that could widen its own tool set or
 re-enable an excluded-field read; the pins are not in any tool's input
 schema at all.

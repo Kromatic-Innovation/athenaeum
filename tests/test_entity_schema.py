@@ -143,42 +143,6 @@ class TestResolveEntityClasses:
         assert "tags" in classes["person"].fields
         assert "name" in classes["person"].fields
 
-    def test_restricted_caller_counts_only_authorized_pages(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        _write_page(
-            wiki, "a.md", uid="u1", page_type="person", name="Alice", audience="ops"
-        )
-        _write_page(
-            wiki,
-            "b.md",
-            uid="u2",
-            page_type="person",
-            name="Bob",
-            audience="finance",
-        )
-
-        owner_classes = {c.name: c for c in resolve_entity_classes(wiki)}
-        assert owner_classes["person"].count == 2
-
-        restricted_classes = {
-            c.name: c for c in resolve_entity_classes(wiki, caller_audience={"ops"})
-        }
-        assert restricted_classes["person"].count == 1
-
-    def test_restricted_caller_with_no_readable_pages_of_a_class_reports_zero(
-        self, tmp_path: Path
-    ) -> None:
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        _write_page(
-            wiki, "a.md", uid="u1", page_type="person", name="Alice", audience="finance"
-        )
-        classes = {
-            c.name: c for c in resolve_entity_classes(wiki, caller_audience={"ops"})
-        }
-        assert classes["person"].observed is False
-        assert classes["person"].count == 0
 
     def test_missing_wiki_root_does_not_raise(self, tmp_path: Path) -> None:
         classes = resolve_entity_classes(tmp_path / "wiki")
@@ -207,33 +171,6 @@ class TestResolveEntityClassesCached:
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
         assert resolve_entity_classes_cached(wiki) is resolve_entity_classes_cached(wiki)
 
-    def test_memo_is_keyed_by_caller_audience(self, tmp_path: Path) -> None:
-        # THE disclosure guard (issues athenaeum#312/#538). resolve_entity_classes
-        # filters through the fail-closed is_page_authorized predicate, so its
-        # result is audience-specific. A memo shared across audiences would hand
-        # a restricted caller the owner's counts -- letting it learn that pages
-        # it cannot read exist. The owner lookup goes FIRST, deliberately: that
-        # is the order that would poison a naive single-slot cache.
-        clear_entity_class_cache()
-        wiki = self._wiki(tmp_path)
-        _write_page(
-            wiki, "a.md", uid="u1", page_type="person", name="Alice", audience="ops"
-        )
-        _write_page(
-            wiki, "b.md", uid="u2", page_type="person", name="Bob", audience="finance"
-        )
-
-        def count(audience: set[str] | None) -> int:
-            classes = resolve_entity_classes_cached(wiki, caller_audience=audience)
-            return {c.name: c for c in classes}["person"].count
-
-        assert count(None) == 2
-        assert count({"ops"}) == 1
-        assert count({"finance"}) == 1
-        # Each audience holds its own slot -- re-reading in the reverse order
-        # returns the same audience-correct answers, never a shared one.
-        assert count({"ops"}) == 1
-        assert count(None) == 2
 
     def test_memo_matches_the_uncached_resolver_exactly(self, tmp_path: Path) -> None:
         clear_entity_class_cache()

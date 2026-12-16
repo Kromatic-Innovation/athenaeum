@@ -7,21 +7,17 @@ operational summary.
 
 ## What it does
 
-Every wiki page carries an `access:` level and, optionally, an `audience:` role list. Both
-gate what a *restricted* reader — an `athenaeum serve` process launched with `--audience` —
-can see. The owner, with no audience pinned, always sees everything; this is a **single-owner
-read filter for the owner's own secondary agents, not a multi-user ACL system.** There is no
-login, no per-caller identity, and no user database anywhere in this path — `--audience` is
-one string or list pinned once for the life of a process.
+Every wiki page may carry an `access:` level and, optionally, an `audience:` role list.
+These are descriptive tags: the server no longer filters pages by them on read. Who may
+read what is decided by the `access:` policy in the config (see
+[Moving to an access policy](../guides/access-migration.md)); `athenaeum access migrate`
+reads the tags when it drafts that policy.
 
 The four `access:` levels, ranked lowest to highest (`athenaeum.screening._ACCESS_RANK`,
 reused by `sensitivity.ReadPolicy`): `open` (0), `internal` (1), `confidential` (2),
-`personal` (3). A restricted caller sees `open` pages and any page whose `audience:` list
-grants one of its pinned roles; an **untagged page, or one marked `confidential` or
-`personal` with no matching audience, fails closed** — it is withheld, not merely
-deprioritized.
+`personal` (3).
 
-Separately from access scoping, some data is routed **off-corpus** entirely: contact
+Separately from the access policy, some data is routed **off-corpus** entirely: contact
 identifiers (email, phone) and whatever else an operator declares excluded live outside
 `wiki/` and outside every recall/merge/embed path *by construction*, not by a runtime check.
 An entity page keeps only durable identifiers (name, LinkedIn handle, record id); an inline
@@ -32,17 +28,14 @@ when it isn't on the excluded surface.
 A separate, opt-in write-time screener can auto-label medical content. It is off by default
 and, even enabled, only ever labels — it never drops content.
 
-Example: Priya Raman's wiki page carries a `phone:` field routed to the excluded surface. A
-restricted `--audience ops` caller running `recall("Priya Raman")` sees her page (if `access:
-open`) but never the phone number; the owner, or a caller that explicitly asks for it via one
-of the two sanctioned paths below, does.
+Example: Priya Raman's wiki page carries a `phone:` field routed to the excluded surface.
+`recall("Priya Raman")` returns her page but never the phone number; a caller that
+explicitly asks for it via one of the two sanctioned paths below does see it.
 
 ## What it reads
 
-- `access:` and `audience:` frontmatter on every wiki page, consulted by the same
-  authorization predicate `recall` and every other page-content-bearing MCP tool applies.
-- The pinned `--audience` (env `ATHENAEUM_AUDIENCE`, yaml `serve.audience`) for the life of
-  the serving process. Unset means owner, full access.
+- `access:` and `audience:` frontmatter on every wiki page, read by `athenaeum access
+  migrate` and kept in the search index; not used to filter reads.
 - `sensitivity.classes` config — the operator-defined sensitivity-class vocabulary, each
   class carrying a `read_policy.access` value and, optionally, an `inherits` parent.
 - `screening.medical` config (`action`, `access`) — resolved once per run; `None` (the

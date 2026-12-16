@@ -9,10 +9,9 @@ exercise:
    call ``server.run()`` with NO arguments. The flags are additive; the
    default path is byte-identical to what predates them.
 2. **Precedence.** ``--transport`` / ``--host`` / ``--port`` resolve
-   CLI > env > ``athenaeum.yaml`` > default, the shape
-   ``config.resolve_audience`` already uses for the sibling ``serve.audience``
-   pin. Asserted end to end through ``main()``, not only at the resolver, so
-   a resolver that is correct but unwired still fails.
+   CLI > env > ``athenaeum.yaml`` > default, the shape the sibling ``serve``
+   knobs use. Asserted end to end through ``main()``, not only at the resolver,
+   so a resolver that is correct but unwired still fails.
 3. **The loopback guard.** This is the security property the HTTP transport
    sits behind: an unauthenticated streamable-HTTP endpoint on a routable
    address publishes the whole knowledge store. The guard is a POSITIVE
@@ -659,7 +658,7 @@ class TestHttpTransportServesMcp:
 
 
 # ---------------------------------------------------------------------------
-# athenaeum#2604 — an unset audience is refused under http + --profile remote.
+# The remote profile over HTTP is refused without an access: policy.
 # ---------------------------------------------------------------------------
 
 
@@ -686,8 +685,8 @@ def audience_server(monkeypatch: pytest.MonkeyPatch) -> _CreateRecorder:
 _REMOTE = ["--transport", "http", "--profile", "remote"]
 
 
-class TestRemoteProfileRefusesAnUnsetAudience:
-    def test_unset_audience_is_refused_before_binding(
+class TestRemoteProfileNeedsAnAccessPolicy:
+    def test_no_policy_is_refused_before_binding(
         self,
         knowledge_dir: Path,
         audience_server: _CreateRecorder,
@@ -696,66 +695,35 @@ class TestRemoteProfileRefusesAnUnsetAudience:
         rc = main(["serve", "--path", str(knowledge_dir), *_REMOTE])
         assert rc != 0
         err = capsys.readouterr().err
-        assert "--audience <role>" in err
-        assert "--audience owner" in err
+        assert "refusing to serve --profile remote over HTTP with no access: policy" in err
+        assert "docs/guides/access-migration.md" in err
         assert audience_server.calls == []
         assert audience_server.create_kwargs == {}
 
-    def test_blank_audience_counts_as_unset(
+    def test_a_policy_starts_it(
         self, knowledge_dir: Path, audience_server: _CreateRecorder
     ) -> None:
-        rc = main(["serve", "--path", str(knowledge_dir), *_REMOTE, "--audience", " "])
-        assert rc != 0
-        assert audience_server.calls == []
-
-    @pytest.mark.parametrize("how", ["flag", "env", "yaml"])
-    def test_explicit_owner_starts_and_says_so(
-        self,
-        how: str,
-        knowledge_dir: Path,
-        audience_server: _CreateRecorder,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        argv = ["serve", "--path", str(knowledge_dir), *_REMOTE]
-        if how == "flag":
-            argv += ["--audience", "Owner"]
-        elif how == "env":
-            monkeypatch.setenv("ATHENAEUM_AUDIENCE", "owner")
-        else:
-            (knowledge_dir / "athenaeum.yaml").write_text(
-                "search_backend: keyword\nserve:\n  audience: owner\n", encoding="utf-8"
-            )
-        assert main(argv) == 0
-        assert (
-            "[audience] owner — every page is readable by authenticated remote callers"
-            in capsys.readouterr().err
-        )
-        assert audience_server.create_kwargs["caller_audience"] is None
-        assert len(audience_server.calls) == 1
-
-    def test_role_audience_starts_and_names_the_roles(
-        self,
-        knowledge_dir: Path,
-        audience_server: _CreateRecorder,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        # athenaeum#3304: a role audience makes the deployment shared.
         (knowledge_dir / "athenaeum.yaml").write_text(
             "search_backend: keyword\naccess:\n  version: 2\n  contact_details: readable\n",
             encoding="utf-8",
         )
-        argv = ["serve", "--path", str(knowledge_dir), *_REMOTE, "--audience", "ops,Dev"]
-        assert main(argv) == 0
-        assert "[audience] dev, ops" in capsys.readouterr().err
-        assert audience_server.create_kwargs["caller_audience"] == {"ops", "dev"}
+        assert main(["serve", "--path", str(knowledge_dir), *_REMOTE]) == 0
+        assert "caller_audience" not in audience_server.create_kwargs
+        assert len(audience_server.calls) == 1
+
+    def test_the_audience_flag_is_gone(
+        self, knowledge_dir: Path, audience_server: _CreateRecorder
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            main(["serve", "--path", str(knowledge_dir), "--audience", "ops"])
+        assert exc.value.code != 0
+        assert audience_server.calls == []
 
     def test_stdio_with_remote_profile_is_unchanged(
         self, knowledge_dir: Path, audience_server: _CreateRecorder
     ) -> None:
         argv = ["serve", "--path", str(knowledge_dir), "--profile", "remote"]
         assert main(argv) == 0
-        assert audience_server.create_kwargs["caller_audience"] is None
         assert audience_server.calls == [((), {})]
 
     def test_http_without_remote_profile_is_unchanged(
@@ -763,11 +731,4 @@ class TestRemoteProfileRefusesAnUnsetAudience:
     ) -> None:
         argv = ["serve", "--path", str(knowledge_dir), "--transport", "http"]
         assert main(argv) == 0
-        assert audience_server.create_kwargs["caller_audience"] is None
-
-    def test_owner_is_still_an_ordinary_role_outside_remote_http(
-        self, knowledge_dir: Path, audience_server: _CreateRecorder
-    ) -> None:
-        argv = ["serve", "--path", str(knowledge_dir), "--audience", "owner"]
-        assert main(argv) == 0
-        assert audience_server.create_kwargs["caller_audience"] == {"owner"}
+        assert len(audience_server.calls) == 1

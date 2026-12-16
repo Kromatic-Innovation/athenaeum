@@ -18,7 +18,7 @@ def test_access_levels_order() -> None:
 
 
 def test_owner_only_matches_previous_literal() -> None:
-    assert models.OWNER_ONLY_ACCESS_LEVELS == frozenset({"internal", "confidential", "personal"})
+    assert models._OWNER_ONLY_LEVELS == frozenset({"internal", "confidential", "personal"})
 
 
 def test_fallback_access_matches_previous_literal() -> None:

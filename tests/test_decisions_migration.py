@@ -491,18 +491,6 @@ class TestListPendingDecisionsIsAuthoritative:
         # independently re-consulted once the store's own read is faked.
         assert ids == {"fabricated-0000"}
 
-    def test_audit_items_are_owner_only(self, legacy_store: dict) -> None:
-
-        store = legacy_store["store"]
-
-        owner_ids = {d["id"] for d in list_pending_decisions(store)}
-        assert legacy_store["audit_pending_id"] in owner_ids
-
-        restricted_ids = {
-            d["id"]
-            for d in list_pending_decisions(store, caller_audience=set())
-        }
-        assert legacy_store["audit_pending_id"] not in restricted_ids
 
     def test_a_later_resolve_merge_disposition_change_is_reflected_next_call(
         self, legacy_store: dict

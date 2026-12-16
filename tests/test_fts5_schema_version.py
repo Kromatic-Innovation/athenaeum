@@ -157,13 +157,13 @@ def test_pre_type_db_triggers_rebuild_and_gains_type_column(tmp_path: Path) -> N
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
     # The stale v2 row (with no `type` value) is gone -- a full rebuild
     # replaced the whole table rather than leaving it half-typed.
-    results = backend.query("alphaunique", cache, caller_audience={"eng"})
+    results = backend.query("alphaunique", cache)
     assert any(fn == "alpha.md" for fn, _name, _score in results)
     assert not any(fn == "stale.md" for fn, _name, _score in results)
 
-    # And an audience-filtered recall (the missing-``audience``-column path that
-    # used to raise OperationalError → []) returns the public page.
-    results = backend.query("alphaunique", cache, caller_audience={"eng"})
+    # And a recall (the missing-``audience``-column path that
+    # used to raise OperationalError → []) returns the page.
+    results = backend.query("alphaunique", cache)
     assert any(fn == "alpha.md" for fn, _name, _score in results)
     # The stale legacy row is gone (full rebuild replaced the whole table).
     assert not any(fn == "stale.md" for fn, _name, _score in results)

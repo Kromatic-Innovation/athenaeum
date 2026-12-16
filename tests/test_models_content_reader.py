@@ -22,7 +22,6 @@ from athenaeum.storage import local
 from athenaeum.storage.authz import Decision
 from athenaeum.storage.facade import UnclassifiedPathError, open_store
 from athenaeum.storage.loading import (
-    is_page_authorized_at,
     load_entity_index,
     load_schema_list,
 )
@@ -189,7 +188,6 @@ def test_reader_refuses_a_path_in_no_namespace(tmp_path: Path) -> None:
         raw = RawFile(path=path, source="s", timestamp="", uuid8="", reader=reader)
         with pytest.raises(UnclassifiedPathError):
             _ = raw.content
-    assert is_page_authorized_at(reader, unclassified, {"role"}) is False
 
 
 class _Lying:

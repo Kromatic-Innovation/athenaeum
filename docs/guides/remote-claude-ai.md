@@ -28,12 +28,11 @@ Every name below is invented. `kb.example.com` is the public hostname,
 labels. `__HOME__` stands for your home directory, written out in full, because launchd and
 the cloudflared config file do not expand `~`. Substitute your own.
 
-> **Before you start, decide the read scope.** One server process serves one
-> `--audience` to every allowlisted login, and every page that `recall` returns
-> goes to the host provider. `owner` serves every page. A role such as `ops`
-> serves only `access: open` pages and pages tagged for that role. Count how many
-> pages a role would actually see before choosing one, because an untagged store
-> looks almost empty to a role. See
+> **Before you start, decide the read scope.** Every page that `recall` returns
+> goes to the host provider, and the `access:` policy decides what each
+> allowlisted login may read. Write the policy before you serve, and grant the
+> narrowest set of locations that makes the deployment useful. The server
+> refuses to start under `--profile remote` over HTTP without one. See
 > [Every recall result is egress](remote.md#every-recall-result-is-egress).
 
 ## 1. Hostname and tunnel
@@ -196,7 +195,6 @@ expand `~`, and its `PATH` is minimal.
     <string>--path-prefix</string><string>/mcp</string>
     <string>--profile</string><string>remote</string>
     <string>--sensitive-reads</string><string>off</string>
-    <string>--audience</string><string>owner</string>  <!-- or your role -->
     <string>--auth-issuer</string><string>https://example-tenant.us.auth0.com/</string>
     <string>--auth-resource</string><string>https://kb.example.com/mcp</string>
     <string>--auth-allowed-identities</string><string>auth0|0123456789abcdef</string>
@@ -276,7 +274,7 @@ client ID, with a timestamp after your last configuration change.
 tail -3 ~/.cache/athenaeum/remote-audit.jsonl
 ```
 
-The allowlist is the control that protects whatever `--audience` serves, so also
+The allowlist is the control that protects whatever the access policy lets a login read, so also
 prove it refuses. Create a throwaway second user in the tenant. Disconnect the
 connector, reconnect and sign in as that user, and confirm that athenaeum
 refuses the call and the audit log records the refusal for that `sub`. Then

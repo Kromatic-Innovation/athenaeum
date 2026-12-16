@@ -10,9 +10,6 @@ these makes it shared:
 * it serves HTTP with an auth issuer configured (``serve.auth.*``). This
   counts even for a single-user install: a token-verified remote caller is a
   principal other than the local owner;
-* it pins the server to an audience role (``--audience``, ``ATHENAEUM_AUDIENCE``
-  or ``serve.audience``) other than ``owner``, so callers outside the owner read
-  through it;
 * its ``access:`` policy grants a right to anyone other than the owner.
 
 A shared deployment refuses to start without an ``access:`` policy, and without
@@ -135,24 +132,19 @@ def shared_reasons(
     *,
     transport: str,
     authenticated: bool,
-    audience_kind: str,
     policy: Policy | None = None,
 ) -> tuple[str, ...]:
     """Why this deployment can admit more than one principal; empty when it cannot.
 
-    *audience_kind* is :func:`athenaeum.config.resolve_audience_choice`'s value
-    (``unset``, ``owner`` or ``roles``). *policy* is the compiled ``access:``
-    policy, or ``None`` when there is none.
+    *policy* is the compiled ``access:`` policy, or ``None`` when there is none.
     """
     reasons: list[str] = []
-    # An HTTP server with no auth issuer is not counted, even with ``--audience
-    # owner``: ``serve`` refuses any non-loopback bind while no issuer is
+    # An HTTP server with no auth issuer is not counted, even with an
+    # owner-wide read: ``serve`` refuses any non-loopback bind while no issuer is
     # configured (``_non_loopback_bind_refusal``), so no remote caller can reach
     # it, and a loopback server serves only the local owner.
     if transport == "http" and authenticated:
         reasons.append("it serves HTTP with an auth issuer configured")
-    if audience_kind == "roles":
-        reasons.append("it serves an audience other than the owner")
     if policy is not None and any(grant.to != "owner" for grant in policy.grants):
         reasons.append("its access: policy grants rights beyond the owner")
     return tuple(reasons)
@@ -227,7 +219,6 @@ def startup_refusal(
     knowledge_root: Path,
     transport: str,
     authenticated: bool,
-    audience_kind: str,
 ) -> str | None:
     """The message a deployment refuses to start with, or ``None`` when it may start.
 
@@ -255,7 +246,6 @@ def startup_refusal(
         config,
         transport=transport,
         authenticated=authenticated,
-        audience_kind=audience_kind,
         policy=policy,
     )
     if not reasons:

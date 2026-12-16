@@ -83,6 +83,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Removed
 
+- The audience / access read filter is gone (athenaeum#3305): `serve.audience`, the `--audience` flag (on `serve`, `recall`, `resolve-handles` and `enumerate`) and `ATHENAEUM_AUDIENCE` are removed, and a page's `access:` / `audience:` frontmatter no longer withholds it from a read. Reads are decided by the `access:` policy in the config; `athenaeum serve --transport http --profile remote` refuses to start without one. Run `athenaeum access migrate` to draft the policy from your old settings, and see [Moving to an access policy](docs/guides/access-migration.md). `class_read_authorized` now takes `unrestricted` in place of the caller's audience.
 - Storage: `athenaeum.sensitivity_routing` no longer has `route_sensitive_values`,
   `screen_intake_content` or `screen_raw_for_compile`, nor its own copies of the
   pointer, discard marker and vault record formats. Value routing on intake and the

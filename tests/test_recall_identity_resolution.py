@@ -55,7 +55,6 @@ EXCLUDED_CONFIG: dict[str, object] = {
     }
 }
 
-RESTRICTED = {"secondary"}
 
 UNRECALLABLE_CONFIG: dict[str, object] = {
     "storage": {
@@ -387,37 +386,6 @@ class TestWithPiiGatingAndLayerOrdering:
         assert payload["redactions"] == []
         assert payload["contact_values"][0]["identifier"] == "alex@example.org"
 
-    def test_unauthorized_page_reports_no_match_with_zero_excluded_scans(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Uses a REGISTRY handle deliberately: its walk never touches
-        `iter_contact_records`, so a monkeypatched explode proves the
-        excluded-surface lookup performed ZERO scans for a dropped page —
-        not merely that it happened before or after some other scan."""
-        knowledge = tmp_path / "knowledge"
-        # No `access:` -> a restricted caller is not authorized (fail-closed).
-        _write_page(knowledge / "wiki", "kim", name="Kim Widget", entity_type="org")
-        _write_registry(knowledge, {"kim": {"handles": {"domains": ["kromatic-widgets.example"]}}})
-
-        def _explode(*args: object, **kwargs: object) -> list[Path]:
-            raise AssertionError(
-                "an unauthorized handle resolution must never scan the excluded surface"
-            )
-
-        monkeypatch.setattr(pii, "iter_contact_records", _explode)
-
-        payload = json.loads(
-            recall_search(
-                knowledge / "wiki",
-                "who owns kromatic-widgets.example",
-                config=EXCLUDED_CONFIG,
-                caller_audience=RESTRICTED,
-                with_pii=True,
-            )
-        )
-
-        assert payload["resolved"] is False
-        assert payload["reason"] == "no-match"
 
     def test_non_recallable_page_reports_no_match_with_zero_excluded_scans(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -444,30 +412,6 @@ class TestWithPiiGatingAndLayerOrdering:
 
         assert payload["resolved"] is False
         assert payload["reason"] == "no-match"
-
-    def test_authorized_restricted_caller_still_receives_values(self, tmp_path: Path) -> None:
-        """The rule matches recall's own: survive the audience check, get values."""
-        knowledge = tmp_path / "knowledge"
-        _write_page(knowledge / "wiki", "alex", name="Alex Widget", extra="access: open\n")
-        _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-
-        payload = json.loads(
-            recall_search(
-                knowledge / "wiki",
-                "alex@example.org",
-                config=EXCLUDED_CONFIG,
-                caller_audience=RESTRICTED,
-                with_pii=True,
-            )
-        )
-
-        assert payload["resolved"] is True
-        assert payload["contact_values"][0]["identifier"] == "alex@example.org"
 
 
 class TestUsageClassesFilterOnHandlePath:
@@ -879,7 +823,6 @@ class TestNonHandleQueryFallsThroughUnchanged:
             "keyword",
             None,
             [],
-            None,
             EXCLUDED_CONFIG,
             with_pii=False,
             usage_classes=None,
@@ -998,42 +941,6 @@ class TestPreparedIndexGatingParity:
     path. This is the one thing that must not regress: a prepared index must
     never become a way to bypass that gating."""
 
-    def test_restricted_caller_still_denied_on_prepared_path(
-        self, tmp_path: Path, content_reader
-    ) -> None:
-        """No `access:` on the page -> a restricted caller is unauthorized
-        (fail-closed), exactly as on the unprepared path — even though both
-        indexes are prepared and `with_pii=True` is requested."""
-        knowledge = tmp_path / "knowledge"
-        _write_page(knowledge / "wiki", "alex", name="Alex Widget")
-        _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-        excluded_index = pii.ExcludedRecordIndex(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
-        )
-        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
-
-        result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
-            "alex@example.org",
-            caller_audience=RESTRICTED,
-            config=EXCLUDED_CONFIG,
-            with_pii=True,
-            excluded_index=excluded_index,
-            entity_index=entity_index,
-        )
-
-        assert result is not None
-        assert result.resolved is False
-        assert result.reason == "no-match"
-        assert result.uid is None
-        assert result.contact_values == ()
-        assert result.redactions == ()
 
     def test_non_recallable_page_still_denied_on_prepared_path(
         self, tmp_path: Path, content_reader
@@ -1066,40 +973,6 @@ class TestPreparedIndexGatingParity:
         assert result.reason == "no-match"
         assert result.contact_values == ()
 
-    def test_authorized_caller_still_receives_values_on_prepared_path(
-        self, tmp_path: Path, content_reader
-    ) -> None:
-        """The positive control for the two denial tests above: a caller that
-        legitimately survives both gates still gets values through the
-        prepared path — the fix does not accidentally over-restrict either."""
-        knowledge = tmp_path / "knowledge"
-        _write_page(knowledge / "wiki", "alex", name="Alex Widget", extra="access: open\n")
-        _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-        excluded_index = pii.ExcludedRecordIndex(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
-        )
-        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
-
-        result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
-            "alex@example.org",
-            caller_audience=RESTRICTED,
-            config=EXCLUDED_CONFIG,
-            with_pii=True,
-            excluded_index=excluded_index,
-            entity_index=entity_index,
-        )
-
-        assert result is not None
-        assert result.resolved is True
-        assert result.uid == "alex"
-        assert result.contact_values[0].identifier == "alex@example.org"
 
     def test_prepared_path_matches_unprepared_path_byte_for_byte(
         self, corpus: Path, content_reader

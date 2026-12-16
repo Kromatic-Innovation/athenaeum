@@ -187,16 +187,3 @@ class TestQueueVisibility:
         tm_items = [i for i in items if i["type"] == "tier-movement-proposal"]
         assert len(tm_items) == 1
         assert tm_items[0]["payload"]["claim_id"] == "low-value"
-
-    def test_restricted_caller_never_sees_tier_movement_items(self, store) -> None:
-        from athenaeum.decisions import list_pending_decisions
-
-        config = {"librarian": {"tier_movement_proposals_enabled": True}}
-        run_tier_movement_proposal_drafting(
-            store=store,
-            config=config,
-            usages={"low-value": _usage("low-value", pushed=10, referenced=0)},
-        )
-
-        items = list_pending_decisions(store, caller_audience=set())
-        assert not [i for i in items if i["type"] == "tier-movement-proposal"]

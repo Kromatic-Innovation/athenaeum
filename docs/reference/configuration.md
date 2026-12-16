@@ -5310,7 +5310,7 @@ Precedence: ``ATHENAEUM_RECALL_SUB_PAGES_CAP`` env > ``recall.sub_pages_cap``
 yaml > ``5``. A malformed env value WARNs and falls through (see
 `_env_number`); a non-int / ``<= 0`` yaml value falls through to
 the default. No seed in ``_DEFAULTS``. The cap is
-applied AFTER the same audience/policy filter the hit itself passed
+applied AFTER the same read filters the hit itself passed
 through (`athenaeum.mcp_server._render_relation_lines`) — a
 sub-page the caller may not see is excluded before this cap, and
 therefore before the remainder count, ever sees it.
@@ -5445,54 +5445,6 @@ silent fallback, matching `athenaeum.screening.ScreeningConfigError`
 / `athenaeum.storage.StorageConfigError`'s existing posture.
 
 ## `serve`
-
-### `resolve_audience`
-
-- **YAML path:** `serve.audience`
-- **Environment variable:** `ATHENAEUM_AUDIENCE`
-- **CLI flag:** —
-- **Default:** `None`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the serve-time read-scope audience pin.
-
-Returns the role set this ``serve`` / ``recall`` process is pinned to, or
-``None`` for the owner / default caller (FULL access — every page,
-untagged included). ``None`` keeps existing single-user installs unchanged.
-
-Precedence follows the repo convention CLI > env > yaml > default:
-
-- ``cli_value`` — the ``--audience`` flag's comma-separated value.
-- ``ATHENAEUM_AUDIENCE`` — comma-separated env var.
-- ``serve.audience`` — a yaml list (or comma string).
-- ``None`` — owner, unfiltered.
-
-An explicitly EMPTY value at any tier (blank flag, ``ATHENAEUM_AUDIENCE=``,
-empty yaml list) resolves to ``None`` = owner: to RESTRICT a caller you must
-name at least one non-empty role. Role ids are opaque, case-folded, and
-whitespace-trimmed; athenaeum assigns them no meaning (they map onto the
-operator's external RBAC). No seed in ``_DEFAULTS``.
-
-### `resolve_audience_choice`
-
-- **YAML path:** `serve.audience`
-- **Environment variable:** —
-- **CLI flag:** —
-- **Default:** `'unset'`
-- **Precedence:** `athenaeum.yaml` > code default
-
-Classify the configured audience as ``unset``, ``owner`` or ``roles``.
-
-Same tiers as `resolve_audience` (CLI > env > ``serve.audience``):
-
-- ``"unset"`` -- nothing configured, or only blank values.
-- ``"owner"`` -- the value is exactly ``owner`` (case-folded, the SOLE
- role): a deliberate choice to serve every page.
-- ``"roles"`` -- one or more role ids.
-
-``resolve_audience`` keeps its contract for its other callers; only
-``serve --transport http --profile remote`` reads the distinction, to
-refuse "unset" and to treat ``owner`` as full access.
 
 ### `resolve_serve_audit_log`
 
@@ -5946,7 +5898,7 @@ registers, so that check lives at startup in
 `athenaeum.remote_policy.RemotePolicy.validate_tool_names` rather
 than against a constant in this module that could drift. An explicitly
 EMPTY value resolves to ``None`` (no allowlist) for the same reason
-`resolve_audience` treats a blank flag as unset — to narrow the
+the sibling serve knobs treat a blank flag as unset — to narrow the
 served surface you must name at least one tool. No seed in ``_DEFAULTS``.
 
 ### `resolve_serve_transport`
@@ -5960,8 +5912,7 @@ served surface you must name at least one tool. No seed in ``_DEFAULTS``.
 Resolve the ``athenaeum serve`` transport.
 
 Precedence follows the repo convention CLI > env > yaml > default — the
-same shape `resolve_audience` uses for the sibling ``serve``
-section's audience pin:
+same shape the sibling ``serve`` knobs use:
 
 - ``cli_value`` — the ``--transport`` flag.
 - ``ATHENAEUM_SERVE_TRANSPORT`` — env var.
@@ -6652,6 +6603,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ATTRIBUTION_MAX_TOKENS` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_MODEL` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_THINKING` | `src/athenaeum/pii_attribution.py` |
+| `ATHENAEUM_AUDIENCE` | `src/athenaeum/access/migrate.py` |
 | `ATHENAEUM_BIN` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |

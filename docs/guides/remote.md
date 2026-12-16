@@ -63,14 +63,14 @@ Three consequences worth stating in full:
   logs, anything a downstream tool wrote from that session's output. This is the
   disclosed gap in [security posture](../design/security-posture.md), not a new one
   remote mode introduces; remote mode is what makes it routine.
-- **The audience pin is the only thing narrowing what is reachable.**
-  `athenaeum serve --audience ops` is a read filter, and the remote caller cannot
-  widen it. Everything inside that filter is in scope for egress.
-- **There is no per-request audience.** One process serves one audience and one
-  resource. If two callers should see different subsets, run two processes.
+- **The `access:` policy is the only thing narrowing what is reachable.** It
+  grants each allowlisted login the locations it may read, and the remote caller
+  cannot widen it. Everything the policy lets a login read is in scope for egress.
+- **Grant each login only what it needs.** The policy is per identity, so two
+  callers that should see different subsets get different grants in one policy.
 
 If a class of content must never reach a third-party provider, do not put it behind
-a remote server. Pin the audience so the content is not reachable, or run a separate
+a remote server. Leave the content out of every grant in the `access:` policy, or run a separate
 store. A narrower prompt is not a control.
 
 ## Prerequisites
@@ -255,7 +255,6 @@ serve:
   port: 8000
   profile: remote
   excluded_fields: off
-  audience: ops            # required under profile remote: a role, or `owner` on purpose
   auth:
     issuer: https://id.example.net
     resource: https://memory.example.net/mcp
@@ -275,7 +274,7 @@ The equivalent as flags, which is what a service unit carries:
 ```bash
 athenaeum serve --path ~/knowledge \
   --transport http --host 127.0.0.1 --port 8000 --path-prefix /mcp \
-  --profile remote --sensitive-reads off --audience ops \
+  --profile remote --sensitive-reads off \
   --auth-issuer https://id.example.net \
   --auth-resource https://memory.example.net/mcp \
   --auth-allowed-identities ops@example.net \
@@ -292,7 +291,7 @@ What each block buys you:
 | `--path-prefix` | The URL path the endpoint is mounted at, default `/mcp`. CLI-only: unlike the three above it has no environment variable and no yaml key. |
 | `serve.profile: remote` | Does not serve `resolve_question`, `resolve_merge` or `review_audit_item` — adjudicating your own decision queue is an act, accepted only from a local channel; no process served over HTTP lists one, with or without this profile. `remember`, `raise_decision` and `set_capture_rule` stay on. All three only add to your queue: `set_capture_rule` over HTTP files a relevance-policy proposal into the decision queue for you to approve or reject, and never edits the policy itself. A remote agent contributing memories is the point. |
 | `serve.sensitive_reads: off` | Withholds every off-corpus excluded value. The `remote` profile already pins this; setting it explicitly documents the intent. |
-| `serve.audience` | Required under `--transport http --profile remote` (an unset audience is refused). A read filter pinned for the life of the process. Untagged, `confidential` and `personal` pages become invisible. The caller cannot widen it. The value `owner` serves every page. |
+| `access:` | Required under `--transport http --profile remote` (a config with no `access:` policy is refused at startup). Decides which locations each allowlisted login may read; the caller cannot widen it. See [Moving to an access policy](access-migration.md). |
 | `serve.auth.issuer` | Whose signatures this server trusts. Setting it is also what lifts the non-loopback bind refusal — the same act that makes every request carry a verified token. |
 | `serve.auth.resource` | The one audience this process serves, and the `resource` value the host must request. |
 | `serve.auth.allowed_identities` | `sub` values, or issuer-verified emails. Never empty. |
@@ -432,7 +431,7 @@ certificate identifies the *host platform*, not the person or agent calling thro
 it — every tenant of that platform presents a certificate from the same issuer. It
 says "this request came from that provider's infrastructure"; it says nothing about
 who asked. Authorization stays where it is: the verified token, the identity
-allowlist, the scope split, and the pinned audience. Configure mTLS as an extra
+allowlist, the scope split, and the `access:` policy. Configure mTLS as an extra
 outer layer, keep every athenaeum auth setting exactly as it would be without it, and
 never widen the allowlist because mTLS is on.
 
@@ -692,33 +691,11 @@ Details specific to remote mode:
   default, so the note is indexed and recallable by the next `recall` once the
   index has refreshed. If you are scheduling against an older store, confirm that
   root exists before assuming a remote write is being picked up.
-- **A remote `remember` is stamped with the server's pinned audience.** Under
-  `--audience ops` the saved note carries `audience: [ops]`, so the caller that
-  wrote it, and everyone else holding the `ops` role, can recall it. It is not
-  visible to a server pinned to a different role. These saves are visible to the
-  caller's whole audience **without review**: nothing screens or approves the note
-  before it is recallable. The stamp comes from the server-side pin, never from a
-  `remember` argument, and replaces any `audience:` written in the note itself; a
-  note's own `access: open` is dropped. A note marked `internal`, `confidential`
-  or `personal`, whether by intake screening or in its own frontmatter, is not
-  stamped and stays readable by the owner only. Under `--audience owner` nothing
-  is stamped, because the owner reads every page already.
-- **When the server replaces your frontmatter, the reply says so.** If a note's own
-  `audience:` differs from the server's pin, or a restricted note carries an
-  `audience:` grant, or the note says `access: open`, the server changes it as
-  described above and the `remember` reply gains a `Note:` line after
-  `Saved to ...` naming what was replaced or dropped. The server also logs it at info
-  level. A note that carried no such frontmatter, or an `audience:` equal to the
-  pin, gets the bare `Saved to ...` reply.
-- **Notes saved before 0.27.2 stay untagged, and nothing retags them in place.**
-  Under a restricted `--audience` those notes are still withheld from every
-  restricted audience, including the one that wrote them; the owner still reads
-  them. No command rewrites an existing note's audience, and raw notes are
-  write-once. The one step that works is to save the note again through the remote
-  `remember`: the new copy is stamped with the pinned audience and is recallable by
-  it as soon as the index has refreshed. The old copy stays where it is, still
-  withheld from restricted audiences, and the owner will see both until you remove
-  the old file yourself.
+- **A remote `remember` is not screened or approved before it is recallable.** The
+  note is readable by whoever the `access:` policy lets read `raw/remote-session/`,
+  and nothing reviews it first. A note marked `internal`, `confidential` or
+  `personal`, whether by intake screening or in its own frontmatter, keeps that
+  level.
 - **A remote `remember` reply names the saved file relative to the corpus root**
   (`raw/remote-session/<file>.md`), never an absolute server path, because every
   value returned to the host is egress. A local stdio server keeps the absolute path.
@@ -964,17 +941,12 @@ yours to rotate. What there is:
   log says `[transport] Host/Origin guard: on` or `off`. With an issuer configured
   the guard is off, because the proxy or tunnel forwards the public hostname and
   every request already needs a verified token.
-- **Do not serve the owner audience by accident.** An unset audience means owner,
-  which means every page in the store — untagged, `confidential` and `personal`
-  included — is in scope for a remote host. `serve --transport http --profile remote`
-  therefore refuses to start with no audience configured, and the message names both
-  ways out: pin the narrowest audience that makes the deployment useful
-  (`--audience <role>`), or choose owner on purpose (`--audience owner`,
-  `serve.audience: owner` or `ATHENAEUM_AUDIENCE=owner`), which prints
-  `[audience] owner — every page is readable by authenticated remote callers` at
-  startup. Serving the whole corpus remotely is legitimate for a single-operator
-  deployment; owner as an unexamined default is the costliest misconfiguration
-  available here, and widening a pinned role later, with a reason, is the safer path.
+- **Do not serve a remote host without an access policy.** With no `access:` policy
+  in the config, every page in the store is in scope for a remote host.
+  `serve --transport http --profile remote` therefore refuses to start, and the
+  message points at `athenaeum access migrate`. Grant the narrowest set of
+  locations that makes the deployment useful; widening a grant later, with a
+  reason, is the safer path.
 - **Do not set `excluded_fields: on` without understanding where the values go.**
   `on` lets a remote caller resolve excluded, off-corpus fields — the contact data
   deliberately kept off entity pages. Every value it returns goes to the host
@@ -986,8 +958,8 @@ yours to rotate. What there is:
   toggle.
 - **Do not treat a client certificate as authorization.** See
   [above](#client-certificates-are-defense-in-depth-not-authorization).
-- **Do not reuse one process for two audiences.** One process, one `resource`, one
-  pinned read scope. Run a second process on a second port and name.
+- **Do not reuse one process for two resources.** One process serves one `resource`.
+  Run a second process on a second port and name.
 - **Do not point the server at an index a different user wrote.** A cache directory
   the serving user cannot read yields empty `recall` results and no error.
 - **Do not skip the unauthenticated-request check.** Confirm `401` from off-host,

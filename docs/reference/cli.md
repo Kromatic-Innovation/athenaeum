@@ -1121,7 +1121,6 @@ Enumerate every entity of a declared type matching field predicates — no query
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--ascending` | off (flag absent) | — | Sort ascending instead of the default descending. |
-| `--audience` | — | — | Run under a restricted read scope, matching `recall --audience`. Unset = owner = full access. |
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
 | `--cursor` | — | — | Opaque continuation token from a prior call's `next_cursor`. |
 | `--field` | `[]` | — | Additional declared field to include per hit (repeatable), beyond the always-present uid/type/name. |
@@ -1699,10 +1698,9 @@ Search the wiki from the shell (one tab-separated hit per line)
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--as-of` | — | — | Temporal 'as-of' view. Return the wiki as it stood on this date — pages outside their [valid_from, valid_until] window then are excluded; a fact valid then but expired now is included. Builds a throwaway as-of index in a scratch cache dir (indexed backends) or filters at query time (keyword); the live index is untouched. Unset = today. |
-| `--audience` | — | — | Run recall under a restricted read scope. Comma-separated role/group ids; only pages tagged for one of these roles (or 'access: open') are returned. Unset = owner = full access. Exercises the identical filter path as `serve --audience`. |
 | `--backend` | — | keyword, fts5, vector | Override configured backend (default: read from athenaeum.yaml) |
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
-| `--include-sensitive` | off (flag absent) | — | Also resolve each matching entity's SENSITIVE fields — contact data for a person, and whatever else the operator routes off-corpus for any other class. Appended to each hit line as tab-separated `field=value` pairs; a withheld field appears as `field=[redacted:N]` so withheld never looks like absent. Default off, and free when off: no excluded surface is scanned at all. The join runs strictly AFTER the audience and recallable filters, so it can never widen what this command returns. |
+| `--include-sensitive` | off (flag absent) | — | Also resolve each matching entity's SENSITIVE fields — contact data for a person, and whatever else the operator routes off-corpus for any other class. Appended to each hit line as tab-separated `field=value` pairs; a withheld field appears as `field=[redacted:N]` so withheld never looks like absent. Default off, and free when off: no excluded surface is scanned at all. The join runs strictly AFTER the temporal and recallable filters, so it can never widen what this command returns. |
 | `--json` | off (flag absent) | — | Print a free-text query's hits as one JSON array (one object per hit: score, filename, preview, uid, type, uncompiled) instead of tab-separated lines. A handle-shaped query already prints JSON and is unchanged. Sensitive fields (--include-sensitive) are not joined into the array. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--top-k` | `5` | — | Maximum results to return (default: 5) |
@@ -2003,7 +2001,6 @@ Look up many handles (for example email addresses) in one process
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--audience` | — | — | Run the lookups under a restricted read scope, as `recall --audience` does: a page not tagged for one of these comma-separated roles reports as not found. Unset = owner = full access. |
 | `--cache-dir` | — | — | Cache directory (default: ~/.cache/athenaeum) |
 | `--file` | — | — | Read handles from this file, one per line (default: stdin) |
 | `--include-sensitive` | off (flag absent) | — | Include each resolved entity's sensitive values (with their facts), as `recall --include-sensitive` does for one handle. Default off: each withheld field is reported as a redaction marker naming how many values exist, so withheld never looks like absent. |
@@ -2118,7 +2115,6 @@ Start the MCP memory server
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--audience` | — | — | Pin this server to a restricted read scope. Comma-separated role/group ids (e.g. 'operations,voltaire'). The recall tool then returns only pages tagged for one of these roles (plus 'access: open' pages); untagged/confidential/personal pages are withheld. Unset = owner = full access. Overrides ATHENAEUM_AUDIENCE and serve.audience in athenaeum.yaml. |
 | `--audit-log` | — | — | Path to the per-call remote audit log. Only written under --transport http with auth configured: one JSON line per tool call naming the verified caller, the tool, a digest of its arguments (never the argument text) and which page uids came back (never page text). Refused calls (bad token, scope, non-allowlisted identity) are recorded too. Overrides ATHENAEUM_SERVE_AUDIT_LOG and serve.audit_log in athenaeum.yaml. Unset = <cache-dir>/remote-audit.jsonl. |
 | `--auth-allowed-identities` | — | — | Comma-separated allowlist of identities permitted to use this server: `sub` claim values, or email addresses the issuer marked verified. A token that verifies but presents no allowlisted identity is refused with the same 401 an invalid token gets. Required with --auth-issuer; an empty list is refused rather than read as 'anyone the issuer vouches for'. Overrides ATHENAEUM_SERVE_AUTH_ALLOWED_IDENTITIES and serve.auth.allowed_identities in athenaeum.yaml. |
 | `--auth-issuer` | — | — | Make --transport http an OAuth 2.1 RESOURCE SERVER delegating to this external authorization server. The value is the issuer identifier a bearer token's `iss` claim must carry; its key set is read from <issuer>/.well-known/jwks.json. athenaeum never issues a token, stores a credential or shows a consent screen. Setting this (with --auth-resource and --auth-allowed-identities) is also what lifts the loopback-only bind restriction. Overrides ATHENAEUM_SERVE_AUTH_ISSUER and serve.auth.issuer in athenaeum.yaml. Unset = no auth = loopback only. |

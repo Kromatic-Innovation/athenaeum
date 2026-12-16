@@ -22,12 +22,12 @@ metadata route lives in :mod:`athenaeum.mcp_auth`, which is where the
 **The audience is a PROCESS PIN, never a token claim.** One process serves
 exactly one audience: :attr:`ServeAuth.resource` — resolved once, from the
 operator's ``athenaeum serve`` invocation, and handed to ``create_server`` as
-an ARGUMENT, next to ``caller_audience``, ``screening`` and ``remote_policy``
+an ARGUMENT, next to ``screening`` and ``remote_policy``
 and for the identical reason (decision D3). Nothing in this module reads an
 ``aud``, ``audience``, ``roles``, ``groups`` or ``scope`` claim to decide WHAT
-a caller may read: a verified, allowlisted identity is served the process's
-pinned read scope and nothing wider. A token claiming a broader role gets the
-process pin anyway — ``tests/test_mcp_oauth_resource_server.py`` proves that
+a caller may read: a verified, allowlisted identity is served only what the
+``access:`` policy allows it and nothing wider. A token claiming a broader role
+gets no more than that anyway — ``tests/test_mcp_oauth_resource_server.py`` proves that
 against live ``recall`` output, because it is the property most easily lost by
 a later "just thread the claim through" change.
 
