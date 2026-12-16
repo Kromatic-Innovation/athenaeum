@@ -287,10 +287,12 @@ class TestRunDefaultsAndExit:
         rc = cli.main(["ingest", "--path", str(tmp_path)])
         assert rc == 75
 
-    def test_other_commands_still_fail_fast_by_default(self, tmp_path: Path) -> None:
+    def test_other_commands_still_fail_fast_by_default(
+        self, tmp_path: Path, store
+    ) -> None:
         holder = RunLock(tmp_path).acquire()
         try:
-            rc = _acquire_or_exit(tmp_path, argparse.Namespace(wait=None), None)
+            rc = _acquire_or_exit(store, argparse.Namespace(wait=None), None)
         finally:
             holder.release()
         assert rc == EXIT_LOCK_HELD == 75
