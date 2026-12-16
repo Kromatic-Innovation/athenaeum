@@ -169,17 +169,24 @@ def _tool_names(server: Any) -> set[str]:
     return asyncio.run(_list())
 
 
+def _store_of(root: Path) -> Any:
+    """The open store over *root* (the ``store`` fixture's, or one opened for it)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
 def _server(kb: Path, **kw: Any) -> Any:
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
-    return create_server(raw_root=kb / "raw", wiki_root=kb / "wiki", **kw)
+    return create_server(_store_of(kb), **kw)
 
 
 @pytest.fixture
-def kb(tmp_path: Path) -> Path:
-    (tmp_path / "wiki").mkdir()
-    (tmp_path / "raw").mkdir()
+def kb(tmp_path: Path, store: Any) -> Path:
+    (tmp_path / "wiki").mkdir(exist_ok=True)
+    (tmp_path / "raw").mkdir(exist_ok=True)
     return tmp_path
 
 
@@ -481,14 +488,13 @@ def test_a_single_user_cli_answer_carries_no_attribution(
 
 def _write_answer(kb: Path, qid: str, acted_by: dict[str, str] | None) -> Path:
     return write_decision_answer(
-        kb / "raw",
+        _store_of(kb),
         decision_id=qid,
         decision_type="question",
         verdict="yes",
         actor="unattributed",
-        shown_fingerprint=min(current_fingerprints(kb / "wiki", "question", qid), default=""),
+        shown_fingerprint=min(current_fingerprints(_store_of(kb), "question", qid), default=""),
         acted_by=acted_by,
-        wiki_root=kb / "wiki",
     )
 
 
@@ -507,7 +513,7 @@ def test_ingestion_applies_an_answer_whose_recorded_actor_holds_approve(kb: Path
             "on_behalf_of": "person:ada",
         },
     )
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    report = apply_decision_answers(_store_of(kb), config=config)
     assert [o.applied for o in report.outcomes] == [True], report.outcomes
 
 
@@ -518,7 +524,7 @@ def test_ingestion_refuses_an_answer_whose_recorded_actor_lacks_approve(kb: Path
     _write_answer(
         kb, qid, {"id": "person:mallory", "kind": "person", "proof": "declared", "channel": "cli"}
     )
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    report = apply_decision_answers(_store_of(kb), config=config)
     (outcome,) = report.outcomes
     assert not outcome.applied and outcome.error_code == "act_not_permitted"
 
@@ -530,7 +536,7 @@ def test_ingestion_refuses_an_actor_that_recorded_an_http_channel(kb: Path) -> N
     _write_answer(
         kb, qid, {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "http"}
     )
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    report = apply_decision_answers(_store_of(kb), config=config)
     (outcome,) = report.outcomes
     assert not outcome.applied and outcome.error_code == "act_not_permitted"
 
@@ -540,7 +546,7 @@ def test_an_answer_with_no_recorded_actor_is_the_operators_hand_edit(kb: Path) -
     _queue(kb)
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    report = apply_decision_answers(_store_of(kb), config=config)
     assert [o.applied for o in report.outcomes] == [True]
     # ... and is refused where the operator holds no approve.
     _queue(kb)
@@ -549,7 +555,7 @@ def test_an_answer_with_no_recorded_actor_is_the_operators_hand_edit(kb: Path) -
         stale.unlink()
     _write_answer(kb, qid, None)
     poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=poor)
+    report = apply_decision_answers(_store_of(kb), config=poor)
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
@@ -557,7 +563,7 @@ def test_a_single_user_ingestion_is_not_asked(kb: Path) -> None:
     _queue(kb)
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=SINGLE_USER)
+    report = apply_decision_answers(_store_of(kb), config=SINGLE_USER)
     assert [o.applied for o in report.outcomes] == [True]
 
 
@@ -586,7 +592,7 @@ def test_a_librarian_grant_does_not_authorise_an_unknown_actors_answer(kb: Path)
     _queue(kb)
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)  # the operator holds no approve; the librarian's grant is moot
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=config)
+    report = apply_decision_answers(_store_of(kb), config=config)
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
@@ -648,7 +654,7 @@ def test_a_hand_edited_question_checkbox_needs_the_operators_approve(kb: Path) -
     pending.write_text(pending.read_text().replace("- [ ]", "- [x]", 1) + "\n**Answer**: yes\n")
     before = pending.read_text()
     poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
-    assert ingest_answers(pending, kb / "raw", config=poor) == 0
+    assert ingest_answers(pending, _store_of(kb), config=poor) == 0
     assert pending.read_text() == before
 
 
@@ -835,7 +841,7 @@ def test_a_malformed_answer_file_attribution_is_not_applied(kb: Path) -> None:
         qid,
         {"id": "unattributed", "kind": "person", "proof": "local-account", "channel": "cli"},
     )
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=_policy())
+    report = apply_decision_answers(_store_of(kb), config=_policy())
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
@@ -871,7 +877,7 @@ def test_a_config_that_fails_to_load_applies_nothing(kb: Path) -> None:
     _write_config(kb, "access: [this is: not valid yaml\n")
     before = (merges.read_text(), pending.read_text())
     assert ingest_resolved_merges(merges) == 0
-    assert ingest_answers(pending, kb / "raw") == 0
+    assert ingest_answers(pending, _store_of(kb)) == 0
     assert (merges.read_text(), pending.read_text()) == before
 
 
@@ -969,7 +975,7 @@ def test_apply_decision_answers_refuses_on_a_corrupt_config(corrupt_install: Pat
     qid = _first_question_id(kb)
     _write_answer(kb, qid, None)
     # the caller holds a (stale) single-user config; the file on disk is what is not trusted
-    report = apply_decision_answers(kb / "wiki", kb / "raw", config=SINGLE_USER)
+    report = apply_decision_answers(_store_of(kb), config=SINGLE_USER)
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
@@ -1015,19 +1021,19 @@ def test_the_right_an_answer_needs_follows_its_decision_type() -> None:
 
 
 @pytest.fixture
-def policy_kb(tmp_path: Path) -> Path:
+def policy_kb(tmp_path: Path, store: Any) -> Path:
     schema = tmp_path / "wiki" / "_schema"
-    schema.mkdir(parents=True)
+    schema.mkdir(parents=True, exist_ok=True)
     (schema / "tags.md").write_text(_TAGS)
     (schema / "types.md").write_text(_TYPES)
-    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw").mkdir(exist_ok=True)
     return tmp_path
 
 
 def _proposed_rule(kb: Path) -> str:
     from athenaeum.relevance_policy_edit import file_rule_edit_proposal
 
-    record, created = file_rule_edit_proposal(kb / "wiki", "never", tag="personal")
+    record, created = file_rule_edit_proposal(_store_of(kb), "never", tag="personal")
     assert created
     return str(record["id"])
 
@@ -1040,14 +1046,13 @@ def _policy_file(kb: Path) -> Path:
 
 def _answer_proposal(kb: Path, proposal_id: str, verdict: str = "approve") -> Path:
     return write_decision_answer(
-        kb / "raw",
+        _store_of(kb),
         decision_id=proposal_id,
         decision_type="relevance-policy-edit",
         verdict=verdict,
         shown_fingerprint=min(
-            current_fingerprints(kb / "wiki", "relevance-policy-edit", proposal_id), default=""
+            current_fingerprints(_store_of(kb), "relevance-policy-edit", proposal_id), default=""
         ),
-        wiki_root=kb / "wiki",
     )
 
 
@@ -1059,13 +1064,11 @@ def test_ingestion_refuses_a_policy_edit_answer_from_an_actor_with_approve_only(
 
     proposal_id = _proposed_rule(policy_kb)
     _answer_proposal(policy_kb, proposal_id, verdict)
-    report = apply_decision_answers(
-        policy_kb / "wiki", policy_kb / "raw", config=_policy(_APPROVE_ONLY)
-    )
+    report = apply_decision_answers(_store_of(policy_kb), config=_policy(_APPROVE_ONLY))
     (outcome,) = report.outcomes
     assert not outcome.applied and outcome.error_code == "act_not_permitted"
     assert not _policy_file(policy_kb).exists()
-    assert [r["id"] for r in list_pending_proposals(policy_kb / "wiki")] == [proposal_id]
+    assert [r["id"] for r in list_pending_proposals(_store_of(policy_kb))] == [proposal_id]
 
 
 def test_ingestion_applies_a_policy_edit_answer_from_an_actor_with_manage_policy(
@@ -1075,17 +1078,15 @@ def test_ingestion_applies_a_policy_edit_answer_from_an_actor_with_manage_policy
 
     proposal_id = _proposed_rule(policy_kb)
     _answer_proposal(policy_kb, proposal_id)
-    report = apply_decision_answers(
-        policy_kb / "wiki", policy_kb / "raw", config=_policy(_POLICY_ONLY)
-    )
+    report = apply_decision_answers(_store_of(policy_kb), config=_policy(_POLICY_ONLY))
     assert [o.applied for o in report.outcomes] == [True], report.outcomes
-    assert load_relevance_policy(policy_kb / "wiki").resolve(tags=["personal"]) == "never"
+    assert load_relevance_policy(_store_of(policy_kb)).resolve(tags=["personal"]) == "never"
 
 
 def test_a_single_user_policy_edit_answer_is_applied_as_before(policy_kb: Path) -> None:
     proposal_id = _proposed_rule(policy_kb)
     _answer_proposal(policy_kb, proposal_id)
-    report = apply_decision_answers(policy_kb / "wiki", policy_kb / "raw", config=SINGLE_USER)
+    report = apply_decision_answers(_store_of(policy_kb), config=SINGLE_USER)
     assert [o.applied for o in report.outcomes] == [True], report.outcomes
     assert _policy_file(policy_kb).exists()
 
