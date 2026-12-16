@@ -24,20 +24,45 @@ This file covers:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.intake import (
     discover_auto_memory_files,
     discover_raw_backlog_bytes,
     discover_raw_files,
     discover_shape_rule_extra_intake_files,
 )
+from athenaeum.request_context import RequestContext
 
 # ---------------------------------------------------------------------------
 # AC1 + AC4: discover_auto_memory_files(raw_root passed as knowledge_root)
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (the ``store`` fixture's
+    shape, for a test whose tree is not ``tmp_path``; athenaeum#3919)."""
+    opened: dict[Path, Any] = {}
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            if root not in opened:
+                opened[root] = storage.open_facade(
+                    {"storage": {"history": "none"}}, root, create=True
+                )
+            return opened[root]
+
+        yield _open
+        for facade in opened.values():
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _build_real_auto_memory_tree(knowledge_root: Path) -> Path:
@@ -77,12 +102,14 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
             discover_auto_memory_files(raw_root, reader=content_reader)
         assert str(raw_root) in str(exc_info.value)
 
-    def test_correct_call_still_finds_the_files(self, tmp_path: Path, content_reader) -> None:
+    def test_correct_call_still_finds_the_files(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         """Sanity: the CORRECT call on the same tree is unaffected."""
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
 
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         assert len(files) == 1
 
 
@@ -107,7 +134,8 @@ class TestDiscoverAutoMemoryFilesCorrectlyEmpty:
         assert discover_auto_memory_files(bare, reader=content_reader) == []
 
     def test_knowledge_root_with_recall_explicitly_disabled_returns_empty(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
@@ -115,7 +143,9 @@ class TestDiscoverAutoMemoryFilesCorrectlyEmpty:
         # [], not raise, even though raw/auto-memory exists on disk.
         config = {"recall": {"extra_intake_roots": []}}
         assert (
-            discover_auto_memory_files(knowledge_root, config=config, reader=content_reader) == []
+            discover_auto_memory_files(
+                store_at(knowledge_root), config=config, reader=content_reader
+            ) == []
         )
 
 
@@ -142,29 +172,36 @@ class TestConfigNoneVersusEmptyDict:
     """
 
     def test_config_none_loads_defaults_and_finds_files(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         # No athenaeum.yaml on disk -> load_config() falls back to the
         # in-code defaults, whose recall.extra_intake_roots is
         # ["raw/auto-memory"].
-        files = discover_auto_memory_files(knowledge_root, config=None, reader=content_reader)
+        files = discover_auto_memory_files(
+            store_at(knowledge_root), config=None, reader=content_reader
+        )
         assert len(files) == 1
 
     def test_config_empty_dict_disables_extras_and_returns_empty(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         # config={} is NOT merged with defaults -- it is the whole config,
         # and it has no "recall" key, so resolve_extra_intake_roots finds
         # nothing configured. Distinct from config=None on the SAME tree.
-        files = discover_auto_memory_files(knowledge_root, config={}, reader=content_reader)
+        files = discover_auto_memory_files(
+            store_at(knowledge_root), config={}, reader=content_reader
+        )
         assert files == []
 
     def test_config_recall_less_dict_also_disables_extras(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
@@ -172,7 +209,9 @@ class TestConfigNoneVersusEmptyDict:
         # same as {} -- confirms the distinction is about the presence of
         # the recall/extra_intake_roots key, not dict emptiness per se.
         files = discover_auto_memory_files(
-            knowledge_root, config={"vector": {"provider": "chromadb"}}, reader=content_reader
+            store_at(knowledge_root),
+            config={"vector": {"provider": "chromadb"}},
+            reader=content_reader,
         )
         assert files == []
 
@@ -208,14 +247,17 @@ class TestDiscoverRawFilesWrongRoot:
             discover_raw_files(knowledge_root, reader=content_reader)
         assert str(knowledge_root) in str(exc_info.value)
 
-    def test_correct_call_still_finds_the_files(self, tmp_path: Path, content_reader) -> None:
+    def test_correct_call_still_finds_the_files(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
-        files = discover_raw_files(knowledge_root / "raw", reader=content_reader)
+        files = discover_raw_files(store_at(knowledge_root), reader=content_reader)
         assert len(files) == 1
 
     def test_correctly_empty_raw_root_still_returns_empty(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         """AC2 for discover_raw_files: an existing but empty raw root (no
         wiki/ or raw/ children of its own) returns [], never raises. Also
@@ -224,7 +266,7 @@ class TestDiscoverRawFilesWrongRoot:
         """
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_raw_files(empty_raw_root, reader=content_reader) == []
+        assert discover_raw_files(store, reader=content_reader) == []
 
 
 class TestDiscoverShapeRuleExtraIntakeFilesWrongRoot:
@@ -235,11 +277,12 @@ class TestDiscoverShapeRuleExtraIntakeFilesWrongRoot:
             discover_shape_rule_extra_intake_files(knowledge_root, reader=content_reader)
 
     def test_correctly_empty_raw_root_still_returns_empty(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_shape_rule_extra_intake_files(empty_raw_root, reader=content_reader) == []
+        assert discover_shape_rule_extra_intake_files(store, reader=content_reader) == []
 
 
 class TestDiscoverRawBacklogBytesWrongRoot:
@@ -254,11 +297,12 @@ class TestDiscoverRawBacklogBytesWrongRoot:
             discover_raw_backlog_bytes(knowledge_root, reader=content_reader)
 
     def test_correctly_empty_raw_root_still_returns_zero(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_raw_backlog_bytes(empty_raw_root, reader=content_reader) == 0
+        assert discover_raw_backlog_bytes(store, reader=content_reader) == 0
 
 
 def test_check_raw_retention_degrades_when_the_store_seam_refuses(tmp_path: Path) -> None:
