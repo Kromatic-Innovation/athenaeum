@@ -468,7 +468,9 @@ class TestMalformedBlocksSurviveMootClosure:
 
 
 class TestSpilledWriteBatchKeepsNeedsSplit:
-    def test_work_document_round_trips_the_flag(self, tmp_path: Path, content_reader) -> None:
+    def test_work_document_round_trips_the_flag(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         from athenaeum import batch_state
         from athenaeum.batch import (
             BatchCollectResult,
@@ -481,7 +483,7 @@ class TestSpilledWriteBatchKeepsNeedsSplit:
         raw_dir = tmp_path / "raw" / "sessions"
         raw_dir.mkdir(parents=True)
         (raw_dir / "20240410T120000Z-aabbccd0.md").write_text("Acme did a thing.")
-        (raw,) = discover_raw_files(tmp_path / "raw", reader=content_reader)
+        (raw,) = discover_raw_files(store, reader=content_reader)
         page = tmp_path / "wiki" / "a1b2c3d4-acme-corp.md"
         page.parent.mkdir()
         page.write_text("---\nuid: a1b2c3d4\nname: Acme Corp\n---\n\nbody\n")
