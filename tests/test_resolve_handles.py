@@ -430,29 +430,6 @@ class TestWithheldAndSensitiveFields:
         assert rows[0]["resolution"] == single
         assert rows[0]["resolution"]["contact_values"] == []
 
-    def test_restricted_audience_sees_an_unauthorized_page_as_not_found(
-        self,
-        knowledge: Path,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        handles = ["alex@example.org", "kim-widgets.example"]
-        rows = _batch(
-            knowledge, handles, capsys, monkeypatch, audience="secondary", include_sensitive=True
-        )
-        singles = [
-            _single(knowledge, handle, capsys, audience="secondary", include_sensitive=True)
-            for handle in handles
-        ]
-
-        assert [row["resolution"] for row in rows] == singles
-        # alex's page has no `access:` tag, so a restricted caller is refused.
-        assert rows[0]["resolution"]["resolved"] is False
-        assert rows[0]["resolution"]["reason"] == "no-match"
-        assert rows[0]["resolution"]["contact_values"] == []
-        # kim's page is `access: open`.
-        assert rows[1]["resolution"]["resolved"] is True
-
 
 class TestCommandLine:
     """Input from stdin or a file; one JSON object per line, in input order."""

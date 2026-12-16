@@ -1262,7 +1262,7 @@ def _effective_incoming_source(
     keeps the rank its own source token gives it, so no remote claim can newly
     overwrite a value an operator already holds."""
     return access.effective_source(
-        {"source": source, "athenaeum_source": envelope.get("athenaeum_source")}, config
+        access.source.with_label({"source": source}, envelope.get("athenaeum_source")), config
     )
 
 

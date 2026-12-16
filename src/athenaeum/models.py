@@ -1304,9 +1304,10 @@ def parse_bucket(meta: Mapping[str, object] | None) -> str:
 #
 # Every helper here is FAIL-CLOSED: malformed / unparseable input yields the
 # most restrictive interpretation (audience-∅, i.e. owner-only), never
-# "public". The owner (no serve-time audience pin, ``caller_audience=None``)
-# bypasses every check and sees everything, so single-user behavior is
-# unbroken.
+# "public". These helpers only describe a page's tags (they are used by the
+# search-index serializer and the ``athenaeum access migrate`` tool); the
+# per-page read filter they once fed was removed — reads are decided by the
+# ``access:`` policy (docs/guides/access-migration.md).
 
 # The ``access:`` level that maps to "world-readable by every audience".
 _ACCESS_PUBLIC = "open"
@@ -1322,22 +1323,20 @@ AUDIENCE_PUBLIC_TOKEN = "__access_open__"
 
 # The ``access:`` levels, ordered least -> most restrictive: the ONE definition
 # (athenaeum#3159). ``librarian.FALLBACK_ACCESS``, ``sensitivity_lint``'s
-# restricted set and :data:`OWNER_ONLY_ACCESS_LEVELS` are computed from it.
+# restricted set and ``_OWNER_ONLY_LEVELS`` are computed from it.
 # ``screening._ACCESS_RANK`` keeps a literal copy (screening must import nothing
 # from the package at module scope) that a test binds to this tuple.
 ACCESS_LEVELS: tuple[str, ...] = (_ACCESS_PUBLIC, "internal", "confidential", "personal")
 
-# The ``access:`` levels that are owner-only: they contribute no audience role,
-# so a restricted caller is shut out unless an explicit ``audience:`` grant opens
-# the page (see :func:`effective_audience`). The single definition of the set;
-# ``mcp_server`` imports it rather than keeping its own copy (athenaeum#2924).
-OWNER_ONLY_ACCESS_LEVELS: frozenset[str] = frozenset(ACCESS_LEVELS) - {_ACCESS_PUBLIC}
+# The ``access:`` levels that are owner-only: they contribute no audience role
+# (see :func:`effective_audience`).
+_OWNER_ONLY_LEVELS: frozenset[str] = frozenset(ACCESS_LEVELS) - {_ACCESS_PUBLIC}
 
 # Words that are access levels / the internal public sentinel, NOT audience
 # roles. Dropped from any ``audience:`` list so a mislabeled entry can never be
 # read as a role grant (and can never forge the public marker).
 _RESERVED_AUDIENCE_ROLES: frozenset[str] = frozenset(
-    {_ACCESS_PUBLIC, AUDIENCE_PUBLIC_TOKEN} | OWNER_ONLY_ACCESS_LEVELS
+    {_ACCESS_PUBLIC, AUDIENCE_PUBLIC_TOKEN} | _OWNER_ONLY_LEVELS
 )
 
 
@@ -1415,7 +1414,7 @@ def effective_audience(meta: dict[str, object] | None) -> tuple[set[str], bool]:
 
     - ``is_public`` is True iff ``access: open`` (world-readable).
     - ``granted_roles`` is the set of explicit ``audience:`` role ids. The
-      coarse ``access:`` levels in :data:`OWNER_ONLY_ACCESS_LEVELS`
+      coarse ``access:`` levels in ``_OWNER_ONLY_LEVELS``
       (``internal``/``confidential``/``personal``) contribute NO roles
       (owner-only) unless an explicit ``audience:`` grant is present — the
       composition rule from the design.
@@ -1426,27 +1425,6 @@ def effective_audience(meta: dict[str, object] | None) -> tuple[set[str], bool]:
     public = parse_access(meta) == _ACCESS_PUBLIC
     roles = set(parse_audience(meta))
     return roles, public
-
-
-def is_page_authorized(
-    meta: dict[str, object] | None,
-    caller_audience: set[str] | None,
-) -> bool:
-    """True iff a caller pinned to ``caller_audience`` may read this page.
-
-    ``caller_audience=None`` is the owner / default caller: authorized for
-    EVERYTHING (untagged included). A non-None set is a restricted caller:
-    authorized iff the page is public (``access: open``) OR the caller holds at
-    least one role in the page's granted set. Fail-closed: an untagged or
-    malformed page has an empty granted set and is withheld from a restricted
-    caller.
-    """
-    if caller_audience is None:
-        return True
-    roles, public = effective_audience(meta)
-    if public:
-        return True
-    return bool(caller_audience & roles)
 
 
 def delimited_index_string(values: Iterable[str]) -> str:
@@ -1522,24 +1500,6 @@ def parse_audience_index_string(audience_str: str) -> tuple[list[str], bool]:
     is_public = AUDIENCE_PUBLIC_TOKEN in tokens
     roles = [t for t in tokens if t != AUDIENCE_PUBLIC_TOKEN]
     return roles, is_public
-
-
-def audience_string_authorized(
-    audience_str: str,
-    caller_audience: set[str] | None,
-) -> bool:
-    """Authorize a caller against a stored :func:`audience_index_string`.
-
-    The string-based counterpart to :func:`is_page_authorized`, used by the
-    vector backend's Python post-filter (chromadb metadata is scalar-only, so
-    the audience is stored as this delimited string and filtered here).
-    ``caller_audience=None`` (owner) is always authorized.
-    """
-    if caller_audience is None:
-        return True
-    if f"|{AUDIENCE_PUBLIC_TOKEN}|" in audience_str:
-        return True
-    return any(f"|{role}|" in audience_str for role in caller_audience)
 
 
 def render_frontmatter(meta: dict[str, object]) -> str:

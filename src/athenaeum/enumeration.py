@@ -107,12 +107,6 @@ would be a materially heavier operation with no acceptance criterion asking
 for it, and this module's job is discovery (which uids match), not the deep
 contact read.
 
-**Audience scoping (issue athenaeum#538).** Fail-closed, identical to every
-other read tool: :func:`athenaeum.models.is_page_authorized` re-checked
-against each candidate's freshly-read frontmatter (Layer C) — a restricted
-``caller_audience`` never sees a page it may not read, matching
-``recall``/``read_entity``/``entity_schema``.
-
 **Pagination (AC amendment 2).** ``limit`` (0 = unlimited, matching the
 CLI's pre-existing ``--limit 0`` convention from ``athenaeum people``) plus
 an opaque continuation cursor. Ordering is stable under pagination: results
@@ -137,7 +131,7 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.entity_schema import resolve_entity_classes
-from athenaeum.models import is_page_authorized, parse_frontmatter, resolve_page_type
+from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.search import FTS5Backend, _wiki_build_arg
 from athenaeum.storage import BackendKeyError, IndexedRoot, as_indexed_surface, dir_view, local
@@ -410,7 +404,6 @@ def enumerate_entities(
     cursor: str | None = None,
     fields: Sequence[str] = (),
     with_pii: bool = False,
-    caller_audience: set[str] | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
     config: dict[str, Any] | None = None,
     known_classes: Collection[str] | None = None,
@@ -420,7 +413,7 @@ def enumerate_entities(
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
     See the module docstring for the full contract (backend, field-name
-    scoping, PII gating, audience scoping, pagination). Never raises for an
+    scoping, PII gating, pagination). Never raises for an
     unrecognized ``entity_type`` (AC 4) or an empty match — it raises
     :class:`ValueError` only for a genuine caller error: a PII-gated field
     referenced without ``include_sensitive=True``, or a cursor that does not belong
@@ -452,8 +445,6 @@ def enumerate_entities(
         with_pii: Required to reference a PII-gated field name
             (:func:`is_pii_gated_field`) as either a predicate field or a
             requested output field (AC amendment 1). Default ``False``.
-        caller_audience: Fail-closed read-scope pin (issue athenaeum#538).
-            ``None`` is the owner (unrestricted).
         indexed_roots: Additional intake roots indexed alongside the wiki.
         config: Resolved ``athenaeum.yaml``, forwarded to the FTS5 index
             build.
@@ -492,7 +483,7 @@ def enumerate_entities(
 
     if known_classes is None:
         known_classes = {
-            c.name for c in resolve_entity_classes(wiki_arg, caller_audience=caller_audience)
+            c.name for c in resolve_entity_classes(wiki_arg)
         }
     if entity_type not in known_classes:
         return EnumerationResult(
@@ -548,10 +539,6 @@ def enumerate_entities(
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:
-            continue
-        # Layer C fail-closed audience re-check (issue athenaeum#538), identical
-        # predicate to every other read tool.
-        if not is_page_authorized(meta, caller_audience):
             continue
         if resolve_page_type(meta) != entity_type:
             # Defensive: a stale index entry (schema-version mismatch window,

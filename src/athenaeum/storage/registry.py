@@ -3259,21 +3259,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
-        name="recall-access-withheld-template",
-        persistence_class="source",
-        operational_scope=None,
-        location="package data",
-        source_ref="recall_overflow.py ACCESS_WITHHELD_TEMPLATE_NAME",
-        face="local",
-        kind=None,
-        kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
-        anchor="package",
-        path="recall_access_withheld_breadcrumb.md",
-        owners=(
-            "recall_overflow.py:ACCESS_WITHHELD_TEMPLATE_NAME",
-        ),
-    ),
-    ArtifactDeclaration(
         name="recall-unmatched-names-template",
         persistence_class="source",
         operational_scope=None,

@@ -10,8 +10,7 @@ ask the person-shaped question. These tests pin the caller-facing surfaces:
 - ``TestMcpReadEntityTool`` — the generic tool carries ALL of `uid`, the
   entity class, `include_excluded` AND `usage_classes` (dropping the last is
   not a smaller version of the same tool — it removes a filter
-  `docs/design/security-posture.md` §2.3 depends on), and its fail-closed audience
-  check.
+  `docs/design/security-posture.md` §2.3 depends on).
 - ``TestCliEntityCommand`` — the same for the shell: `athenaeum entity`
   prints the same JSON object shape.
 - ``TestCliRecallWithPii`` — `athenaeum recall --with-pii`. `cmd_recall` is a
@@ -54,8 +53,6 @@ EXCLUDED_CONFIG: dict[str, object] = {
         ],
     }
 }
-
-RESTRICTED = {"secondary"}
 
 
 def _write_page(
@@ -136,7 +133,7 @@ def _tool(server, name: str):
     return asyncio.run(_run())
 
 
-def _server(knowledge: Path, *, caller_audience: set[str] | None = None):
+def _server(knowledge: Path):
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
@@ -144,7 +141,6 @@ def _server(knowledge: Path, *, caller_audience: set[str] | None = None):
     raw.mkdir(parents=True, exist_ok=True)
     return create_server(
         _store_for(knowledge),
-        caller_audience=caller_audience,
         config=EXCLUDED_CONFIG,
     )
 
@@ -254,48 +250,6 @@ class TestMcpReadEntityTool:
 
         assert payload["contact"] == {"account_numbers": ["A-1"]}
 
-    def test_fail_closed_audience_check_applies_on_the_generic_path(
-        self, corpus: Path
-    ) -> None:
-        """A restricted caller never receives a value from the tool."""
-        generic = entity_read(
-            _store_for(corpus),
-            "alex",
-            page_class="person",
-            include_excluded=True,
-            caller_audience=RESTRICTED,
-            config=EXCLUDED_CONFIG,
-        )
-
-        assert "alex@example.org" not in generic
-
-    def test_authorized_restricted_caller_receives_the_value(
-        self, tmp_path: Path
-    ) -> None:
-        knowledge = tmp_path / "knowledge"
-        _write_config(knowledge)
-        _write_page(
-            knowledge / "wiki", "alex", name="Alex Widget", extra="access: open\n"
-        )
-        _write_record(
-            pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-
-        payload = json.loads(
-            entity_read(
-                _store_for(knowledge),
-                "alex",
-                page_class="person",
-                include_excluded=True,
-                caller_audience=RESTRICTED,
-                config=EXCLUDED_CONFIG,
-            )
-        )
-
-        assert payload["contact"] == {"emails": ["alex@example.org"]}
 
 
 class TestPersonRegistryFallback:
@@ -402,46 +356,6 @@ class TestPersonRegistryFallback:
         assert payload["ok"] is False
         assert "not found" in payload["error"]
 
-    def test_fail_closed_audience_check_applies_on_the_fallback_path(
-        self, tmp_path: Path
-    ) -> None:
-        """A restricted caller must not receive a value for a relocated
-        person — the audience check has to run against the registry-resolved
-        page, not only the ordinary wiki-root path."""
-        knowledge, retired = self._relocated_corpus(tmp_path)
-        config = dict(EXCLUDED_CONFIG, person_registry={"root": str(retired)})
-
-        generic = entity_read(
-            _store_for(knowledge),
-            "alex",
-            page_class="person",
-            include_excluded=True,
-            caller_audience=RESTRICTED,
-            config=config,
-        )
-        payload = json.loads(generic)
-
-        assert "alex@example.org" not in generic
-        assert payload["error_code"] == "forbidden"
-
-    def test_authorized_restricted_caller_receives_the_value_on_fallback(
-        self, tmp_path: Path
-    ) -> None:
-        knowledge, retired = self._relocated_corpus(tmp_path, extra="access: open\n")
-        config = dict(EXCLUDED_CONFIG, person_registry={"root": str(retired)})
-
-        payload = json.loads(
-            entity_read(
-                _store_for(knowledge),
-                "alex",
-                page_class="person",
-                include_excluded=True,
-                caller_audience=RESTRICTED,
-                config=config,
-            )
-        )
-
-        assert payload["contact"] == {"emails": ["alex@example.org"]}
 
 
 class TestDateTypedFrontmatterCoercion:
@@ -745,7 +659,6 @@ def _recall_args(knowledge: Path, query: str, **kwargs: object) -> argparse.Name
         top_k=kwargs.get("top_k", 5),
         cache_dir=knowledge / ".cache",
         backend="keyword",
-        audience=kwargs.get("audience", None),
         as_of=None,
         include_sensitive=kwargs.get("include_sensitive", kwargs.get("with_pii", False)),
         usage_class=kwargs.get("usage_class", []),
@@ -788,27 +701,6 @@ class TestCliRecallWithPii:
 
         assert "alex@example.org" not in out
 
-    def test_unauthorized_hit_gets_no_line_and_no_excluded_lookup(
-        self, corpus: Path, capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Layer ordering, re-derived in THIS function and asserted against it."""
-
-        def _explode(*args: object, **kwargs: object) -> list[Path]:
-            raise AssertionError(
-                "an unauthorized hit must never reach the excluded-surface lookup"
-            )
-
-        monkeypatch.setattr(pii, "iter_contact_records", _explode)
-
-        rc = cmd_recall(
-            _recall_args(corpus, "widget", with_pii=True, audience="secondary")
-        )
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert "alex.md" not in out
-        assert "alex@example.org" not in out
 
     def test_non_recallable_hit_gets_no_line_and_no_excluded_lookup(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str],

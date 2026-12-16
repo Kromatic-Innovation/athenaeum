@@ -42,12 +42,10 @@ page can occupy a result slot — inactive/expired
 sibling of :func:`athenaeum.models.is_inactive_memory` that lets an
 expired ``bucket: daily`` page stay recall-visible for currency ranking
 instead of being hard-filtered; see that function's docstring),
-PII-flagged (:func:`athenaeum.pii.is_pii_flagged`), and audience-unauthorized
-(:func:`athenaeum.models.is_page_authorized` / the per-backend audience
-predicate) — pushed INSIDE the backend query (not post-filtered) so a
-forbidden or excluded page can never occupy a top-k slot or push a permitted
-page past the limit. A new backend MUST replicate all three or silently
-regress athenaeum#191/#312/#427.
+and PII-flagged (:func:`athenaeum.pii.is_pii_flagged`) — pushed INSIDE the
+backend query (not post-filtered) so an excluded page can never occupy a top-k
+slot or push a permitted page past the limit. A new backend MUST replicate
+both or silently regress athenaeum#191/#427.
 
 Shell hook scripts can call the module-level convenience functions
 (``build_fts5_index``, ``query_fts5_index``, ``build_vector_index``,
@@ -74,10 +72,7 @@ from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.config import RECALL_HYBRID_K_DEFAULT, resolve_index_globs
 from athenaeum.models import (
-    AUDIENCE_PUBLIC_TOKEN,
     audience_index_string,
-    audience_string_authorized,
-    is_page_authorized,
     parse_access,
     parse_deprecated,
     parse_frontmatter,
@@ -239,7 +234,6 @@ class SearchBackend(Protocol):
         n: int = 5,
         exclude: set[str] | None = None,
         wiki_store: storage.StoreArg | None = None,
-        caller_audience: set[str] | None = None,
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
@@ -267,15 +261,6 @@ class SearchBackend(Protocol):
         directly, filtering each page against its validity window at query
         time. ``None`` (default) means today.
 
-        ``caller_audience`` (issue athenaeum#312) pins the query to a restricted read
-        scope. ``None`` is the owner / default caller: no filtering, every
-        page (untagged included) is eligible. A non-None set restricts the
-        result to pages the caller is authorized for, with the audience
-        predicate pushed INSIDE the backend query so BM25/kNN top-k is
-        computed over permitted rows only — a forbidden page can neither
-        occupy a slot nor push a permitted page past the limit. Fail-closed:
-        untagged / malformed pages are withheld from a restricted caller.
-
         ``type_filter`` (issue athenaeum#964) narrows the search to one or more
         entity classes (a page's ``type:``, resolved via
         :func:`athenaeum.models.resolve_page_type`). Accepts a single class
@@ -286,10 +271,9 @@ class SearchBackend(Protocol):
         ``wiki/_schema/types.md`` here (see :mod:`athenaeum.entity_schema` for
         the declared/observed registry a caller can consult before choosing
         one). Every backend MUST push this predicate INSIDE the query (before
-        ranking/top-k is selected), exactly like the ``caller_audience``
-        predicate above — a backend that only post-filters the result list
-        returns silently-wrong (too-few or wrongly-ranked) answers, per this
-        Protocol's existing invariant for ``caller_audience``.
+        ranking/top-k is selected) — a backend that only post-filters the
+        result list returns silently-wrong (too-few or wrongly-ranked)
+        answers.
 
         Returns a list of ``(filename, page_name, score)`` tuples,
         ordered by relevance (best first). The ``filename`` may be a
@@ -370,16 +354,6 @@ def normalize_type_filter(
     values = [type_filter] if isinstance(type_filter, str) else list(type_filter)
     normalized = tuple(dict.fromkeys(v.strip() for v in values if v and v.strip()))
     return normalized or None
-
-
-def _like_escape(value: str) -> str:
-    """Escape SQL ``LIKE`` wildcards in an audience role id (issue athenaeum#312).
-
-    Role ids are operator-controlled, but a stray ``%`` / ``_`` in a role would
-    turn the delimiter-anchored ``LIKE`` predicate into an unintended wildcard.
-    Escaped with a backslash to pair with ``ESCAPE '\\'`` in the query.
-    """
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _extract_frontmatter_fields(text: str) -> tuple[str, str, str, str]:
@@ -1795,7 +1769,6 @@ class FTS5Backend:
         n: int = 5,
         exclude: set[str] | None = None,
         wiki_store: storage.StoreArg | None = None,
-        caller_audience: set[str] | None = None,
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
@@ -1889,28 +1862,7 @@ class FTS5Backend:
             exclude_clause = f" AND filename NOT IN ({placeholders})"
             params = list(exclude)
 
-        # Issue athenaeum#312 — Layer B: push the audience predicate INTO the WHERE,
-        # BEFORE ``ORDER BY rank LIMIT``, so the BM25 top-k is selected from
-        # permitted rows only. A forbidden page can neither occupy a slot nor
-        # push a permitted page past the LIMIT. ``caller_audience=None`` (owner)
-        # adds no predicate — every page is eligible. Each role is a
-        # delimiter-anchored, LIKE-escaped, parameterized clause so ``|ops|``
-        # never matches ``|opsadmin|`` and role ids can't inject SQL.
-        audience_clause = ""
-        audience_params: list[str] = []
-        if caller_audience is not None:
-            # Public marker first (the internal sentinel, escaped so its
-            # underscores aren't treated as LIKE wildcards), then one anchored,
-            # escaped, parameterized clause per caller role.
-            like_clauses = [r"audience LIKE ? ESCAPE '\'"]
-            audience_params.append(f"%|{_like_escape(AUDIENCE_PUBLIC_TOKEN)}|%")
-            for role in sorted(caller_audience):
-                like_clauses.append(r"audience LIKE ? ESCAPE '\'")
-                audience_params.append(f"%|{_like_escape(role)}|%")
-            audience_clause = " AND (" + " OR ".join(like_clauses) + ")"
-
-        # Issue athenaeum#964: push the type predicate INSIDE the WHERE, same rule
-        # ``audience_clause`` above already follows — computed BEFORE
+        # Issue athenaeum#964: push the type predicate INSIDE the WHERE, computed BEFORE
         # ``ORDER BY rank LIMIT`` so a non-matching page can never occupy a
         # top-k slot. ``normalize_type_filter`` returns ``None`` for "no
         # filter", so an unset/blank ``type_filter`` adds no predicate at all
@@ -1970,9 +1922,9 @@ class FTS5Backend:
         try:
             cursor = conn.execute(
                 f"SELECT filename, name, {score_expr} AS score FROM wiki "
-                f"WHERE wiki MATCH ? {exclude_clause}{audience_clause}{type_clause} "
+                f"WHERE wiki MATCH ? {exclude_clause}{type_clause} "
                 f"ORDER BY score LIMIT ?",
-                [fts_query, *params, *audience_params, *type_params, n],
+                [fts_query, *params, *type_params, n],
             )
             return [(row[0], row[1], row[2]) for row in cursor.fetchall()]
         except sqlite3.OperationalError:
@@ -2147,13 +2099,7 @@ def find_personal_page_by_exact_name(
 ) -> tuple[str, str, str | None] | None:
     """Exact-name rescue for ``access: personal`` pages (issue athenaeum#1967).
 
-    **Why this exists.** AC1's root-cause trace found NO audience/PII/
-    ``recallable`` filter touches a default (owner, ``caller_audience=None``)
-    caller anywhere in this module — :meth:`FTS5Backend.query`'s
-    ``audience_clause`` (only added when ``caller_audience is not None``),
-    :meth:`VectorBackend.query`'s identical gate (via :func:`_hits_from_query_results`),
-    and :meth:`KeywordBackend.query`'s :func:`~athenaeum.models.is_page_authorized`
-    check are ALL no-ops for the owner. The athenaeum#1967 omission is a RANKING
+    **Why this exists.** The athenaeum#1967 omission is a RANKING
     effect, not a filter: :meth:`FTS5Backend.query`'s weighted ``bm25()``
     expression (``_BM25_WEIGHTS``, this class, body weighted 0.15x against
     1.0x for every other column — see that constant's own comment for the
@@ -2177,17 +2123,11 @@ def find_personal_page_by_exact_name(
 
     - Scope is ONLY ``access: personal``. ``open``/``internal``/
       ``confidential`` pages are UNTOUCHED — their reachability is decided
-      exactly as it was before this issue (see :func:`athenaeum.models.is_page_authorized`),
-      so a page carrying a ``confidential`` TAG (as athenaeum#1967's own fixture
-      does, alongside ``access: personal``) gets no special treatment from
-      this function at all — only the ``access:`` LEVEL matters here, never
+      exactly as it was before this issue, so a page carrying a
+      ``confidential`` TAG (as athenaeum#1967's own fixture does, alongside
+      ``access: personal``) gets no special treatment from this function at
+      all — only the ``access:`` LEVEL matters here, never
       a tag.
-    - Scope is ONLY the owner/default caller. Callers MUST gate this behind
-      ``caller_audience is None`` themselves (this function takes no
-      ``caller_audience`` parameter precisely so it cannot be called any
-      other way by accident) — a restricted caller's reachability for an
-      ``access: personal`` page is UNCHANGED: still governed solely by an
-      explicit ``audience:`` grant, same as before this issue.
 
     **Cost.** A single equality scan over the FTS5 ``name`` column of the
     ALREADY-BUILT index (``wiki`` is an FTS5 virtual table, so ``WHERE
@@ -2525,7 +2465,6 @@ def _write_generation(vector_dir: Path) -> None:
 def _hits_from_query_results(
     results: dict[str, Any],
     n: int,
-    caller_audience: set[str] | None,
     *,
     type_narrowed: bool = False,
 ) -> list[tuple[str, str, float]]:
@@ -2578,10 +2517,6 @@ def _hits_from_query_results(
         meta = meta_row[i] if i < len(meta_row) else None
         if not isinstance(meta, dict):
             meta = {}
-        if caller_audience is not None:
-            audience_str = str(meta.get("audience", "|"))
-            if not audience_string_authorized(audience_str, caller_audience):
-                continue
         name = meta.get("name", doc_id.replace(".md", ""))
         hits.append((doc_id, name, distances[i]))
         if len(hits) >= n:
@@ -2830,10 +2765,9 @@ class VectorBackend:
             name, _tags, _aliases, _description = _extract_frontmatter_fields(text)
             if not name:
                 name = path.stem
-            # Issue athenaeum#312 — Layer A: store the effective audience so the query
-            # can pre-filter neighbors. chromadb metadata is scalar-only, so
-            # the audience is stored as the same delimited string as FTS5 and
-            # filtered in Python at query time (Layer B).
+            # Issue athenaeum#312: the effective audience is stored as the same
+            # delimited string as FTS5 (push telemetry reads it back; no query
+            # filters on it).
             ids.append(indexed_name)
             # Issue athenaeum#426 (stub hygiene): a pointer stub contributes NOTHING
             # beyond its one-line pointer body to embeddings — embedding the
@@ -3231,7 +3165,6 @@ class VectorBackend:
         n: int = 5,
         exclude: set[str] | None = None,
         wiki_store: storage.StoreArg | None = None,
-        caller_audience: set[str] | None = None,
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
@@ -3276,7 +3209,6 @@ class VectorBackend:
                 exclude=exclude,
                 wiki_store=wiki_store,
                 wiki_root=wiki_root,
-                caller_audience=caller_audience,
                 type_filter=type_filter,
                 metadata_only=metadata_only,
             )
@@ -3328,11 +3260,9 @@ class VectorBackend:
         elif exclude and len(exclude) > 1:
             exclude_clause = {"filename": {"$nin": list(exclude)}}
 
-        # Issue athenaeum#964: push the type predicate INSIDE the ``where`` — same
-        # rule the audience predicate below already follows for chromadb (as
-        # far as chromadb's ``where=`` can express it; ``type`` IS a single
-        # scalar metadata key, so — unlike ``audience`` — it composes directly
-        # as a native ``where`` clause, no Python post-filter needed).
+        # Issue athenaeum#964: push the type predicate INSIDE the ``where`` —
+        # ``type`` IS a single scalar metadata key, so it composes directly as
+        # a native ``where`` clause, no Python post-filter needed.
         normalized_types = normalize_type_filter(type_filter)
         type_clause: dict[str, Any] | None = None
         if normalized_types is not None:
@@ -3353,21 +3283,7 @@ class VectorBackend:
         else:
             where = {"$and": clauses}
 
-        # Issue athenaeum#312 — Layer B (vector): chromadb metadata is scalar-only, so
-        # there is no native substring/list-membership operator to express the
-        # audience predicate as a ``where``. Instead OVER-FETCH — for a
-        # restricted caller fetch the full ordered neighbor list — then filter
-        # in Python and re-truncate to ``n``. Because we fetch every neighbor,
-        # no permitted page can be starved out of the top-k by forbidden
-        # neighbors ranking above it. ``caller_audience=None`` (owner) keeps the
-        # original cheap ``min(n, count)`` fetch. Layer C (mcp_server) re-checks
-        # fresh on-disk frontmatter as the backstop.
-        # NOTE (perf): for a restricted caller this is a full-collection kNN
-        # (n_results == count) — O(collection) per query — deliberately, so a
-        # forbidden-heavy corpus can never starve a permitted page out of the
-        # returned top-k. Fine for a personal knowledge base; revisit with a
-        # bounded over-fetch + retry only if this ever dominates recall latency.
-        fetch_n = count if caller_audience is not None else min(n, count)
+        fetch_n = min(n, count)
 
         results = collection.query(
             query_texts=[query],
@@ -3380,7 +3296,7 @@ class VectorBackend:
         # unless a type filter (athenaeum#964) legitimately narrowed the candidate
         # set, in which case a coincidental distance tie is not a signal.
         return _hits_from_query_results(
-            results, n, caller_audience, type_narrowed=normalized_types is not None
+            results, n, type_narrowed=normalized_types is not None
         )
 
     def fetch_embeddings(
@@ -3631,7 +3547,6 @@ class KeywordBackend:
         n: int = 5,
         exclude: set[str] | None = None,
         wiki_store: storage.StoreArg | None = None,
-        caller_audience: set[str] | None = None,
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         store: Store | None = None,
@@ -3687,7 +3602,7 @@ class KeywordBackend:
         # index change at all — just an extra predicate on the same
         # already-parsed ``fm`` dict, checked BEFORE scoring so a non-matching
         # page never enters ``scored`` and cannot occupy a top-n slot (same
-        # "pushed inside the query" rule as the audience check below, not a
+        # "pushed inside the query" rule, not a
         # post-filter over the sorted/truncated result list).
         normalized_types = normalize_type_filter(type_filter)
 
@@ -3737,11 +3652,6 @@ class KeywordBackend:
             # keyword backend must honor it exactly like FTS5/vector do at
             # their own index build.
             if page_embedding_disabled(fm):
-                continue
-            # Issue athenaeum#312 — Layer B (keyword): authorize BEFORE scoring so a
-            # forbidden page never enters ``scored`` and cannot occupy a top-n
-            # slot. Owner (caller_audience=None) is authorized for everything.
-            if not is_page_authorized(fm, caller_audience):
                 continue
             if normalized_types is not None and resolve_page_type(fm) not in normalized_types:
                 continue

@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from athenaeum.config import resolve_sensitivity_routing
-from athenaeum.models import is_page_authorized, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity import (
     SensitivityConfigError,
     available_classes,
@@ -185,16 +185,18 @@ def routed_classes_in(
 def class_read_authorized(
     sensitivity_class: str,
     config: dict[str, Any] | None,
-    caller_audience: set[str] | None,
+    *,
+    unrestricted: bool,
 ) -> bool:
-    """Whether a caller pinned to *caller_audience* may read values of *sensitivity_class*.
+    """Whether values of *sensitivity_class* may be read, by the class's ``read_policy``.
 
-    The class-level gate of the storage facade's vault join (``store.vault.resolve``): the class's
-    resolved ``read_policy`` through :func:`athenaeum.models.is_page_authorized`
-    (``None`` is the owner). A class the configuration does not define, or a
-    configuration that cannot be resolved, is refused. A built-in class with no
-    read policy (athenaeum#3304) is allowed here; the vault location's grant is
-    the gate that remains.
+    The class-level gate of the storage facade's vault join (``store.vault.resolve``).
+    *unrestricted* is the install's owner (and a server whose own access decision is the
+    only gate): authorized for every class the configuration defines. Anyone else reads
+    only a class whose resolved ``read_policy.access`` is ``open``. A class the
+    configuration does not define, or a configuration that cannot be resolved, is
+    refused. A built-in class with no read policy (athenaeum#3304) is allowed here; the
+    vault location's grant is the gate that remains.
     """
     try:
         sensitivity_class_obj = available_classes(config).get(sensitivity_class)
@@ -207,5 +209,4 @@ def class_read_authorized(
         # A built-in class has no read policy (athenaeum#3304): nothing at the
         # class level limits the read; the location's own gate still decides.
         return True
-    policy_meta: dict[str, Any] = {"access": policy.access, "audience": list(policy.audience)}
-    return is_page_authorized(policy_meta, caller_audience)
+    return unrestricted or policy.access.strip().lower() == "open"

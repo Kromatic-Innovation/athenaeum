@@ -385,17 +385,6 @@ class TestReadByUid:
         assert MARKER in open_["body"]
         shut = json.loads(entity_read(tmp_path, "ref-0001", page_class="reference", config=cfg))
         assert shut["withheld"] is True and MARKER not in json.dumps(shut)
-        restricted = json.loads(
-            entity_read(
-                tmp_path,
-                "ref-0001",
-                page_class="reference",
-                include_excluded=True,
-                caller_audience={"team"},
-                config=cfg,
-            )
-        )
-        assert MARKER not in json.dumps(restricted)
         missing = json.loads(entity_read(tmp_path, "nope", page_class="reference", config=cfg))
         assert missing["ok"] is False
 

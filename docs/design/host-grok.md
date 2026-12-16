@@ -47,8 +47,8 @@ Each claim below was read at `origin/develop` 0d63b08c.
   `src/athenaeum/_cmd_serve.py:cmd_serve` builds the server with
   `athenaeum.mcp_server.create_server` and calls `server.run()` with no
   transport argument. There is no listener and no authentication.
-  `--audience` is an operator-pinned read filter, not an identity
-  ([security posture §2](security-posture.md)).
+  Reads are decided by the `access:` policy, not by a per-process pin
+  ([access](access.md)).
 - **Tools.** `create_server` registers 15 tools: `recall`, `read_entity`,
   `enumerate_entities`, `entity_schema`, `remember`, `raise_decision`,
   `resolve_question`, `resolve_merge`, `review_audit_item`, and read-only

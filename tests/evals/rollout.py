@@ -3118,12 +3118,12 @@ def _serve_read_entity(wiki_root: Path, tool_input: dict[str, Any]) -> str:
     it must be handed -- the same ``wiki_root.parent`` the server passes.
     :meth:`tests.evals.corpus.Corpus.materialize` guarantees that layout).
 
-    ``caller_audience``/``config`` are the real server's OTHER ``entity_read``
-    kwargs and are intentionally absent for the same reason
+    ``config`` is the real server's OTHER ``entity_read``
+    kwarg and is intentionally absent for the same reason
     :func:`run_pull_api`'s recall executor omits its own: this materialized
-    eval corpus has no scope-aware audience and no per-deployment config to
-    pass, so api mode measures the SAME read with those inputs at their
-    defaults, not a degraded one.
+    eval corpus has no per-deployment config to
+    pass, so api mode measures the SAME read with that input at its
+    default, not a degraded one.
 
     Never raises: a missing/unknown uid already returns ``entity_read``'s own
     JSON not-found message, and a non-string argument is coerced here rather
@@ -3821,11 +3821,11 @@ def run_pull_api(
         # threads to every other arm (CLI PULL's own ``--search-backend``
         # included) -- never a second, independently-defaulted value that
         # could silently diverge between modes (Quine review, item 9).
-        # ``indexed_roots``/``caller_audience``/``tool_use_id``/
+        # ``indexed_roots``/``tool_use_id``/
         # ``session_resolver`` are the real server's OTHER ``recall_search``
         # kwargs (see ``athenaeum.mcp_server.create_server``'s own ``recall``
         # closure) and are intentionally absent here: this materialized eval
-        # corpus has no scope-aware audience to pass, and there is no MCP
+        # corpus has no MCP
         # tool-use session for the resolver to key on -- api mode measures
         # the SAME retrieval call with those inputs at their defaults, not a
         # degraded one. ``config`` IS threaded (issue athenaeum#1761): an

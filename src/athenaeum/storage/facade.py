@@ -174,8 +174,6 @@ class RecallEngine(Protocol):
 _Hits = list[Any]
 _Names = list[str]
 
-#: Maps a caller to the role set a class ``read_policy`` is checked against; ``None`` is the owner.
-CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
 _OWNER_SYSTEM_CALLERS = OWNER_CALLERS
 #: System callers that are the pipeline (a scheduled job, the compile run): they read pointers
@@ -540,7 +538,7 @@ def open_store(
     cache_dir: Path | str | None = None,
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
-    caller_audience: CallerAudience | None = None,
+    class_read_policy_unrestricted: bool = False,
     seed_message: str | None = None,
     create_surfaces: bool = True,
     namespace_modes: Mapping[str, int] | None = None,
@@ -556,12 +554,12 @@ def open_store(
     ``(caller, location) -> bool``). *classifier* finds the spans of free text a
     rule acts on before a raw, queue, quarantine or page object is written; it
     defaults to :class:`athenaeum.sensitivity_routing.SensitivityClassifier` over
-    *config* when value routing is on (athenaeum#3239). *caller_audience* maps a
-    caller to the role set the vault join's class ``read_policy`` is checked against
-    (``None``: the owner, authorized for every class); the default is ``None`` for the
-    install's owner (``system:cli`` / ``hook`` / ``scheduled``) and the empty set for
-    anyone else, who then reads only a class marked ``access: open``
-    (athenaeum#3457).
+    *config* when value routing is on (athenaeum#3239). The vault join checks a
+    class's ``read_policy`` first: the install's owner (``system:cli`` / ``hook`` /
+    ``scheduled``) is authorized for every class, anyone else reads only a class marked
+    ``access: open`` (athenaeum#3457). *class_read_policy_unrestricted* ``True`` skips
+    that class check for every caller, for a server whose own access decision is the
+    gate.
 
     With *create*, *seed_message* makes the knowledge root's repository and its first
     commit in the one step (:meth:`GitBackend.open`); what happened is
@@ -584,7 +582,7 @@ def open_store(
         "cache_dir": cache_dir,
         "vault_read_allowed": vault_read_allowed,
         "classifier": classifier,
-        "caller_audience": caller_audience,
+        "class_read_policy_unrestricted": class_read_policy_unrestricted,
         "namespace_modes": namespace_modes,
     }
     history = resolve_storage_history(config)
@@ -672,7 +670,7 @@ def open_store(
             stamper=stamper,
             cache_dir=cache_dir,
             classifier=classifier,
-            caller_audience=caller_audience,
+            class_read_policy_unrestricted=class_read_policy_unrestricted,
             intake_roots=intake,
         )
         if store._screening.active and not has_raw_hold(root):
@@ -1027,7 +1025,7 @@ def _place_now(spelling: str) -> tuple[str, tuple[int, int] | None] | None:
     return os.path.join(reached, *remaining), (None if remaining else ident)
 
 
-_BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "caller_audience")
+_BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier")
 
 
 def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
@@ -1541,8 +1539,8 @@ class VaultSpace:
     ) -> str | None:
         """The value of one record, or ``None``.
 
-        The class's ``read_policy`` is always applied, for the caller's audience
-        (see ``open_store(caller_audience=...)``), then any *authorized* check
+        The class's ``read_policy`` is always applied (see
+        ``open_store(class_read_policy_unrestricted=...)``), then any *authorized* check
         (``class -> bool``) the caller adds; both run before any location is asked.
         A pipeline caller is refused alike. The value is returned as stored: text built
         from it for delivery goes through :meth:`resolve`, which marks it.
@@ -1666,13 +1664,13 @@ class StorageFacade:
         stamper: SourceStamper,
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
-        caller_audience: CallerAudience | None = None,
+        class_read_policy_unrestricted: bool = False,
         intake_roots: Sequence[_intake_roots.IntakeRoot] = (),
         detached: Path | None = None,
     ) -> None:
         self._config = config
         self._classifier = classifier
-        self._caller_audience = caller_audience
+        self._class_read_policy_unrestricted = class_read_policy_unrestricted
         self._rules = _screen.rules_configured(config)
         self._screening = RawScreening(config, knowledge_root, cache_dir=cache_dir)
         self._knowledge_root = knowledge_root
@@ -1806,20 +1804,18 @@ class StorageFacade:
         The same decision the legacy read makes
         (:func:`athenaeum.sensitivity_routing.class_read_authorized`). The install's
         owner (``system:cli`` / ``hook`` / ``scheduled``) is trusted for every class;
-        any other caller holds the audience ``caller_audience`` gives it, which is
-        none by default, so it reads only an ``access: open`` class or a built-in class
-        with no read policy (athenaeum#3304), where the vault grant then decides. Fails
-        closed.
+        any other caller reads only an ``access: open`` class or a built-in class with no
+        read policy (athenaeum#3304), where the vault grant then decides. Fails closed.
         """
-        audience: set[str] | None
-        if self._caller_audience is not None:
-            audience = self._caller_audience(caller)
-        elif caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS:
-            audience = None
-        else:
-            audience = set()
+        unrestricted = self._class_read_policy_unrestricted or (
+            caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS
+        )
         routing = importlib.import_module("athenaeum.sensitivity_routing")
-        return bool(routing.class_read_authorized(sensitivity_class, self._config, audience))
+        return bool(
+            routing.class_read_authorized(
+                sensitivity_class, self._config, unrestricted=unrestricted
+            )
+        )
 
     def _sensitive(self, location: str) -> bool:
         return self._locations[location].adapter.sensitive

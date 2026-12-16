@@ -56,7 +56,6 @@ EXCLUDED_CONFIG: dict[str, object] = {
 #: The surface class the `person` route reads its record under.
 PERSON_SURFACE = pii.surface_class_for_page_class("person", EXCLUDED_CONFIG)
 
-RESTRICTED = {"secondary"}
 
 
 def _write_page(
@@ -313,36 +312,6 @@ class TestPageClassToSurfaceClassMapping:
 class TestLayerOrdering:
     """A hit dropped by either Layer-C check gets NO excluded lookup at all."""
 
-    def test_unauthorized_hit_gets_no_hit_and_no_excluded_lookup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        knowledge = tmp_path / "knowledge"
-        # No `access:` -> a restricted caller is not authorized (fail-closed).
-        _write_page(knowledge / "wiki", "alex", name="Alex Widget")
-        _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-
-        def _explode(*args: object, **kwargs: object) -> list[Path]:
-            raise AssertionError(
-                "an unauthorized hit must never trigger an excluded-surface lookup"
-            )
-
-        monkeypatch.setattr(pii, "iter_contact_records", _explode)
-
-        result = recall_search(
-            knowledge / "wiki",
-            "widget",
-            config=EXCLUDED_CONFIG,
-            caller_audience=RESTRICTED,
-            with_pii=True,
-        )
-
-        assert "Alex Widget" not in result
-        assert "alex@example.org" not in result
 
     def test_non_recallable_hit_gets_no_hit_and_no_excluded_lookup(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -392,32 +361,6 @@ class TestLayerOrdering:
 
         assert "Alex Widget" not in result
         assert "alex@example.org" not in result
-
-    def test_authorized_restricted_caller_still_receives_the_join(
-        self, tmp_path: Path
-    ) -> None:
-        """The rule is entity_read's: survive the audience check, get values."""
-        knowledge = tmp_path / "knowledge"
-        _write_page(
-            knowledge / "wiki", "alex", name="Alex Widget", extra="access: open\n"
-        )
-        _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
-            "alex-contact.md",
-            uid="alex",
-            fields="emails:\n  - alex@example.org\n",
-        )
-
-        result = recall_search(
-            knowledge / "wiki",
-            "widget",
-            config=EXCLUDED_CONFIG,
-            caller_audience=RESTRICTED,
-            with_pii=True,
-        )
-
-        assert "Alex Widget" in result
-        assert "alex@example.org" in result
 
 
 class TestOneIndexPerCall:
@@ -564,24 +507,6 @@ class TestHandleShapedPathFieldParity:
         assert payload["contact_values"] == []
         assert "do_not_email" not in json.dumps(payload)
 
-    def test_unauthorized_caller_gets_no_match_and_no_leak(self, tmp_path: Path) -> None:
-        """A caller outside the page's audience never reaches the join at all
-        (D6 step 2, unchanged by this issue) — the new fields cannot leak
-        through a channel that was already fail-closed."""
-        knowledge = self._corpus_marked(tmp_path)
-
-        payload = json.loads(
-            recall_search(
-                knowledge / "wiki",
-                "alex@example.org",
-                config=EXCLUDED_CONFIG,
-                caller_audience=RESTRICTED,
-                with_pii=True,
-            )
-        )
-
-        assert payload["resolved"] is False
-        assert payload["contact_values"] == []
 
     def test_do_not_email_matches_read_entity_for_a_marked_record(
         self, tmp_path: Path

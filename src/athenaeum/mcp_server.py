@@ -23,28 +23,17 @@ caller already holds a uid. (The person-shaped ``read_person`` wrapper over
 ``read_entity`` was removed in athenaeum#888 once every known consumer had
 migrated.)
 
-Audience scoping (issue athenaeum#312, athenaeum#538). ``caller_audience`` is pinned ONCE at
-``create_server`` time (never a per-tool argument, so a restricted agent cannot
-widen its own scope) and governs the whole process:
-
-  - ``recall`` and every page-content-bearing LIST/READ tool
-    (``list_pending_questions`` / ``list_pending_merges`` /
-    ``list_pending_decisions`` / ``read_entity``) apply the
-    SAME fail-closed read predicate — a restricted caller sees only pending
-    items (or an entity page) whose source pages they are authorized to read,
-    so no tool returns page content ``recall`` would withhold. ``read_entity``
-    additionally never returns an excluded value for a page
-    it withholds (issues athenaeum#864, athenaeum#886). ``recall``'s
-    ``with_pii`` join runs strictly AFTER that predicate, so it can never be
-    used to probe whether a record exists behind a page the caller may not
-    read (issue athenaeum#885).
-  - The three human-decision-queue mutators (``resolve_question`` /
-    ``resolve_merge`` / ``review_audit_item``) fail closed for any restricted
-    (non-owner) caller — adjudicating the operator's contradiction/merge queue
-    is an owner-only action.
-  - ``remember`` is intentionally NOT audience-scoped: intake is write-only and
-    compiles through the normal read-time screening path (issue athenaeum#320). See
-    ``docs/design/security-posture.md``.
+Read access. What a caller may read is decided by the ``access:`` policy
+(``docs/guides/access-migration.md``), not by a per-page tag filter in this
+module. ``read_entity`` never returns an excluded value for a page it
+withholds (issues athenaeum#864, athenaeum#886), and ``recall``'s ``with_pii``
+join runs strictly AFTER the ``recallable`` drop, so it can never be used to
+probe whether a record exists behind a page the caller may not read (issue
+athenaeum#885). The three human-decision-queue mutators (``resolve_question`` /
+``resolve_merge`` / ``review_audit_item``) are acts: each call asks the access
+module, and no HTTP process registers them. ``remember`` compiles through the
+normal read-time screening path (issue athenaeum#320). See
+``docs/design/security-posture.md``.
 
 Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 """
@@ -90,11 +79,9 @@ from athenaeum.footnote_markers import INLINE_MARKER_RE, resolve_markers
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import (
     DEFAULT_SOURCE_TYPE,
-    OWNER_ONLY_ACCESS_LEVELS,
     SOURCE_TYPES,
     AmbiguousPageUidError,
     coerce_bucket,
-    is_page_authorized,
     parse_bucket,
     parse_frontmatter,
     parse_superseded_by,
@@ -113,7 +100,6 @@ from athenaeum.queue_text import (
     mark_question_items,
 )
 from athenaeum.recall_overflow import (
-    render_access_withheld_line,
     render_overflow_line,
     render_unmatched_names_line,
     unmatched_name_terms,
@@ -177,22 +163,15 @@ def _kill_switch_result() -> dict:
     }
 
 
-# Audience write-guard (issue athenaeum#538): the three human-decision-queue mutators
-# (resolve_question / resolve_merge / review_audit_item) adjudicate the
-# operator's contradiction/merge queue and are OWNER-ONLY. A restricted
-# (non-None caller_audience) process is refused fail-closed. ``remember`` is
-# deliberately NOT guarded here — intake is write-only and screened downstream.
-#
-# Since athenaeum#3295 these three are *acts*: besides the audience pin, each call
-# asks the access module (``_act_refusal`` in ``create_server``), which accepts
-# an act only from a local channel and only from an actor who holds the right.
-# No HTTP process registers them at all. ``set_capture_rule`` is the
-# ``manage-policy`` act on a local channel; over HTTP it stays registered and
-# only files a proposal (athenaeum#3691), so it performs no act there.
-_FORBIDDEN_MSG = (
-    "athenaeum: this decision-queue action is owner-only and is not available "
-    "to a restricted caller_audience (issue athenaeum#538)."
-)
+# The three human-decision-queue mutators (resolve_question / resolve_merge /
+# review_audit_item) adjudicate the operator's contradiction/merge queue. They
+# are *acts* (athenaeum#3295): each call asks the access module
+# (``_act_refusal`` in ``create_server``), which accepts an act only from a
+# local channel and only from an actor who holds the right. No HTTP process
+# registers them at all. ``set_capture_rule`` is the ``manage-policy`` act on a
+# local channel; over HTTP it stays registered and only files a proposal
+# (athenaeum#3691), so it performs no act there. ``remember`` is deliberately
+# NOT guarded here — intake is write-only and screened downstream.
 
 
 # OAuth scope guard (issue athenaeum#2384): under a configured
@@ -201,7 +180,7 @@ _FORBIDDEN_MSG = (
 # annotation at registration (see `_register_tool`), never from a second name
 # list that could drift from what `create_server` actually registers.
 #
-# Unlike the audience write-guard above this raises rather than returning a
+# Unlike the act refusal above this raises rather than returning a
 # structured refusal: a scope shortfall is an AUTHORIZATION failure on the
 # transport's own terms, and FastMCP's `InsufficientScopeError` turns it into
 # the RFC 6750 §3 `insufficient_scope` step-up naming exactly which scope to
@@ -340,15 +319,6 @@ def _invalid_apply_result(apply: str) -> dict:
         "deferred": False,
         "answer_file": None,
         "decision_id": None,
-    }
-
-
-def _forbidden_result() -> dict:
-    """Structured fail-closed refusal for the ``resolve_*`` tools (dict shape)."""
-    return {
-        "ok": False,
-        "error_code": "forbidden",
-        "message": _FORBIDDEN_MSG,
     }
 
 
@@ -544,7 +514,7 @@ class TransportDefaults:
     three scattered conditionals (issue athenaeum#2385).
 
     Nothing here is in any tool's input schema. These are server-construction
-    defaults, exactly like ``remote_policy`` and ``caller_audience``, so a
+    defaults, exactly like ``remote_policy``, so a
     client has nothing to pass that could change them — and ``tools/list`` is
     identical on both transports, which is the issue's "branch only the
     defaults, never the tool schema" constraint.
@@ -835,14 +805,6 @@ def _render_recall_overflow_line(withheld_by_type: dict[str, int], *, at_least: 
     return render_overflow_line(withheld_by_type, at_least=at_least)
 
 
-def _render_recall_access_withheld_line(count: int) -> str:
-    """Thin alias for :func:`athenaeum.recall_overflow.render_access_withheld_line`
-    (issue athenaeum#1967, AC2) -- see that function's docstring for what it
-    reports and why it is a count-only, no-breakdown line, distinct from
-    :func:`_render_recall_overflow_line`'s relevance-cap breadcrumb."""
-    return render_access_withheld_line(count)
-
-
 def active_tool_use_id() -> str | None:
     """This MCP request's ``claudecode/toolUseId``, or ``None`` (issue athenaeum#1541).
 
@@ -886,7 +848,6 @@ def recall_search(
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
-    caller_audience: set[str] | None = None,
     config: dict[str, object] | None = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -913,16 +874,11 @@ def recall_search(
             at build time (e.g. ``raw/auto-memory``). Used here to resolve
             hit filenames of the form ``<root_name>/<relpath>`` back to
             on-disk paths when rendering snippets.
-        caller_audience: Read-scope pin for a restricted caller (issue athenaeum#312).
-            ``None`` is the owner / default caller (no filtering). A non-None
-            set restricts results to pages the caller is authorized for; the
-            predicate is applied inside the backend query (Layer B) AND
-            re-checked against fresh on-disk frontmatter at render (Layer C).
         config: Resolved ``athenaeum.yaml`` config (issue athenaeum#532). Used to honor
             the storage-adapter ``recallable`` corpus policy: a hit whose entity
             class routes to a surface with ``recallable: false`` is dropped at
-            the render layer (Layer C), the same fresh-frontmatter re-check the
-            audience predicate uses. ``None`` (default) skips the check —
+            the render layer (Layer C), re-checked against fresh frontmatter.
+            ``None`` (default) skips the check —
             today's behavior — and is a no-op for the default configuration
             (every class maps to the all-true wiki surface).
         with_pii: Resolve each surviving hit's EXCLUDED fields and render them
@@ -935,16 +891,13 @@ def recall_search(
             predicate. It cannot widen the candidate set and cannot make an
             excluded page become a hit — excluded values are never indexed and
             are not searchable, only resolvable on a hit the corpus already
-            produced. It is applied AFTER the fail-closed audience drop and
-            AFTER the athenaeum#532 ``recallable`` drop, so a hit either of those
-            removes never triggers an excluded-surface lookup at all and a
-            restricted caller cannot use the flag to probe whether a record
-            exists for a page it may not read.
+            produced. It is applied AFTER the athenaeum#532 ``recallable`` drop,
+            so a hit that drop removes never triggers an excluded-surface
+            lookup at all and the flag cannot be used to probe whether a
+            record exists for a page the caller may not read.
 
             Authorization is deliberately unchanged: the rule is identical to
-            :func:`entity_read`'s — the audience check decides whether the hit
-            exists at all, and for a hit that survives it the flag yields
-            values. Who may SET the flag remains the deferred athenaeum#864
+            :func:`entity_read`'s. Who may SET the flag remains the deferred athenaeum#864
             question; this parameter neither widens nor narrows it.
         usage_classes: Restrict resolved excluded values to these usage classes
             (issue athenaeum#866), threaded to the join exactly as
@@ -1040,7 +993,6 @@ def recall_search(
         wiki_path.parent,
         wiki_path,
         query,
-        caller_audience=caller_audience,
         config=config,
         with_pii=with_pii,
         usage_classes=usage_classes,
@@ -1069,7 +1021,6 @@ def recall_search(
         search_backend,
         cache_dir,
         indexed_roots or [],
-        caller_audience,
         config,
         with_pii=with_pii,
         usage_classes=usage_classes,
@@ -1091,7 +1042,6 @@ def entity_read(
     page_class: str,
     include_excluded: bool = False,
     usage_classes: Collection[str] | None = None,
-    caller_audience: set[str] | None = None,
     config: dict[str, Any] | None = None,
     not_found_label: str = "entity",
     cache_dir: Path | None = None,
@@ -1104,12 +1054,8 @@ def entity_read(
     athenaeum#886) and the generalization of :func:`person_read`, which is now a
     thin wrapper over this function with the class fixed to ``person``.
 
-    It applies the SAME fail-closed audience predicate ``recall`` applies
-    (:func:`athenaeum.models.is_page_authorized`, re-checked against fresh
-    on-disk frontmatter) BEFORE assembling any excluded data — identically on
-    this generic path and on the person path, so a restricted caller can never
-    obtain via either tool what ``recall`` would withhold for the same page,
-    whichever one it calls.
+    It assembles excluded data only after the page is located by uid, and
+    identically on this generic path and on the person path.
 
     Args:
         store: The knowledge store, or the path of its root (the parent of ``wiki/``).
@@ -1127,9 +1073,6 @@ def entity_read(
             marker. Who may set it remains the deferred athenaeum#864 question.
         usage_classes: Restrict returned values to these usage classes
             (issue athenaeum#866). ``None`` returns every value.
-        caller_audience: Read-scope pin (issues athenaeum#312/#538). ``None`` is the
-            owner (no check). A non-None set is checked fail-closed against the
-            resolved page's fresh frontmatter.
         config: Resolved ``athenaeum.yaml``, threaded through so the excluded
             surface resolves per the operator's ``storage.mapping``.
         not_found_label: The noun used in the not-found message, so
@@ -1141,9 +1084,7 @@ def entity_read(
             — the filename fast path, then the persisted index, instead of a
             full :class:`~athenaeum.models.EntityIndex` scan. ``None`` (the
             default) keeps the full scan every pre-existing caller gets.
-            Gating (the audience check below) is unaffected either way: it
-            re-parses frontmatter fresh from disk regardless of how *uid* was
-            located.
+            Gating is unaffected either way.
         sensitive_reads: The serve-time sensitive-reads pin (issue
             athenaeum#2383), resolved by
             :func:`athenaeum.config.resolve_serve_sensitive_reads` and pinned
@@ -1158,8 +1099,7 @@ def entity_read(
 
     Returns:
         A JSON string: the module's fail-closed refusal shape
-        (:func:`_forbidden_result`) for an unauthorized restricted caller, a
-        ``{"ok": False, "error": ...}`` message for an unknown uid, or
+        a ``{"ok": False, "error": ...}`` message for an unknown uid, or
         :meth:`athenaeum.pii.EntityRead.to_dict` -- plus, when
         *sensitive_reads* is ``False``, a ``sensitive_reads_withheld`` key
         naming the reason (:data:`SENSITIVE_READS_WITHHELD_REASON`) so a
@@ -1225,24 +1165,6 @@ def entity_read(
             {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
         )
 
-    # Fail-closed audience check BEFORE any excluded data is assembled (issue
-    # athenaeum#864's "must NEVER receive contact values" requirement) — mirrors
-    # `_recall_via_backend`'s Layer C re-check against fresh on-disk
-    # frontmatter rather than trusting a cached/stale value.
-    if caller_audience is not None and _vault_read:
-        # A restricted caller never reaches a vault page: the audience check
-        # needs the page's own frontmatter, which this path does not read.
-        return json.dumps(_forbidden_result(), indent=2)
-    if caller_audience is not None:
-        assert page_path is not None
-        try:
-            text = _read_page_text(page_path)
-        except _PAGE_READ_ERRORS:
-            return json.dumps(_forbidden_result(), indent=2)
-        meta, _ = parse_frontmatter(text)
-        if not is_page_authorized(meta, caller_audience):
-            return json.dumps(_forbidden_result(), indent=2)
-
     surface_class = pii.surface_class_for_page_class(page_class, config)
     if include_excluded and sensitive_reads and vault_read_allowed is not None:
         # athenaeum#3176: a served process asks, per vault, whether this
@@ -1287,19 +1209,10 @@ def entity_read(
     elif include_excluded and isinstance(payload.get("body"), str):
         # athenaeum#3163: the same flag resolves routed-value pointers in the
         # body, under the class's own read_policy.
-        # athenaeum#3524: the one seam. A server pinned to an audience narrows the class
-        # policy further here; the store's own decision (policy, vault grant, audit) is
+        # athenaeum#3524: the one seam. The store's own decision (policy, vault grant, audit) is
         # applied to every pointer.
-        from athenaeum.sensitivity_routing import class_read_authorized
-
-        pinned = caller_audience
         payload["body"] = facade_for(knowledge_path, store_config).vault.resolve(
-            payload["body"],
-            authorized=(
-                None
-                if pinned is None
-                else lambda cls: class_read_authorized(cls, config, pinned)
-            ),
+            payload["body"]
         )
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
@@ -1482,7 +1395,7 @@ class _LinkNameIndex:
         #: Full-frontmatter memo (issue athenaeum#2538), keyed and resolved the
         #: SAME lazy way :meth:`name_for` always has -- :meth:`meta_for` is
         #: what the Parent/Sub-pages relation lines use (they need the
-        #: target's `audience`/`type` for the audience/policy filter, not
+        #: target's `type` for the policy filter, not
         #: just its `name`), and :meth:`name_for` is now a thin projection of
         #: it so a uid both call sites touch is read from disk once, not
         #: twice.
@@ -1589,23 +1502,20 @@ def _render_outbound_links(uids: list[str], names: "_LinkNameIndex") -> str:
 def _relation_target_visible(
     meta: dict[str, object] | None,
     *,
-    caller_audience: set[str] | None,
     enforce_recallable: bool,
     config: dict[str, object] | None,
 ) -> bool:
     """True iff a relation target (a hit's parent, or one of its children)
-    passes the SAME audience and policy filter the hit itself passed
+    passes the SAME policy filter the hit itself passed
     through (issue athenaeum#2538 AC3) -- an unresolved target (``None``)
-    is never visible. Deliberately the exact two checks the main hit loop
-    in :func:`_recall_via_backend` applies, in the same order, so a sub-page
+    is never visible. Deliberately the check the main hit loop
+    in :func:`_recall_via_backend` applies, so a sub-page
     the caller may not see is neither named nor counted: this predicate is
     called BEFORE the Sub-pages line's remainder count is computed, never
     after, which is what keeps the count from leaking a restricted page's
     existence.
     """
     if meta is None:
-        return False
-    if caller_audience is not None and not is_page_authorized(meta, caller_audience):
         return False
     if enforce_recallable:
         page_type = str(meta.get("type") or "")
@@ -1618,7 +1528,6 @@ def _render_relation_lines(
     fm: dict[str, object],
     *,
     names: "_LinkNameIndex",
-    caller_audience: set[str] | None,
     enforce_recallable: bool,
     config: dict[str, object] | None,
     sub_pages_cap: int,
@@ -1635,7 +1544,7 @@ def _render_relation_lines(
     all). A hit that DOES carry a relation resolves each target via
     *names* (:meth:`_LinkNameIndex.meta_for`), the SAME per-call lazy index
     the ``**Links:**`` line already uses and already memoizes, then applies
-    :func:`_relation_target_visible` -- the hit's own audience/policy filter
+    :func:`_relation_target_visible` -- the hit's own policy filter
     -- before the target is named OR counted (AC3).
 
     Ranking and the hit set are untouched -- this function only renders two
@@ -1652,7 +1561,6 @@ def _render_relation_lines(
         parent_meta = names.meta_for(rel.parent.uid)
         if _relation_target_visible(
             parent_meta,
-            caller_audience=caller_audience,
             enforce_recallable=enforce_recallable,
             config=config,
         ):
@@ -1667,7 +1575,6 @@ def _render_relation_lines(
             child_meta = names.meta_for(child.uid)
             if _relation_target_visible(
                 child_meta,
-                caller_audience=caller_audience,
                 enforce_recallable=enforce_recallable,
                 config=config,
             ):
@@ -2209,7 +2116,6 @@ def _recall_via_backend(
     backend_name: str,
     cache_dir: Path | None,
     indexed_roots: Sequence[IndexedRoot],
-    caller_audience: set[str] | None = None,
     config: dict[str, object] | None = None,
     *,
     wiki_root: storage.LegacyWikiRoot = None,
@@ -2225,7 +2131,7 @@ def _recall_via_backend(
 ) -> str:
     """Delegate recall to a registered search backend, then format results.
 
-    **How ``with_pii`` layers with audience scoping (issues athenaeum#312/#538).**
+    **How ``with_pii`` layers with the read filters.**
     The three existing layers are untouched and the flag touches only the third:
 
     - **Layer A (index build)** — untouched. Excluded surfaces are kept out of
@@ -2237,11 +2143,10 @@ def _recall_via_backend(
       already produced.
     - **Layer B (in-query predicate)** — untouched. ``with_pii`` is not a
       search-time predicate and never widens the candidate set.
-    - **Layer C (render, here)** — where the join happens, strictly AFTER (1)
-      the ``readable``/:func:`is_page_authorized` fail-closed drop and (2) the
-      athenaeum#532 ``recallable`` drop. A hit dropped by either never triggers an
-      excluded-surface lookup, so a restricted caller cannot use the flag to
-      probe the existence of a record on a page it may not read.
+    - **Layer C (render, here)** — where the join happens, strictly AFTER
+      the athenaeum#532 ``recallable`` drop. A hit dropped by it never triggers an
+      excluded-surface lookup, so the flag cannot be used to probe the
+      existence of a record on a page the caller may not read.
 
     ``history`` (issue athenaeum#904, AC5): the explicit, conservative opt-in
     signal for "this query is asking for history, not the current state" —
@@ -2304,7 +2209,6 @@ def _recall_via_backend(
             effective_cache,
             n=window,
             wiki_root=wiki_path,
-            caller_audience=caller_audience,
             type_filter=type_filter,
         )
     except NotImplementedError as exc:
@@ -2339,7 +2243,6 @@ def _recall_via_backend(
             query,
             backend_name=backend_name,
             top_k=window,
-            caller_audience=caller_audience,
             type_filter=type_filter,
         )
         if off_corpus_result is not None:
@@ -2371,9 +2274,7 @@ def _recall_via_backend(
         # process; a one-shot CLI is unaffected (it resolves once either way).
         known_names = {
             c.name
-            for c in resolve_entity_classes_cached(
-                wiki_path, caller_audience=caller_audience
-            )
+            for c in resolve_entity_classes_cached(wiki_path)
         }
         unrecognized = [t for t in normalized_types if t not in known_names]
         if unrecognized:
@@ -2465,7 +2366,6 @@ def _recall_via_backend(
                     effective_cache,
                     n=window,
                     wiki_root=wiki_path,
-                    caller_audience=caller_audience,
                     type_filter=type_filter,
                 )
                 # Issue athenaeum#1789 cross-lane regression (tracked against
@@ -2485,7 +2385,6 @@ def _recall_via_backend(
                     effective_cache,
                     n=window,
                     wiki_root=wiki_path,
-                    caller_audience=caller_audience,
                     type_filter=type_filter,
                     metadata_only=True,
                 )
@@ -2526,39 +2425,35 @@ def _recall_via_backend(
     # page must be reachable BY NAME in default recall even when every
     # backend above ranked it arbitrarily far past `top_k` (AC1 traced the
     # omission to the ranking layer, not to any filter -- see
-    # `find_personal_page_by_exact_name`'s docstring). Scoped to the
-    # owner/default caller ONLY (`caller_audience is None`) -- a restricted
-    # caller's reachability for an `access: personal` page is unchanged,
-    # still governed solely by an explicit `audience:` grant. Prepending
+    # `find_personal_page_by_exact_name`'s docstring). Prepending
     # (rather than appending) guarantees survival through the relevance cap
     # below regardless of where the real ranking buried it; declining the
     # rescue when an explicit `type=` filter would be violated keeps this
     # from surprising a caller who deliberately narrowed by type.
-    if caller_audience is None:
-        personal_rescue = find_personal_page_by_exact_name(query, effective_cache, wiki_path)
-        if personal_rescue is not None:
-            rescue_filename, rescue_name, rescue_type = personal_rescue
-            type_ok = normalized_types is None or (
-                rescue_type is not None and rescue_type in normalized_types
-            )
-            # ``hits`` here is the WINDOW-wide fetch (``window =
-            # max(top_k, _HYBRID_CANDIDATE_POOL)``), not the ``top_k``-wide
-            # rendered slice — a buried personal page is typically already
-            # IN this list, just past index ``top_k``, where the relevance
-            # cap below would still drop it. Dedup-then-prepend handles both
-            # shapes: entirely absent from the window, or present but
-            # buried past ``top_k``.
-            existing_index = next(
-                (i for i, h in enumerate(hits) if h[0] == rescue_filename), None
-            )
-            needs_rescue = type_ok and (existing_index is None or existing_index >= top_k)
-            if needs_rescue:
-                if existing_index is not None:
-                    rescue_score = hits[existing_index][2]
-                    hits = [h for i, h in enumerate(hits) if i != existing_index]
-                else:
-                    rescue_score = hits[0][2] if hits else 0.0
-                hits = [(rescue_filename, rescue_name, rescue_score), *hits]
+    personal_rescue = find_personal_page_by_exact_name(query, effective_cache, wiki_path)
+    if personal_rescue is not None:
+        rescue_filename, rescue_name, rescue_type = personal_rescue
+        type_ok = normalized_types is None or (
+            rescue_type is not None and rescue_type in normalized_types
+        )
+        # ``hits`` here is the WINDOW-wide fetch (``window =
+        # max(top_k, _HYBRID_CANDIDATE_POOL)``), not the ``top_k``-wide
+        # rendered slice — a buried personal page is typically already
+        # IN this list, just past index ``top_k``, where the relevance
+        # cap below would still drop it. Dedup-then-prepend handles both
+        # shapes: entirely absent from the window, or present but
+        # buried past ``top_k``.
+        existing_index = next(
+            (i for i, h in enumerate(hits) if h[0] == rescue_filename), None
+        )
+        needs_rescue = type_ok and (existing_index is None or existing_index >= top_k)
+        if needs_rescue:
+            if existing_index is not None:
+                rescue_score = hits[existing_index][2]
+                hits = [h for i, h in enumerate(hits) if i != existing_index]
+            else:
+                rescue_score = hits[0][2] if hits else 0.0
+            hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
     hits = _drop_vanished_hits(
         hits, wiki_path, indexed_roots, off_corpus_root=off_corpus_root
@@ -2676,11 +2571,10 @@ def _recall_via_backend(
     # not a per-page property.
     _sub_pages_cap = resolve_recall_sub_pages_cap(config)
 
-    # Render each hit, applying Layer C (issue athenaeum#312): re-check the FRESH
-    # on-disk frontmatter for a restricted caller so a stale index (a page
-    # whose audience changed since the last rebuild) cannot leak a forbidden
-    # page's title, tags, snippet, OR body. Rendered blocks are collected
-    # first so the "Found N" header counts only the authorized hits.
+    # Render each hit, applying Layer C: re-check the FRESH on-disk
+    # frontmatter so a stale index cannot leak a withheld page's title, tags,
+    # snippet, OR body. Rendered blocks are collected first so the "Found N"
+    # header counts only the rendered hits.
     # Issue athenaeum#718: rows are collected here first (block text + the
     # tier + rendered-block token cost) rather than appended straight into
     # `blocks`/`_pushed_hits`, so an `unprompted=True` call can supersession-
@@ -2689,12 +2583,6 @@ def _recall_via_backend(
     # collected here survives unchanged, in the same order — byte-identical
     # to this issue not existing.
     _rows: list[_RecallRow] = []
-    # Issue athenaeum#1967 (AC2): tally of Layer-C audience drops below, for
-    # the access-withheld breadcrumb appended at the end of this function.
-    # Derived from the ACTUAL per-hit drop below (never a second guess at
-    # the filter) and stays 0 (no line rendered) for the owner, who never
-    # reaches that branch.
-    _withheld_access_count = 0
     # Issue athenaeum#885: ONE index per surface class for the WHOLE call, shared
     # across all top_k hits — never one scan per hit. Keyed by surface class
     # because different hits can map to different excluded surfaces. Each index
@@ -2727,14 +2615,6 @@ def _recall_via_backend(
                 readable = True
             except _PAGE_READ_ERRORS:
                 pass
-
-        # Layer C fail-closed: for a restricted caller, drop the hit unless the
-        # fresh frontmatter authorizes it. If we couldn't read the file we
-        # cannot verify, so withhold. Owner (caller_audience=None) is unaffected.
-        if caller_audience is not None:
-            if not readable or not is_page_authorized(fm, caller_audience):
-                _withheld_access_count += 1
-                continue
 
         # Issue athenaeum#532 (H4): honor the storage-adapter ``recallable`` corpus
         # policy at the same render layer. A hit whose entity class routes to a
@@ -2805,12 +2685,11 @@ def _recall_via_backend(
         # a hit on a parent names its sub-pages (capped, with a remainder
         # count). Reads the relation only through `fm` (already in memory)
         # -- zero extra file reads for a hit with no relation at all (AC6).
-        # Both lines pass through the SAME audience/policy filter the hit
+        # Both lines pass through the SAME policy filter the hit
         # itself just passed (AC3).
         relation_block, _relation_uids = _render_relation_lines(
             fm,
             names=link_names,
-            caller_audience=caller_audience,
             enforce_recallable=enforce_recallable,
             config=config,
             sub_pages_cap=_sub_pages_cap,
@@ -2937,13 +2816,6 @@ def _recall_via_backend(
     _pushed_hits: list[tuple[str, dict[str, object], int]] = [row.pushed_hit for row in _rows]
     if not blocks:
         _no_match = f"No wiki pages matched query: {query!r}{unrecognized_note}"
-        # Issue athenaeum#1967 (AC2): even an otherwise-empty result must
-        # distinguish "withheld" from "a genuine miss" — this is the exact
-        # shape the operator's ruling calls out ("a short result list is
-        # distinguishable from a miss").
-        _access_line = _render_recall_access_withheld_line(_withheld_access_count)
-        if _access_line:
-            _no_match = f"{_no_match}\n\n{_access_line}"
         return _no_match
 
     parts: list[str] = [f"Found {len(blocks)} matching pages:\n"]
@@ -3009,13 +2881,6 @@ def _recall_via_backend(
     result = "\n".join(parts) + unrecognized_note
     if _overflow_line:
         result = f"{result}\n\n{_overflow_line}"
-    # Issue athenaeum#1967 (AC2): the access-withheld breadcrumb, sibling to
-    # the relevance-cap breadcrumb above but for a different removal reason
-    # (a restricted caller's Layer-C audience drop) -- see
-    # `_render_recall_access_withheld_line`'s docstring.
-    _access_line = _render_recall_access_withheld_line(_withheld_access_count)
-    if _access_line:
-        result = f"{result}\n\n{_access_line}"
     # Issue athenaeum#3033: say so, once, when the query names something no
     # shown page mentions -- the abstention case, where the agent otherwise
     # re-searches the full name, the surname and the given name before it
@@ -3177,7 +3042,6 @@ def remember_write(
     stamp_env_provenance: bool = True,
     explicit_request: bool = False,
     audit_transport: str = "stdio",
-    pinned_audience: set[str] | None = None,
     config: dict | None = None,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
@@ -3295,16 +3159,6 @@ def remember_write(
             never dropped by a ``never`` rule.
         audit_transport: Client transport (``stdio`` / ``http``) recorded in
             the override audit record. This function does not branch on it.
-        pinned_audience: The caller's server-side pinned read audience
-            (athenaeum#2779). When non-empty, the written raw is stamped
-            ``audience: [<roles>]`` — REPLACING any ``audience:`` in *content*
-            and dropping a caller-written ``access: open`` — so a restricted
-            caller can recall its own write. A note whose ``access:`` is
-            ``internal``/``confidential``/``personal`` (from intake screening
-            or the note itself) is not stamped and stays owner-only.
-            ``None`` (default) stamps nothing. Never a tool argument: the MCP
-            ``remember`` tool passes the server's pin, under
-            ``--transport http`` only.
 
     Value routing / discard (athenaeum#3175): after the access-label screen and
     before the raw is written, the body and the declared frontmatter fields are
@@ -3488,8 +3342,6 @@ def remember_write(
         field_sources_map,
         extras,
         screened_access=screened_access,
-        pinned_audience=pinned_audience,
-        replaced=replaced_notes,
     )
     if wiki_path is not None:
         override_error = _audit_relevance_override(wiki_path, final_content, audit_transport)
@@ -3563,20 +3415,12 @@ def _audit_relevance_override(
     return None
 
 
-def _audience_roles(value: object) -> set[str]:
-    """The role names a frontmatter ``audience:`` value (list or scalar) carries."""
-    items = value if isinstance(value, (list, tuple, set)) else [value]
-    return {str(i).strip() for i in items if str(i).strip()}
-
-
 def _inject_provenance_frontmatter(
     content: str,
     wiki_source: str | dict | None,
     field_sources_map: dict | None,
     extras: dict | None = None,
     screened_access: str | None = None,
-    pinned_audience: set[str] | None = None,
-    replaced: list[str] | None = None,
 ) -> str:
     """Stamp ``source`` / ``field_sources`` / channel-split extras into frontmatter.
 
@@ -3590,12 +3434,6 @@ def _inject_provenance_frontmatter(
     / ``on_behalf_of`` / ``asserter``) — the on-disk names the read-side
     parsers (``models.parse_asserter`` etc.) look for.
 
-    When the server-side *pinned_audience* replaces or drops caller-written
-    ``audience:`` / ``access: open`` (athenaeum#2922), each change is logged at
-    info level and appended to *replaced* (when given) as a sentence the
-    ``remember`` reply surfaces, so the caller can tell their frontmatter was
-    not honoured. A caller ``audience:`` equal to the pin is not a change.
-
     No-op when all inputs are absent — used for ``sources=None`` after
     the default-inferred-source path has supplied ``wiki_source``.
     """
@@ -3604,7 +3442,6 @@ def _inject_provenance_frontmatter(
         and field_sources_map is None
         and not extras
         and not screened_access
-        and not pinned_audience
     ):
         return content
 
@@ -3627,49 +3464,6 @@ def _inject_provenance_frontmatter(
         existing_access = meta.get("access")
         existing = existing_access if isinstance(existing_access, str) else ""
         meta["access"] = more_restrictive(existing, screened_access)
-    if pinned_audience:
-        # athenaeum#2779: the server-side pin is authoritative. Overwrite (never
-        # merge with) a caller-written `audience:`, and drop `access: open`,
-        # which would make the note world-readable and so widen the stamp.
-        access_value = meta.get("access")
-        access_level = (
-            access_value.strip().lower() if isinstance(access_value, str) else ""
-        )
-        changes: list[str] = []
-        if access_level == "open":
-            del meta["access"]
-            access_level = ""
-            changes.append(
-                "the note's own `access: open` was dropped, because a remote save "
-                "is never world-readable"
-            )
-        if access_level in OWNER_ONLY_ACCESS_LEVELS:
-            # Same set ``models.effective_audience`` treats as owner-only; a
-            # remote ``remember`` never widens it (athenaeum#2779, athenaeum#2924).
-            # A restrictive `access:` (set by intake screening, or written in
-            # the note itself) is owner-only, and an `audience:` grant is the
-            # one thing that would open it to a role. Fail closed: stamp
-            # nothing, and drop any caller-written grant too.
-            if "audience" in meta:
-                changes.append(
-                    "the note's own `audience:` was dropped, because its `access:` "
-                    "is restricted and the note stays owner-only"
-                )
-            meta.pop("audience", None)
-        else:
-            stamp = sorted(pinned_audience)
-            written = meta.get("audience")
-            if written is not None and _audience_roles(written) != set(stamp):
-                changes.append(
-                    "the note's own `audience:` was replaced by the server's "
-                    "pinned audience"
-                )
-            meta["audience"] = stamp
-        for change in changes:
-            log.info("remember: %s", change)
-            if replaced is not None:
-                replaced.append(change[0].upper() + change[1:] + ".")
-
     if has_frontmatter:
         return render_frontmatter(meta) + body
     # No prior frontmatter — prepend a fresh block. Preserve a blank
@@ -3723,9 +3517,9 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
         line; a hit on a parent page renders a ``**Sub-pages:** uid — Name,
         ...`` line, capped at a configurable number with a count of the
         remainder. Both lines pass through the same
-        audience and policy filter as the hit itself — a sub-page you are
-        not authorized to see is named on neither line and never counted in
-        the remainder. A uid already named on one of these two lines is not
+        policy filter as the hit itself — a sub-page that filter withholds is
+        named on neither line and never counted in the remainder. A uid
+        already named on one of these two lines is not
         repeated on ``**Links:**``. Neither line changes which pages are
         returned or their order — a sub-page is never pulled into the
         result set on its own. Sub-pages created by a split
@@ -3750,7 +3544,7 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 It cannot widen what you can see. Sensitive values are never
                 indexed and are not searchable — the flag attaches a record to
                 a hit the corpus already produced and already authorized, after
-                every audience and policy filter. A field you do not receive
+                every policy filter. A field you do not receive
                 comes back as a redaction marker naming the field and how many
                 values exist, never as silence.
             history: Opt into a HISTORY query — set this when
@@ -3921,10 +3715,6 @@ def read_entity_tool_docstring() -> str:
         ``include_sensitive=True``, the actual values are included, read from
         whichever surface the class resolves to; this tool never constructs
         that path itself.
-
-        Same fail-closed audience scoping as ``recall``: a restricted caller
-        never receives page content, or
-        any excluded value, for a page it is not authorized to read.
 
         The result's ``footnotes`` map resolves every
         footnote label defined on the page to the source string its
@@ -4099,7 +3889,6 @@ def create_server(
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
-    caller_audience: set[str] | None = None,
     screening: dict | None = None,
     remote_policy: RemotePolicy | None = None,
     serve_auth: ServeAuth | None = None,
@@ -4119,27 +3908,6 @@ def create_server(
         indexed_roots: Additional intake roots that were indexed alongside
             the wiki. Passed through to :func:`recall_search` so raw
             intake hits resolve to their on-disk path.
-        caller_audience: Read-scope pin for this server process (issue athenaeum#312,
-            extended to every tool in athenaeum#538). ``None`` (the default) is the
-            owner: every tool behaves as it always has, preserving single-user
-            behavior. A non-None role set is a RESTRICTED caller and governs the
-            whole process, not just ``recall``:
-
-            - Reads: ``recall`` AND the page-content-bearing list/read tools
-              (``list_pending_questions`` / ``list_pending_merges`` /
-              ``list_pending_decisions`` / ``read_entity``) apply the same
-              fail-closed predicate, so a restricted caller cannot route
-              around ``recall`` by asking a different tool for the same
-              bytes — ``read_entity`` never returns an excluded value for a
-              page it withholds (issue athenaeum#864).
-            - Writes: the three human-decision-queue mutators
-              (``resolve_question`` / ``resolve_merge`` / ``review_audit_item``)
-              fail closed — adjudicating the operator's queue is owner-only.
-              ``remember`` stays open (intake is screened downstream, athenaeum#320).
-
-            Pinned HERE by the operator's ``athenaeum serve`` invocation — it is
-            deliberately NOT a per-tool argument, so a restricted agent cannot
-            widen its own scope by passing a different audience.
         screening: Resolved intake-screening config (issue athenaeum#320) from
             :func:`athenaeum.config.resolve_screening`. ``None`` (default) =
             no screening — every ``remember`` write is unclassified, preserving
@@ -4153,7 +3921,7 @@ def create_server(
             (default) is every pre-athenaeum#2383 install: the full tool set
             is registered and ``include_sensitive`` behaves exactly
             as before. A non-``None`` policy pins two things for the life of
-            this process, next to *caller_audience* and *screening* and for
+            this process, next to *screening* and for
             the identical reason -- so a remote caller cannot widen its own
             surface:
 
@@ -4187,7 +3955,7 @@ def create_server(
             makes this process an OAuth 2.1 **resource server** — it verifies
             tokens an external authorization server issued and never issues
             one — and pins three things for the life of the process, next to
-            *caller_audience*, *screening* and *remote_policy* and for the
+            *screening* and *remote_policy* and for the
             identical reason (so a remote caller cannot widen its own
             surface):
 
@@ -4200,9 +3968,8 @@ def create_server(
               and what the ``WWW-Authenticate`` challenge points at. It is
               NEVER read back from a token claim or a request parameter, so a
               token presenting an audience-like claim that names something
-              broader is still served this pin — and *caller_audience*, the
-              read scope that actually governs what ``recall`` returns, is
-              likewise untouched by any claim.
+              broader is still served this pin — and what ``recall`` returns
+              is likewise untouched by any claim.
             - **The identity allowlist and the scope split.** A verified
               token whose ``sub`` (or issuer-verified ``email``) is not in
               ``serve.auth.allowed_identities`` is refused with the same 401
@@ -4271,8 +4038,7 @@ def create_server(
     # server switch (``serve_auth``): off, every vault read is allowed, as this
     # server builds no per-vault gate there; on, each vault read is one decision of
     # the store's authorizer and one ``access_audit`` row, for the caller's own
-    # principal (athenaeum#3524: there is no second gate). The pinned audience is
-    # the one every request is read under, as the class read policy is applied.
+    # principal (athenaeum#3524: there is no second gate).
     # ``facade_for`` / ``content_reader_for`` then return this live store. Held on
     # the server object below so it outlives this call.
     _knowledge_root = wiki_path.parent
@@ -4296,7 +4062,9 @@ def create_server(
             cache_dir=cache_dir,
         ),
         vault_read_allowed=_server_vault_read,
-        caller_audience=lambda _request: caller_audience,
+        # The server's own access decision is the only gate here, as it was when no
+        # audience was pinned.
+        class_read_policy_unrestricted=True,
     )
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
@@ -4337,10 +4105,10 @@ def create_server(
         """This deployment's resolved classes — the DEFERRED corpus scan.
 
         Never called during ``create_server``; only from a tool body. Memoized
-        per (wiki_root, caller_audience) for the life of the process, so the
+        per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        return resolve_entity_classes_cached(wiki_path, caller_audience=caller_audience)
+        return resolve_entity_classes_cached(wiki_path)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
@@ -4714,22 +4482,18 @@ def create_server(
     # `oidc` is only ever asked about the access token FastMCP's verifier
     # returned for the request; a token that failed verification leaves
     # `get_access_token()` empty, so no provider sees its claims.
-    from athenaeum.identity_provider import (
-        get_identity_provider,
-        request_principal,
-        startup_provider_name,
-    )
-
-    _identity_provider_name = startup_provider_name(
+    _identity_provider_name = _access.startup_provider_name(
         resource_server=serve_auth is not None, config=_store_config
     )
-    _identity_provider = get_identity_provider(_identity_provider_name)
+    _identity_provider = _access.get_identity_provider(_identity_provider_name)
+    # Bound here, once per server, as the import it replaces was.
+    _request_principal = _access.request_principal
 
     def _resolve_principal() -> tuple[str, ...] | None:
         from fastmcp.server.dependencies import get_access_token
 
-        access = get_access_token() if serve_auth is not None else None
-        return request_principal(_identity_provider, access, config=_store_config)
+        token = get_access_token() if serve_auth is not None else None
+        return _request_principal(_identity_provider, token, config=_store_config)
 
     def _current_principal() -> tuple[str, ...] | None:
         """The identity key of the request being served, or ``None``.
@@ -4878,17 +4642,14 @@ def create_server(
             return _access.context.http(None, None, verified=False)
         return _access.context.stdio(None)
 
-    def _act_refusal(tool: str, *, audience_pinned: bool = True) -> tuple[dict | None, dict | None]:
+    def _act_refusal(tool: str) -> tuple[dict | None, dict | None]:
         """``(refusal, attribution)`` for the act *tool* (athenaeum#3295).
 
-        A restricted ``caller_audience`` process is refused as before. Otherwise
-        the access module decides: the actor must hold the tool's right and
+        The access module decides: the actor must hold the tool's right and
         arrive by a local channel (never HTTP). ``attribution`` is the recorded
         actor to write on the answer, or ``None`` on a single-user install,
         whose answer files stay as they were.
         """
-        if audience_pinned and caller_audience is not None:
-            return _forbidden_result(), None
         verdict = _access.acts.authorize(
             tool,
             _act_caller(),
@@ -5000,7 +4761,6 @@ def create_server(
             search_backend=search_backend,
             cache_dir=cache_dir,
             indexed_roots=live_indexed_roots,
-            caller_audience=caller_audience,
             config=config,
             with_pii=False if withheld else include_sensitive_value,
             history=history,
@@ -5195,19 +4955,15 @@ def create_server(
             (applied only; false when the rule was already the last rule),
             `rule`, `message`, and `proposal_id` (proposed only). On failure
             `ok` is false with `error_code` (`invalid_rule`, or `forbidden`
-            for a restricted caller) and `message` naming what was wrong;
+            when the act is not permitted) and `message` naming what was wrong;
             nothing is written.
         """
-        # Policy is an owner decision; a restricted (delegated) caller neither
-        # edits nor proposes.
-        if caller_audience is not None:
-            return _forbidden_result()
         # Over HTTP this tool performs no act: it only files a proposal that a local
         # operator later approves (athenaeum#3691). Applying a rule is the
         # `manage-policy` act (athenaeum#3295), accepted only from a local channel.
         over_http = transport == "http" or _act_caller().channel == "http"
         if not over_http:
-            refusal, _recorded = _act_refusal("set_capture_rule", audience_pinned=False)
+            refusal, _recorded = _act_refusal("set_capture_rule")
             if refusal is not None:
                 return refusal
 
@@ -5324,7 +5080,6 @@ def create_server(
                 cursor=cursor,
                 fields=fields or [],
                 with_pii=False if withheld else include_sensitive_value,
-                caller_audience=caller_audience,
                 indexed_roots=indexed_roots,
                 config=config,
                 known_classes=_enumerate_known_classes(),
@@ -5533,12 +5288,6 @@ def create_server(
             stamp_env_provenance=_transport_defaults.env_session_attribution,
             explicit_request=explicit_request,
             audit_transport="http" if transport == "http" else "stdio",
-            # athenaeum#2779: a remote write is stamped with the server-side
-            # pin so the caller's own audience can recall it. Stdio and an
-            # owner (unpinned) server stamp nothing.
-            pinned_audience=(
-                caller_audience if transport == "http" and caller_audience else None
-            ),
             config=config if config is not None else load_config(wiki_path.parent),
             knowledge_root=wiki_path.parent,
         )
@@ -5628,11 +5377,7 @@ def create_server(
             limit = resolve_decisions_page_limit(config)
 
         pending_path = wiki_path / "_pending_questions.md"
-        all_items = list_unanswered(
-            pending_path,
-            caller_audience=caller_audience,
-            knowledge_root=wiki_path.parent,
-        )
+        all_items = list_unanswered(pending_path)
         page = paginate(all_items, offset=offset, limit=limit)
         return {**page, "items": mark_question_items(page["items"])}
 
@@ -5875,14 +5620,11 @@ def create_server(
 
         Deliberately NOT owner-gated: unlike ``resolve_question`` /
         ``resolve_merge`` / ``review_audit_item`` (which ADJUDICATE an
-        existing queue item and are owner-only per issue athenaeum#538), this tool
+        existing queue item and are acts), this tool
         only ever ADDS a new item — the same category of action as
-        ``remember``, which is intentionally left open to a restricted
-        ``caller_audience`` because intake is write-only and screened
-        downstream (see ``_FORBIDDEN_MSG`` above and
-        ``TestWriteGuards.test_remember_stays_open_for_restricted_caller``).
-        A delegated (restricted) agent is exactly the caller this tool exists
-        for — gating it owner-only would defeat the tool's own purpose.
+        ``remember``, because intake is write-only and screened
+        downstream. A delegated agent is exactly the caller this tool exists
+        for — gating it as an act would defeat the tool's own purpose.
         """
         if is_disabled("capture", cache_dir=cache_dir):
             return {
@@ -5959,8 +5701,6 @@ def create_server(
                 merges_path,
                 config=config,
                 full_body=full_body,
-                caller_audience=caller_audience,
-                knowledge_root=wiki_path.parent,
             )
         )
 
@@ -6037,9 +5777,9 @@ def create_server(
 
         A field-correction question whose field is kept in a vault shows a
         redaction marker naming the field in place of the proposed value. With
-        ``include_sensitive=True`` an owner caller gets the value, read through
-        the entity read; a restricted caller, or a server started with
-        ``serve.sensitive_reads: off``, never does.
+        ``include_sensitive=True`` the caller gets the value, read through
+        the entity read; a server started with
+        ``serve.sensitive_reads: off`` never shows it.
 
         On a network server the read also needs a read grant on the vault, the
         same per-vault check ``recall`` and ``read_entity`` apply, in the same
@@ -6060,8 +5800,7 @@ def create_server(
                 of a field-correction question whose field is kept in a vault,
                 instead of a redaction marker. Default ``False``. The same
                 flag, under the same name, that `recall`, `read_entity` and
-                `enumerate_entities` take. Only an owner caller gets the
-                value; on a network server the vault's read grant is checked
+                `enumerate_entities` take. On a network server the vault's read grant is checked
                 first.
         """
         from athenaeum.config import (
@@ -6077,16 +5816,16 @@ def create_server(
         max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
         if limit is None or limit <= 0:
             limit = resolve_decisions_page_limit(config)
-        # The ceiling first; then the owner condition; then, athenaeum#3220, the
+        # The ceiling first; then, athenaeum#3220, the
         # per-vault grant -- the same checks, in the same order, as `recall` and
-        # `read_entity`. Only a sensitive read an owner caller makes under an
+        # `read_entity`. Only a sensitive read made under an
         # open ceiling is asked about vaults, so nothing else is audited.
         sensitive = include_sensitive and not (
             remote_policy is not None and not remote_policy.sensitive_reads
         )
         vault_gate = (
             _new_vault_gate("list_pending_decisions")
-            if sensitive and caller_audience is None
+            if sensitive
             else None
         )
         return mark_decision_items(
@@ -6094,7 +5833,6 @@ def create_server(
                 wiki_path,
                 max_sources_per_merge=max_sources_per_merge,
                 max_item_context_tokens=max_item_context_tokens,
-                caller_audience=caller_audience,
                 offset=offset,
                 limit=limit,
                 include_sensitive=sensitive,
@@ -6132,7 +5870,6 @@ def create_server(
         return mark_digest_items(
             _queue_digest(
                 wiki_path,
-                caller_audience=caller_audience,
                 config=load_config(wiki_path.parent),
             )
         )
@@ -6161,7 +5898,6 @@ def create_server(
             page_class=entity_class,
             include_excluded=include_sensitive_value,
             usage_classes=usage_classes,
-            caller_audience=caller_audience,
             config=config,
             cache_dir=cache_dir,
             # Issue athenaeum#2383: the serve-time pin, not a tool argument.
@@ -6558,7 +6294,7 @@ def create_server(
             verdict=decision,
             note=note,
             # Issue athenaeum#2523: this tool is owner-only (see the
-            # `caller_audience` check above), so every answer it writes is
+            # act check above), so every answer it writes is
             # human-originated. Issue athenaeum#2530: a caller that names a
             # human answerer is recorded as that answerer; otherwise the
             # placeholder stands in.

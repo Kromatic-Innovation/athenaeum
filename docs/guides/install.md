@@ -156,8 +156,8 @@ reinforced. With no owner set, behaviour is unchanged, and a dropped fact is
 recorded in the drop ledger (`athenaeum drops`) so you can see it.
 
 **Access level.** The owner page is created at the `personal` access level, so
-a restricted caller (for example a remote client served with a narrower
-`serve.audience`) cannot read it.
+a caller whose grants do not reach the `personal` level (see the `access:`
+policy, [Moving to an access policy](access-migration.md)) cannot read it.
 
 **Contact data is never written to it.** `owner set` does not ask for, accept
 or store an email address or phone number, and the page holds only your name,
@@ -283,15 +283,12 @@ and which ones your deployment defines rather than core code — is in
 
 ## I want a secondary agent that can't reach my private pages
 
-Pin a restricted audience at serve time — the caller can never widen it:
-
-```bash
-athenaeum serve --path ~/knowledge --audience ops
-```
-
-Untagged pages fail closed for a restricted audience; the owner (no
-audience pinned) still sees everything. See [Per-turn recall via
-hooks](sidecar.md) and the module reference for the exact predicate.
+Reads are decided by the `access:` policy in `athenaeum.yaml`, which grants
+each person or service the locations they may read. Write the policy once
+(`athenaeum access migrate` drafts it from an older install; see
+[Moving to an access policy](access-migration.md)), then give the secondary
+agent its own identity. There is no per-process read filter to pass at serve
+time. See [Per-turn recall via hooks](sidecar.md) for the recall side.
 
 ## I want semantic (vector) recall, not just keyword search
 

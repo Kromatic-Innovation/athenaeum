@@ -100,11 +100,3 @@ class TestQueueVisibility:
         pp_items = [i for i in items if i["type"] == "policy-pack-edit"]
         assert len(pp_items) == 1
         assert pp_items[0]["payload"]["pack_name"] == "us-default"
-
-    def test_restricted_caller_never_sees_policy_pack_edit_items(self, store) -> None:
-        from athenaeum.decisions import list_pending_decisions
-
-        _write_proposal(store)
-
-        items = list_pending_decisions(store, caller_audience=set())
-        assert not [i for i in items if i["type"] == "policy-pack-edit"]

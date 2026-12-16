@@ -77,7 +77,7 @@ def resolve_record(
     config: dict[str, Any] | None,
     knowledge_root: Path,
     *,
-    caller_audience: set[str] | None = None,
+    class_read_policy_unrestricted: bool = True,
     vault_read_allowed: Any = None,
 ) -> str | None:
     """The value of one vault record through the facade's one read seam, or ``None``.
@@ -85,7 +85,8 @@ def resolve_record(
     The vault join (``store.vault.read``) for a one-off store on *knowledge_root*, for tests
     that check what a pointer resolves to. With *vault_read_allowed* (``vault -> bool``) the
     read is made as a request principal the vault grant is asked about; without it, as the
-    command line (the install's owner). *caller_audience* is the audience the read is made for.
+    command line (the install's owner). *class_read_policy_unrestricted* skips the class
+    read-policy check, as the served store does.
     """
     import tempfile
 
@@ -100,7 +101,7 @@ def resolve_record(
             vault_read_allowed=(
                 None if vault_read_allowed is None else lambda _c, vault: vault_read_allowed(vault)
             ),
-            caller_audience=lambda _c: caller_audience,
+            class_read_policy_unrestricted=class_read_policy_unrestricted,
         )
         caller = Caller.system("cli") if vault_read_allowed is None else request
         with acting_as(caller):

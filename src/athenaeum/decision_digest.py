@@ -36,7 +36,6 @@ What it is and is not:
   is the number of oversized pages awaiting a recompile plan (the same figure
   ``athenaeum status`` reports as the recompile backlog). Pages already
   awaiting approval are decision items and appear in ``by_type`` instead.
-  Withheld (``{}``) from a restricted audience.
 * **``by_routing`` is type-level.** Routing is read from the per-type table;
   an item that framing would reclassify as ``scheduled-review`` because its
   context overflows the per-item cap is only reclassified once framed.
@@ -146,13 +145,12 @@ def _headline(actionable: list[dict[str, Any]]) -> str:
 
 def queue_digest(
     store: storage.StoreArg | None = None,
-    caller_audience: set[str] | None = None,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
-    """The decision-queue digest for ``caller_audience`` (``None`` = owner).
+    """The decision-queue digest.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
@@ -170,7 +168,6 @@ def queue_digest(
     items = collect_unframed_decisions(
         wiki_arg,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
-        caller_audience=caller_audience,
     )
     stored = load_presentations(wiki_arg)
 
@@ -245,10 +242,9 @@ def queue_digest(
     ).hexdigest()
 
     backlog: dict[str, int] = {}
-    if caller_audience is None:
-        count = _page_recompile_backlog(wiki_arg, config)
-        if count is not None:
-            backlog["page_recompile"] = count
+    count = _page_recompile_backlog(wiki_arg, config)
+    if count is not None:
+        backlog["page_recompile"] = count
 
     return {
         "contract_version": DIGEST_CONTRACT_VERSION,

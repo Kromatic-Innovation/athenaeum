@@ -2,8 +2,7 @@
 """Tests for `athenaeum.trust_graph` and its config surface (issue
 athenaeum#2330, TG2).
 
-One class per acceptance criterion the issue names, mirroring the
-`test_asserter_authority.py` convention. All offline, all pure functions
+One class per acceptance criterion the issue names. All offline, all pure functions
 over already-parsed Python values -- `trust_graph.py` does no I/O.
 """
 

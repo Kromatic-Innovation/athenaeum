@@ -131,14 +131,6 @@ class TestNoPolicyRefusal:
         assert "reads the configuration, not stored data" in err
         assert created == []
 
-    def test_a_role_audience_without_a_policy_is_refused(
-        self, knowledge: Path, created: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        assert _serve(knowledge, "--audience", "staff") == 1
-        err = capsys.readouterr().err
-        assert "it serves an audience other than the owner" in err
-        assert "athenaeum access migrate" in err
-        assert created == []
 
     def test_the_refusal_names_the_location_routing_writes_contact_details_to(
         self, knowledge: Path, created: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
@@ -184,36 +176,20 @@ class TestNoPolicyRefusal:
         assert "access.version" in err
         assert created == []
 
-    def test_owner_audience_over_http_without_an_issuer_cannot_reach_remote_callers(
+    def test_http_without_an_issuer_cannot_reach_remote_callers(
         self, knowledge: Path, created: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
     ) -> None:
-        # Why ``--audience owner`` with no issuer is not "shared": serve refuses a
-        # non-loopback bind while no issuer is configured, so only the local owner
-        # can connect.
-        assert (
-            _serve(knowledge, "--transport", "http", "--host", "0.0.0.0", "--audience", "owner")
-            == 1
-        )
+        # Why HTTP with no issuer is not "shared": serve refuses a non-loopback bind
+        # while no issuer is configured, so only the local owner can connect.
+        assert _serve(knowledge, "--transport", "http", "--host", "0.0.0.0") == 1
         assert "refusing to bind" in capsys.readouterr().err
         assert created == []
-        assert (
-            access.shared_reasons(
-                None, transport="http", authenticated=False, audience_kind="owner"
-            )
-            == ()
-        )
+        assert access.shared_reasons(None, transport="http", authenticated=False) == ()
 
-    def test_owner_audience_and_plain_stdio_are_not_shared(self) -> None:
-        for kind in ("unset", "owner"):
-            reasons = access.shared_reasons(
-                None, transport="stdio", authenticated=False, audience_kind=kind
-            )
-            assert reasons == ()
+    def test_plain_stdio_is_not_shared(self) -> None:
+        assert access.shared_reasons(None, transport="stdio", authenticated=False) == ()
         # Loopback HTTP with no issuer can only serve the local owner.
-        reasons = access.shared_reasons(
-            None, transport="http", authenticated=False, audience_kind="unset"
-        )
-        assert reasons == ()
+        assert access.shared_reasons(None, transport="http", authenticated=False) == ()
 
 
 class TestNoContactDetailsRefusal:
@@ -444,12 +420,12 @@ class TestSingleUserUpgrade:
         assert _serve(knowledge) == 0  # does not
         first, second = created
         assert first.keys() == second.keys()
-        for key in ("caller_audience", "screening", "search_backend", "transport", "remote_policy"):
+        for key in ("screening", "search_backend", "transport", "remote_policy"):
             assert first[key] == second[key]
-        assert first["caller_audience"] is None  # the owner, who reads everything
+        assert "caller_audience" not in first
 
     def test_the_owner_still_reads_every_class(self) -> None:
-        assert class_read_authorized(CONTACT_DETAILS_CLASS, None, None) is True
+        assert class_read_authorized(CONTACT_DETAILS_CLASS, None, unrestricted=True) is True
 
     def test_contact_details_stay_where_they_are(self, tmp_path: Path) -> None:
         # No choice and routing off: the text is not touched, exactly as before.

@@ -270,29 +270,37 @@ def test_the_vault_join_applies_the_class_read_policy_by_default(tmp_path: Path)
         assert store.vault.read(cls, rid, authorized=lambda _c: True) is None
 
 
-def test_a_caller_audience_provider_lets_a_granted_role_read(tmp_path: Path) -> None:
+def test_the_unrestricted_flag_skips_the_class_policy_and_the_default_keeps_it(
+    tmp_path: Path,
+) -> None:
     cfg = vault_config()
     cfg["sensitivity"]["classes"]["pii"]["read_policy"] = {
         "access": "personal",
         "audience": ["reader"],
     }
-    restricted = RequestContext(principal=("https://iss.example", "alice"), transport="mcp")
-    other = RequestContext(principal=("https://iss.example", "bob"), transport="mcp")
-    store = facade(
-        tmp_path,
+    caller = RequestContext(principal=("https://iss.example", "alice"), transport="mcp")
+    served = facade(
+        tmp_path / "served",
         cfg,
         classifier=SentinelClassifier(),
         vault_read_allowed=lambda caller, location: True,
-        caller_audience=lambda caller: {"reader"} if caller == restricted else set(),
+        class_read_policy_unrestricted=True,
     )
     with acting_as(Caller.system("cli")):
-        cls, rid = _routed_pointer(store)
-    with acting_as(restricted):
-        assert store.vault.read(cls, rid) == ROUTED
-    with acting_as(other):
-        assert store.vault.read(cls, rid) is None
-    with acting_as(restricted):
-        assert store.vault.read("nosuchclass", rid) is None
+        cls, rid = _routed_pointer(served)
+    with acting_as(caller):
+        assert served.vault.read(cls, rid) == ROUTED
+        assert served.vault.read("nosuchclass", rid) is None
+    plain = facade(
+        tmp_path / "plain",
+        cfg,
+        classifier=SentinelClassifier(),
+        vault_read_allowed=lambda caller, location: True,
+    )
+    with acting_as(Caller.system("cli")):
+        cls, rid = _routed_pointer(plain)
+    with acting_as(caller):
+        assert plain.vault.read(cls, rid) is None
 
 
 def test_a_class_policy_refusal_asks_no_location_and_audits_nothing(tmp_path: Path) -> None:
@@ -350,7 +358,7 @@ def test_the_sensitive_read_is_one_decision_and_one_audit_row(tmp_path: Path) ->
         vault_read_allowed=caller_vault_read_check(
             enforce=True, config=cfg, knowledge_root=knowledge
         ),
-        caller_audience=lambda caller: {"reader"},
+        class_read_policy_unrestricted=True,
     )
     values = {}
     for who, principal in (("alice", ALICE), ("bob", BOB)):

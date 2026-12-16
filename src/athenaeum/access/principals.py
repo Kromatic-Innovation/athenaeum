@@ -45,8 +45,7 @@ change history. An installation resolves from its ``valid_from`` until its
 ``revoked_at``.
 
 A version-1 writer registry (``writers:``, the old ``writer-registry.yaml``) is
-read and upgraded in memory; :mod:`athenaeum.writer_registry` re-exports its
-loader for existing callers.
+read and upgraded in memory (:func:`load_writer_registry`).
 
 Layering: L3 (access). Reads :mod:`athenaeum.models`, :mod:`athenaeum.config`
 and :mod:`athenaeum.storage`.
@@ -92,8 +91,7 @@ PRINCIPALS_VERSION = 2
 #: The legacy writer-registry schema version, still read and upgraded.
 SUPPORTED_REGISTRY_VERSION = 1
 
-#: Stated verbatim in :mod:`athenaeum.writer_registry`'s docstring and in
-#: ``docs/design/writer-identity.md``; a test pins both.
+#: Stated verbatim in ``docs/design/writer-identity.md``; a test pins it.
 LABELS_NOT_VERIFIES_SENTENCE = (
     "A writer-registry entry labels a writer; it does not verify one, "
     "and it never confers authority."

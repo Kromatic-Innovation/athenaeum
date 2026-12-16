@@ -155,12 +155,6 @@ class TestLocalEdit:
         assert len(load_relevance_policy(_store(kb)).rules) == 1
         assert len(read_audit(_store(kb))) == 1
 
-    def test_restricted_caller_is_forbidden(self, kb: Path) -> None:
-        server = _server(kb, caller_audience={"team"})
-        out = _call(server, "set_capture_rule", verdict="always", tag="personal")
-        assert out["ok"] is False and out["error_code"] == "forbidden"
-        assert not _policy_file(kb).exists()
-
 
 class TestAudit:
     def test_direct_edit_appends_audit_record(self, kb: Path) -> None:
@@ -246,9 +240,6 @@ class TestRemoteProposal:
         framed = frame_decision(item, max_context_tokens=1500)
         assert framed["answerable"] is True
         assert framed["reversibility"] == "reversible"
-        # Owner-only: a restricted caller never sees it.
-        restricted = list_pending_decisions(_store(kb), caller_audience={"team"})
-        assert all(d["type"] != "relevance-policy-edit" for d in restricted)
 
     def _answer(self, kb: Path, proposal_id: str, verdict: str) -> None:
         write_decision_answer(

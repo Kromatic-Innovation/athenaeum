@@ -339,8 +339,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     if refused_raw is not None:
         return refused_raw
     _warn_removed_config_keys(knowledge_root)
-    # athenaeum#3170: refuse undeclared vault data before the lock or any write.
+    # athenaeum#3305: a removed access setting still set refuses the run.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
     from athenaeum.storage import load_config as _load_config
+
+    removed_access = removed_access_settings(_load_config(knowledge_root))
+    if removed_access:
+        print(format_removed_access_refusal(removed_access), file=sys.stderr)
+        return 1
+    # athenaeum#3170: refuse undeclared vault data before the lock or any write.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
     refused = refuse_if_undeclared(_load_config(knowledge_root), knowledge_root)

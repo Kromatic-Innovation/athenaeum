@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -68,9 +69,9 @@ from athenaeum.access.principals import (
     load_configured_principals,
 )
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
-from athenaeum.config import resolve_audience, resolve_principals_path, resolve_serve_profile
+from athenaeum.config import resolve_principals_path, resolve_serve_profile
 from athenaeum.models import (
-    OWNER_ONLY_ACCESS_LEVELS,
+    ACCESS_LEVELS,
     effective_audience,
     parse_access,
     parse_frontmatter,
@@ -346,6 +347,32 @@ def _audience_roles(config: Mapping[str, Any] | None) -> frozenset[str] | None:
     return roles or None
 
 
+# The ``access:`` levels that are owner-only (everything but ``open``).
+_OWNER_ONLY_LEVELS = frozenset(ACCESS_LEVELS) - {"open"}
+
+
+def _normalize_roles(values: Any) -> set[str]:
+    if not isinstance(values, (list, tuple, set)):
+        return set()
+    return {v.strip().lower() for v in values if isinstance(v, str) and v.strip()}
+
+
+def _served_audience(config: Mapping[str, Any] | None) -> set[str] | None:
+    """The role set the removed ``serve.audience`` pin resolved to: environment, then file.
+
+    ``ATHENAEUM_AUDIENCE`` (comma-separated) wins over ``serve.audience``; ``None`` when
+    neither names a role. Kept here, read-only, so the migrator can still see the old
+    settings; the server itself no longer reads them.
+    """
+    env = os.environ.get("ATHENAEUM_AUDIENCE")
+    if env is not None:
+        return _normalize_roles(env.split(",")) or None
+    raw = _section(config, "serve", "audience")
+    if isinstance(raw, str):
+        return _normalize_roles(raw.split(",")) or None
+    return _normalize_roles(raw) or None
+
+
 def _pin_outside_the_file(config: Mapping[str, Any] | None) -> str | None:
     """Why the served audience may differ from ``serve.audience`` in the file, or ``None``.
 
@@ -586,7 +613,7 @@ def _classify(page: PageInfo) -> tuple[str, frozenset[str]]:
         return "public", frozenset(roles)
     if roles:
         return "audience", frozenset(roles)
-    if parse_access(dict(page.meta)) in OWNER_ONLY_ACCESS_LEVELS:
+    if parse_access(dict(page.meta)) in _OWNER_ONLY_LEVELS:
         return "restricted", frozenset()
     return "untagged", frozenset()
 
@@ -691,7 +718,7 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
 
     notes: list[str] = []
     audience = _audience_roles(config)
-    served = resolve_audience(dict(config) if isinstance(config, Mapping) else None)
+    served = _served_audience(config)
     if served is not None and frozenset(served) != audience:
         raise MigrationRefused(
             "ATHENAEUM_AUDIENCE pins this process to "

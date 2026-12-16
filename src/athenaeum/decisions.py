@@ -1265,7 +1265,6 @@ def list_pending_decisions(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     max_item_context_tokens: int = _DECISIONS_MAX_ITEM_CONTEXT_TOKENS_DEFAULT,
-    caller_audience: set[str] | None = None,
     offset: int = 0,
     limit: int | None = None,
     include_sensitive: bool = False,
@@ -1275,14 +1274,13 @@ def list_pending_decisions(
     """Unified list of pending questions + merges, oldest first.
 
     Issue athenaeum#3180: a field-correction block whose field is kept in a vault
-    carries a reference, not the value. With *include_sensitive* (and an owner
-    caller, ``caller_audience is None``) the item shows the value, read through
-    the entity read; for any other caller it shows a redaction marker naming the
-    field.
+    carries a reference, not the value. With *include_sensitive* the item shows
+    the value, read through the entity read; otherwise it shows a redaction
+    marker naming the field.
 
     Issue athenaeum#3220: *vault_read_allowed* is a served request's per-vault
     read check (the one ``recall`` and ``read_entity`` apply). It is asked only
-    after *include_sensitive* and the owner condition pass, and a vault it
+    after *include_sensitive* passes, and a vault it
     refuses shows the same redaction marker; the item is still listed. ``None``
     (a stdio server, the command line) leaves the flag alone to decide.
 
@@ -1297,20 +1295,6 @@ def list_pending_decisions(
     config-resolved default (env > yaml > 20). Callers that already loaded
     config (the CLI, the MCP tool) should resolve it there and pass it
     through; this default keeps direct callers working unchanged.
-
-    Issue athenaeum#538 (audience scoping): a restricted ``caller_audience`` (non-owner)
-    sees only the decisions whose underlying pages it is authorized to read —
-    the same fail-closed predicate ``recall`` applies. A question is withheld
-    unless its ``source`` memory authorizes; a merge unless EVERY source page
-    authorizes (checked over the FULL source set, before the athenaeum#431 render cap);
-    and ``retraction`` / ``audit`` / ``quarantine`` / ``proposed-rule`` /
-    ``dimension-proposal`` items — which reference pages, raw-intake files,
-    or a shape's exemplar refs by slug/proposal-id/ref rather than a
-    readable compiled-wiki source path —
-    are withheld wholesale from a restricted caller (adjudicating them is
-    owner-only, mirroring the write-side guard on ``review_audit_item``).
-    Owner (``None``, the default) sees everything, preserving existing
-    behavior.
 
     Issue athenaeum#1992: for the three types with a real persisted
     disposition (``merge``, ``question``/``confirmation``, ``audit``), this
@@ -1352,14 +1336,13 @@ def list_pending_decisions(
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
-        caller_audience=caller_audience,
         offset=offset,
         limit=limit,
     )
     _resolve_value_refs(
         page,
         wiki_root,
-        include_sensitive=include_sensitive and caller_audience is None,
+        include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
     return page
@@ -1384,7 +1367,6 @@ def _list_pending_decisions_unresolved(
     with_proposal: bool,
     max_sources_per_merge: int,
     max_item_context_tokens: int,
-    caller_audience: set[str] | None,
     offset: int,
     limit: int | None,
     wiki_root: storage.StoreArg | None = None,
@@ -1397,7 +1379,6 @@ def _list_pending_decisions_unresolved(
         wiki_arg,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
-        caller_audience=caller_audience,
     )
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
     # point every item passes through, so no item can enter the queue unframed
@@ -1423,12 +1404,11 @@ def _list_pending_decisions_unresolved(
             fresh[d["id"]] = {"state_digest": digest, "presentation": framed["presentation"]}
         framed_items.append(framed)
     decisions = framed_items
-    # Pruning needs the whole queue; a restricted caller sees a subset.
     save_presentations(
         wiki_root,
         stored,
         fresh,
-        prune=caller_audience is None,
+        prune=True,
         live_ids={d["id"] for d in decisions if isinstance(d.get("id"), str)},
     )
     decisions.sort(key=lambda d: d["created_at"] or "")
@@ -1490,24 +1470,20 @@ def collect_unframed_decisions(
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
-    caller_audience: set[str] | None = None,
     wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
-    """Every pending decision item BEFORE framing, audience-filtered, unsorted.
+    """Every pending decision item BEFORE framing, unsorted.
 
     The assembly half of :func:`list_pending_decisions`, split out (issue
     athenaeum#2529) so the digest can count and rank the queue without
     calling :func:`athenaeum.decision_framing.frame_decision`. See
     :func:`list_pending_decisions` for the per-type sources and the
-    audience rules; this performs the same legacy-queue store sync.
+    per-type rules; this performs the same legacy-queue store sync.
     """
-    from athenaeum.storage import all_sources_authorized, content_reader_for, is_page_authorized_at
-
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
     wiki_arg = _wiki_arg(res, wiki_root)
     knowledge_root = wiki_root.parent
-    reader = content_reader_for(knowledge_root)
     resolver = SubjectResolver(wiki_root)
 
     # Issue athenaeum#1992: sync the unified store to the CURRENT legacy-file
@@ -1536,131 +1512,96 @@ def collect_unframed_decisions(
     for rec in migrated:
         if rec.get("disposition") != "pending":
             continue
-        rtype = rec.get("type")
-        if rtype == "merge":
-            if not all_sources_authorized(
-                reader, rec.get("sources", []), caller_audience, base=knowledge_root
-            ):
-                continue
-        elif rtype == "audit":
-            # Owner-only for a restricted caller, same as retraction/
-            # quarantine/proposed-rule below (no readable source-page path
-            # to authorize against, issue athenaeum#538).
-            if caller_audience is not None:
-                continue
-        else:
-            # Every record this store carries that is NOT "merge" or
-            # "audit" is question-file-derived — "question",
-            # "confirmation", "coordinate" (issue athenaeum#1993), and
-            # whatever decision_kind is added next (see
-            # _KNOWN_QUESTION_DECISION_KINDS in migrate_legacy_queues).
-            # These all share ONE authorization rule — the same
-            # fail-closed source check a plain question has always used —
-            # deliberately NOT enumerated here by type-literal name: a
-            # prior revision's ``rtype in ("question", "confirmation")``
-            # tuple silently dropped "coordinate" the moment migration
-            # started labeling it correctly, which is the exact
-            # generalization trap this branch exists to close. If a
-            # genuinely different-shaped type is ever added to this
-            # store, give it its own ``elif`` ABOVE this one — this
-            # ``else`` must stay the question-like catch-all, never a
-            # silent default for an unrelated type.
-            if not is_page_authorized_at(
-                reader, rec.get("source", ""), caller_audience, base=knowledge_root
-            ):
-                continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})
 
-    if caller_audience is None:
-        # Retraction/quarantine/proposed-rule/dimension-proposal items are owner-only for a
-        # restricted caller (no readable source-page path to authorize
-        # against, athenaeum#538). Ledger-derived, ephemeral by design, no
-        # comparable legacy CLI to deprecate — outside athenaeum#1992's
-        # named migration scope ("pending merges, pending questions, audit
-        # items"), so they stay pure read-time projections, unchanged.
-        decisions += [
-            retraction_to_decision(rec, resolver=resolver)
-            for rec in read_retraction_reviews(wiki_root)
-        ]
-        # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
-        # release/leave-quarantined decision (AC 4/5).
-        decisions += [
-            quarantine_to_decision(rec) for rec in list_pending_quarantine(wiki_arg)
-        ]
-        # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
-        # operator's approve/reject decision.
-        decisions += [
-            proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_arg)
-        ]
-        # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
-        # dimension proposals awaiting ratification -- visible in the
-        # queue, framed, but not yet answerable (see
-        # decision_framing.ANSWERABLE_AS's comment).
-        decisions += [
-            dimension_proposal_to_decision(rec)
-            for rec in list_pending_dimension_proposals(wiki_arg)
-        ]
-        # Issue athenaeum#2018 (athenaeum#719 Plan step 6): drafted
-        # auto-apply-threshold proposals awaiting an operator's
-        # approve/reject decision -- unlike dimension-proposal, it IS
-        # answerable today (see decision_framing.ANSWERABLE_AS).
-        decisions += [
-            auto_apply_threshold_proposal_to_decision(rec)
-            for rec in list_pending_auto_apply_threshold_proposals(wiki_arg)
-        ]
-        # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
-        # tier-movement and policy-pack-edit proposals, same
-        # visible-but-framed posture as dimension-proposal above.
-        decisions += [
-            tier_movement_proposal_to_decision(rec)
-            for rec in list_pending_tier_movement_proposals(wiki_arg)
-        ]
-        decisions += [
-            policy_pack_edit_proposal_to_decision(rec)
-            for rec in list_pending_policy_pack_edit_proposals(wiki_arg)
-        ]
-        # Issue athenaeum#2649: capture-rule edits filed by a remote client,
-        # owner-only and answerable (approve applies the edit, audited).
-        decisions += [
-            relevance_policy_edit_to_decision(rec)
-            for rec in list_pending_relevance_policy_edits(wiki_arg)
-        ]
-        # Issue athenaeum#2197: schema-amendment proposals -- a declared
-        # single-valued field group that kept receiving a second, different
-        # value. Same owner-only, visible-but-not-yet-answerable posture as
-        # dimension-proposal/tier-movement-proposal/policy-pack-edit above
-        # (no readable source-page path to authorize against for a
-        # restricted caller; this module writes no resolution kind at all).
-        decisions += [
-            schema_amendment_proposal_to_decision(rec)
-            for rec in list_pending_schema_amendment_proposals(wiki_arg)
-        ]
-        # Issue athenaeum#2547: page-recompile plans the nightly phase
-        # drafted and raised for approval. Same owner-only posture as the
-        # proposal types above (the item names a page by uid and carries an
-        # outline of it, not a readable compiled-wiki source path a
-        # restricted caller could be authorized against), but -- unlike
-        # them -- answerable from day one: its applier
-        # (`decision_answers._apply_page_recompile_answer`) lands in the
-        # same slice.
-        decisions += [
-            page_recompile_plan_to_decision(rec, resolver=resolver)
-            for rec in list_pending_page_recompile_plans(wiki_arg)
-        ]
-        # Issue athenaeum#2934: ONE listing across stores. The personal store's
-        # items above each carry ``store_id: "personal"``; here join the
-        # per-store queues of every store on which the owner holds ``answer``
-        # (a store without it contributes nothing). Owner-only like the
-        # proposal types above: a restricted caller sees no store's queue.
-        # A store whose own wiki is this one is passed on. A wiki path (or the old keyword)
-        # with no store open resolves to a temporary store rooted at the wiki directory, which
-        # would read the config and the mounted stores from there, so the knowledge root stays
-        # the path as on develop (athenaeum#3919).
-        resolved_store: storage.StorageFacade = res.store
-        owns_wiki = wiki_root == resolved_store.directory().joinpath("wiki")
-        decisions += _store_decisions(
-            resolved_store if owns_wiki and wiki_arg is resolved_store else knowledge_root
-        )
+    # Retraction/quarantine/proposed-rule/dimension-proposal items.
+    # Ledger-derived, ephemeral by design, no
+    # comparable legacy CLI to deprecate — outside athenaeum#1992's
+    # named migration scope ("pending merges, pending questions, audit
+    # items"), so they stay pure read-time projections, unchanged.
+    decisions += [
+        retraction_to_decision(rec, resolver=resolver)
+        for rec in read_retraction_reviews(wiki_root)
+    ]
+    # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
+    # release/leave-quarantined decision (AC 4/5).
+    decisions += [
+        quarantine_to_decision(rec) for rec in list_pending_quarantine(wiki_arg)
+    ]
+    # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
+    # operator's approve/reject decision.
+    decisions += [
+        proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_arg)
+    ]
+    # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
+    # dimension proposals awaiting ratification -- visible in the
+    # queue, framed, but not yet answerable (see
+    # decision_framing.ANSWERABLE_AS's comment).
+    decisions += [
+        dimension_proposal_to_decision(rec)
+        for rec in list_pending_dimension_proposals(wiki_arg)
+    ]
+    # Issue athenaeum#2018 (athenaeum#719 Plan step 6): drafted
+    # auto-apply-threshold proposals awaiting an operator's
+    # approve/reject decision -- unlike dimension-proposal, it IS
+    # answerable today (see decision_framing.ANSWERABLE_AS).
+    decisions += [
+        auto_apply_threshold_proposal_to_decision(rec)
+        for rec in list_pending_auto_apply_threshold_proposals(wiki_arg)
+    ]
+    # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
+    # tier-movement and policy-pack-edit proposals, same
+    # visible-but-framed posture as dimension-proposal above.
+    decisions += [
+        tier_movement_proposal_to_decision(rec)
+        for rec in list_pending_tier_movement_proposals(wiki_arg)
+    ]
+    decisions += [
+        policy_pack_edit_proposal_to_decision(rec)
+        for rec in list_pending_policy_pack_edit_proposals(wiki_arg)
+    ]
+    # Issue athenaeum#2649: capture-rule edits filed by a remote client,
+    # owner-only and answerable (approve applies the edit, audited).
+    decisions += [
+        relevance_policy_edit_to_decision(rec)
+        for rec in list_pending_relevance_policy_edits(wiki_arg)
+    ]
+    # Issue athenaeum#2197: schema-amendment proposals -- a declared
+    # single-valued field group that kept receiving a second, different
+    # value. Same owner-only, visible-but-not-yet-answerable posture as
+    # dimension-proposal/tier-movement-proposal/policy-pack-edit above
+    # (no readable source-page path to authorize against for a
+    # restricted caller; this module writes no resolution kind at all).
+    decisions += [
+        schema_amendment_proposal_to_decision(rec)
+        for rec in list_pending_schema_amendment_proposals(wiki_arg)
+    ]
+    # Issue athenaeum#2547: page-recompile plans the nightly phase
+    # drafted and raised for approval. Same owner-only posture as the
+    # proposal types above (the item names a page by uid and carries an
+    # outline of it, not a readable compiled-wiki source path a
+    # restricted caller could be authorized against), but -- unlike
+    # them -- answerable from day one: its applier
+    # (`decision_answers._apply_page_recompile_answer`) lands in the
+    # same slice.
+    decisions += [
+        page_recompile_plan_to_decision(rec, resolver=resolver)
+        for rec in list_pending_page_recompile_plans(wiki_arg)
+    ]
+    # Issue athenaeum#2934: ONE listing across stores. The personal store's
+    # items above each carry ``store_id: "personal"``; here join the
+    # per-store queues of every store on which the owner holds ``answer``
+    # (a store without it contributes nothing). Owner-only like the
+    # proposal types above: a restricted caller sees no store's queue.
+    # A store whose own wiki is this one is passed on. A wiki path (or the old keyword)
+    # with no store open resolves to a temporary store rooted at the wiki directory, which
+    # would read the config and the mounted stores from there, so the knowledge root stays
+    # the path as on develop (athenaeum#3919).
+    resolved_store: storage.StorageFacade = res.store
+    owns_wiki = wiki_root == resolved_store.directory().joinpath("wiki")
+    decisions += _store_decisions(
+        resolved_store if owns_wiki and wiki_arg is resolved_store else knowledge_root
+    )
     return decisions
 
 
@@ -1691,7 +1632,6 @@ def list_pending_decisions_page(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     max_item_context_tokens: int = _DECISIONS_MAX_ITEM_CONTEXT_TOKENS_DEFAULT,
-    caller_audience: set[str] | None = None,
     offset: int = 0,
     limit: int | None = None,
     include_sensitive: bool = False,
@@ -1736,7 +1676,6 @@ def list_pending_decisions_page(
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
-        caller_audience=caller_audience,
         offset=0,
         limit=None,
     )
@@ -1744,7 +1683,7 @@ def list_pending_decisions_page(
     _resolve_value_refs(
         envelope["items"],
         wiki_root,
-        include_sensitive=include_sensitive and caller_audience is None,
+        include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
     return envelope

@@ -54,10 +54,8 @@ __all__ = [
     "UndeclaredVaultDataError",
     "WIKI_MARKDOWN_EMBEDDED",
     "apply_to_targets",
-    "all_sources_authorized",
     "as_indexed_surface",
     "content_reader_for",
-    "is_page_authorized_at",
     "is_vault_record_name",
     "available_adapters",
     "configured_excluded_fields",
@@ -301,8 +299,6 @@ __all__ = [
 _LOADING_NAMES = frozenset(
     {
         "PageLocator",
-        "all_sources_authorized",
-        "is_page_authorized_at",
         "load_config",
         "load_entity_index",
         "load_schema_list",

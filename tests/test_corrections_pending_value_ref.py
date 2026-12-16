@@ -200,10 +200,6 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(tmp_pat
     assert VALUE not in hidden and "redacted: current_title" in hidden
     shown = json.dumps(list_pending_decisions(wiki, include_sensitive=True))
     assert VALUE in shown
-    restricted = json.dumps(
-        list_pending_decisions(wiki, include_sensitive=True, caller_audience={"someone"})
-    )
-    assert VALUE not in restricted
     # The stored queue only ever holds the reference.
     assert VALUE not in _tree_text(tmp_path)
 

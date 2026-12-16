@@ -39,12 +39,10 @@ Cursor interpolates `${userHome}` inside `mcp.json` paths
 can read `["serve", "--path", "${userHome}/knowledge"]` instead of a literal
 absolute path if you would rather not hardcode one.
 
-To pin the server to a restricted read scope instead of full owner access,
-add `--audience` to `args` (for example `"--audience", "ops"`) — the same
-flag `athenaeum serve` and `recall` take everywhere else; comma-separated
-role/group ids, unset meaning owner with full access. See the
-[CLI reference](../reference/cli.md#athenaeum-serve) for the full
-description.
+Over stdio the server runs as you, with the access you hold. To limit what a
+secondary agent can read, grant it less in the `access:` policy; see
+[Moving to an access policy](access-migration.md). See the
+[CLI reference](../reference/cli.md#athenaeum-serve) for the serve flags.
 
 The Cursor CLI (the `agent` command) reads the same `mcp.json` configuration
 as the Cursor editor, at both the global and project scope

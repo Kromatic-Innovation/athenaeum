@@ -11,11 +11,9 @@ imports them one way only:
   :class:`~athenaeum.models.EntityIndex` with
   :meth:`~athenaeum.models.EntityIndex.from_page_records`.
 * :class:`PageLocator` finds a page by uid or name across indexed surfaces.
-* :func:`load_schema_list`, :func:`is_page_authorized_at` and
-  :func:`all_sources_authorized` read pages through a
-  :class:`~athenaeum.models.ContentReader` and hand the text to the pure parsers
-  :func:`~athenaeum.models.parse_schema_list` and
-  :func:`~athenaeum.models.is_page_authorized` (athenaeum#3486).
+* :func:`load_schema_list` reads a page through a
+  :class:`~athenaeum.models.ContentReader` and hands the text to the pure parser
+  :func:`~athenaeum.models.parse_schema_list` (athenaeum#3486).
 
 Resolved lazily through :mod:`athenaeum.storage` (``from athenaeum.storage import
 load_config``), which imports nothing at module scope.
@@ -38,8 +36,6 @@ from athenaeum.models import (
     EntityIndex,
     PageIndexRecord,
     decode_text,
-    is_page_authorized,
-    parse_frontmatter,
     parse_schema_list,
     underscore_segment_excluded,
 )
@@ -47,8 +43,6 @@ from athenaeum.storage import paths
 
 __all__ = [
     "PageLocator",
-    "all_sources_authorized",
-    "is_page_authorized_at",
     "load_config",
     "load_entity_index",
     "load_schema_list",
@@ -228,67 +222,3 @@ def load_schema_list(reader: ContentReader, schema_path: Path, filename: str) ->
     except (FileNotFoundError, NotADirectoryError):
         return []
     return parse_schema_list(text)
-
-
-def is_page_authorized_at(
-    reader: ContentReader,
-    source: str | Path,
-    caller_audience: set[str] | None,
-    *,
-    base: str | Path | None = None,
-) -> bool:
-    """Fail-closed authorize a caller against a page identified by PATH (athenaeum#538).
-
-    The path-resolving counterpart to :func:`athenaeum.models.is_page_authorized`,
-    used by the MCP pending-decision list tools (``list_pending_merges`` /
-    ``list_pending_decisions`` / ``list_pending_questions``) to apply the exact
-    same read predicate ``recall`` applies, so no tool returns page content a
-    restricted caller could not get from ``recall``.
-
-    ``caller_audience=None`` is the owner: authorized for everything, and the
-    file is never even read. A non-None (restricted) caller is authorized iff
-    the page at ``source`` is readable through *reader* AND
-    :func:`~athenaeum.models.is_page_authorized` passes on its frontmatter.
-    Fail-closed on every failure mode a restricted caller must not be able to
-    route around: a missing, refused, unreadable or mis-encoded file, or one with
-    no parseable frontmatter, is WITHHELD (returns ``False``), so an attacker
-    cannot widen scope by pointing at a path we cannot authorize.
-
-    ``base`` (optional) is joined to a relative ``source`` before reading; an
-    absolute ``source`` is used as-is (matching ``decisions.source_info``).
-    """
-    if caller_audience is None:
-        return True
-    path = Path(source).expanduser()
-    if base is not None and not path.is_absolute():
-        path = Path(base).expanduser() / path
-    try:
-        text = decode_text(reader.read(path))
-    except (OSError, UnicodeDecodeError):
-        return False  # fail closed: an unreadable or refused page is never authorized
-    meta, _ = parse_frontmatter(text)
-    return is_page_authorized(meta if isinstance(meta, dict) else None, caller_audience)
-
-
-def all_sources_authorized(
-    reader: ContentReader,
-    sources: "Iterable[str | Path]",
-    caller_audience: set[str] | None,
-    *,
-    base: str | Path | None = None,
-) -> bool:
-    """True iff a restricted caller may read EVERY page in ``sources`` (athenaeum#538).
-
-    The fail-closed predicate the MCP pending-decision list tools apply to
-    withhold any pending item whose underlying source pages a restricted caller
-    could not read via ``recall``. Owner (``caller_audience=None``) is always
-    authorized. For a restricted caller an EMPTY ``sources`` returns ``False``:
-    there is nothing to authorize against, so the item is withheld rather
-    than shown on a vacuous ``all([])``.
-    """
-    if caller_audience is None:
-        return True
-    sources = list(sources)
-    if not sources:
-        return False
-    return all(is_page_authorized_at(reader, s, caller_audience, base=base) for s in sources)

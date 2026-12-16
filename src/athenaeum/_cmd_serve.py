@@ -54,16 +54,6 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "override them individually (drop-in parity with the legacy knowledge-mcp server). "
         "KNOWLEDGE_RAW_PATH must be <path>/raw or a folder inside it.",
     )
-    serve_parser.add_argument(
-        "--audience",
-        type=str,
-        default=None,
-        help="Pin this server to a restricted read scope. Comma-separated role/group ids (e.g. "
-        "'operations,voltaire'). The recall tool then returns only pages tagged for one of "
-        "these roles (plus 'access: open' pages); untagged/confidential/personal pages are "
-        "withheld. Unset = owner = full access. Overrides ATHENAEUM_AUDIENCE and "
-        "serve.audience in athenaeum.yaml.",
-    )
     # Issue athenaeum#2383: the three serve-time remote-profile pins. Help text
     # carries no issue ref on purpose -- `scripts/gen_cli_reference.py` strips
     # the ref out of `docs/reference/cli.md` and would leave a dangling "Issue
@@ -384,8 +374,6 @@ def _non_loopback_bind_refusal(host: str, *, authenticated: bool = False) -> str
 def cmd_serve(args: argparse.Namespace) -> int:
     from athenaeum.audit_log import resolve_audit_log_file
     from athenaeum.config import (
-        resolve_audience,
-        resolve_audience_choice,
         resolve_cache_dir,
         resolve_screening,
         resolve_search_backend,
@@ -542,13 +530,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
         print(f"[audit] per-call remote audit log: {audit_log_path}", file=sys.stderr)
 
-    # Issue athenaeum#312: resolve the serve-time read-scope pin (CLI > env > yaml).
-    # None = owner = full access (existing single-user behavior).
-    # The unset/owner distinction (athenaeum#2604) is only acted on below, once
-    # the profile is known.
-    caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
-    audience_kind = resolve_audience_choice(cfg, getattr(args, "audience", None))
-
     # Issue athenaeum#320: resolve intake screening (env > yaml > off). Fails fast with
     # a clear message on a mis-set screening block rather than serving with a
     # silently inert classifier.
@@ -583,26 +564,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except RemotePolicyError as exc:
         print(f"[remote-policy] invalid configuration: {exc}", file=sys.stderr)
         return 1
-    # Issue athenaeum#2604: an unset audience means the whole corpus, so a
-    # remote HTTP server must be told which one -- refuse before binding.
-    # Everywhere else `owner` stays an ordinary role id, as before.
-    if transport == "http" and remote_policy is not None and remote_policy.profile == "remote":
-        if audience_kind == "unset":
-            print(
-                "[audience] refusing to serve --profile remote with no audience: an "
-                "unset audience means the whole corpus. Set a role "
-                "(--audience <role>, serve.audience, or ATHENAEUM_AUDIENCE) to restrict "
-                "what remote callers can read, or set owner explicitly "
-                "(--audience owner) to serve every page.",
-                file=sys.stderr,
-            )
-            return 1
-        if audience_kind == "owner":
-            caller_audience = None
-            print(
-                "[audience] owner — every page is readable by authenticated remote callers",
-                file=sys.stderr,
-            )
+    # Issue athenaeum#3305: a removed access setting still set (the audience pin, the
+    # writer-identity flag, the authority-grant map) refuses to start -- ignoring it
+    # would silently change who can read what. Before binding.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(f"[access] {format_removed_access_refusal(removed_access)}", file=sys.stderr)
+        return 1
     # Issue athenaeum#3304: a deployment that can admit more than one principal
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.
@@ -613,16 +583,31 @@ def cmd_serve(args: argparse.Namespace) -> int:
         knowledge_root=target,
         transport=transport,
         authenticated=serve_auth is not None,
-        audience_kind=audience_kind,
     )
     if startup_refusal is not None:
         print(startup_refusal, file=sys.stderr)
         return 1
+    # The remote profile over HTTP serves callers other than the local owner, so it
+    # needs an access: policy to say what they may read. (A remote server that has an
+    # auth issuer is also refused above when it has no policy; this covers the rest.)
+    if transport == "http" and remote_policy is not None and remote_policy.profile == "remote":
+        try:
+            no_policy = access.load_policy(cfg).is_single_owner
+        except access.PolicyError:
+            no_policy = True  # the principals-only block that predates the schema is no policy
+        if no_policy:
+            print(
+                "[access] refusing to serve --profile remote over HTTP with no access: "
+                "policy: without one every authenticated caller reads the whole corpus. "
+                "Run `athenaeum access migrate` to plan a policy; see "
+                "docs/guides/access-migration.md.",
+                file=sys.stderr,
+            )
+            return 1
     shared = access.shared_reasons(
         cfg,
         transport=transport,
         authenticated=serve_auth is not None,
-        audience_kind=audience_kind,
     )
     contact = access.contact_details_choice(cfg)
     if contact.choice != "unset":
@@ -631,14 +616,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
         notice = access.contact_policy_notice(cfg, cache_dir=cache_dir)
         if notice is not None:
             print(notice, file=sys.stderr)
-
-    if caller_audience is not None:
-        print(
-            f"[audience] {', '.join(sorted(caller_audience))} "
-            "(recall restricted to these roles; "
-            "untagged/confidential/personal pages withheld)",
-            file=sys.stderr,
-        )
 
     if remote_policy is not None:
         print(
@@ -675,7 +652,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
             search_backend=backend,
             cache_dir=cache_dir,
             indexed_roots=indexed_roots,
-            caller_audience=caller_audience,
             screening=screening,
             remote_policy=remote_policy,
             serve_auth=serve_auth,

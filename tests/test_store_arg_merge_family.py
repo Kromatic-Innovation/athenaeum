@@ -193,9 +193,6 @@ def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:
         confidence=0.9,
     )
     merge_id = pm.parse_pending_merges(merges)[0].id
-    listed = pm.list_pending_merges(merges, knowledge_root=store)
-    assert listed == pm.list_pending_merges(merges, store=store)
-    assert listed == pm.list_pending_merges(merges, knowledge_root=wiki.parent)
     result = pm.resolve_merge(merges, merge_id, "reject", store=store)
     assert result["ok"] is True, result
 

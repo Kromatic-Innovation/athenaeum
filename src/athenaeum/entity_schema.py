@@ -36,7 +36,6 @@ from dataclasses import dataclass
 
 from athenaeum import storage
 from athenaeum.models import (
-    is_page_authorized,
     parse_frontmatter,
     resolve_page_type,
 )
@@ -105,7 +104,6 @@ def declared_entity_classes(
 def resolve_entity_classes(
     store: storage.StoreArg = _MISSING,
     *,
-    caller_audience: set[str] | None = None,
     include_split: bool = False,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[EntityClassInfo, ...]:
@@ -118,13 +116,6 @@ def resolve_entity_classes(
     pages carry (excluded-surface field names omitted — see
     :data:`_EXCLUDED_SURFACE_FIELD_NAMES`; values are never read for this
     purpose at all).
-
-    ``caller_audience`` (issues athenaeum#312/#538): ``None`` is the owner (every
-    page counted). A non-None restricted caller only has pages it is
-    authorized to read counted/observed — the same fail-closed
-    :func:`~athenaeum.models.is_page_authorized` predicate every other read
-    tool applies, so a restricted caller's class list cannot leak the
-    existence of pages it cannot read.
 
     ``include_split`` (issue athenaeum#2538 AC7): a page whose relation is
     ``via: split`` (:func:`athenaeum.page_relations.is_hidden_split_child`)
@@ -164,8 +155,6 @@ def resolve_entity_classes(
         meta, _ = parse_frontmatter(text)
         if not meta:
             continue
-        if not is_page_authorized(meta, caller_audience):
-            continue
         if not include_split and is_hidden_split_child(meta):
             continue
         cls = resolve_page_type(meta)
@@ -194,24 +183,17 @@ def resolve_entity_classes(
 # Per-process memo (issue athenaeum#1194)
 # ---------------------------------------------------------------------------
 
-#: Keyed by ``(resolved wiki_root, audience key)``. The audience half is
-#: LOAD-BEARING and not an optimization: :func:`resolve_entity_classes` filters
-#: pages through the fail-closed :func:`~athenaeum.models.is_page_authorized`
-#: predicate (issues athenaeum#312/#538), so its result is audience-specific.
-#: A memo shared across audiences would hand a restricted caller the owner's
-#: class list — the exact disclosure those issues exist to prevent. The
-#: ``include_split`` half (issue athenaeum#2538) is load-bearing for the same
-#: reason the audience half is: the two flag values are different, cacheable
-#: RESULTS, not a performance-only variant of the same answer.
+#: Keyed by ``(resolved wiki_root, include_split)``. The ``include_split`` half
+#: (issue athenaeum#2538) is load-bearing: the two flag values are different,
+#: cacheable RESULTS, not a performance-only variant of the same answer.
 _RESOLVED_CACHE: dict[
-    tuple[str, frozenset[str] | None, bool], tuple[EntityClassInfo, ...]
+    tuple[str, bool], tuple[EntityClassInfo, ...]
 ] = {}
 
 
 def resolve_entity_classes_cached(
     store: storage.StoreArg = _MISSING,
     *,
-    caller_audience: set[str] | None = None,
     include_split: bool = False,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[EntityClassInfo, ...]:
@@ -237,14 +219,11 @@ def resolve_entity_classes_cached(
     root = _wiki_path(store, wiki_root)
     key = (
         os.path.normpath(root) if root.is_absolute() else str(root),
-        frozenset(caller_audience) if caller_audience is not None else None,
         include_split,
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(
-            root, caller_audience=caller_audience, include_split=include_split
-        )
+        cached = resolve_entity_classes(root, include_split=include_split)
         _RESOLVED_CACHE[key] = cached
     return cached
 

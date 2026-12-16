@@ -257,8 +257,8 @@ logged.
   is set once, by the operator's own `athenaeum serve` invocation. It is what a token's `aud`
   claim is checked against, what the metadata advertises, and what a client passes as its
   `resource` parameter — one process, one audience. A token that presents an `audience`-like
-  claim naming a broader role is served this pin anyway, and so is the separate read scope
-  `--audience` pins: no claim in any token widens what `recall` returns.
+  claim naming a broader role is served this pin anyway, and no claim in any token widens
+  what `recall` returns.
 - **An identity that is not on the allowlist is refused with the same 401 an invalid token
   gets.** Not a distinguishable 403 — a caller able to tell "your signature is fine but you
   are not on the list" from "your signature is wrong" can enumerate which subjects you
@@ -366,7 +366,7 @@ the tool's own docstring).
 
 - The compiled wiki at `<path>/wiki` (or `KNOWLEDGE_WIKI_PATH`) and its search index.
 - The decision queues, `wiki/_pending_questions.md` and `wiki/_pending_merges.md`.
-- The audience pinned at process start by `--audience`.
+- The `access:` policy in the config, which decides what each caller may read.
 
 The raw and wiki roots default to `<path>/raw` and `<path>/wiki`. `KNOWLEDGE_RAW_PATH` and
 `KNOWLEDGE_WIKI_PATH` override each root individually, while `--path` remains where
@@ -409,33 +409,18 @@ KNOWLEDGE_WIKI_PATH=~/knowledge/wiki \
   domains, so a name that is loopback today could be routable tomorrow with nothing in
   athenaeum's own configuration having changed.
 
-- **A restricted audience fails closed on reads.** `athenaeum serve --audience ops` pins a
-  read scope for the life of the process. `recall`, `read_entity`, `enumerate_entities` and
-  the three pending-decision list tools all apply the same predicate.
-
-  **Three tools are not audience-scoped**: `list_axiom_audit`,
-  `scan_retraction_cascade` and `calibration_summary` take no audience and apply no filter.
-  They return slugs, paths and counts rather than page bodies, so a restricted caller learns
-  no page *content* through them — but it can learn that a page **exists**. If that
-  distinction matters to your deployment, do not expose those three to a restricted
-  audience. Note that `scan_retraction_cascade` is not a read tool at all: it appends
-  review items to the owner's decision queue (which is why it is annotated
-  `readOnlyHint: false`, above), and unlike the three decision-queue mutators it is
-  **not** refused for a pinned audience. Its annotation records that behaviour; it does
-  not change it. Pages carry `access:`
-  (`open`/`internal`/`confidential`/`personal`) and/or an `audience:` role list; **untagged
-  pages are invisible** to a restricted caller. The owner, with no audience pinned, sees
-  everything.
-- **The audience cannot be widened by the caller.** It is an operator decision made at
-  serve time.
-- **A restricted process refuses the decision-queue mutators entirely.**
-  `resolve_question`, `resolve_merge` and `review_audit_item` fail closed for any pinned
-  audience — adjudicating the operator's decision queue is owner-only.
+- **Reads are decided by the `access:` policy.** There is no per-process read pin: the
+  server does not filter pages by an `access:` or `audience:` tag in a page's frontmatter,
+  and `recall`, `read_entity`, `enumerate_entities` and the pending-decision list tools all
+  return what the stores they read hold. What a caller may reach is set by the access
+  policy and the location grants behind it (see
+  [Moving to an access policy](../guides/access-migration.md)).
+- **The caller cannot widen its access.** It is an operator decision made in the policy.
+- **`scan_retraction_cascade` is not a read tool.** It appends review items to the owner's
+  decision queue, which is why it is annotated `readOnlyHint: false`, above.
 - **`calibration_summary` reports "not enabled"** rather than fabricating counts when
   reasoning-tier screening is off.
 - **`scan_retraction_cascade` never unmerges.** It reports; a human decides.
-
-This is a single-owner read filter, not a multi-user ACL.
 
 ## See also
 

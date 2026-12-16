@@ -71,6 +71,10 @@ Exported:
   ``athenaeum.access.arrival`` (athenaeum#3300).
 * :mod:`athenaeum.access.context`, the request-context builders for each entry
   point, as ``athenaeum.access.context`` (athenaeum#3292).
+* :func:`startup_provider_name`, :func:`get_identity_provider`,
+  :func:`register_identity_provider` and :func:`request_principal` from
+  :mod:`athenaeum.access.providers.request`: which identity provider a process
+  uses, chosen once at start-up, and the principal of a verified request.
 * :func:`startup_refusal`, :func:`shared_reasons`, :func:`contact_details_choice`,
   :func:`contact_span_holders`, :func:`contact_policy_notice`,
   :class:`ContactDetails` and :data:`CONTACT_NOTICE` from
@@ -148,6 +152,12 @@ if TYPE_CHECKING:
         parse_principals,
         parse_writer_registry,
     )
+    from athenaeum.access.providers.request import (
+        get_identity_provider,
+        register_identity_provider,
+        request_principal,
+        startup_provider_name,
+    )
     from athenaeum.access.vocab import (
         AsserterKind,
         Authorship,
@@ -167,6 +177,10 @@ __all__ = [
     "Decision",
     "decide",
     "allowed_providers",
+    "get_identity_provider",
+    "register_identity_provider",
+    "request_principal",
+    "startup_provider_name",
     "effective_source",
     "effective_source_token",
     "FilingContext",
@@ -248,6 +262,15 @@ _PRINCIPALS_NAMES = frozenset(
     }
 )
 
+_PROVIDER_NAMES = frozenset(
+    {
+        "get_identity_provider",
+        "register_identity_provider",
+        "request_principal",
+        "startup_provider_name",
+    }
+)
+
 _AUDIT_NAMES = frozenset(
     {
         "AuditRefused",
@@ -295,6 +318,10 @@ def __getattr__(name: str) -> Any:
         from athenaeum.access import principals
 
         return getattr(principals, name)
+    if name in _PROVIDER_NAMES:
+        import importlib
+
+        return getattr(importlib.import_module("athenaeum.access.providers.request"), name)
     if name in _AUDIT_NAMES:
         from athenaeum.access import audit
 

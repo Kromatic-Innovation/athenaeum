@@ -13,8 +13,8 @@ this module returns FACTS, never a permission or action predicate. It must
 never surface eligibility, "may contact", or anything resembling
 ``outreach_eligible`` — that decision belongs to the caller's own policy.
 Access control is a separate, deferred question (athenaeum#864); this module
-does not implement it, and the audience/``recallable`` checks it performs are
-the SAME read-gates ``recall`` already applies to every hit, not a new
+does not implement it, and the ``recallable`` check it performs is
+the SAME read-gate ``recall`` already applies to every hit, not a new
 authorization layer.
 
 **Detection is deliberately conservative** (:func:`resolve_handle_query`
@@ -52,15 +52,15 @@ returns a bare :class:`~pathlib.Path`, not a fact record):
 Either walk lands on zero, one, or several candidate uids, and the closed
 disposition vocabulary (:data:`RESOLUTION_REASONS`) mirrors
 ``EmailHandleResolution``'s: ``no-match``, ``record-without-uid``,
-``ambiguous``, ``orphan-uid`` — plus the audience/``recallable`` fail-closed
+``ambiguous``, ``orphan-uid`` — plus the ``recallable`` fail-closed
 drop, which also reports ``no-match`` (never a distinct reason, since from the
-caller's perspective an unauthorized or non-recallable page must look
+caller's perspective a non-recallable page must look
 identical to one that never existed).
 
 **``with_pii`` gating** reuses the athenaeum#885 layer ordering exactly: the
-audience check, then the athenaeum#532 ``recallable`` check, both BEFORE any
-excluded-surface lookup — either drop triggers ZERO excluded scans.
-Only once a page survives both does this module resolve its excluded record
+athenaeum#532 ``recallable`` check runs BEFORE any
+excluded-surface lookup — a drop triggers ZERO excluded scans.
+Only once a page survives it does this module resolve its excluded record
 and assemble facts via the athenaeum#883 seam
 (:func:`athenaeum.pii.assemble_excluded_read`) — never ``read_entity``,
 never a fresh :class:`~athenaeum.models.EntityIndex` beyond
@@ -345,7 +345,7 @@ def _walk_email_fallback(
     — O(1), no per-query body scan; absent sidecar means no body match).
     Resolved only on a single uid; several uids is ``ambiguous`` with
     ``candidate_uids``; neither source matching keeps ``no-match`` (athenaeum#2714).
-    The caller's ``_finish`` then gates audience/``recallable``/``with_pii``
+    The caller's ``_finish`` then gates ``recallable``/``with_pii``
     exactly as for a contact-store hit.
 
     *registry_entities* and *body_email_cache* (issue athenaeum#3786) let a
@@ -655,7 +655,6 @@ def _finish(
     handle: str,
     walk: _Walk,
     *,
-    caller_audience: set[str] | None,
     config: dict[str, Any] | None,
     with_pii: bool,
     usage_classes: Collection[str] | None,
@@ -666,21 +665,20 @@ def _finish(
 ) -> HandleResolution:
     """Turn a resolved/unresolved walk outcome into the full response (D5/D6).
 
-    For a resolved walk: locates the page, applies the audience filter (D6
-    step 2) then the athenaeum#532 ``recallable`` filter (D6 step 3) — either
-    drop reports ``reason="no-match"``, fail-closed, and performs NO
-    excluded-surface lookup at all. Only a page that survives both reaches
+    For a resolved walk: locates the page, applies the athenaeum#532 ``recallable`` filter (D6
+    step 3) — a drop reports ``reason="no-match"``, fail-closed, and performs NO
+    excluded-surface lookup at all. Only a page that survives it reaches
     :func:`_assemble_contact_values` (D6 step 4).
 
     **Gating is structurally unaffected by *entity_index*/*excluded_index***
     (athenaeum#1124): both prepared indexes are used ONLY to locate a page
     and, later, an excluded record — never to decide whether the page is
-    returned. Steps 2 and 3 below read `page_fm` (freshly parsed from disk
+    returned. Step 3 below reads `page_fm` (freshly parsed from disk
     either way) and run unconditionally, strictly BEFORE
     :func:`_assemble_contact_values` is ever reached — a prepared index
     changes what a lookup costs, never what it is permitted to see.
     """
-    from athenaeum.models import is_page_authorized, parse_frontmatter
+    from athenaeum.models import parse_frontmatter
     from athenaeum.storage import (
         BackendKeyError,
         is_recallable,
@@ -708,10 +706,6 @@ def _finish(
     except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
         return _orphan_uid(handle, with_pii=with_pii)
     page_fm, _ = parse_frontmatter(text)
-
-    # D6 step 2 — audience filter, fail-closed, BEFORE any excluded lookup.
-    if caller_audience is not None and not is_page_authorized(page_fm, caller_audience):
-        return _unresolved(handle, _Walk(kind="unresolvable", reason="no-match"), with_pii=with_pii)
 
     # D6 step 3 — the athenaeum#532 `recallable` drop, likewise before any excluded lookup.
     page_type = str(page_fm.get("type") or "")
@@ -811,7 +805,6 @@ def resolve_handle_query(
     wiki_store: storage.StoreArg | None,
     query: str,
     *,
-    caller_audience: set[str] | None = None,
     config: dict[str, Any] | None = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -832,16 +825,13 @@ def resolve_handle_query(
     similarity-search path completely unchanged (byte-identical output).
 
     Otherwise returns a :class:`HandleResolution` — resolved or not, per D3's
-    walk and D6's audience/``recallable``/``with_pii`` gating, always in that
+    walk and D6's ``recallable``/``with_pii`` gating, always in that
     order.
 
     Args:
         store: The knowledge base (a store, or the path of its root).
         wiki_store: The compiled wiki directory; ``None`` is the store's own ``wiki/``.
         query: The raw recall query string, exactly as the caller received it.
-        caller_audience: Read-scope pin (issues athenaeum#312/#538). ``None`` is
-            the owner (no check) — identical semantics to every other read
-            path in this repo.
         config: Resolved ``athenaeum.yaml``, threaded to every ``pii``/
             ``storage`` call that needs it.
         with_pii: Whether to include real excluded values (with their facts)
@@ -900,8 +890,8 @@ def resolve_handle_query(
             unmatched email handles (issue athenaeum#3786). ``None`` (the
             default) loads it on each call that needs it, as before.
 
-    Gating is unaffected either way: :func:`_finish`'s audience and
-    ``recallable`` checks run against frontmatter parsed fresh from disk on
+    Gating is unaffected either way: :func:`_finish`'s
+    ``recallable`` check runs against frontmatter parsed fresh from disk on
     every call, strictly before any excluded-surface lookup — a prepared
     index changes only what a lookup costs, never what it is allowed to see.
     """
@@ -943,7 +933,6 @@ def resolve_handle_query(
             wiki_arg,
             normalized,
             walk,
-            caller_audience=caller_audience,
             config=config,
             with_pii=with_pii,
             usage_classes=usage_classes,
@@ -971,7 +960,6 @@ def resolve_handle_query(
         wiki_arg,
         stripped,
         walk,
-        caller_audience=caller_audience,
         config=config,
         with_pii=with_pii,
         usage_classes=usage_classes,
@@ -1006,7 +994,6 @@ def resolve_handles(
     wiki_store: storage.StoreArg | None,
     handles: Iterable[str],
     *,
-    caller_audience: set[str] | None = None,
     config: dict[str, Any] | None = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -1032,7 +1019,7 @@ def resolve_handles(
     batch loads nothing.
 
     Gating is the single-handle path's, unchanged: every handle goes through
-    :func:`resolve_handle_query`, whose audience, ``recallable`` and
+    :func:`resolve_handle_query`, whose ``recallable`` and
     ``with_pii`` checks read each page's frontmatter fresh from disk, strictly
     before any excluded-surface lookup. A prepared index changes what a lookup
     costs, never what it may see.
@@ -1065,7 +1052,6 @@ def resolve_handles(
                 res.store,
                 wiki_arg,
                 handle,
-                caller_audience=caller_audience,
                 config=config,
                 with_pii=with_pii,
                 usage_classes=usage_classes,

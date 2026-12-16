@@ -84,6 +84,7 @@ __all__ = [
     "stamper",
     "strip_label",
     "verify_label",
+    "with_label",
 ]
 
 #: The frontmatter key (or first-line JSON key) of the label.
@@ -182,6 +183,16 @@ def _strip_jsonl(text: str) -> tuple[str, bool]:
         return rest, True  # a line of its own, written by the stamper
     line = json.dumps(obj, ensure_ascii=False)
     return (f"{line}\n{rest}" if "\n" in text else line), True
+
+
+def with_label(record: dict[str, Any], label: Any) -> dict[str, Any]:
+    """A copy of *record* carrying *label* under the label key.
+
+    The one way code outside the access package puts a label it already read onto
+    a mapping that :func:`athenaeum.access.effective_source` ranks (athenaeum#3294).
+    It writes nothing to disk; only the stamper writes a label to a note.
+    """
+    return {**record, LABEL_KEY: label}
 
 
 def strip_label(text: str, *, jsonl: bool = False) -> tuple[str, bool]:

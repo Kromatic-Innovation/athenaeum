@@ -561,9 +561,7 @@ class ReadPolicy:
     ``access`` is one of the four :data:`athenaeum.screening._ACCESS_RANK`
     levels (``open`` / ``internal`` / ``confidential`` / ``personal``) — the
     SAME vocabulary athenaeum#312 already ships, not a new one (design note
-    §4). ``audience`` is the same opaque role-list mechanism
-    ``docs/design/security-posture.md`` §2.1 already documents for
-    ``athenaeum serve --audience``; unlike ``access`` it is **not** validated
+    §4). ``audience`` is an opaque role list; unlike ``access`` it is **not** validated
     against a known vocabulary — any role name an operator writes is
     accepted as-is, per design note §4.
     """

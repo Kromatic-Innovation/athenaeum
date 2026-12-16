@@ -83,6 +83,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Removed
 
+- The audience / access read filter is gone (athenaeum#3305): `serve.audience`, the `--audience` flag (on `serve`, `recall`, `resolve-handles` and `enumerate`) and `ATHENAEUM_AUDIENCE` are removed, and a page's `access:` / `audience:` frontmatter no longer withholds it from a read. Reads are decided by the `access:` policy in the config; `athenaeum serve --transport http --profile remote` refuses to start without one. Run `athenaeum access migrate` to draft the policy from your old settings, and see [Moving to an access policy](docs/guides/access-migration.md). `class_read_authorized` now takes `unrestricted` in place of the caller's audience.
 - Storage: `athenaeum.sensitivity_routing` no longer has `route_sensitive_values`,
   `screen_intake_content` or `screen_raw_for_compile`, nor its own copies of the
   pointer, discard marker and vault record formats. Value routing on intake and the
@@ -117,6 +118,37 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   answer. Federation supersede and the retract answer are rebuilt from
   `docs/design/federation-raise-retract.md` and git history if they are wired later
   (athenaeum#3952).
+- Access: the `librarian.writer_identity_enforced` setting and the
+  `ATHENAEUM_WRITER_IDENTITY_ENFORCED` environment variable are gone, and so are the
+  asserter-grant ranking and the settings that fed it. A memory's own `asserter.grants`
+  list never ranks one asserter above another now: the key is still accepted in
+  frontmatter and ignored, `librarian.authority_grant_implications` is removed, and two
+  different asserters are equal authority, so route (b) of auto-supersession ("strictly
+  greater authority") no longer exists and the `route_b_greater_authority` condition is
+  no longer reported. A contradiction between two different asserters is applied only
+  when an independent third live claim corroborates it (route (c)) and is queued
+  otherwise. This is more conservative than before: a memory can no longer win an
+  automatic supersession by listing a grant it gave itself, and a memory whose own
+  grants were lower no longer blocks route (c). `ingest-answers` records an answer as
+  `resolved_by="human"`, the setting's old default. The internal modules
+  `athenaeum.asserter_authority`, `athenaeum.writer_registry` and
+  `athenaeum.identity_provider` are removed (the identity-provider functions now live in
+  `athenaeum.access.providers.request` and are reached through `athenaeum.access`; the
+  writer registry loader is `athenaeum.access.load_writer_registry`), as are
+  `athenaeum.fingerprint.RESOLVED_BY_HUMAN_UNVERIFIED`, `athenaeum.config.resolve_writer_identity_enforced`,
+  and `athenaeum.config.resolve_authority_grant_implications`. None of them was in
+  `athenaeum.__all__` (athenaeum#3305).
+- Access: a setting from before the access policy now refuses to run instead of being
+  ignored. `athenaeum serve`, `athenaeum run`, `athenaeum ingest-answers`, `athenaeum recall`,
+  `athenaeum resolve-handles` and `athenaeum enumerate` exit non-zero (the last three read
+  the audience pin before, so ignoring it would have widened what they return),
+  naming the setting and `docs/guides/access-migration.md`, while `serve.audience`,
+  `librarian.writer_identity_enforced` or `librarian.authority_grant_implications` is set
+  in `athenaeum.yaml`, or `ATHENAEUM_AUDIENCE` or `ATHENAEUM_WRITER_IDENTITY_ENFORCED` is
+  set in the environment. `athenaeum doctor` and the deploy check (`--config-check`)
+  report the three keys as failures. `athenaeum access migrate` still reads the audience pin
+  and does not refuse. The new lint `tests/test_access_one_decider.py` fails on any
+  authorization decision outside `src/athenaeum/access/` (athenaeum#3305).
 
 ### Changed
 

@@ -79,8 +79,6 @@ answers,_apply_reingest_answer,legacy_path,1
 answers,_apply_reingest_answer,param:raw_root,1
 answers,ingest_answers,legacy_path,1
 answers,ingest_answers,param:raw_root,1
-answers,list_unanswered,legacy_path,1
-answers,list_unanswered,param:knowledge_root,1
 audit,_apply_verdict,legacy_path,1
 audit,_apply_verdict,param:wiki_root,1
 audit,_collect_eligible_pages,legacy_path,1
@@ -808,8 +806,6 @@ pending_merges,find_fold_target_collisions,legacy_path,1
 pending_merges,find_fold_target_collisions,param:wiki_root,1
 pending_merges,find_identity_pages,legacy_path,1
 pending_merges,find_identity_pages,param:wiki_root,1
-pending_merges,list_pending_merges,legacy_path,1
-pending_merges,list_pending_merges,param:knowledge_root,1
 pending_merges,resolve_merge,legacy_path,1
 pending_merges,resolve_merge,param:wiki_root,1
 pending_merges,resolve_source_path,legacy_path,1

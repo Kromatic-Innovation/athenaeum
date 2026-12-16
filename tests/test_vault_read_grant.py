@@ -4,7 +4,7 @@
 Two vaults, two principals. ``vault_a`` holds the excluded record of a person
 page and ``vault_b`` that of a vendor page; each vault declares who may read
 it. The principal of a request is chosen by the test, standing in for the
-verified token of the network server (``identity_provider.request_principal``).
+verified token of the network server (``access.request_principal``).
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import identity_provider as ip
 from athenaeum import pii, store_rights
+from athenaeum.access.providers import request as ip
 from athenaeum.remote_policy import build_remote_policy
 from athenaeum.storage import local
 from tests.test_mcp_oauth_resource_server import (
@@ -497,7 +497,7 @@ class TestRoutedValuePointer:
                 tmp_path,
                 cache_dir=cache,
                 vault_read_allowed=grant,
-                caller_audience=lambda _c: None,
+                class_read_policy_unrestricted=True,
             )
             location = store.vault.locations(cls)[0]
             backend = store._locations[location].backend

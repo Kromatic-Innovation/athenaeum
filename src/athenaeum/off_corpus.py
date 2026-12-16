@@ -231,7 +231,6 @@ def query_off_corpus(
     *,
     backend_name: str,
     top_k: int,
-    caller_audience: set[str] | None = None,
     type_filter: Any = None,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[list[tuple[str, str, float]], Path] | None:
@@ -267,7 +266,6 @@ def query_off_corpus(
             oc_cache,
             n=top_k,
             wiki_store=root,
-            caller_audience=caller_audience,
             type_filter=type_filter,
         )
     except (DegradedIndexError, NotImplementedError):

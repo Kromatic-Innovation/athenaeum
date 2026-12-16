@@ -1708,9 +1708,6 @@ def list_pending_merges(
     *,
     config: dict | None = None,
     full_body: bool = False,
-    caller_audience: set[str] | None = None,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict]:
     """Return unresolved merges as MCP-friendly dicts.
 
@@ -1740,33 +1737,12 @@ def list_pending_merges(
     pre-athenaeum#431 behavior (no truncation marker fields added beyond the two
     always-present booleans/lengths), so normal-sized merges are unaffected.
     """
-    res = (
-        None
-        if store is None and knowledge_root is None
-        else storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    )
-    knowledge_path = None if res is None else storage.legacy_path(res, "knowledge_root")
-    from typing import cast
-
     from athenaeum.config import resolve_merge_body_preview_chars
-    from athenaeum.models import ContentReader
-    from athenaeum.storage import all_sources_authorized, content_reader_for
 
-    # The owner is authorized without a read, so no store is opened for one.
-    reader = (
-        content_reader_for(knowledge_path if knowledge_path is not None else merges_path.parent)
-        if caller_audience is not None
-        else cast(ContentReader, None)
-    )
     preview_chars = resolve_merge_body_preview_chars(config)
     out = []
     for pm in parse_pending_merges(merges_path):
         if pm.resolved:
-            continue
-        # Issue athenaeum#538: a restricted caller sees a merge only if authorized for
-        # EVERY source page — the same fail-closed predicate ``recall`` applies,
-        # so ``draft_merged_body`` never leaks content ``recall`` would withhold.
-        if not all_sources_authorized(reader, pm.sources, caller_audience, base=knowledge_path):
             continue
         full = pm.draft_merged_body
         if full_body:
@@ -4558,7 +4534,7 @@ def _classify_source(src: str, *, base: Path | None = None) -> _SourceStatus:
     fail-open malformed-tombstone handling this delegates to.
 
     ``base`` resolves a RELATIVE *src* the same way
-    :func:`athenaeum.storage.is_page_authorized_at` does (joined to ``base``;
+    the same way a page read does (joined to ``base``;
     an absolute ``src`` is used as-is) — a source is not guaranteed to be
     stored as an absolute path (the module docstring's convention is the
     common case, not an enforced invariant), so resolving only against the
@@ -4750,9 +4726,8 @@ def revalidate_pending_merges(
 
         ts = now_iso(now)
         wiki_root = merges_path.parent
-        # knowledge_root (wiki_root's parent) — the same base `list_pending_merges`
-        # resolves a relative source against via
-        # `all_sources_authorized`/`is_page_authorized_at`.
+        # knowledge_root (wiki_root's parent) — the base a relative source
+        # resolves against.
         knowledge_root = wiki_root.parent
         remaining: list[str] = []
         retired_blocks: list[str] = []

@@ -316,29 +316,6 @@ def test_quarantine_item_surfaces_in_decisions_distinct_from_escalations(
     assert quarantine_item["confidence"] is None
 
 
-def test_quarantine_item_withheld_from_restricted_caller(store: Any, tmp_path: Path) -> None:
-    """Issue athenaeum#538 parity: quarantine items reference raw-intake files by
-    ref, not a readable compiled-wiki source path, so they are owner-only —
-    mirroring retraction/audit."""
-    wiki = tmp_path / "wiki"
-    raw_root = tmp_path / "raw"
-    (raw_root / "sessions").mkdir(parents=True)
-    fpath = raw_root / "sessions" / "20260101T000000Z-aabbccdd.md"
-    wiki.mkdir()
-    fpath.write_text("poison content\n", encoding="utf-8")
-    quarantine_file(
-        _FakeRaw(fpath, "sessions"),
-        wiki_store=store,
-        raw_store=store,
-        bound="bytes",
-        detail="d",
-        violations=2,
-    )
-
-    decisions = list_pending_decisions(store, caller_audience={"Operations"})
-    assert not any(d["type"] == "quarantine" for d in decisions)
-
-
 class TestUidPrefixWidths:
     """``_UID_PREFIX_RE`` strips both the legacy 8-hex and the 16-hex uid prefix."""
 

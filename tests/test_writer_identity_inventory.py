@@ -10,7 +10,7 @@ symbol does not.
 
 Scan limits: the scan matches calls BY NAME, is non-recursive over
 ``src/athenaeum/*.py`` (no subpackages), and is blind to ``import ... as``
-aliases and bound-method indirection (``f = compare_authority; f(...)``). A
+aliases and bound-method indirection (``f = classify_for_correct_gate; f(...)``). A
 call hidden that way is not caught, so reviewers should treat the scan as a
 tripwire for the ordinary case, not a proof.
 """
@@ -26,14 +26,7 @@ SRC = REPO_ROOT / "src" / "athenaeum"
 DOC = REPO_ROOT / "docs" / "design" / "writer-identity.md"
 
 #: Calls that decide authority about a writer, wherever they appear in src/.
-AUTHORITY_CALLS = frozenset(
-    {
-        "compare_authority",
-        "strictly_greater_authority",
-        "treated_as_equal_authority",
-        "classify_for_correct_gate",
-    }
-)
+AUTHORITY_CALLS = frozenset({"classify_for_correct_gate"})
 #: ``compare_asserters`` is only an authority decision inside supersession.py;
 #: other uses are classified in the doc but not required by this scan.
 ASSERTER_CALL = "compare_asserters"
@@ -106,11 +99,8 @@ class TestInventoryMembership:
         """Guard against the scan silently matching nothing."""
         sites = authority_call_sites(SRC)
         for expected in [
-            ("supersession", "decide_supersession", "compare_authority"),
-            ("supersession", "decide_supersession", "strictly_greater_authority"),
-            ("supersession", "decide_supersession", "treated_as_equal_authority"),
-            ("supersession", "_compare_asserters", "compare_asserters"),
-            ("asserter_authority", "strictly_greater_authority", "compare_authority"),
+            ("supersession", "decide_supersession", "compare_asserters"),
+            ("supersession", "_third_party_signals", "compare_asserters"),
             ("answers", "ingest_answers", "record_resolution"),
             ("tiers", "_record_auto", "record_resolution"),
             ("resolutions", "_transcript_authorizes_correct", "classify_for_correct_gate"),
@@ -118,24 +108,24 @@ class TestInventoryMembership:
             assert expected in sites, expected
 
     def test_counter_example_uncited_call_fails(self, tmp_path: Path) -> None:
-        """An uncited ``compare_authority`` call in a fixture module must be caught."""
+        """An uncited ``classify_for_correct_gate`` call in a fixture module must be caught."""
         fixture_root = tmp_path / "athenaeum"
         fixture_root.mkdir()
         (fixture_root / "rogue_consumer.py").write_text(
-            "from athenaeum.asserter_authority import compare_authority\n"
+            "from athenaeum.transcript_receipts import classify_for_correct_gate\n"
             "\n"
             "def sneaky_promotion(a, b):\n"
-            "    return compare_authority(a, b)\n",
+            "    return classify_for_correct_gate(a, b)\n",
             encoding="utf-8",
         )
         missing = uncited_call_sites(fixture_root, DOC.read_text(encoding="utf-8"))
-        assert missing == [("rogue_consumer", "sneaky_promotion", "compare_authority")]
+        assert missing == [("rogue_consumer", "sneaky_promotion", "classify_for_correct_gate")]
 
     def test_citing_the_fixture_site_clears_it(self, tmp_path: Path) -> None:
         fixture_root = tmp_path / "athenaeum"
         fixture_root.mkdir()
         (fixture_root / "rogue_consumer.py").write_text(
-            "def sneaky_promotion(a, b):\n    return compare_authority(a, b)\n",
+            "def sneaky_promotion(a, b):\n    return classify_for_correct_gate(a, b)\n",
             encoding="utf-8",
         )
         doc = "see `src/athenaeum/rogue_consumer.py:sneaky_promotion`"
@@ -154,13 +144,12 @@ class TestInventoryMembership:
 
 
 class TestDocCarriesSentence:
-    def test_labels_sentence_in_doc_and_module_docstring(self) -> None:
-        from athenaeum import writer_registry
+    def test_labels_sentence_in_doc_and_principals_constant(self) -> None:
+        from athenaeum import access
 
         sentence = (
             "A writer-registry entry labels a writer; it does not verify one, "
             "and it never confers authority."
         )
-        assert writer_registry.LABELS_NOT_VERIFIES_SENTENCE == sentence
+        assert access.LABELS_NOT_VERIFIES_SENTENCE == sentence
         assert sentence in DOC.read_text(encoding="utf-8")
-        assert sentence in (writer_registry.__doc__ or "")

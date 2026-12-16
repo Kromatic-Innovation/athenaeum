@@ -305,14 +305,6 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Override configured backend (default: read from athenaeum.yaml)",
     )
     recall_parser.add_argument(
-        "--audience",
-        type=str,
-        default=None,
-        help="Run recall under a restricted read scope. Comma-separated role/group ids; only pages "
-        "tagged for one of these roles (or 'access: open') are returned. Unset = owner = full "
-        "access. Exercises the identical filter path as `serve --audience`.",
-    )
-    recall_parser.add_argument(
         "--include-sensitive",
         dest="include_sensitive",
         action="store_true",
@@ -321,7 +313,7 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "each hit line as tab-separated `field=value` pairs; a withheld field appears as "
         "`field=[redacted:N]` so withheld never looks like absent. Default off, and free when "
         "off: no excluded surface is scanned at all. The join runs strictly AFTER the "
-        "audience and recallable filters, so it can never widen what this command returns.",
+        "temporal and recallable filters, so it can never widen what this command returns.",
     )
     recall_parser.add_argument(
         "--usage-class",
@@ -402,14 +394,6 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         help="Cache directory (default: ~/.cache/athenaeum)",
     )
     resolve_handles_parser.add_argument(
-        "--audience",
-        type=str,
-        default=None,
-        help="Run the lookups under a restricted read scope, as `recall --audience` "
-        "does: a page not tagged for one of these comma-separated roles reports "
-        "as not found. Unset = owner = full access.",
-    )
-    resolve_handles_parser.add_argument(
         "--include-sensitive",
         dest="include_sensitive",
         action="store_true",
@@ -436,13 +420,12 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     Issue athenaeum#3786. Each input line is answered by
     :func:`athenaeum.identity_resolution.resolve_handles`, which runs the same
     :func:`~athenaeum.identity_resolution.resolve_handle_query` that
-    :func:`cmd_recall` runs for one handle, with the same audience,
+    :func:`cmd_recall` runs for one handle, with the same
     ``--include-sensitive`` and ``--usage-class`` arguments, so each
     ``resolution`` equals what ``recall`` prints for that handle alone. The
     indexes are loaded once for the batch instead of once per process.
     """
     from athenaeum import identity_resolution, pii
-    from athenaeum.config import resolve_audience
     from athenaeum.storage import load_config, undeclared_vault_mappings, undeclared_vault_summary
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
@@ -469,17 +452,23 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     handles = [handle for handle in handles if handle]
 
     cfg = load_config(knowledge_root)
+    # athenaeum#3305: this command used to honour the audience pin; a removed
+    # access setting still set refuses it instead of widening the read.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(format_removed_access_refusal(removed_access), file=sys.stderr)
+        return 1
     _undeclared = undeclared_vault_mappings(cfg)
     if _undeclared:
         print(f"warning: {undeclared_vault_summary(_undeclared)}", file=sys.stderr)
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
-    caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
 
     for handle, resolution in identity_resolution.resolve_handles(
         knowledge_root,
         wiki_root,
         handles,
-        caller_audience=caller_audience,
         config=cfg,
         with_pii=bool(getattr(args, "include_sensitive", False)),
         usage_classes=getattr(args, "usage_class", None) or None,
@@ -511,14 +500,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     **``--include-sensitive`` (issues athenaeum#885/#886) re-derives the layer ordering
     HERE, deliberately.** This function is a SECOND implementation of the same
-    read: it constructs its own backend and its own ``is_page_authorized`` /
+    read: it constructs its own backend and its own
     ``storage_policy_configured`` / ``is_recallable`` drops rather than calling
     ``mcp_server.recall_search``. So the flag is not plumbing over athenaeum#885's
     change — the guarantee that the excluded join happens strictly AFTER every
     filter has to hold in this function's own control flow, and is asserted by
     this command's own layer-ordering tests rather than by athenaeum#885's
     (which do not cover this code path at all). The join is placed after the
-    audience drop, the athenaeum#308 temporal drop and the athenaeum#532
+    athenaeum#308 temporal drop and the athenaeum#532
     ``recallable`` drop — immediately before the line is printed, which is the
     only position from which it cannot widen the output.
 
@@ -534,10 +523,9 @@ def cmd_recall(args: argparse.Namespace) -> int:
     ``filename``, ``preview``, ``uid``, ``type``, ``uncompiled``), after the
     identical filters. Without the flag the output is byte-identical.
     """
-    from athenaeum.config import resolve_audience, resolve_search_backend
+    from athenaeum.config import resolve_search_backend
     from athenaeum.models import (
         is_inactive_memory,
-        is_page_authorized,
         parse_frontmatter,
     )
     from athenaeum.search import get_backend
@@ -551,6 +539,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # athenaeum#3305: this command used to honour the audience pin; a removed
+    # access setting still set refuses it instead of widening the read.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(format_removed_access_refusal(removed_access), file=sys.stderr)
+        return 1
     # athenaeum#3170: ordinary recall keeps running on undeclared vault data
     # and says so on stderr (configuration only; no file access).
     from athenaeum.storage import undeclared_vault_mappings, undeclared_vault_summary
@@ -566,8 +562,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
 
-    # Issue athenaeum#312: resolve the read-scope pin (CLI > env > yaml). None = owner.
-    caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
     # only when a non-default storage policy is configured (strict no-op else).
     enforce_recallable = storage_policy_configured(cfg)
@@ -585,7 +579,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
         knowledge_root,
         wiki_root,
         args.query,
-        caller_audience=caller_audience,
         config=cfg,
         with_pii=include_sensitive,
         usage_classes=getattr(args, "usage_class", None) or None,
@@ -644,7 +637,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
             query_cache,
             n=args.top_k,
             wiki_store=wiki_root,
-            caller_audience=caller_audience,
             as_of=as_of,
             type_filter=type_filter,
         )
@@ -665,10 +657,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#1194: memoized. A one-shot CLI resolves once either
         # way; this keeps the CLI and the MCP server on the SAME entry point.
         known_names = {
-            c.name
-            for c in resolve_entity_classes_cached(
-                wiki_root, caller_audience=caller_audience
-            )
+            c.name for c in resolve_entity_classes_cached(wiki_root)
         }
         unrecognized = [t for t in (normalized_types or ()) if t not in known_names]
         if unrecognized:
@@ -684,23 +673,21 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # page must be reachable BY NAME in default recall even when ranking
     # buried it past `--top-k` (AC1 traced the omission to the ranking
     # layer, not to any filter; see `find_personal_page_by_exact_name`'s
-    # docstring). Scoped to the owner/default caller ONLY -- a restricted
-    # caller's reachability for an `access: personal` page is unchanged.
-    if caller_audience is None:
-        from athenaeum.search import find_personal_page_by_exact_name
+    # docstring).
+    from athenaeum.search import find_personal_page_by_exact_name
 
-        personal_rescue = find_personal_page_by_exact_name(
-            args.query, query_cache, wiki_root
+    personal_rescue = find_personal_page_by_exact_name(
+        args.query, query_cache, wiki_root
+    )
+    if personal_rescue is not None:
+        rescue_filename, rescue_name, rescue_type = personal_rescue
+        already_present = any(h[0] == rescue_filename for h in hits)
+        type_ok = normalized_types is None or (
+            rescue_type is not None and rescue_type in normalized_types
         )
-        if personal_rescue is not None:
-            rescue_filename, rescue_name, rescue_type = personal_rescue
-            already_present = any(h[0] == rescue_filename for h in hits)
-            type_ok = normalized_types is None or (
-                rescue_type is not None and rescue_type in normalized_types
-            )
-            if not already_present and type_ok:
-                rescue_score = hits[0][2] if hits else 0.0
-                hits = [(rescue_filename, rescue_name, rescue_score), *hits]
+        if not already_present and type_ok:
+            rescue_score = hits[0][2] if hits else 0.0
+            hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
     from athenaeum.mcp_server import (
         _drop_vanished_hits,
@@ -717,11 +704,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # lazily, so a class no hit resolves to costs nothing and a run without
     # --include-sensitive never touches this at all.
     excluded_indexes: dict[str, ExcludedRecordIndex] = {}
-    # Issue athenaeum#1967 (AC2): tally of Layer-C audience drops below, for
-    # the access-withheld note printed at the end of this command. Derived
-    # from the ACTUAL per-hit drop (never a second guess at the filter) and
-    # stays 0 for the owner, who never reaches that branch.
-    withheld_access_count = 0
     printed_hits = 0
     json_mode = bool(getattr(args, "json", False))
     json_hits: list[dict[str, object]] = []
@@ -747,12 +729,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
                 readable = True
             except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
                 pass
-        # Layer C fail-closed re-check against fresh on-disk frontmatter.
-        if caller_audience is not None and (
-            not readable or not is_page_authorized(fm, caller_audience)
-        ):
-            withheld_access_count += 1
-            continue
         # Issue athenaeum#308: temporal backstop — drop any hit outside its validity
         # window relative to ``as_of`` (default today), so the CLI output stays
         # consistent with the requested view regardless of backend build state.
@@ -768,7 +744,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         ):
             continue
         # Issues athenaeum#885/#886: the excluded-field join, LAST — after the
-        # audience drop, the as-of temporal drop and the `recallable` drop
+        # as-of temporal drop and the `recallable` drop
         # above. This position is the guarantee: a hit any filter removed has
         # already `continue`d, so it never reaches an excluded-surface lookup
         # and the flag can never be used to probe for a record behind a page
@@ -810,19 +786,8 @@ def cmd_recall(args: argparse.Namespace) -> int:
         print(f"{score:.2f}\t{filename}\t{preview}{excluded_suffix}")
         printed_hits += 1
 
-    # Issue athenaeum#1967 (AC2): the access-withheld breadcrumb, printed to
-    # stderr (like the --type unrecognized-value note above) so it never
-    # contaminates the tab-separated stdout contract a shell caller parses.
-    # Sibling to the MCP `recall` tool's identical line -- both render from
-    # the SAME packaged template via `render_access_withheld_line`.
     if json_mode:
         print(json.dumps(json_hits, indent=2))
-
-    from athenaeum.recall_overflow import render_access_withheld_line
-
-    access_line = render_access_withheld_line(withheld_access_count)
-    if access_line:
-        print(f"Note: {access_line}", file=sys.stderr)
 
     # Issue athenaeum#3043: an empty result must not look like a broken
     # command. One line on stderr (stdout stays the pure tab-separated

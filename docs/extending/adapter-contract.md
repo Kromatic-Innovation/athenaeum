@@ -436,8 +436,8 @@ real knowledge directory, and in your adapter's own tests.
 A producer often needs to know whether a page already exists for an address or
 handle before it writes, or to find pages by text. It asks athenaeum through
 the commands below. **A producer never opens files under the wiki directory**:
-the layout is not part of this contract, and the commands apply the read scope
-(`--audience`) and withhold sensitive values that a file read would not.
+the layout is not part of this contract, and the commands apply the access policy
+and withhold sensitive values that a file read would not.
 
 Look up a handle (an email address or another exact identifier) with
 `recall`. A handle-shaped query is answered by exact reverse lookup and printed
@@ -450,8 +450,7 @@ athenaeum recall sam@example.org
 The keys to rely on are `resolved` (true when exactly one page matches),
 `uid` (that page's uid, else null), `reason` (null when resolved; otherwise
 `no-match`, `ambiguous` and so on) and `candidate_uids` (every uid that
-matched when `reason` is `ambiguous`). Under an `--audience` that cannot read
-the page the answer is `resolved: false` with `reason: no-match`. Sensitive
+matched when `reason` is `ambiguous`). Sensitive
 values are withheld unless `--include-sensitive` is given.
 
 Search by text with `--json`, which prints an array with one object per hit:
@@ -477,8 +476,7 @@ List the entities of a type, with no query text:
 athenaeum enumerate --type person --limit 20
 ```
 
-All four accept `--path` for the knowledge directory, and `recall` and
-`enumerate` accept `--audience`; see
+All four accept `--path` for the knowledge directory; see
 [`docs/reference/cli.md`](../reference/cli.md) for every flag.
 
 ---
