@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import access, sync_integrate
+from athenaeum import access, storage, sync_integrate
 from athenaeum.access import arrival, install_key, source, writers
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import Ref
@@ -590,6 +590,11 @@ def test_a_store_without_the_held_flag_sees_no_change(tmp_path: Path) -> None:
     assert arrival.rows(STORE) == []
 
 
+def _store_over(root: Path) -> Any:
+    """The open store over *root*, for the planner (its own configuration is passed apart)."""
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
 def test_plan_repo_syncs_wires_the_checker_only_for_a_held_surface(tmp_path: Path) -> None:
     (tmp_path / "h").mkdir()
     h = make_two_clone_harness(
@@ -599,9 +604,9 @@ def test_plan_repo_syncs_wires_the_checker_only_for_a_held_surface(tmp_path: Pat
     kr.mkdir()
     adapter = {"backing_store": "markdown", "surface_root": str(h.second.root)}
     config: dict[str, Any] = {"storage": {"adapters": {"raw": adapter}}}
-    (plan,) = sync_integrate.plan_repo_syncs(kr, {**config, **UNHELD})
+    (plan,) = sync_integrate.plan_repo_syncs(_store_over(kr), {**config, **UNHELD})
     assert plan.settings.arrival is None
-    (plan,) = sync_integrate.plan_repo_syncs(kr, {**config, **POLICY})
+    (plan,) = sync_integrate.plan_repo_syncs(_store_over(kr), {**config, **POLICY})
     assert plan.settings.arrival is not None
 
 
@@ -633,7 +638,7 @@ def test_end_to_end_a_raw_item_written_through_the_facade_is_checked_by_the_plan
     git(h.first.root, "commit", "-q", "-m", "facade write")
     h.first.commit("raw/people/unsigned.md", "- no label\n")
     assert h.first.push().ok
-    (plan,) = sync_integrate.plan_repo_syncs(h.second.root, config)
+    (plan,) = sync_integrate.plan_repo_syncs(_store_over(h.second.root), config)
     assert plan.settings.arrival is not None
     result = integrate_remote(h.second.root, h.second.branch, plan.settings)
     assert result.status == "fast-forward"
@@ -683,7 +688,7 @@ class Wired:
         return self.h.second
 
     def plan(self) -> sync_integrate.RepoSyncPlan:
-        (plan,) = sync_integrate.plan_repo_syncs(self.kr, self.config)
+        (plan,) = sync_integrate.plan_repo_syncs(_store_over(self.kr), self.config)
         return plan
 
     def rights(self) -> frozenset[str]:
@@ -759,9 +764,9 @@ def test_a_declaration_that_first_arrives_by_sync_is_no_declaration(tmp_path: Pa
     }
     h.first.commit("_store/access.yaml", _declaration(rights="read,answer,compile"))
     assert h.first.push().ok
-    (plan,) = sync_integrate.plan_repo_syncs(kr, config)
+    (plan,) = sync_integrate.plan_repo_syncs(_store_over(kr), config)
     assert integrate_remote(h.second.root, h.second.branch, plan.settings).status == "fast-forward"
-    (plan,) = sync_integrate.plan_repo_syncs(kr, config)
+    (plan,) = sync_integrate.plan_repo_syncs(_store_over(kr), config)
     assert plan.decision.mode == "fast_forward"  # resolves as no declaration
     assert sync_integrate._load_trusted_declaration(h.second.root) is None
 

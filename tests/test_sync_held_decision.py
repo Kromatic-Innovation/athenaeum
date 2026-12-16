@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import librarian, sync_integrate
+from athenaeum import librarian, storage, sync_integrate
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import render_frontmatter
 from athenaeum.store_decisions import load_queue, open_store_scope, queue_path, resolve_mounts
@@ -77,14 +77,15 @@ class Env:
             },
         }
         (self.kr / "athenaeum.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        self.store = storage.facade_for(self.kr, {"storage": {"history": "none"}})
 
     def settings(self) -> SyncSettings:
         filer = make_held_filer(
             self.h.second.root,
             (PageRoot("wiki"),),
-            knowledge_root=self.kr,
+            store=self.store,
             store_id=STORE,
-            mounts=resolve_mounts(self.kr, self.config),
+            mounts=resolve_mounts(self.store, self.config),
             asserter=ME,
         )
         config = self.config
@@ -106,7 +107,7 @@ class Env:
         assert push_after_compile(self.h.first.root, "main", SyncSettings()).ok
 
     def queue(self) -> list[dict]:
-        return load_queue(self.kr, STORE)
+        return load_queue(self.store, STORE)
 
     def pages_text(self) -> str:
         return (self.h.second.root / "wiki" / "jordan.md").read_text()
@@ -148,7 +149,7 @@ def test_a_held_page_is_filed_in_the_owning_stores_queue_and_the_line_names_it(e
     assert re.match(r"^Athenaeum-Page: \S+ resolver=held reason=contested ", _page_line(env))
     # only this store's page is quoted; nothing from the page text but title and gist
     assert rec["other_pages"] == [] and [p["uid"] for p in rec["pages"]] == [UID]
-    assert "Initech" not in queue_path(env.kr, STORE).read_text()
+    assert "Initech" not in queue_path(env.store, STORE).read_text()
 
 
 # -- AC3: one listing, with the store ---------------------------------------
@@ -157,7 +158,7 @@ def test_a_held_page_is_filed_in_the_owning_stores_queue_and_the_line_names_it(e
 def test_the_decision_is_in_the_one_listing_with_its_store(env: Env) -> None:
     env.contested()
     integrate_remote(env.h.second.root, "main", env.settings())
-    items = [i for i in list_pending_decisions(env.kr / "wiki") if i.get("store_id") == STORE]
+    items = [i for i in list_pending_decisions(env.store) if i.get("store_id") == STORE]
     assert [i["payload"]["kind"] for i in items] == [DECISION_KIND_HELD_PAGE]
     assert items[0]["payload"]["detail"]["answers"] == ["keep-remote", "take-local", "merged"]
 
@@ -177,12 +178,12 @@ def test_an_answer_is_applied_as_one_new_commit_and_closes_the_decision(
     merged = GLOBEX.replace("works at Globex.", "works at Globex and Initech.")
     sha = answer_held_decision(
         env.h.second.root,
-        env.kr,
+        env.store,
         store_id=STORE,
         decision_id=rec["id"],
         answer=answer,
         text=merged if answer == "merged" else None,
-        mounts=resolve_mounts(env.kr, env.config),
+        mounts=resolve_mounts(env.store, env.config),
         asserter=ME,
     )
     assert git(env.h.second.root, "rev-parse", "HEAD") == sha
@@ -190,7 +191,7 @@ def test_an_answer_is_applied_as_one_new_commit_and_closes_the_decision(
     expected = {"keep-remote": GLOBEX, "take-local": INITECH, "merged": merged}[answer]
     assert env.pages_text() == expected
     assert env.queue()[0]["disposition"] == f"answered-{answer}"
-    assert [i for i in list_pending_decisions(env.kr / "wiki") if i.get("store_id") == STORE] == []
+    assert [i for i in list_pending_decisions(env.store) if i.get("store_id") == STORE] == []
     assert push_after_compile(env.h.second.root, "main", SyncSettings()).ok
 
 
@@ -200,17 +201,17 @@ def test_an_answer_is_refused_when_the_page_moved_or_the_text_is_unusable(env: E
     (rec,) = env.queue()
     kw: dict[str, Any] = {"store_id": STORE, "decision_id": rec["id"]}
     with pytest.raises(HeldDecisionRefused) as bad:
-        answer_held_decision(env.h.second.root, env.kr, answer="nonsense", **kw)
+        answer_held_decision(env.h.second.root, env.store, answer="nonsense", **kw)
     assert bad.value.code == "bad_answer"
     with pytest.raises(HeldDecisionRefused) as no_text:
         answer_held_decision(
-            env.h.second.root, env.kr, answer="merged", text="no frontmatter", **kw
+            env.h.second.root, env.store, answer="merged", text="no frontmatter", **kw
         )
     assert no_text.value.code == "invalid_text"
     env.h.second.commit("wiki/jordan.md", GLOBEX + "\nlater edit\n")
     head = env.h.second.head()
     with pytest.raises(HeldDecisionRefused) as stale:
-        answer_held_decision(env.h.second.root, env.kr, answer="take-local", **kw)
+        answer_held_decision(env.h.second.root, env.store, answer="take-local", **kw)
     assert stale.value.code == "stale"
     assert env.h.second.head() == head and env.queue()[0]["disposition"] == "pending"
 
@@ -245,11 +246,11 @@ def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(en
     with pytest.raises(HeldDecisionRefused) as refused:
         answer_held_decision(
             env.h.second.root,
-            env.kr,
+            env.store,
             store_id=STORE,
             decision_id=rec["id"],
             answer="take-local",
-            mounts=resolve_mounts(env.kr, env.config),
+            mounts=resolve_mounts(env.store, env.config),
             asserter=ME,
         )
     assert refused.value.code == "no_compile"
@@ -269,7 +270,7 @@ def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(en
 def test_a_deferred_page_is_not_filed(env: Env) -> None:
     seen: list[HeldItem] = []
     filer = make_held_filer(
-        env.h.second.root, (PageRoot("wiki"),), knowledge_root=env.kr, store_id=STORE
+        env.h.second.root, (PageRoot("wiki"),), store=env.store, store_id=STORE
     )
 
     def spy(item: HeldItem, title: str, gist: str) -> str | None:
@@ -320,7 +321,7 @@ def test_a_librarian_run_files_the_decision(env: Env) -> None:
     env.contested()
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
-        env.kr, config=env.config, pull_before_run=True, dry_run=False, surface_sync=state
+        env.store, config=env.config, pull_before_run=True, dry_run=False, surface_sync=state
     )
     (rec,) = env.queue()
     assert rec["kind"] == DECISION_KIND_HELD_PAGE and rec["detail"]["uid"] == UID
@@ -351,11 +352,11 @@ def test_a_retry_after_the_commit_landed_but_closing_failed_closes_without_a_sec
 
     monkeypatch.setattr(sync_integrate, "resolve_decision", boom)
     with pytest.raises(OSError):
-        answer_held_decision(env.h.second.root, env.kr, **kw)
+        answer_held_decision(env.h.second.root, env.store, **kw)
     monkeypatch.setattr(sync_integrate, "resolve_decision", real)
     landed = env.h.second.head()
     assert env.queue()[0]["disposition"] == "pending"
-    assert answer_held_decision(env.h.second.root, env.kr, **kw) == landed
+    assert answer_held_decision(env.h.second.root, env.store, **kw) == landed
     assert env.h.second.head() == landed  # no second commit
     assert env.queue()[0]["disposition"] == f"answered-{answer}"
 
@@ -383,7 +384,7 @@ def test_a_decision_is_superseded_when_the_page_is_held_again_on_a_newer_version
     assert states == {old: "superseded", new: "pending"}
     with pytest.raises(HeldDecisionRefused) as gone:
         answer_held_decision(
-            env.h.second.root, env.kr, store_id=STORE, decision_id=old, answer="keep-remote"
+            env.h.second.root, env.store, store_id=STORE, decision_id=old, answer="keep-remote"
         )
     assert gone.value.code == "not_pending"
 
@@ -394,7 +395,7 @@ def test_a_filer_with_no_open_store_logs_and_never_stops_the_sync(
     """athenaeum#3646: an unbound filing is refused; the filer logs it and files nothing,
     keeping its contract that it never stops a sync."""
     filer = make_held_filer(
-        env.h.second.root, (PageRoot("wiki"),), knowledge_root=env.kr, store_id=STORE, asserter=ME
+        env.h.second.root, (PageRoot("wiki"),), store=env.store, store_id=STORE, asserter=ME
     )
     item = HeldItem("page", ("conflict",), UID, path="wiki/jordan.md", local="b", remote="c")
     with caplog.at_level("WARNING"):
