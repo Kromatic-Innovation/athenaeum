@@ -68,12 +68,14 @@ def _page(path: Path, uid: str, name: str, body: str = "", extra: str = "") -> P
 
 
 def _ws(kroot: Path) -> Any:
-    """The open store over the knowledge root (the ``store`` fixture's)."""
-    return storage.facade_for(kroot)
+    """The open store over the knowledge root, with its ``recipes`` surface declared."""
+    cfg = _config(1)
+    cfg["storage"]["history"] = "none"
+    return storage.facade_for(kroot, cfg)
 
 
 @pytest.fixture
-def kroot(tmp_path: Path, store: Any) -> Path:
+def kroot(tmp_path: Path) -> Path:
     """A knowledge root with a private wiki page and two shared `recipes` pages."""
     (tmp_path / "wiki").mkdir(exist_ok=True)
     _page(tmp_path / "wiki" / f"{PRIVATE_UID}-alice.md", PRIVATE_UID, "Alice")
@@ -271,7 +273,7 @@ class TestLint:
             f"[[{PRIVATE_UID}]] [[{SHARED2_UID}]]",
         )
         _page(kroot / "wiki" / "eeee5555-note.md", "eeee5555", "Note", f"[[{SHARED_UID}]]")
-        report = scan_store_links(kroot)
+        report = scan_store_links(_ws(kroot))
         assert [(v.source_uid, v.target_uid) for v in report.violations] == [
             ("dddd4444", PRIVATE_UID)
         ]
@@ -417,7 +419,7 @@ class TestOtherWritePaths:
 
         monkeypatch.setattr(batch_mod, "admit_page_write", lambda *a, **k: False)
         root = _seed_root(tmp_path, "k", ["Standalone fact about WidgetPlate gadget.\n"])
-        raws = discover_raw_files(root / "raw", reader=content_reader)
+        raws = discover_raw_files(storage.facade_for(root), reader=content_reader)
         result = process_batch_run(
             raws,
             load_entity_index(root / "wiki", reader=content_reader),

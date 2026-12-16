@@ -13,9 +13,11 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import StorageConfigError, facade_for
 from athenaeum.store_links import scan_store_links
 
 EXIT_VIOLATIONS_FOUND = 2
@@ -23,7 +25,14 @@ EXIT_VIOLATIONS_FOUND = 2
 
 def cmd_store_link_lint(args: argparse.Namespace) -> int:
     """Dispatch the ``store-link-lint`` subcommand."""
-    report = scan_store_links(_resolve_knowledge_root(args))
+    root = _resolve_knowledge_root(args)
+    # Read-only: a storage configuration that does not open leaves the scan to the path, as
+    # before the command opened a store (athenaeum#3919).
+    try:
+        store: Any = facade_for(root)
+    except StorageConfigError:
+        store = root
+    report = scan_store_links(store)
     if args.json:
         payload = {
             "pages_scanned": report.pages_scanned,
