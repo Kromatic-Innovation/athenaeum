@@ -36,6 +36,7 @@ def cmd_description(args: argparse.Namespace) -> int:
         print("usage: athenaeum description backfill [...]", file=sys.stderr)
         return 2
 
+    from athenaeum._cli_shared import read_store
     from athenaeum.page_description import (
         apply_description_backfill,
         build_description_report,
@@ -77,7 +78,12 @@ def cmd_description(args: argparse.Namespace) -> int:
             return 1
 
     # athenaeum#3919: one store serves the scan, the lock and the page writes.
-    store = facade_for(knowledge_root, config)
+    # (A dry run opened no store before: an invalid storage config must not stop it.)
+    store = (
+        facade_for(knowledge_root, config)
+        if should_write
+        else read_store(lambda: facade_for(knowledge_root, config), knowledge_root)
+    )
     report = build_description_report(
         store,
         mechanical=args.mechanical,

@@ -76,7 +76,9 @@ def _seed_underdetermined(store: Any, *, id_a: str, id_b: str, missing: list[str
         at="2026-09-01",
         decided_by="comparator",
     )
-    with RunLock(store.directory()) as lock:
+    # A store, or (as callers outside this module pass) the wiki path.
+    root = store.parent if isinstance(store, Path) else store.directory()
+    with RunLock(root) as lock:
         append_verdict(store, entry, lock=lock)
 
 

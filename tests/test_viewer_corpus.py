@@ -68,6 +68,8 @@ def test_missing_corpus_yields_empty_index_not_an_exception(
     tmp_path: Path, store: StorageFacade
 ) -> None:
     assert build_uid_index(store) == {}
+    # And a directory that does not exist (outside the fixture store's root).
+    assert build_uid_index(tmp_path.parent / f"{tmp_path.name}-nope") == {}
 
 
 def test_related_uids_are_collected(tmp_path: Path, store: StorageFacade) -> None:

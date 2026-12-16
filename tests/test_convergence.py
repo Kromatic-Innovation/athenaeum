@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+import pytest
+
+from athenaeum.cli import main
 from athenaeum.convergence import (
     READINGS,
     classify,
@@ -206,3 +210,92 @@ class TestReportShape:
             "explanation",
         }
         assert isinstance(d["explanation"], str) and d["explanation"]
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: read-only commands keep running on an invalid storage configuration.
+# Before the store was handed to their readers these commands never opened one, so a
+# storage configuration that does not open (``StorageConfigError``) did not stop them: a
+# dry run, a report and ``viewer --json`` exited 0. They still must, and must write
+# nothing. The writing form of the same commands opens the store and still fails loudly.
+# ---------------------------------------------------------------------------
+
+#: variant -> athenaeum.yaml text. ``malformed`` is not YAML; the other two parse and
+#: load but name a storage that cannot be opened.
+_INVALID_CONFIGS = {
+    "malformed": "storage:\n  adapters: [this, is, not, a, mapping\n",
+    "shadows-a-builtin": (
+        "storage:\n  adapters:\n    excluded:\n      backing_store: markdown\n"
+        "      surface_root: {surface}\n      corpus_policy: {{embedded: true, recallable: true}}\n"
+        "      visibility: 1\n"
+    ),
+    "unknown-backing-store": (
+        "storage:\n  adapters:\n    recipes:\n      backing_store: nonsense\n"
+        "      surface_root: {surface}\n"
+    ),
+}
+
+
+def _cfg_root(tmp_path: Path, variant: str) -> Path:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (root / "raw").mkdir()
+    (root / "wiki" / "alpha.md").write_text(
+        "---\nuid: alpha001\ntype: concept\nname: Alpha\n---\n"
+        "Alpha is a page with a long enough opening paragraph to describe it.\n",
+        encoding="utf-8",
+    )
+    (root / "athenaeum.yaml").write_text(
+        _INVALID_CONFIGS[variant].format(surface=tmp_path / "surface"), encoding="utf-8"
+    )
+    return root
+
+
+def _cfg_tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("[]", encoding="utf-8")
+    return {
+        "description": ["description", "backfill", "--mechanical", "--path", str(root)],
+        "recover-parked": [
+            "recover-parked",
+            "restore",
+            "--manifest",
+            str(manifest),
+            "--path",
+            str(root),
+        ],
+        "convergence": ["convergence", "--path", str(root)],
+        "coordinate-coverage": ["measure", "coordinate-coverage", "--path", str(root)],
+        "viewer": ["viewer", "--json", "--path", str(root)],
+    }[command]
+
+
+@pytest.mark.parametrize("variant", _INVALID_CONFIGS)
+@pytest.mark.parametrize(
+    "command", ["description", "recover-parked", "convergence", "coordinate-coverage", "viewer"]
+)
+def test_read_only_command_exits_zero_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, variant: str
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _cfg_root(tmp_path, variant)
+    argv = _cfg_argv(command, root, tmp_path)
+    before = _cfg_tree(root)
+    assert main(argv) == 0
+    assert _cfg_tree(root) == before
+
+
+@pytest.mark.parametrize("variant", ["shadows-a-builtin", "unknown-backing-store"])
+def test_writing_form_still_fails_loudly(tmp_path: Path, variant: str) -> None:
+    from athenaeum.storage import StorageConfigError
+
+    root = _cfg_root(tmp_path, variant)
+    argv = ["description", "backfill", "--mechanical", "--apply", "--path", str(root)]
+    with pytest.raises(StorageConfigError):
+        main(argv)

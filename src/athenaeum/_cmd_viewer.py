@@ -107,7 +107,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root, read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
@@ -947,12 +947,19 @@ def build_viewer_data(
     path: Path,
     cache_dir: Path | None = None,
     recent_sessions: int = DEFAULT_RECENT_SESSIONS,
+    store: Any = None,
 ) -> dict[str, Any]:
-    """End-to-end: run the contract, shape the payload, join it to the corpus."""
+    """End-to-end: run the contract, shape the payload, join it to the corpus.
+
+    *store* is the knowledge root's store; a server hands the one it opened, a one-shot
+    call opens it here.
+    """
     records = _run_tail_contract(session_id=session_id, path=path, cache_dir=cache_dir)
     payload = shape_viewer_payload(session_id=session_id, records=records)
     # athenaeum#3919: the corpus join reads through the store of the knowledge root.
-    payload = enrich_payload(payload, store=facade_for(Path(path)), cache_dir=cache_dir)
+    if store is None:
+        store = read_store(lambda: facade_for(Path(path)), path)
+    payload = enrich_payload(payload, store=store, cache_dir=cache_dir)
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
@@ -986,6 +993,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
 
     session_id: str | None = None
     knowledge_path: Path = DEFAULT_KNOWLEDGE_ROOT
+    _knowledge_store: Any = None  # filled by ``_store`` on the bound subclass
     cache_dir: Path | None = None
     nonce: str = ""
     editor_command: tuple[str, ...] = DEFAULT_EDITOR_COMMAND
@@ -1053,7 +1061,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
             self._reject(400, "uid must be a string")
             return
         # athenaeum#3919: confined to the wiki of the knowledge root's store.
-        target = resolve_path(uid, store=facade_for(self.knowledge_path))
+        target = resolve_path(uid, store=self._store())
         if target is None:
             self._reject(404, "no page for that id inside the knowledge root")
             return
@@ -1085,12 +1093,22 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _store(self) -> Any:
+        """The knowledge root's store, resolved once per server (not once per request)."""
+        cls = type(self)
+        if cls._knowledge_store is None:
+            cls._knowledge_store = read_store(
+                lambda: facade_for(self.knowledge_path), self.knowledge_path
+            )
+        return cls._knowledge_store
+
     def _serve_data(self) -> None:
         try:
             payload = build_viewer_data(
                 session_id=self.session_id,
                 path=self.knowledge_path,
                 cache_dir=self.cache_dir,
+                store=self._store(),
             )
         except ViewerContractError as exc:
             body = json.dumps({"error": str(exc)}).encode("utf-8")

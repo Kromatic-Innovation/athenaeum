@@ -241,7 +241,11 @@ def test_negative_control_unbound_without_the_store(
     described from the view layer.
     """
     scenario, where = CASES[case]
-    monkeypatch.setattr(where, "facade_for", lambda *_a, **_k: None)
+    # A command hands its store on (athenaeum#3919), so the stand-in is the store a bare
+    # path resolves to when none is open: detached, owned by no open store.
+    monkeypatch.setattr(
+        where, "facade_for", lambda root, *_a, **_k: athenaeum.storage.as_store(Path(root))
+    )
     monkeypatch.setattr(facade, "_described", lambda: [])
     monkeypatch.setattr(facade, "_view_roots", lambda: [])
     monkeypatch.setattr(local, "store_locations", lambda: [])

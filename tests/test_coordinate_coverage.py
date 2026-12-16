@@ -104,6 +104,10 @@ class TestMeasureCoordinateCoverage:
         report = measure_coordinate_coverage(store)
         assert report.by_type == {}
         assert report.no_frontmatter == 0
+        # No such directory, outside the ``store`` fixture's root: a detached store over it.
+        gone = measure_coordinate_coverage(tmp_path.parent / f"{tmp_path.name}-does-not-exist")
+        assert gone.by_type == {}
+        assert gone.no_frontmatter == 0
 
 
 class TestSubjectRelationCountsFromReport:

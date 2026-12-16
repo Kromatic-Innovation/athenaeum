@@ -542,6 +542,9 @@ class TestResolvePageMetaByUid:
     def test_non_directory_wiki_root_returns_none(self, store: StorageFacade) -> None:
         # No wiki/ under the store's root (athenaeum#3919: the store, not a missing path).
         assert resolve_page_meta_by_uid(store, "parent01") is None
+        # A directory that does not exist either (outside the fixture store's root).
+        gone = store.directory().parent / f"{store.directory().name}-does-not-exist"
+        assert resolve_page_meta_by_uid(gone, "parent01") is None
 
 
 class TestIsHiddenSplitChild:

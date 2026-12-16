@@ -131,7 +131,12 @@ def _bind_store(store, tmp_path: Path):
 
 
 def _store(tmp_path: Path):
-    return _STORES[tmp_path]
+    """The registered store for *tmp_path*, else its wiki path (develop's form).
+
+    Other modules import the seed helpers without this module's autouse fixture; their
+    callers hand over a path and the callee resolves it to a store.
+    """
+    return _STORES.get(tmp_path, tmp_path / "wiki")
 
 
 class TestDetector:

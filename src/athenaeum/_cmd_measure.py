@@ -69,6 +69,7 @@ import json
 import sys
 from pathlib import Path
 
+from athenaeum._cli_shared import read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
@@ -164,7 +165,9 @@ def cmd_shadow_linkage(args: argparse.Namespace) -> int:
     from athenaeum import shadow_linkage
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    result = shadow_linkage.run_shadow_linkage(facade_for(knowledge_root))
+    result = shadow_linkage.run_shadow_linkage(
+        read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    )
 
     docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     written = False
@@ -420,7 +423,7 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    store = facade_for(knowledge_root)
+    store = read_store(lambda: facade_for(knowledge_root), knowledge_root)
 
     report = measure_coordinate_coverage(store)
 

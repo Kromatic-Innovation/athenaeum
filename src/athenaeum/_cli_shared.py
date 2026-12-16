@@ -68,6 +68,21 @@ def _no_history_declared(
     return True
 
 
+def read_store(open_store: Callable[[], Any], root: Any) -> Any:
+    """The store a read-only command hands its readers (athenaeum#3919).
+
+    *open_store* opens the knowledge root's store, ``lambda: facade_for(root, config)``.
+    When its storage configuration is invalid (``StorageConfigError``) *root* itself comes
+    back, which the readers resolve as before: a read-only command never opened a store,
+    so an invalid configuration did not stop it. Commands that write open the store with
+    ``facade_for`` directly and let the error surface.
+    """
+    try:
+        return open_store()
+    except storage.StorageConfigError:
+        return root
+
+
 def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Path:
     """Resolve the knowledge root off ``args`` (issue athenaeum#1349, athenaeum#2445).
 
