@@ -512,8 +512,12 @@ def _server(tmp_path: Path) -> Any:
     knowledge = tmp_path / "knowledge"
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
+    # The store is opened as an entry point opens one, inside ``authorizing()``: a store
+    # handed to ``create_server`` is used as it is.
+    with access.authorizing():
+        store = facade_for(knowledge, {"storage": {"history": "none"}})
     server = create_server(
-        facade_for(knowledge, {"storage": {"history": "none"}}),
+        store,
         cache_dir=tmp_path / "cache",
         config={"storage": {"history": "none"}},
     )
