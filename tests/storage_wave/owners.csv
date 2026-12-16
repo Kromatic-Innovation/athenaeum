@@ -453,6 +453,7 @@ wb14-intake,tests/test_intake_audit.py
 wb29-uncovered-modules,tests/test_intake_check.py
 wb14-intake,tests/test_intake_decision.py
 wb14-intake,tests/test_intake_destination.py
+wb14-intake,tests/test_intake_exempt_detached_raw_store.py
 wb14-intake,tests/test_intake_format_version.py
 wb14-intake,tests/test_intake_nested_subdirs.py
 wb14-intake,tests/test_intake_root_guard.py

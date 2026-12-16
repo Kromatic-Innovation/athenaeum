@@ -324,8 +324,14 @@ def _open_stores() -> Any:
             yield
         finally:
             _STACKS.pop()
+            errors: list[BaseException] = []
             for key in list(opened):
-                _release_store_over(key, opened)
+                try:
+                    _release_store_over(key, opened)
+                except Exception as exc:  # one store's close() must not skip the rest
+                    errors.append(exc)
+            if errors:
+                raise errors[0]
 
 
 _STACKS: list[tuple[contextlib.ExitStack, dict[str, Any]]] = []

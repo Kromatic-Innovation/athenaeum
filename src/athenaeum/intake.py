@@ -1340,19 +1340,30 @@ def discover_store_raw_dirs(
     return stores, invalid
 
 
-def _knowledge_arg(store: Any, res: storage.Resolved, raw_dir: Path) -> Any:
+def _knowledge_arg(
+    store: Any, res: storage.Resolved, raw_dir: Path, store_root: Path
+) -> Any:
     """What a function that resolved its raw root to *res* hands a reader of the knowledge
     root (athenaeum#3919): the store the caller passed when it names the default raw
-    directory, so the read crosses no path seam; otherwise the directory above *raw_dir*,
-    because a raw path alone resolves to a store rooted at the raw directory, not at the
-    knowledge root, and a surface's parent is not the store's root either."""
+    directory and is rooted at the knowledge root (*store_root*, its folder, is the
+    directory above *raw_dir*), so the read crosses no path seam; otherwise the directory
+    above *raw_dir*, because a raw path alone resolves to a store rooted at the raw
+    directory, not at the knowledge root (``compiled-exempt.json`` lives at the root), and
+    a surface's parent is not the store's root either."""
     if (
         store is not None
         and res.store is store
         and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and _same_directory(store_root, raw_dir.parent)
     ):
         return store
     return raw_dir.parent
+
+
+def _same_directory(left: Path, right: Path) -> bool:
+    """Whether two paths name one directory (athenaeum#3919), however each is spelled."""
+    probe = storage.local.probe
+    return probe(left).resolved == probe(right).resolved
 
 
 def discover_raw_files(
@@ -1457,7 +1468,7 @@ def discover_raw_files(
     # — is what makes "skipped by discovery on EVERY subsequent run" true for
     # the entity loop, the drain backlog count and `status` alike, without
     # touching a single caller. Fails open to an empty set.
-    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir))
+    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir, res.store.directory()))
     # Issue athenaeum#974: resolved once, same `raw_root.parent`-as-knowledge-root
     # convention `load_exempt` above already uses in this function -- the
     # trees this function's new subdir descent must never enter (see
@@ -1705,7 +1716,7 @@ def discover_shape_rule_extra_intake_files(
 
     non_intake = resolve_non_intake_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
-    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir))
+    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir, res.store.directory()))
     extra_intake_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(raw_dir.parent, config)
     }
