@@ -43,7 +43,9 @@ from tests.reader_support import facade_over
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
+    _open_stores,  # noqa: F401  (autouse: _spill_a_classify_batch opens stores under it)
     _patch_uids,
+    _release_store_over,
     _scripted_responder,
     _seed_root,
     _spill_a_classify_batch,
@@ -405,6 +407,7 @@ def _collect_phase(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
     root, cache_dir, client, _usage, _raws = _spill_a_classify_batch(
         tmp_path, "collect", _BATCH_RAW, content_reader=reader
     )
+    _release_store_over(root)  # set-up keeps no store: only the entry point's own counts
     mp.setattr(batch_state, "resolve_cache_dir", lambda: cache_dir)
     mp.setattr(RunContext, "content_reader", lambda self: reader)
     _clean_env(mp)

@@ -318,11 +318,14 @@ _STORE_CONFIG: dict[str, Any] = {"storage": {"history": "none"}}
 def _open_stores() -> Any:
     """Closes the stores a test opened with :func:`_store_over` and leaves its caller."""
     with contextlib.ExitStack() as stack:
-        _STACKS.append((stack, {}))
+        opened: dict[str, Any] = {}
+        _STACKS.append((stack, opened))
         try:
             yield
         finally:
             _STACKS.pop()
+            for key in list(opened):
+                _release_store_over(key, opened)
 
 
 _STACKS: list[tuple[contextlib.ExitStack, dict[str, Any]]] = []
@@ -339,12 +342,22 @@ def _store_over(root: Path) -> Any:
     if key not in opened:
         if not opened:
             stack.enter_context(storage.acting_as(RequestContext.system("cli")))
-        facade = storage.open_facade(_STORE_CONFIG, root, create=True)
-        close = getattr(facade, "close", None)
-        if callable(close):
-            stack.callback(close)
-        opened[key] = facade
+        opened[key] = storage.open_facade(_STORE_CONFIG, root, create=True)
     return opened[key]
+
+
+def _release_store_over(root: Any, opened: dict[str, Any] | None = None) -> None:
+    """Close the store :func:`_store_over` opened over *root* and forget it.
+
+    A test whose subject is "set-up leaves no live store" calls this after set-up. The
+    store is held only by the registry here, so closing and dropping it frees it.
+    """
+    if opened is None:
+        opened = _STACKS[-1][1]
+    facade = opened.pop(str(Path(root).resolve()), None)
+    close = getattr(facade, "close", None)
+    if callable(close):
+        close()
 
 
 def _seed_root(
