@@ -138,7 +138,7 @@ def test_each_location_reports_its_flags(tmp_path: Path) -> None:
     kb = _kb(tmp_path, _cfg(tmp_path))
     (tmp_path / "outside-vault").mkdir()
     _declare(tmp_path / "outside-vault", {})
-    status = build_status(_load(kb), kb)
+    status = build_status(_load(kb), _store(kb))
     rows = {r["name"]: r for r in status["locations"]}
     assert {"wiki-markdown-embedded", "excluded", "outside", "inside", "archive"} <= set(rows)
     outside, inside, archive = rows["outside"], rows["inside"], rows["archive"]
@@ -154,6 +154,13 @@ def test_each_location_reports_its_flags(tmp_path: Path) -> None:
     assert rows["wiki-markdown-embedded"]["purgeable"] is True
 
 
+def _store(kb: Path, config: dict[str, Any] | None = None) -> Any:
+    """The store over the knowledge root *kb* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(kb, _load(kb) if config is None else config)
+
+
 def _load(kb: Path) -> dict[str, Any]:
     from athenaeum.storage import load_config
 
@@ -162,7 +169,7 @@ def _load(kb: Path) -> dict[str, Any]:
 
 def test_each_rule_lists_page_type_fields_targets_or_discarded(tmp_path: Path) -> None:
     kb = _kb(tmp_path, _cfg(tmp_path))
-    status = build_status(_load(kb), kb)
+    status = build_status(_load(kb), _store(kb))
     by_rule = {r["rule"]: r for r in status["routes"]}
     assert by_rule["storage.routes[0]"]["sensitivity_class"] == "pii"
     assert by_rule["storage.routes[0]"]["targets"] == ["outside"]
@@ -179,7 +186,7 @@ def test_each_rule_lists_page_type_fields_targets_or_discarded(tmp_path: Path) -
 
 def test_builtin_contact_fields_without_a_rule_are_kept_on_the_page(tmp_path: Path) -> None:
     kb = _kb(tmp_path)
-    status = build_status(_load(kb), kb)
+    status = build_status(_load(kb), _store(kb))
     assert [r["field"] for r in status["contact_fields"]] == [
         "emails",
         "phones",
@@ -195,7 +202,7 @@ def test_a_contact_field_with_a_rule_shows_the_rule_not_kept(tmp_path: Path) -> 
     cfg = _cfg(tmp_path)
     cfg["storage"]["routes"].append({"page_type": "person", "fields": ["emails"], "to": []})
     kb = _kb(tmp_path, cfg)
-    rows = {r["field"]: r for r in build_status(_load(kb), kb)["contact_fields"]}
+    rows = {r["field"]: r for r in build_status(_load(kb), _store(kb))["contact_fields"]}
     assert rows["emails"]["disposition"] == "discarded"
     assert rows["phones"]["disposition"] == "kept on the page"
 
@@ -208,7 +215,7 @@ def test_vault_readers_come_from_the_declaration_through_the_predicate(tmp_path:
         {"members": [{"iss": ISS, "sub": "ed"}, "group:team"]},
     )
     store_rights.reset_run_rights()
-    vaults = {v["name"]: v["readers"] for v in build_status(_load(kb), kb)["vaults"]}
+    vaults = {v["name"]: v["readers"] for v in build_status(_load(kb), _store(kb))["vaults"]}
     readers = vaults["outside"]
     assert readers["declaration"] == "valid" and readers["owner_only"] is False
     assert readers["principals"] == [[ISS, "ed"]]  # the propose-only principal does not read
@@ -226,17 +233,18 @@ def test_an_invalid_declaration_reads_as_owner_only(tmp_path: Path) -> None:
     d.mkdir(parents=True)
     (d / "access.yaml").write_text("version: 1\nstore_id: not-an-id\n", encoding="utf-8")
     store_rights.reset_run_rights()
-    readers = {v["name"]: v["readers"] for v in build_status(_load(kb), kb)["vaults"]}["outside"]
+    vaults = build_status(_load(kb), _store(kb))["vaults"]
+    readers = {v["name"]: v["readers"] for v in vaults}["outside"]
     assert readers["declaration"] == "invalid" and readers["owner_only"] is True
 
 
 def test_the_history_setting_and_what_it_means(tmp_path: Path) -> None:
     kb = _kb(tmp_path)
-    git = build_status(_load(kb), kb)["history"]
+    git = build_status(_load(kb), _store(kb))["history"]
     assert git["declared"] == "git"
     assert "restore point" in git["restore"] and "undone" in git["retirement"]
     cfg = {"storage": {"history": "none"}}
-    plain = build_status(cfg, kb)["history"]
+    plain = build_status(cfg, _store(kb, cfg))["history"]
     assert plain["declared"] == "none"
     assert "no restore point" in plain["restore"].lower()
     assert "no way to get it back" in plain["retirement"]
@@ -263,7 +271,7 @@ def test_the_raw_intake_warning_counts_unscreened_and_held_files(tmp_path: Path)
     (raw / "a.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
     (raw / "b.md").write_text("plain\n", encoding="utf-8")
     cfg = _load(kb)
-    status = build_status(cfg, kb)
+    status = build_status(cfg, _store(kb, cfg))
     assert status["raw_intake"] == {
         "inside_git_working_tree": True,
         "knowledge_dir_is_git_repository": True,
@@ -275,8 +283,8 @@ def test_the_raw_intake_warning_counts_unscreened_and_held_files(tmp_path: Path)
     assert any(needle in w for w in status["warnings"])
     assert raw_screening.REACH_TEXT in status["warnings"]
     assert raw_screening.NOTICE_TEXT in status["notices"]
-    raw_screening.screen_raw_intake(kb, cfg)
-    assert build_status(cfg, kb)["raw_intake"]["unscreened"] == 0
+    raw_screening.screen_raw_intake(_store(kb, cfg), cfg)
+    assert build_status(cfg, _store(kb, cfg))["raw_intake"]["unscreened"] == 0
 
 
 def test_the_raw_intake_warning_with_the_hold_off(tmp_path: Path) -> None:
@@ -285,7 +293,7 @@ def test_the_raw_intake_warning_with_the_hold_off(tmp_path: Path) -> None:
     kb = _kb(tmp_path, cfg)
     (kb / "raw" / "src").mkdir(parents=True)
     (kb / "raw" / "src" / "a.md").write_text("x\n", encoding="utf-8")
-    status = build_status(_load(kb), kb)
+    status = build_status(_load(kb), _store(kb))
     assert status["raw_intake"]["held"] == 0 and status["raw_intake"]["unscreened"] == 1
     assert raw_screening.HOLD_OFF_WARNING_TEXT in status["warnings"]
     assert status["notices"] == []
@@ -293,14 +301,14 @@ def test_the_raw_intake_warning_with_the_hold_off(tmp_path: Path) -> None:
 
 def test_the_reach_sentence_is_always_present(tmp_path: Path) -> None:
     kb = _kb(tmp_path)
-    status = build_status({}, kb)
+    status = build_status({}, _store(kb, {}))
     assert raw_screening.REACH_TEXT in status["warnings"]
     assert status["raw_intake"]["unscreened"] == 0 and status["raw_intake"]["held"] == 0
 
 
 def test_the_machine_access_line_is_fixed(tmp_path: Path) -> None:
     kb = _kb(tmp_path, _cfg(tmp_path))
-    assert build_status(_load(kb), kb)["machine_access"] == MACHINE_ACCESS_LINE
+    assert build_status(_load(kb), _store(kb))["machine_access"] == MACHINE_ACCESS_LINE
     _, out, _ = _run(kb)
     assert MACHINE_ACCESS_LINE in out.splitlines()
     assert "any process running as this account can read a vault's files directly" in out
@@ -364,7 +372,8 @@ def test_the_output_names_no_law_regulation_or_standard(tmp_path: Path) -> None:
     for as_json in (False, True):
         _, out, err = _run(kb, as_json=as_json)
         assert _FORBIDDEN.findall(out + err) == []
-    plain = build_status({"storage": {"history": "none"}}, kb)
+    plain_cfg = {"storage": {"history": "none"}}
+    plain = build_status(plain_cfg, _store(kb, plain_cfg))
     assert _FORBIDDEN.findall(json.dumps(plain)) == []
 
 

@@ -261,12 +261,18 @@ def _no_ambient_serve_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _store(corpus: Path) -> Any:
+    """The store over the knowledge directory *corpus* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(corpus)
+
+
 def _build_app(corpus: Path, issuer: _FakeIssuer, serve_auth: Any, **kwargs: Any) -> Any:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        store=_store(corpus),
         cache_dir=corpus.parent / "cache",
         serve_auth=serve_auth,
         jwks_http_client=issuer.http_client() if serve_auth is not None else None,
@@ -1104,8 +1110,7 @@ class TestAValidTokenReachesTheToolSurface:
         from athenaeum.mcp_server import create_server
 
         plain = create_server(
-            raw_root=corpus / "raw",
-            wiki_root=corpus / "wiki",
+            store=_store(corpus),
             cache_dir=corpus.parent / "cache",
         )
         # An authenticated (HTTP) server serves no act (athenaeum#3295): those three tools
@@ -1143,15 +1148,13 @@ class TestAValidTokenReachesTheToolSurface:
 
         plain = _schemas(
             create_server(
-                raw_root=corpus / "raw",
-                wiki_root=corpus / "wiki",
+                store=_store(corpus),
                 cache_dir=corpus.parent / "cache",
             )
         )
         guarded = _schemas(
             create_server(
-                raw_root=corpus / "raw",
-                wiki_root=corpus / "wiki",
+                store=_store(corpus),
                 cache_dir=corpus.parent / "cache",
                 serve_auth=_serve_auth(),
                 jwks_http_client=issuer.http_client(),

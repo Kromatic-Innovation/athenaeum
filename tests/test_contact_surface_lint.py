@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import pii, pii_attribution
+from athenaeum import pii, pii_attribution, storage
 from athenaeum.cli import main
 from athenaeum.models import render_frontmatter
 from tests.conftest import FakeLLMClient
@@ -352,8 +352,9 @@ class TestEscalate:
 
         # Parking a suspect writes the key and the suspect: store content (athenaeum#3646).
         with open_store_scope(knowledge_root):
+            config = {"storage": {"mapping": {"pii": "excluded"}}}
             context = pii_attribution.build_attribution_context(
-                knowledge_root, {"storage": {"mapping": {"pii": "excluded"}}}
+                storage.facade_for(knowledge_root, config), config
             )
             verdict = pii_attribution.AttributionVerdict(
                 disposition=pii_attribution.DISPOSITION_SUSPECT,

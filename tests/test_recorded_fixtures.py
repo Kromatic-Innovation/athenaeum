@@ -53,6 +53,7 @@ from athenaeum.resolutions import (
     ResolutionProposal,
     propose_resolution,
 )
+from athenaeum.storage import facade_for
 from athenaeum.tiers import tier3_create
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
@@ -395,8 +396,10 @@ def test_recall_replay(
 
     query = " ".join(topics) if topics else case["prompt"]
     wiki_root = EVAL_DATA_ROOT / "recall" / "wiki"
+    # A read-only view of the tracked fixture tree (athenaeum#3919): the store is
+    # over the ``recall`` directory whose ``wiki/`` this is, and nothing is created.
     output = recall_search(
-        wiki_root,
+        facade_for(wiki_root.parent, {}),
         query,
         top_k=6,
         search_backend="keyword",

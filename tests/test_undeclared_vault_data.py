@@ -29,6 +29,7 @@ from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     UndeclaredMapping,
     content_reader_for,
+    facade_for,
     require_declared_for_sensitive_read,
     route_for,
     undeclared_vault_mappings,
@@ -107,6 +108,11 @@ def _fixture(root: Path, config: dict[str, Any] = OLD_PII_CONFIG) -> Path:
     return root
 
 
+def _store(root: Path, config: dict[str, Any] = OLD_PII_CONFIG) -> Any:
+    """The store over the knowledge root *root*, opened with *config* (athenaeum#3919)."""
+    return facade_for(root, config)
+
+
 def _snapshot(root: Path) -> dict[str, str]:
     return {
         str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -127,7 +133,7 @@ def _pasted(config: dict[str, Any], text: str) -> dict[str, Any]:
 def _read(root: Path, config: dict[str, Any], include: bool) -> tuple[list, list]:
     surface = pii.surface_class_for_page_class("person", config)
     read = pii.read_entity(
-        root, config, "person-ann", surface_class=surface, include_excluded=include,
+        _store(root, config), config, "person-ann", surface_class=surface, include_excluded=include,
         reader=content_reader_for(root, config)
     )
     assert read is not None
@@ -194,7 +200,8 @@ class TestSensitiveReadRaises:
         root = _fixture(tmp_path)
         with pytest.raises(_undeclared_error()) as info:
             pii.read_entity(
-                root, OLD_PII_CONFIG, "person-ann", surface_class="pii", include_excluded=True,
+                _store(root), OLD_PII_CONFIG, "person-ann", surface_class="pii",
+                include_excluded=True,
                 reader=content_reader_for(root, OLD_PII_CONFIG)
             )
         assert [(m.surface_class, m.location) for m in info.value.mappings] == [
@@ -207,7 +214,7 @@ class TestSensitiveReadRaises:
         with pytest.raises(_undeclared_error()):
             list(
                 pii.read_entities(
-                    root, OLD_PII_CONFIG, ["person-ann"],
+                    _store(root), OLD_PII_CONFIG, ["person-ann"],
                     surface_class="pii", include_excluded=True,
                     reader=content_reader_for(root, OLD_PII_CONFIG)
                 )
@@ -224,8 +231,9 @@ class TestSensitiveReadRaises:
 
     def test_redacted_read_reports_no_field_it_cannot_account_for(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
-        read = pii.read_entity(root, OLD_PII_CONFIG, "person-ann", surface_class="pii",
-        reader=content_reader_for(root, OLD_PII_CONFIG))
+        read = pii.read_entity(
+            _store(root), OLD_PII_CONFIG, "person-ann", surface_class="pii",
+            reader=content_reader_for(root, OLD_PII_CONFIG))
         assert read is not None
         assert read.redactions == ()
         assert read.contact == {}
@@ -317,13 +325,14 @@ class TestWritersRefuse:
 
 class TestRefusalMessage:
     def test_prints_the_contact_fields_for_pii(self, tmp_path: Path) -> None:
-        message = refusal_message(OLD_PII_CONFIG, tmp_path)
+        message = refusal_message(OLD_PII_CONFIG, _store(tmp_path))
         assert "storage.mapping.pii -> excluded" in message
-        assert suggested_routes_text(suggested_routes(OLD_PII_CONFIG, tmp_path)) in message
+        routes = suggested_routes(OLD_PII_CONFIG, _store(tmp_path))
+        assert suggested_routes_text(routes) in message
         assert "fields: [emails, phones, former_emails, alt_emails]" in message
 
     def test_says_how_to_choose_otherwise(self, tmp_path: Path) -> None:
-        message = refusal_message(OLD_PII_CONFIG, tmp_path)
+        message = refusal_message(OLD_PII_CONFIG, _store(tmp_path))
         assert "delete a field from a printed rule to keep it on the page" in message
         assert "to: []" in message
         assert "does not edit athenaeum.yaml" in message
@@ -341,8 +350,9 @@ class TestRefusalMessage:
             "---\nuid: v1\ntype: vendor\naccount: [A-1]\niban: X\n---\n", encoding="utf-8"
         )
         (vault / "b.md").write_text("---\nuid: v2\nsort_code: '00'\n---\n", encoding="utf-8")
-        assert previous_field_list("vendor", config, tmp_path) == ("account", "iban", "sort_code")
-        routes = suggested_routes(config, tmp_path)
+        fields = previous_field_list("vendor", config, _store(tmp_path, config))
+        assert fields == ("account", "iban", "sort_code")
+        routes = suggested_routes(config, _store(tmp_path, config))
         # A whole-page rule keeps the pages where they were; the field rule keeps
         # the read of the vault's record fields.
         assert [(r.page_type, r.fields, r.location, r.replaces) for r in routes] == [
@@ -355,7 +365,7 @@ class TestRefusalMessage:
             ),
         ]
         assert "remove these keys, which the rules replace: storage.mapping.vendor" in (
-            refusal_message(config, tmp_path)
+            refusal_message(config, _store(tmp_path, config))
         )
         # The printed rules are a valid configuration once the mapping is removed.
         pasted = _pasted(config, suggested_routes_text(routes))
@@ -377,17 +387,18 @@ class TestRefusalMessage:
         (tmp_path / "wiki" / "n.md").write_text(
             "---\nuid: n\ntype: note\nname: N\n---\n", encoding="utf-8"
         )
-        (route,) = suggested_routes(config, tmp_path)
+        (route,) = suggested_routes(config, _store(tmp_path, config))
         assert (route.page_type, route.fields, route.location) == ("note", None, "notes-off")
         # Pages in the wiki tree are pages, not records: the scan leaves them alone.
-        assert scan_undeclared_fields(config, tmp_path) == ()
+        assert scan_undeclared_fields(config, _store(tmp_path, config)) == ()
 
 
 class TestPastingReproducesThePreviousRelease:
     def test_reads_and_writes_are_byte_identical(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
         pasted = _pasted(
-            OLD_PII_CONFIG, suggested_routes_text(suggested_routes(OLD_PII_CONFIG, root))
+            OLD_PII_CONFIG,
+            suggested_routes_text(suggested_routes(OLD_PII_CONFIG, _store(root))),
         )
         assert undeclared_vault_mappings(pasted) == ()
         for include in (True, False):
@@ -395,10 +406,10 @@ class TestPastingReproducesThePreviousRelease:
         for field, targets in PREVIOUS_RELEASE_ROUTES.items():
             assert route_for("person", field, config=pasted).targets == targets
         # Writers resolve the same record location as before.
-        assert pii.contacts_surface_root(root, pasted) == root / "excluded"
+        assert pii.contacts_surface_root(_store(root, pasted), pasted) == root / "excluded"
         assert (
             pii.excluded_surface_root(
-                pii.surface_class_for_page_class("person", pasted), root, pasted
+                pii.surface_class_for_page_class("person", pasted), _store(root, pasted), pasted
             )
             == root / "excluded"
         )
@@ -408,7 +419,8 @@ class TestPastingReproducesThePreviousRelease:
         old_root = _fixture(tmp_path / "old")
         new_root = _fixture(tmp_path / "new")
         pasted = _pasted(
-            OLD_PII_CONFIG, suggested_routes_text(suggested_routes(OLD_PII_CONFIG, new_root))
+            OLD_PII_CONFIG,
+            suggested_routes_text(suggested_routes(OLD_PII_CONFIG, _store(new_root))),
         )
         from athenaeum.store_decisions import open_store_scope
 
@@ -416,7 +428,7 @@ class TestPastingReproducesThePreviousRelease:
             # A contact write is store content: under the store (athenaeum#3646).
             with open_store_scope(root, config):
                 pii.mark_bounced(
-                    pii.contacts_surface_root(root, config),
+                    pii.contacts_surface_root(_store(root, config), config),
                     "ann@example.org",
                     diagnostic="550 5.1.1 user unknown",
                     observed_at="2026-11-27",
@@ -430,7 +442,8 @@ class TestReporting:
     def test_record_scan_lists_uncovered_fields_without_values(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
         rows = {
-            (u.location, u.field): u.records for u in scan_undeclared_fields(OLD_PII_CONFIG, root)
+            (u.location, u.field): u.records
+            for u in scan_undeclared_fields(OLD_PII_CONFIG, _store(root))
         }
         assert rows == {
             ("excluded", "emails"): 1,
@@ -443,9 +456,10 @@ class TestReporting:
     def test_record_scan_honours_rules(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
         pasted = _pasted(
-            OLD_PII_CONFIG, suggested_routes_text(suggested_routes(OLD_PII_CONFIG, root))
+            OLD_PII_CONFIG,
+            suggested_routes_text(suggested_routes(OLD_PII_CONFIG, _store(root))),
         )
-        fields = {u.field for u in scan_undeclared_fields(pasted, root)}
+        fields = {u.field for u in scan_undeclared_fields(pasted, _store(root, pasted))}
         assert fields == {"name", "notes_field"}
 
     def test_scan_finds_records_with_no_mapping(self, tmp_path: Path) -> None:
@@ -453,13 +467,12 @@ class TestReporting:
         (tmp_path / "excluded" / "x.md").write_text(
             "---\nuid: x\nsecret: s\n---\n", encoding="utf-8"
         )
-        assert [(u.location, u.field) for u in scan_undeclared_fields({}, tmp_path)] == [
-            ("excluded", "secret")
-        ]
+        found = scan_undeclared_fields({}, _store(tmp_path, {}))
+        assert [(u.location, u.field) for u in found] == [("excluded", "secret")]
 
     def test_doctor_reports(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
-        result = check_undeclared_vault_data(OLD_PII_CONFIG, root)
+        result = check_undeclared_vault_data(OLD_PII_CONFIG, _store(root))
         assert result.status == "fail"
         assert "storage.mapping.pii -> excluded" in result.detail
         assert "ann@example.org" not in result.detail
@@ -498,7 +511,7 @@ class TestReporting:
         assert _snapshot(root) == before
 
     def test_doctor_ok_when_nothing_is_outside_the_corpus(self, tmp_path: Path) -> None:
-        assert check_undeclared_vault_data({}, tmp_path).status == "ok"
+        assert check_undeclared_vault_data({}, _store(tmp_path, {})).status == "ok"
 
     def test_storage_status_reports_and_suggests(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -511,7 +524,8 @@ class TestReporting:
         assert "Undeclared vault data" in captured.err
         assert main(["storage", "status", "--path", str(root), "--suggest-routes"]) == 0
         out = capsys.readouterr().out
-        assert suggested_routes_text(suggested_routes(OLD_PII_CONFIG, root)) in out
+        routes = suggested_routes(OLD_PII_CONFIG, _store(root))
+        assert suggested_routes_text(routes) in out
         assert "excluded: notes_field (1 record(s))" in out
         assert "ann@example.org" not in out
         assert _snapshot(root) == before
@@ -524,7 +538,7 @@ class TestReporting:
         captured = capsys.readouterr()
         assert "ndeclared vault data:\n  (none)" in captured.out
         assert "Undeclared" not in captured.err
-        status = build_status({}, tmp_path)
+        status = build_status({}, _store(tmp_path, {}))
         assert status["undeclared"]["undeclared"] is False
 
     def test_recall_notice(self) -> None:

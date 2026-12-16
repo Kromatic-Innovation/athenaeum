@@ -52,7 +52,7 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
-from athenaeum.storage import load_entity_index, loading
+from athenaeum.storage import facade_for, load_entity_index, loading
 from athenaeum.tiers import resolve_address_named_classifications
 from tests.conftest import FakeLLMClient
 
@@ -67,6 +67,11 @@ VALID_ACCESS = ["open", "internal", "confidential", "personal"]
 # (this issue's precedent for building a knowledge root + wiki + excluded
 # contacts surface); no new fixture scaffold invented.
 # ---------------------------------------------------------------------------
+
+
+def _store(knowledge: Path) -> Any:
+    """The store over the knowledge root *knowledge* (athenaeum#3919)."""
+    return facade_for(knowledge, EXCLUDED_CONFIG)
 
 
 def _write_page(
@@ -132,7 +137,7 @@ class TestDirectPath:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -141,8 +146,7 @@ class TestDirectPath:
         classified = [_classified("alex@example.org")]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -170,8 +174,7 @@ class TestDecline:
         classified = [_classified("ghost@example.com")]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -187,8 +190,7 @@ class TestDecline:
         classified = [_classified(name)]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -214,8 +216,7 @@ class TestDecline:
         classified = [_classified("alex@example.org")]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -232,7 +233,7 @@ class TestDecline:
 def _corpus_for_record_without_uid(knowledge: Path, address: str) -> None:
     (knowledge / "wiki").mkdir(parents=True)
     _write_record(
-        pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+        pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
         "no-uid-contact.md",
         uid=None,
         fields=f"emails:\n  - {address}\n",
@@ -242,7 +243,7 @@ def _corpus_for_record_without_uid(knowledge: Path, address: str) -> None:
 def _corpus_for_ambiguous(knowledge: Path, address: str) -> None:
     _write_page(knowledge / "wiki", "casey", name="Casey One")
     _write_page(knowledge / "wiki", "jordan", name="Jordan Two")
-    contacts_root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    contacts_root = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
     _write_record(
         contacts_root, "casey-contact.md", uid="casey", fields=f"emails:\n  - {address}\n"
     )
@@ -254,7 +255,7 @@ def _corpus_for_ambiguous(knowledge: Path, address: str) -> None:
 def _corpus_for_orphan_uid(knowledge: Path, address: str) -> None:
     (knowledge / "wiki").mkdir(parents=True)
     _write_record(
-        pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+        pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
         "orphan-contact.md",
         uid="nowhere",
         fields=f"emails:\n  - {address}\n",
@@ -297,8 +298,7 @@ class TestAllResolutionReasonsThreadThrough:
         classified = [_classified(address)]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -326,8 +326,7 @@ class TestFastPathIsANoOp:
         classified = [_classified("Ada Lovelace")]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -348,7 +347,7 @@ class TestAC4NoAddressNamedNewEntity:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -362,8 +361,7 @@ class TestAC4NoAddressNamedNewEntity:
         ]
         outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=knowledge,
-            wiki_root=knowledge / "wiki",
+            store=_store(knowledge),
             config=EXCLUDED_CONFIG,
         )
 
@@ -387,7 +385,7 @@ class TestSyncTransportWiring:
         wiki = knowledge / "wiki"
         _write_page(wiki, "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -421,7 +419,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -475,7 +473,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -553,7 +551,7 @@ class TestOverBudgetInterleave:
             process_one(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                wiki,
+                _store(knowledge),
                 classify_client,
                 valid_types=VALID_TYPES,
                 valid_tags=[],
@@ -671,7 +669,7 @@ class TestBatchTransportParity:
         wiki = knowledge / "wiki"
         _write_page(wiki, "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -686,7 +684,7 @@ class TestBatchTransportParity:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store(knowledge),
             client,
             VALID_TYPES,
             [],
@@ -725,7 +723,7 @@ class TestBatchTransportParity:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store(knowledge),
             client,
             VALID_TYPES,
             [],
@@ -768,7 +766,7 @@ class TestBatchTransportParity:
         wiki = knowledge / "wiki"
         _write_page(wiki, "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -786,7 +784,7 @@ class TestBatchTransportParity:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store(knowledge),
             client,
             VALID_TYPES,
             [],
@@ -858,7 +856,7 @@ class TestEntityIndexCoherence2180:
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
-        contacts_root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
 
         carol_path = _write_page(wiki, "carol", name="Carol Calibration")
         dave_path = _write_page(wiki, "dave", name="Dave Demoted")
@@ -883,8 +881,7 @@ class TestEntityIndexCoherence2180:
         def _answer(address: str, *, entity_index: EntityIndex | None) -> tuple[str, str]:
             outcome = resolve_address_named_classifications(
                 [_classified(address)],
-                knowledge_root=knowledge,
-                wiki_root=wiki,
+                store=_store(knowledge),
                 config=EXCLUDED_CONFIG,
                 excluded_index=excluded_index,
                 entity_index=entity_index,
@@ -947,7 +944,7 @@ class TestEntityIndexCoherence2180:
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
-        contacts_root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
 
         n = 5
         for i in range(n):
@@ -1002,7 +999,7 @@ class TestEntityIndexCoherence2180:
             result = process_one(
                 raw,
                 run_index,
-                wiki,
+                _store(knowledge),
                 classify_client,
                 valid_types=VALID_TYPES,
                 valid_tags=[],

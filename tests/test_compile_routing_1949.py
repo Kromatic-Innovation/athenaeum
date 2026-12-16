@@ -51,7 +51,7 @@ from athenaeum.compile_routing import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import facade_for, load_entity_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -114,7 +114,7 @@ def _write_page(
 
 
 def _write_record(knowledge: Path, filename: str, *, uid: str, emails: list[str]) -> Path:
-    root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    root = pii.contacts_surface_root(facade_for(knowledge, EXCLUDED_CONFIG), EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     path = root / filename
@@ -317,7 +317,7 @@ def _compile(
     result = process_one(
         raw,
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        facade_for(knowledge, EXCLUDED_CONFIG),
         classify_client,
         valid_types=VALID_TYPES,
         valid_tags=[],
@@ -549,7 +549,7 @@ class TestFailOpen:
             resolved_correspondent_uid(
                 raw,
                 index=load_entity_index(wiki, reader=content_reader),
-                wiki_root=wiki,
+                store=facade_for(wiki.parent, EXCLUDED_CONFIG),
                 config=dict(EXCLUDED_CONFIG),
             )
             == ""

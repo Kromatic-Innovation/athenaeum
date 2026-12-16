@@ -1047,7 +1047,7 @@ class TestDefaultsDoNotShadowCodeDefaults:
         assert "resolved_similarity_threshold" not in (cfg.get("contradiction") or {})
         assert _DEFAULT_RESOLVED_SIMILARITY_THRESHOLD == pytest.approx(0.83)
 
-    def test_cluster_output_code_default_reachable(self, tmp_path: Path) -> None:
+    def test_cluster_output_code_default_reachable(self, tmp_path: Path, store) -> None:
         from athenaeum.clusters import (
             DEFAULT_CLUSTER_OUTPUT,
             resolve_cluster_output_path,
@@ -1056,11 +1056,11 @@ class TestDefaultsDoNotShadowCodeDefaults:
         cfg = load_config(tmp_path)
         assert "cluster_output" not in (cfg.get("librarian") or {})
         assert (
-            resolve_cluster_output_path(tmp_path, config=cfg)
+            resolve_cluster_output_path(store, config=cfg)
             == tmp_path / DEFAULT_CLUSTER_OUTPUT
         )
 
-    def test_cluster_threshold_code_default_reachable(self, tmp_path: Path) -> None:
+    def test_cluster_threshold_code_default_reachable(self, tmp_path: Path, store) -> None:
         from athenaeum.clusters import (
             DEFAULT_CLUSTER_THRESHOLD,
             resolve_cluster_threshold,
@@ -1068,12 +1068,12 @@ class TestDefaultsDoNotShadowCodeDefaults:
 
         cfg = load_config(tmp_path)
         assert "cluster_threshold" not in (cfg.get("librarian") or {})
-        assert resolve_cluster_threshold(tmp_path, config=cfg) == pytest.approx(
+        assert resolve_cluster_threshold(store, config=cfg) == pytest.approx(
             DEFAULT_CLUSTER_THRESHOLD
         )
 
     def test_user_yaml_still_wins(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Explicit yaml values must survive load_config and beat code defaults."""
         monkeypatch.delenv("ATHENAEUM_RESOLVE_MAX_PER_RUN", raising=False)
@@ -1088,7 +1088,7 @@ class TestDefaultsDoNotShadowCodeDefaults:
         )
         cfg = load_config(tmp_path)
         assert resolve_max_per_run(cfg) == 7
-        assert resolve_cluster_threshold(tmp_path, config=cfg) == pytest.approx(0.75)
+        assert resolve_cluster_threshold(store, config=cfg) == pytest.approx(0.75)
 
     def test_unknown_top_level_sections_pass_through(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1136,7 +1136,7 @@ class TestNonDictSectionsDegradeGracefully:
         "bad_value", ["oops", ["a", "b"], 3, 1.5], ids=["str", "list", "int", "float"]
     )
     def test_scalar_or_list_sections_fall_back_to_code_defaults(
-        self, bad_value: object, tmp_path: Path
+        self, bad_value: object, tmp_path: Path, store
     ) -> None:
         from athenaeum.clusters import (
             DEFAULT_CLUSTER_OUTPUT,
@@ -1146,11 +1146,11 @@ class TestNonDictSectionsDegradeGracefully:
         )
 
         cfg = {"contradiction": bad_value, "librarian": bad_value}
-        assert resolve_cluster_threshold(tmp_path, config=cfg) == pytest.approx(
+        assert resolve_cluster_threshold(store, config=cfg) == pytest.approx(
             DEFAULT_CLUSTER_THRESHOLD
         )
         assert (
-            resolve_cluster_output_path(tmp_path, config=cfg)
+            resolve_cluster_output_path(store, config=cfg)
             == tmp_path / DEFAULT_CLUSTER_OUTPUT
         )
 

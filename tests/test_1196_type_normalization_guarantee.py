@@ -144,7 +144,7 @@ def _tier2_response(entity_type: str, name: str, observations: str) -> str:
 
 class TestAC1ForeignShapedIntakeNormalizes:
     def test_claude_code_memory_shape_normalizes_via_real_pipeline(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """Input (a). tier0_passthrough must reject this shape (no top-level
         uid/type -- only 'name' is top-level, 'type' is nested under
@@ -175,7 +175,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
         result = process_one(
             raw,
             index,
-            wiki_root,
+            store,
             classify_client,
             valid_types=_DECLARED_TYPES,
             valid_tags=[],
@@ -185,7 +185,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
 
         assert result.created, "expected the foreign-shaped memory to land a wiki page"
         assert result.type_rejected == 0
-        admitted = resolve_admitted_wiki_types(wiki_root)
+        admitted = resolve_admitted_wiki_types(store)
         for entity in result.created:
             assert entity.type in admitted, (
                 f"page type {entity.type!r} escaped declared ∪ KNOWN_TYPES"
@@ -211,7 +211,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
         assert meta.get("source", "").startswith("claude:tier3-create:")
 
     def test_arbitrary_yaml_novel_type_normalizes_via_real_pipeline(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """Input (b). A completely novel type nobody declared must still be
         clamped by the REAL parse_tier2_entities code, not a mock of it."""
@@ -238,7 +238,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
         result = process_one(
             raw,
             index,
-            wiki_root,
+            store,
             classify_client,
             valid_types=_DECLARED_TYPES,
             valid_tags=[],
@@ -248,7 +248,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
 
         assert result.created
         assert result.type_rejected == 0
-        admitted = resolve_admitted_wiki_types(wiki_root)
+        admitted = resolve_admitted_wiki_types(store)
         for entity in result.created:
             assert entity.type in admitted
             assert entity.type != "shibboleth"
@@ -258,7 +258,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
 
 class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
     def test_foreign_shaped_note_merges_into_existing_entity_with_field_sources(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """A foreign-shaped raw file that MENTIONS an existing entity by name
         drives Tier 1 to dispatch a real Tier-3 merge (not a create). This
@@ -327,7 +327,7 @@ class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
         result = process_one(
             raw,
             index,
-            wiki_root,
+            store,
             classify_client,
             valid_types=_DECLARED_TYPES,
             valid_tags=[],
@@ -340,7 +340,7 @@ class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
 
         page_path = wiki_root / "a1b2c3d4-acme-corp.md"
         meta, body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
-        admitted = resolve_admitted_wiki_types(wiki_root)
+        admitted = resolve_admitted_wiki_types(store)
         # The literal AC1 wording: uid, name, field_sources.
         assert meta["uid"] == "a1b2c3d4"
         assert meta["name"] == "Acme Corp"
@@ -398,7 +398,7 @@ class TestAC2MergeCannotIntroduceForeignType:
     """
 
     def test_merge_targeting_missing_page_is_skipped_not_created(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
@@ -423,7 +423,7 @@ class TestAC2MergeCannotIntroduceForeignType:
         write_client = FakeLLMClient(text="should never be called")
 
         new_entities, pending_updates, updated_uids, escalations = (
-            tier3_derive_actions(raw, actions, index, wiki_root, write_client)
+            tier3_derive_actions(raw, actions, index, store, write_client)
         )
 
         assert new_entities == []
@@ -437,7 +437,7 @@ class TestAC2MergeCannotIntroduceForeignType:
         assert list(wiki_root.glob("*.md")) == []
 
     def test_merge_response_cannot_set_type_even_via_the_write_boundary(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """Belt-and-suspenders: even if a future code path DID let a merge
         response influence frontmatter beyond `updated`/`field_sources`, the
@@ -476,7 +476,7 @@ class TestAC2MergeCannotIntroduceForeignType:
             pending_updates=pending_updates,
             updated_uids=["a1b2c3d4"],
             escalations=[],
-            wiki_root=wiki_root,
+            store=store,
             index=index,
             config=None,
         )
@@ -495,7 +495,7 @@ class TestAC2MergeCannotIntroduceForeignType:
 
 class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
     def test_apply_tier3_results_refuses_a_foreign_type_new_entity(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
@@ -520,7 +520,7 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=wiki_root,
+            store=store,
             index=index,
             config=None,
         )
@@ -529,13 +529,13 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
         assert result.type_rejected == 1
         assert not (wiki_root / rogue.filename).exists()
         assert (wiki_root / TYPE_REJECTED_DIR_NAME / rogue.filename).exists()
-        records = list_type_rejected(wiki_root)
+        records = list_type_rejected(store)
         assert len(records) == 1
         assert records[0]["type"] == "issue"
         assert records[0]["source"] == "tier3-create"
 
     def test_declared_type_new_entity_still_writes_normally(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """Non-regression: a legitimate declared-type write still passes
         through the guard untouched."""
@@ -558,7 +558,7 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=wiki_root,
+            store=store,
             index=index,
             config=None,
         )
@@ -568,14 +568,14 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
         assert (wiki_root / good.filename).exists()
 
     def test_declared_entity_classes_agree_with_the_fixture(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Sanity check on this file's own fixture, not the guard itself:
         confirms _DECLARED_TYPES round-trips through the real types.md
         reader, so the assertions above are checking the real declared set,
         not an assumed one."""
-        wiki_root = _wiki_root(tmp_path)
-        declared = declared_entity_classes(wiki_root)
+        _wiki_root(tmp_path)
+        declared = declared_entity_classes(store)
         assert declared == frozenset(_DECLARED_TYPES)
         assert "auto-memory" not in declared
         assert "auto-memory" in KNOWN_TYPES

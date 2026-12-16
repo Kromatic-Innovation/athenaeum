@@ -76,26 +76,28 @@ def _wiki(tmp_path: Path) -> Path:
 
 
 class TestRecallIsNotScopeFiltered:
-    def test_default_config_returns_every_scoped_page(self, tmp_path: Path) -> None:
-        result = recall_search(_wiki(tmp_path), "widget rule", top_k=10, config=None)
+    def test_default_config_returns_every_scoped_page(self, tmp_path: Path, store) -> None:
+        _wiki(tmp_path)
+        result = recall_search(store, "widget rule", top_k=10, config=None)
         for name in (_ACME, _BETA, _UNIVERSAL):
             assert name in result
         assert "Found 3 matching pages" in result
 
     def test_stale_switch_does_not_change_results(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        wiki = _wiki(tmp_path)
-        default = recall_search(wiki, "widget rule", top_k=10, config=None)
+        _wiki(tmp_path)
+        default = recall_search(store, "widget rule", top_k=10, config=None)
         stale = {"librarian": {"scope_aware_recall_enabled": True}}
-        assert recall_search(wiki, "widget rule", top_k=10, config=stale) == default
+        assert recall_search(store, "widget rule", top_k=10, config=stale) == default
         monkeypatch.setenv(_ENV, "true")
-        assert recall_search(wiki, "widget rule", top_k=10, config=None) == default
+        assert recall_search(store, "widget rule", top_k=10, config=None) == default
 
-    def test_claimed_scope_argument_is_gone(self, tmp_path: Path) -> None:
+    def test_claimed_scope_argument_is_gone(self, tmp_path: Path, store) -> None:
+        _wiki(tmp_path)
         with pytest.raises(TypeError):
             recall_search(  # type: ignore[call-arg]
-                _wiki(tmp_path), "widget rule", top_k=10, claimed_scope="acme"
+                store, "widget rule", top_k=10, claimed_scope="acme"
             )
 
 

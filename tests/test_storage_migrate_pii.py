@@ -21,7 +21,7 @@ from athenaeum.librarian import reindex
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import PiiAllowlistEntry, is_service_address
 from athenaeum.search import query_fts5_index
-from athenaeum.storage import as_store, load_config, surface_root_for_class
+from athenaeum.storage import load_config, surface_root_for_class
 from athenaeum.storage_migrate import (
     INLINE_REDACTION_MARKER,
     apply_name_email_rename,
@@ -49,6 +49,11 @@ EXCLUDED_CONFIG = {
         ],
     }
 }
+
+
+def _store(root: Path, config: dict | None = None):
+    """The store over the knowledge root *root* (athenaeum#3919)."""
+    return storage.facade_for(root, EXCLUDED_CONFIG if config is None else config)
 
 
 def _write_entity_page(
@@ -111,7 +116,7 @@ class TestPlanPiiMigration:
             encoding="utf-8",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.changed is True
         # Frontmatter + inline emails, deduped, order-preserving.
@@ -127,7 +132,7 @@ class TestPlanPiiMigration:
         root = _seed_knowledge_root(tmp_path)
         page = root / "wiki" / "jane.md"
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         # Archival contact fields gone...
@@ -151,7 +156,7 @@ class TestPlanPiiMigration:
             encoding="utf-8",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert "jane@example.com" not in (plan.rewritten_page_text or "")
         assert INLINE_REDACTION_MARKER in (plan.rewritten_page_text or "")
@@ -160,7 +165,7 @@ class TestPlanPiiMigration:
         root = _seed_knowledge_root(tmp_path)
         page = root / "wiki" / "jane.md"
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.excluded_page_text or "")
 
         assert meta["pii"] is True
@@ -178,7 +183,7 @@ class TestPlanPiiMigration:
             encoding="utf-8",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.changed is False
         assert plan.emails == []
@@ -213,7 +218,7 @@ class TestPlanPiiMigration:
             encoding="utf-8",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.phones == []  # no dates/ids misread as phones
         assert plan.changed is False  # nothing to migrate — a true no-op
@@ -232,7 +237,7 @@ class TestPlanPiiMigrationReMigration:
         root = _seed_knowledge_root(tmp_path)
         page = root / "wiki" / "jane.md"
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.excluded_record_existed is False
         assert plan.excluded_record_conflicts == ()
@@ -271,7 +276,7 @@ class TestPlanPiiMigrationReMigration:
             encoding="utf-8",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.excluded_record_existed is True
         assert plan.excluded_record_conflicts == ()
@@ -303,7 +308,7 @@ class TestPlanPiiMigrationReMigration:
         )
         page = root / "wiki" / "jane.md"
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.excluded_record_existed is True
         assert len(plan.excluded_record_conflicts) == 1
@@ -676,12 +681,12 @@ class TestBulkTargetSet:
         (wiki / "notes.txt").write_text("x", encoding="utf-8")  # non-md — skip
         (wiki / "sub" / "nested.md").write_text("x", encoding="utf-8")  # not top-level
 
-        names = [p.name for p in iter_entity_pages(wiki)]
+        names = [p.name for p in iter_entity_pages(_store(wiki.parent))]
 
         assert names == ["alice.md", "bob.md"]  # sorted, top-level, non-underscore
 
     def test_iter_entity_pages_missing_root_is_empty(self, tmp_path: Path) -> None:
-        assert list(iter_entity_pages(tmp_path / "nope")) == []
+        assert list(iter_entity_pages(_store(tmp_path))) == []
 
     def test_iter_glob_pages_matches_named_files_only(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -690,7 +695,7 @@ class TestBulkTargetSet:
         (wiki / "_pending_questions_archive.md").write_text("x", encoding="utf-8")
         (wiki / "jane.md").write_text("x", encoding="utf-8")
 
-        names = [p.name for p in iter_glob_pages(wiki, "_*_archive.md")]
+        names = [p.name for p in iter_glob_pages(_store(wiki.parent), "_*_archive.md")]
 
         assert names == ["_pending_merges_archive.md", "_pending_questions_archive.md"]
 
@@ -946,7 +951,7 @@ class TestDetectorDrivenKeyCoverage:
             "Dana leads sales.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.changed is True
@@ -972,7 +977,7 @@ class TestDetectorDrivenKeyCoverage:
             "Eve.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.emails == ["old@acme.example", "alt@acme.example"]
@@ -996,7 +1001,7 @@ class TestDetectorDrivenKeyCoverage:
             "Finn.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.emails == ["founder@acme.example"]
@@ -1028,7 +1033,7 @@ class TestDetectorDrivenKeyCoverage:
             "Gwen.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         # Only the alias email is migrated; the durable-field email is NOT.
@@ -1056,7 +1061,7 @@ class TestDetectorDrivenKeyCoverage:
         )
         before = page.read_text(encoding="utf-8")
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.changed is False  # not migrated
         assert plan.name_field_pii is True  # but flagged for the follow-up slice
@@ -1080,7 +1085,7 @@ class TestDetectorDrivenKeyCoverage:
             "Ivy.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.changed is True
@@ -1112,7 +1117,7 @@ class TestDetectorDrivenKeyCoverage:
             "Reach Kim's colleague at other.contact@corp.example for intros.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.name_field_pii is True
         assert plan.changed is True
@@ -1134,7 +1139,7 @@ class TestDetectorDrivenKeyCoverage:
             "Reach Jack at jack.prose@corp.example for intros.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.changed is True
         assert plan.emails == ["jack.prose@corp.example"]
@@ -1171,7 +1176,7 @@ class TestNestedFrontmatterCoverage:
             "Auto-memory page.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.changed is True
@@ -1208,7 +1213,7 @@ class TestNestedFrontmatterCoverage:
             "Enriched via Apollo.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.changed is True
@@ -1241,7 +1246,7 @@ class TestNestedFrontmatterCoverage:
         )
         before = page.read_text(encoding="utf-8")
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.changed is False  # nothing migratable
         assert plan.emails == []
@@ -1265,7 +1270,7 @@ class TestNestedFrontmatterCoverage:
             "Mixed note.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
         claim = meta["sources"][0]["claim"]
 
@@ -1292,7 +1297,7 @@ class TestNestedFrontmatterCoverage:
             "Deeply nested.",
         )
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
 
         assert plan.changed is True
@@ -1390,7 +1395,7 @@ class TestMigratePiiSearchIndex:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
 
         # Baseline: build the index, confirm the alias email IS reachable.
-        reindex(root, config=load_config(root))
+        reindex(_store(root, load_config(root)), config=load_config(root))
         assert query_fts5_index("zzuniquehandle", cache, n=5)  # reachable
 
         # Migrate + reindex in one shot.
@@ -1465,7 +1470,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "jane.doe-at-acme.md", uid="z1", email="jane.doe@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is True
         assert plan.email == "jane.doe@acme.example"
@@ -1480,7 +1485,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "info-at-acme.md", uid="z2", email="info@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is False
         assert plan.email == "info@acme.example"
@@ -1493,7 +1498,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "jdoe-at-acme.md", uid="z3", email="jdoe@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is False
 
@@ -1506,7 +1511,7 @@ class TestPlanNameEmailRename:
             email="first.last+tag@acme.example",
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is False
 
@@ -1516,7 +1521,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "numeric.md", uid="z5", email="12345@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is False
 
@@ -1531,7 +1536,7 @@ class TestPlanNameEmailRename:
             extra_frontmatter="name: Legacy Record\n",
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.confident is True
         assert plan.display_name == "Mary Jane"
@@ -1544,7 +1549,7 @@ class TestPlanNameEmailRename:
         root = _seed_knowledge_root(tmp_path)
         page = root / "wiki" / "jane.md"
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.email == ""
         assert plan.confident is False
@@ -1555,7 +1560,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "jane.doe-at-acme.md", uid="z7", email="jane.doe@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
         meta, _ = parse_frontmatter(plan.excluded_page_text or "")
 
         assert meta["pii"] is True
@@ -1572,7 +1577,7 @@ class TestPlanNameEmailRename:
             root / "wiki", "jane.doe-at-acme.md", uid="z8", email="jane.doe@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
         meta, _ = parse_frontmatter(plan.rewritten_page_text or "")
 
         # The old slug (filename stem, slugified) and the raw local-part are
@@ -1591,8 +1596,8 @@ class TestApplyNameEmailRename:
             root / "wiki", "jane.doe-at-acme.md", uid="z9", email="jane.doe@acme.example"
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
-        apply_name_email_rename(plan, root / "wiki")
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
+        apply_name_email_rename(plan, _store(root))
 
         assert not page.exists()
         new_path = root / "wiki" / "jane-doe.md"
@@ -1621,8 +1626,8 @@ class TestApplyNameEmailRename:
             encoding="utf-8",
         )
 
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
-        links_rewritten = apply_name_email_rename(plan, root / "wiki")
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
+        links_rewritten = apply_name_email_rename(plan, _store(root))
 
         assert links_rewritten == 1
         referrer_text = referrer.read_text(encoding="utf-8")
@@ -1638,10 +1643,10 @@ class TestApplyNameEmailRename:
         page = _write_name_email_page(
             root / "wiki", "info-at-acme.md", uid="z11", email="info@acme.example"
         )
-        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, root)
+        plan = plan_name_email_rename(page, EXCLUDED_CONFIG, _store(root))
 
         with pytest.raises(ValueError):
-            apply_name_email_rename(plan, root / "wiki")
+            apply_name_email_rename(plan, _store(root))
 
 
 class TestBulkRenameNameEmailPages:
@@ -1657,7 +1662,7 @@ class TestBulkRenameNameEmailPages:
         )
         before = (root / "wiki" / "jane.doe-at-acme.md").read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=False)
+        report = bulk_rename_name_email_pages(_store(root), EXCLUDED_CONFIG, apply=False)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1676,7 +1681,7 @@ class TestBulkRenameNameEmailPages:
         )
         before_info = info_page.read_text(encoding="utf-8")
 
-        report = bulk_rename_name_email_pages(as_store(root), EXCLUDED_CONFIG, apply=True)
+        report = bulk_rename_name_email_pages(_store(root), EXCLUDED_CONFIG, apply=True)
 
         assert report.renamed == 1
         assert report.residual == 1
@@ -1691,7 +1696,7 @@ class TestBulkRenameNameEmailPages:
             root / "wiki", "jane.doe-at-acme.md", uid="b5", email="jane.doe@acme.example"
         )
 
-        store = as_store(root)
+        store = _store(root)
         first = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
         second = bulk_rename_name_email_pages(store, EXCLUDED_CONFIG, apply=True)
 
@@ -2084,7 +2089,7 @@ class TestLintPiiCleanAfterRename:
         # no longer trips on it.
         assert (root / "wiki" / "jane-doe.md").exists()
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         finding_paths = {f.path.name for f in findings}
         # The deferred ambiguous page is still surfaced (deliberately) —
         # its address is still on the page as its name.
@@ -2283,7 +2288,7 @@ class TestSensitivityRegistryDeploymentDefaultUnchanged:
         root = _seed_knowledge_root(tmp_path)
         page = _write_entity_page(root / "wiki")
         # EXCLUDED_CONFIG carries no `sensitivity:` key at all.
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
         assert plan.emails == ["jane@example.com"]
         assert plan.phones == ["+1-555-0100"]
 
@@ -2330,7 +2335,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"tk@allowlisted.example": "account identifier, adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.emails == ["real.person@corp.example"]
         assert plan.skipped_allowlisted == (
@@ -2358,7 +2363,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"tk@allowlisted.example": "adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.emails == ["dana.real@corp.example"]
         meta, _body = parse_frontmatter(plan.rewritten_page_text or "")
@@ -2374,7 +2379,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"+1-555-020-0200": "shared account line, adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.phones == ["555-010-0100"]
         assert [e.value for e in plan.skipped_allowlisted] == ["+1-555-020-0200"]
@@ -2402,7 +2407,7 @@ class TestPlanPiiMigrationAllowlist:
             )
         ]
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=entries)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=entries)
 
         assert plan.emails == ["real.person@corp.example"]
         assert [e.value for e in plan.skipped_allowlisted] == ["tk@example.invalid"]
@@ -2423,7 +2428,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"tk@allowlisted.example": "adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.emails == ["TK@Allowlisted.example"]
         assert plan.skipped_allowlisted == ()
@@ -2440,7 +2445,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"tk@allowlisted.example": "adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.emails == ["prefix-tk@allowlisted.example"]
         assert plan.skipped_allowlisted == ()
@@ -2451,7 +2456,7 @@ class TestPlanPiiMigrationAllowlist:
         root = _seed_knowledge_root(tmp_path)
         page = root / "wiki" / "jane.md"
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root))
 
         assert plan.skipped_allowlisted == ()
         assert plan.emails == ["jane@example.com"]
@@ -2470,7 +2475,7 @@ class TestPlanPiiMigrationAllowlist:
         )
         allowlist = {"tk@allowlisted.example": "adjudicated safe"}
 
-        plan = plan_pii_migration(page, EXCLUDED_CONFIG, root, allowlist=allowlist)
+        plan = plan_pii_migration(page, EXCLUDED_CONFIG, _store(root), allowlist=allowlist)
 
         assert plan.changed is False
         assert [e.value for e in plan.skipped_allowlisted] == ["tk@allowlisted.example"]
@@ -2721,15 +2726,15 @@ class TestPathPatternParity:
     )
     def test_glob_pages_match_path_glob(self, wiki: Path, pattern: str) -> None:
         expected = sorted(p for p in wiki.glob(pattern) if p.is_file())
-        assert list(iter_glob_pages(wiki, pattern)) == expected
+        assert list(iter_glob_pages(_store(wiki.parent), pattern)) == expected
 
     def test_entity_pages_are_the_top_level_non_underscore_markdown(self, wiki: Path) -> None:
         expected = sorted(
             p for p in wiki.glob("*.md") if p.is_file() and not p.name.startswith("_")
         )
-        assert list(iter_entity_pages(wiki)) == expected
+        assert list(iter_entity_pages(_store(wiki.parent))) == expected
         assert [p.name for p in expected] == [".hidden.md", "a.md"]
 
     def test_a_missing_wiki_root_yields_nothing(self, tmp_path: Path) -> None:
-        assert list(iter_entity_pages(tmp_path / "none")) == []
-        assert list(iter_glob_pages(tmp_path / "none", "*.md")) == []
+        assert list(iter_entity_pages(_store(tmp_path))) == []
+        assert list(iter_glob_pages(_store(tmp_path), "*.md")) == []

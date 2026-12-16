@@ -100,10 +100,10 @@ def production_scale_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def _build(root: Path, **kwargs):
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
+    from athenaeum.storage import facade_for
 
-    raw = root / "raw"
-    raw.mkdir(exist_ok=True)
-    return create_server(raw_root=raw, wiki_root=root / "wiki", **kwargs)
+    (root / "raw").mkdir(exist_ok=True)
+    return create_server(store=facade_for(root), **kwargs)
 
 
 def _tool_fn(server, name: str):

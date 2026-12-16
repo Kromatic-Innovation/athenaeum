@@ -17,7 +17,7 @@ import yaml
 
 from athenaeum import doctor
 from athenaeum.config import StorageConfigError, spend_usd_per_day_limit
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 _ENV = (
     "ATHENAEUM_SPEND_LEDGER_ENABLED",
@@ -142,11 +142,14 @@ class TestDoctor:
         assert result.status == "ok"
         assert "default skipped: the spend ledger is off" in result.detail
 
-    def test_run_checks_reports_instead_of_stopping(self, tmp_path: Path) -> None:
+    def test_run_checks_reports_instead_of_stopping(
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
         _write(tmp_path, {"max_usd_per_day": 5, "ledger_enabled": False})
         results = doctor.run_checks(
-            tmp_path,
-            cache_dir=tmp_path / "cache",
+            facade_for(tmp_path, {}),
+            # A cache may not sit inside a store location, so it is beside the root.
+            cache_dir=tmp_path_factory.mktemp("doctor-cache"),
             claude_config_dir=tmp_path / "claude",
             fetch=lambda: None,
             home=tmp_path / "home",
