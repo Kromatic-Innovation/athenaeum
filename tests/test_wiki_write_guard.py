@@ -45,71 +45,72 @@ def _wiki_root(tmp_path: Path, *, declared_types: list[str] | None = None) -> Pa
 
 
 class TestResolveAdmittedWikiTypes:
-    def test_declared_types_admitted(self, tmp_path: Path) -> None:
-        wiki_root = _wiki_root(tmp_path, declared_types=["person", "project"])
-        admitted = resolve_admitted_wiki_types(wiki_root)
+    def test_declared_types_admitted(self, tmp_path: Path, store) -> None:
+        _wiki_root(tmp_path, declared_types=["person", "project"])
+        admitted = resolve_admitted_wiki_types(store)
         assert "person" in admitted
         assert "project" in admitted
 
     def test_known_types_fallback_admitted_even_when_types_md_present(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        store,
     ) -> None:
         """A KNOWN_TYPES fallback type (e.g. 'principle') absent from
         types.md is still admitted — the guard set is a UNION, not just
         the declared list (unlike the narrower valid_types the tier0/tier2
         clamps use)."""
-        wiki_root = _wiki_root(tmp_path, declared_types=["person"])
-        admitted = resolve_admitted_wiki_types(wiki_root)
+        _wiki_root(tmp_path, declared_types=["person"])
+        admitted = resolve_admitted_wiki_types(store)
         assert "principle" in admitted  # KNOWN_TYPES FALLBACK_TYPES member
 
-    def test_auto_memory_admitted_without_a_types_md_row(self, tmp_path: Path) -> None:
+    def test_auto_memory_admitted_without_a_types_md_row(self, tmp_path: Path, store) -> None:
         """athenaeum#1196 explicitly forbids adding an auto-memory row to
         types.md; the guard must still admit it via KNOWN_TYPES."""
         wiki_root = _wiki_root(tmp_path, declared_types=["person", "project"])
-        admitted = resolve_admitted_wiki_types(wiki_root)
+        admitted = resolve_admitted_wiki_types(store)
         assert "auto-memory" in admitted
         # And confirm it really is absent from the declared half.
         types_md = (wiki_root / "_schema" / "types.md").read_text()
         assert "auto-memory" not in types_md
 
-    def test_foreign_type_not_admitted(self, tmp_path: Path) -> None:
-        wiki_root = _wiki_root(tmp_path, declared_types=["person", "project"])
-        admitted = resolve_admitted_wiki_types(wiki_root)
+    def test_foreign_type_not_admitted(self, tmp_path: Path, store) -> None:
+        _wiki_root(tmp_path, declared_types=["person", "project"])
+        admitted = resolve_admitted_wiki_types(store)
         assert "issue" not in admitted
         assert "feedback" not in admitted  # removed from KNOWN_TYPES per athenaeum#970
 
 
 class TestGuardEntityWriteType:
-    def test_admitted_type_passes(self, tmp_path: Path) -> None:
+    def test_admitted_type_passes(self, tmp_path: Path, store) -> None:
         wiki_root = _wiki_root(tmp_path, declared_types=["person"])
         wiki_root.mkdir(exist_ok=True)
         meta = {"uid": "abc123", "type": "person", "name": "Bob"}
         ok = guard_entity_write_type(
-            wiki_root, "abc123-bob.md", "---\n...\n---\nbody", meta
+            store, "abc123-bob.md", "---\n...\n---\nbody", meta
         )
         assert ok is True
         # No rejection artifacts written on the admit path.
         assert not (wiki_root / TYPE_REJECTED_DIR_NAME).exists()
         assert not (wiki_root / TYPE_REJECTED_LEDGER_NAME).exists()
 
-    def test_auto_memory_type_passes(self, tmp_path: Path) -> None:
+    def test_auto_memory_type_passes(self, tmp_path: Path, store) -> None:
         """AC3's explicit non-regression: auto-memory must not be caught by
         this guard even though it carries no types.md row."""
-        wiki_root = _wiki_root(tmp_path, declared_types=["person"])
+        _wiki_root(tmp_path, declared_types=["person"])
         meta = {"uid": "xyz789", "type": "auto-memory", "name": "cluster-1"}
         ok = guard_entity_write_type(
-            wiki_root, "xyz789-cluster-1.md", "---\n...\n---\nbody", meta
+            store, "xyz789-cluster-1.md", "---\n...\n---\nbody", meta
         )
         assert ok is True
 
-    def test_foreign_type_refused_and_parked(self, tmp_path: Path) -> None:
+    def test_foreign_type_refused_and_parked(self, tmp_path: Path, store) -> None:
         wiki_root = _wiki_root(tmp_path, declared_types=["person", "project"])
         rendered = (
             "---\nuid: dead1234\ntype: issue\nname: Some GitHub issue\n---\n\nbody\n"
         )
         meta = {"uid": "dead1234", "type": "issue", "name": "Some GitHub issue"}
         ok = guard_entity_write_type(
-            wiki_root,
+            store,
             "dead1234-some-github-issue.md",
             rendered,
             meta,
@@ -123,7 +124,7 @@ class TestGuardEntityWriteType:
         assert parked.exists()
         assert parked.read_text() == rendered
         # Ledgered.
-        records = list_type_rejected(wiki_root)
+        records = list_type_rejected(store)
         assert len(records) == 1
         assert records[0]["type"] == "issue"
         assert records[0]["uid"] == "dead1234"
@@ -131,11 +132,11 @@ class TestGuardEntityWriteType:
         assert records[0]["source"] == "tier3-create"
         assert records[0]["filename"] == "dead1234-some-github-issue.md"
 
-    def test_ledger_is_jsonl_and_appends(self, tmp_path: Path) -> None:
+    def test_ledger_is_jsonl_and_appends(self, tmp_path: Path, store) -> None:
         wiki_root = _wiki_root(tmp_path, declared_types=["person"])
         for i in range(2):
             guard_entity_write_type(
-                wiki_root,
+                store,
                 f"uid{i}-x.md",
                 "---\n...\n---\nbody",
                 {"uid": f"uid{i}", "type": "issue", "name": f"x{i}"},
@@ -145,12 +146,12 @@ class TestGuardEntityWriteType:
         assert len(lines) == 2
         for line in lines:
             json.loads(line)  # each line is independently valid JSON
-        assert [r["uid"] for r in list_type_rejected(wiki_root)] == ["uid0", "uid1"]
+        assert [r["uid"] for r in list_type_rejected(store)] == ["uid0", "uid1"]
 
-    def test_corrupt_trailing_line_tolerated(self, tmp_path: Path) -> None:
+    def test_corrupt_trailing_line_tolerated(self, tmp_path: Path, store) -> None:
         wiki_root = _wiki_root(tmp_path, declared_types=["person"])
         guard_entity_write_type(
-            wiki_root,
+            store,
             "uid0-x.md",
             "---\n...\n---\nbody",
             {"uid": "uid0", "type": "issue", "name": "x0"},
@@ -158,11 +159,11 @@ class TestGuardEntityWriteType:
         ledger_path = wiki_root / TYPE_REJECTED_LEDGER_NAME
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write("{ torn line, not valid json")
-        records = list_type_rejected(wiki_root)
+        records = list_type_rejected(store)
         assert len(records) == 1
         assert records[0]["uid"] == "uid0"
 
-    def test_never_touches_an_existing_page(self, tmp_path: Path) -> None:
+    def test_never_touches_an_existing_page(self, tmp_path: Path, store) -> None:
         """Non-destructive: an existing, valid page at the SAME filename the
         guard would have refused is left completely alone — the guard only
         ever runs at a NEW-entity write call site, never against an
@@ -176,7 +177,7 @@ class TestGuardEntityWriteType:
         # at the SAME filename -- the guard must not touch `existing` at all
         # since it only ever parks REJECTED content under _type_rejected/.
         ok = guard_entity_write_type(
-            wiki_root,
+            store,
             "abc123-bob.md",
             "---\nuid: abc123\ntype: issue\nname: Bob\n---\n\nforeign body\n",
             {"uid": "abc123", "type": "issue", "name": "Bob"},
@@ -186,6 +187,6 @@ class TestGuardEntityWriteType:
 
 
 class TestListTypeRejectedEmpty:
-    def test_no_ledger_returns_empty(self, tmp_path: Path) -> None:
-        wiki_root = _wiki_root(tmp_path, declared_types=["person"])
-        assert list_type_rejected(wiki_root) == []
+    def test_no_ledger_returns_empty(self, tmp_path: Path, store) -> None:
+        _wiki_root(tmp_path, declared_types=["person"])
+        assert list_type_rejected(store) == []
