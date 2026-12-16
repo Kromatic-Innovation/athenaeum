@@ -34,6 +34,7 @@ from athenaeum.intake import (
     discover_auto_memory_files,
     persist_witnessed_source,
 )
+from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
 from tests import witness_helpers
@@ -126,7 +127,7 @@ def _run_intake(
     content_reader,
 ) -> object:
     files = discover_auto_memory_files(
-        knowledge_root, projects_root=projects_root, reader=content_reader
+        facade_for(knowledge_root), projects_root=projects_root, reader=content_reader
     )
     assert len(files) == 1
     config = {
@@ -165,7 +166,7 @@ class TestIntakeSeam:
 
         stats = _run_intake(knowledge_root, projects_root, content_reader=content_reader)
         assert stats.witnessed == 1  # type: ignore[attr-defined]
-        receipts = iter_receipts(knowledge_root / "wiki")
+        receipts = iter_receipts(facade_for(knowledge_root))
         assert [r.channel for r in receipts] == ["witnessed"]
 
         text = member.read_text(encoding="utf-8")
@@ -279,7 +280,7 @@ class TestIntakeSeam:
             content_reader=content_reader,
         )
         assert stats.witnessed == 0  # type: ignore[attr-defined]
-        assert [r.channel for r in iter_receipts(knowledge_root / "wiki")] == [
+        assert [r.channel for r in iter_receipts(facade_for(knowledge_root))] == [
             "user-stated"
         ]
         assert member.read_bytes() == before_bytes

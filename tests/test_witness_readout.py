@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -262,20 +263,40 @@ def _hook_errors(cache_dir: Path, *names: str, torn: bool = False) -> None:
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """``{knowledge, wiki, witness, cache}``, every path under ``tmp_path``.
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """``{knowledge, wiki, store, witness, cache}``, every path under ``tmp_path``.
 
     Both env overrides are set so neither the witness ledger nor the cache
     dir can reach a real machine path — and so no absolute home-directory
     literal is ever written into this file (``public-safe-lint``).
+
+    ``store`` is a files-backed store over ``knowledge``, opened as the ``store`` fixture
+    opens one (athenaeum#3919); the witness and cache directories stay beside it, outside
+    the store.
     """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     witness = tmp_path / "witness"
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    return {"knowledge": knowledge, "wiki": wiki, "witness": witness, "cache": cache}
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, knowledge, create=True)
+        try:
+            yield {
+                "knowledge": knowledge,
+                "wiki": wiki,
+                "store": facade,
+                "witness": witness,
+                "cache": cache,
+            }
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +305,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
 
 
 class TestEveryMissReason:
-    def _ledger(self, world: dict[str, Path]) -> None:
+    def _ledger(self, world: dict[str, Any]) -> None:
         for n, reason in enumerate(EVERY_REASON):
             _receipt(world["wiki"], digest=_digest(n), witness_miss=reason)
         # Two hits, one per witness_tag, so the tag split is non-trivial.
@@ -309,10 +330,10 @@ class TestEveryMissReason:
         buckets = {r.split(":", 1)[0] for r in EVERY_REASON}
         assert buckets == set(MISS_REASONS)
 
-    def test_counts_are_exact(self, world: dict[str, Path]) -> None:
+    def test_counts_are_exact(self, world: dict[str, Any]) -> None:
         self._ledger(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
 
         assert summary.user_stated_total == 13
@@ -345,10 +366,10 @@ class TestEveryMissReason:
         assert strength[0].reason == "witness-strength-mismatch:os-keystore"
         assert strength[0].likely_false_negative is False
 
-    def test_json_and_text_carry_the_same_numbers(self, world: dict[str, Path]) -> None:
+    def test_json_and_text_carry_the_same_numbers(self, world: dict[str, Any]) -> None:
         self._ledger(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         payload = summary.to_dict()
         text = render_text(summary)
@@ -384,7 +405,7 @@ class TestEveryMissReason:
             assert f"    {bucket}: 1" in text
 
     def test_cli_emits_both_renderings(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
         from athenaeum.cli import main
@@ -419,7 +440,7 @@ class TestStrengthMismatchPartitionsFromMiss:
     real miss -- nothing was missed here, so that flag would be a false
     statement."""
 
-    def _mismatch_receipt(self, world: dict[str, Path]) -> None:
+    def _mismatch_receipt(self, world: dict[str, Any]) -> None:
         _receipt(
             world["wiki"],
             digest=_digest(1),
@@ -431,10 +452,10 @@ class TestStrengthMismatchPartitionsFromMiss:
             transcript_entrypoint="cli",
         )
 
-    def test_raises_its_own_incident_class(self, world: dict[str, Path]) -> None:
+    def test_raises_its_own_incident_class(self, world: dict[str, Any]) -> None:
         self._mismatch_receipt(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert len(summary.incidents) == 1
         incident = summary.incidents[0]
@@ -442,37 +463,37 @@ class TestStrengthMismatchPartitionsFromMiss:
         assert incident.reason == "witness-strength-mismatch:os-keystore"
         assert summary.ok is False
 
-    def test_is_not_also_counted_as_a_miss(self, world: dict[str, Path]) -> None:
+    def test_is_not_also_counted_as_a_miss(self, world: dict[str, Any]) -> None:
         self._mismatch_receipt(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.miss_counts == {}
         assert sum(summary.miss_counts.values()) == 0
 
-    def test_is_counted_as_witnessed_not_user_stated(self, world: dict[str, Path]) -> None:
+    def test_is_counted_as_witnessed_not_user_stated(self, world: dict[str, Any]) -> None:
         self._mismatch_receipt(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.witnessed_total == 1
         assert summary.user_stated_total == 0
 
-    def test_is_never_flagged_a_false_negative(self, world: dict[str, Path]) -> None:
+    def test_is_never_flagged_a_false_negative(self, world: dict[str, Any]) -> None:
         """The receipt's own transcript_origin/transcript_entrypoint are
         the EXACT shape (human + cli) that flags a real miss -- pinned here
         so that shape alone is proven NOT sufficient once the incident
         class is strength-mismatch rather than provenance-miss."""
         self._mismatch_receipt(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.incidents[0].likely_false_negative is False
 
-    def test_incident_class_counts_and_text_agree(self, world: dict[str, Path]) -> None:
+    def test_incident_class_counts_and_text_agree(self, world: dict[str, Any]) -> None:
         self._mismatch_receipt(world)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.incident_class_counts() == {INCIDENT_STRENGTH_MISMATCH: 1}
         text = render_text(summary)
@@ -488,7 +509,7 @@ class TestStrengthMismatchPartitionsFromMiss:
 
 
 class TestExitCode:
-    def _run(self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> int:
+    def _run(self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> int:
         from athenaeum.cli import main
 
         rc = main(["receipts", "attest-readout", "--path", str(world["knowledge"])])
@@ -496,7 +517,7 @@ class TestExitCode:
         return rc
 
     def test_clean_exits_zero(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         _receipt(
             world["wiki"],
@@ -510,7 +531,7 @@ class TestExitCode:
         assert self._run(world, capsys) == 0
 
     def test_a_single_miss_exits_the_incident_code(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
@@ -518,7 +539,7 @@ class TestExitCode:
         assert self._run(world, capsys) == INCIDENT_EXIT
 
     def test_a_single_hook_error_exits_the_incident_code(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
@@ -527,7 +548,7 @@ class TestExitCode:
         assert self._run(world, capsys) == INCIDENT_EXIT
 
     def test_a_single_deficit_exits_the_incident_code(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
@@ -553,7 +574,7 @@ class TestExitCode:
 
 
 class TestNoPlaintext:
-    def test_neither_rendering_contains_a_64_hex_run(self, world: dict[str, Path]) -> None:
+    def test_neither_rendering_contains_a_64_hex_run(self, world: dict[str, Any]) -> None:
         for n, reason in enumerate(EVERY_REASON):
             _receipt(world["wiki"], digest=_digest(n), witness_miss=reason)
         _receipt(
@@ -569,7 +590,7 @@ class TestNoPlaintext:
         _hook_errors(world["cache"], "RuntimeError", "OSError")
 
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         text = render_text(summary)
         payload = json.dumps(summary.to_dict())
@@ -581,12 +602,12 @@ class TestNoPlaintext:
         assert not _HEX64.search(text), _HEX64.search(text)
         assert not _HEX64.search(payload), _HEX64.search(payload)
 
-    def test_no_claim_text_field_exists_on_the_summary(self, world: dict[str, Path]) -> None:
+    def test_no_claim_text_field_exists_on_the_summary(self, world: dict[str, Any]) -> None:
         """Structural: the JSON shape has no text-bearing key at all, so a
         future field cannot leak plaintext without failing this test."""
         _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry")
         payload = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         ).to_dict()
         keys = set(payload) | {k for i in payload["incidents"] for k in i}
         assert not keys & {"claim", "text", "utterance", "prompt", "digest", "memory_digest"}
@@ -598,7 +619,7 @@ class TestNoPlaintext:
 
 
 class TestLikelyFalseNegative:
-    def test_human_origin_and_cli_entrypoint_is_flagged(self, world: dict[str, Path]) -> None:
+    def test_human_origin_and_cli_entrypoint_is_flagged(self, world: dict[str, Any]) -> None:
         _receipt(
             world["wiki"],
             digest=_digest(1),
@@ -608,7 +629,7 @@ class TestLikelyFalseNegative:
             transcript_entrypoint="cli",
         )
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         (incident,) = summary.incidents
         assert incident.likely_false_negative is True
@@ -629,7 +650,7 @@ class TestLikelyFalseNegative:
         ],
     )
     def test_anything_else_is_not_flagged(
-        self, world: dict[str, Path], origin: str | None, entrypoint: str | None
+        self, world: dict[str, Any], origin: str | None, entrypoint: str | None
     ) -> None:
         """Pinned in the negative direction too: the flag is an AND over two
         fields, and a receipt written before schema v2 carries neither."""
@@ -641,7 +662,7 @@ class TestLikelyFalseNegative:
             transcript_entrypoint=entrypoint,
         )
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         (incident,) = summary.incidents
         assert incident.likely_false_negative is False
@@ -673,7 +694,7 @@ class TestLikelyFalseNegative:
 class TestNightly:
     def test_one_warning_per_incident_class_with_its_count(
         self,
-        world: dict[str, Path],
+        world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -700,7 +721,7 @@ class TestNightly:
 
     def test_a_clean_night_emits_no_warning(
         self,
-        world: dict[str, Path],
+        world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -714,7 +735,7 @@ class TestNightly:
 
     def test_gated_off_by_default_and_by_dry_run(
         self,
-        world: dict[str, Path],
+        world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -733,7 +754,7 @@ class TestNightly:
 
     def test_a_failure_is_non_fatal(
         self,
-        world: dict[str, Path],
+        world: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -776,7 +797,7 @@ class _FakeCtx:
 
 
 class TestWitnessSide:
-    def test_unsigned_lines_and_anchor_coverage(self, world: dict[str, Path]) -> None:
+    def test_unsigned_lines_and_anchor_coverage(self, world: dict[str, Any]) -> None:
         from athenaeum.witness_attestation import AttestationIndex
 
         _witness_turn(world["witness"], seq_hint=1)
@@ -784,7 +805,7 @@ class TestWitnessSide:
         _witness_turn(world["witness"], seq_hint=3)
 
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.witness_lines_total == 3
         assert summary.unsigned_lines == 2
@@ -795,7 +816,7 @@ class TestWitnessSide:
 
         _append_anchor(world["witness"], ledger_id=signed.ledger_id, seq=signed.seq)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         # The anchor line itself is also a witness line and is itself covered.
         assert summary.anchored_through == {signed.ledger_id: signed.seq}
@@ -808,10 +829,10 @@ class TestWitnessSide:
         assert "injected" not in index.anchored_through()
 
     def test_no_witness_lines_reports_no_coverage_rather_than_zero(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.witness_lines_total == 0
         assert summary.anchor_coverage is None
@@ -819,7 +840,7 @@ class TestWitnessSide:
         assert summary.ok is True
 
     def test_deficit_is_per_session_and_only_for_ended_sessions(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         _ended_session_with_deficit(world["witness"], session="s-a", unwitnessed=3)
         _ended_session_with_deficit(world["witness"], session="s-b", unwitnessed=0, witnessed=2)
@@ -828,7 +849,7 @@ class TestWitnessSide:
         _witness_turn(world["witness"], seq_hint=50, session="s-c", prompt_kind="unknown")
 
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.session_close_deficits == {"s-a": 3}
         assert summary.session_close_deficit == 3
@@ -853,7 +874,7 @@ class TestWitnessSide:
         ],
     )
     def test_by_design_non_human_turns_create_no_deficit(
-        self, world: dict[str, Path], prompt_kind: str, channel: str
+        self, world: dict[str, Any], prompt_kind: str, channel: str
     ) -> None:
         """Review of PR athenaeum#2186, finding 1b. `turns - turns_witnessed`
         counts these, and every one of them occurs on a HEALTHY session --
@@ -873,7 +894,7 @@ class TestWitnessSide:
         )
         _witness_session_close(world["witness"], session="s-healthy", turns=2, turns_witnessed=1)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         # The close line's own literal pair DOES show a difference ...
         assert summary.session_close_turns == 2
@@ -882,7 +903,7 @@ class TestWitnessSide:
         assert summary.session_close_deficits == {}
         assert summary.ok is True
 
-    def test_cumulative_close_snapshots_are_not_summed(self, world: dict[str, Path]) -> None:
+    def test_cumulative_close_snapshots_are_not_summed(self, world: dict[str, Any]) -> None:
         """Review of PR athenaeum#2186, finding 1a. `session_close`
         recomputes `turns`/`turns_witnessed` by re-scanning the WHOLE ledger
         for the session, so each close line is a cumulative snapshot, not an
@@ -894,7 +915,7 @@ class TestWitnessSide:
         _witness_turn(world["witness"], seq_hint=2, session="s-resumed")
         _witness_session_close(world["witness"], session="s-resumed", turns=2, turns_witnessed=2)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         # 2, the latest snapshot -- not 3, the sum of both.
         assert summary.session_close_turns == 2
@@ -903,7 +924,7 @@ class TestWitnessSide:
         assert summary.ok is True
 
     def test_session_close_recomputes_cumulatively(
-        self, world: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+        self, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The premise of the test above, read off the producer rather than
         assumed: ``close_session`` counts from a full ledger scan, so a
@@ -938,47 +959,49 @@ class TestWitnessSide:
         assert eligible - witnessable == {"unknown"}
 
     def test_hook_errors_bucket_by_class_and_survive_a_torn_line(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         _hook_errors(world["cache"], "OSError", "OSError", "RuntimeError", torn=True)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.hook_error_counts == {"OSError": 2, "RuntimeError": 1}
         hook = [i for i in summary.incidents if i.incident_class == INCIDENT_HOOK_ERROR]
         assert [(i.reason, i.count) for i in hook] == [("OSError", 2), ("RuntimeError", 1)]
 
-    def test_hook_error_file_absent_is_not_an_incident(self, world: dict[str, Path]) -> None:
+    def test_hook_error_file_absent_is_not_an_incident(self, world: dict[str, Any]) -> None:
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.hook_error_counts == {}
         assert summary.ok is True
 
     def test_hook_error_cache_dir_defaults_to_the_resolved_cache_dir(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         """No hardcoded path: with ``cache_dir`` unset the readout resolves
         the same dir ``claude_code_adapter`` writes to."""
         _hook_errors(world["cache"], "OSError")
-        summary = build_readout(world["wiki"], witness_dir=world["witness"])
+        summary = build_readout(world["store"], witness_dir=world["witness"])
         assert summary.hook_error_counts == {"OSError": 1}
 
     def test_since_filters_receipts_witness_lines_and_hook_errors(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry", month="2026-08")
         _receipt(world["wiki"], digest=_digest(2), witness_miss="no-entry", month=MONTH)
         _hook_errors(world["cache"], "OSError")
         _ended_session_with_deficit(world["witness"], session="s-a", unwitnessed=2)
 
-        every = build_readout(world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"])
+        every = build_readout(
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
+        )
         assert every.user_stated_total == 2
         assert every.session_close_deficit == 2
         assert every.hook_error_counts == {"OSError": 1}
 
         narrowed = build_readout(
-            world["wiki"],
+            world["store"],
             witness_dir=world["witness"],
             cache_dir=world["cache"],
             since="2026-10",
@@ -988,7 +1011,7 @@ class TestWitnessSide:
         assert narrowed.to_dict()["since"] == "2026-10"
 
         future = build_readout(
-            world["wiki"],
+            world["store"],
             witness_dir=world["witness"],
             cache_dir=world["cache"],
             since="2026-12",
@@ -999,7 +1022,7 @@ class TestWitnessSide:
         assert future.ok is True
 
     @pytest.mark.parametrize("bad", ["2026", "2026-1", "2026-13", "not-a-month", "202X-01"])
-    def test_a_malformed_since_is_a_usage_error(self, world: dict[str, Path], bad: str) -> None:
+    def test_a_malformed_since_is_a_usage_error(self, world: dict[str, Any], bad: str) -> None:
         from athenaeum.cli import main
 
         with pytest.raises(SystemExit) as excinfo:
@@ -1037,7 +1060,7 @@ class TestSupersededReceipts:
     """
 
     def test_a_resolved_miss_is_not_an_incident(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         from athenaeum.cli import main
 
@@ -1052,7 +1075,7 @@ class TestSupersededReceipts:
             day=10,
         )
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.superseded_receipt_lines == 1
         assert summary.user_stated_total == 0
@@ -1066,7 +1089,7 @@ class TestSupersededReceipts:
         capsys.readouterr()
         assert rc == 0
 
-    def test_a_still_unresolved_miss_is_an_incident(self, world: dict[str, Path]) -> None:
+    def test_a_still_unresolved_miss_is_an_incident(self, world: dict[str, Any]) -> None:
         """The other direction, so the collapse cannot silently swallow a
         live miss: a witnessed line SUPERSEDED by a later miss still fires."""
         _receipt(
@@ -1079,7 +1102,7 @@ class TestSupersededReceipts:
         )
         _receipt(world["wiki"], digest=_digest(2), witness_miss="chain-broken", day=11)
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.superseded_receipt_lines == 1
         assert summary.witnessed_total == 0
@@ -1087,7 +1110,7 @@ class TestSupersededReceipts:
         assert summary.miss_counts == {"chain-broken": 1}
         assert [i.reason for i in summary.incidents] == ["chain-broken"]
 
-    def test_the_collapse_agrees_with_lookup_receipt(self, world: dict[str, Path]) -> None:
+    def test_the_collapse_agrees_with_lookup_receipt(self, world: dict[str, Any]) -> None:
         """Latest-wins is not re-derived: it is the same selection
         ``transcript_receipts.lookup_receipt`` makes."""
         from athenaeum.transcript_receipts import lookup_receipt
@@ -1105,26 +1128,26 @@ class TestSupersededReceipts:
         assert current is not None and current.channel == "witnessed"
 
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.witnessed_by_tag == {current.witness_tag: 1}
         assert summary.ok is True
 
     def test_two_memories_in_one_session_are_not_collapsed_together(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         """The collapse key is per MEMORY, not per session — two different
         memories from one session each keep their own incident."""
         _receipt(world["wiki"], digest=_digest(4), witness_miss="no-entry")
         _receipt(world["wiki"], digest=_digest(5), witness_miss="sidechain")
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.superseded_receipt_lines == 0
         assert summary.user_stated_total == 2
         assert sorted(i.reason for i in summary.incidents) == ["no-entry", "sidechain"]
 
-    def test_the_same_digest_in_two_sessions_is_two_memories(self, world: dict[str, Path]) -> None:
+    def test_the_same_digest_in_two_sessions_is_two_memories(self, world: dict[str, Any]) -> None:
         """``lookup_receipt`` warns that a receipt minted for one session must
         never speak for another, so the collapse key carries the session —
         strictly finer than ``(origin_scope, memory_digest)``, which can only
@@ -1132,13 +1155,13 @@ class TestSupersededReceipts:
         _receipt(world["wiki"], digest=_digest(6), witness_miss="no-entry", session="s-one")
         _receipt(world["wiki"], digest=_digest(6), witness_miss="no-entry", session="s-two")
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.superseded_receipt_lines == 0
         assert summary.miss_counts == {"no-entry": 2}
         assert sorted(i.session for i in summary.incidents) == ["s-one", "s-two"]
 
-    def test_the_window_is_applied_before_the_collapse(self, world: dict[str, Path]) -> None:
+    def test_the_window_is_applied_before_the_collapse(self, world: dict[str, Any]) -> None:
         """Otherwise the kept line could be one the window excluded."""
         _receipt(world["wiki"], digest=_digest(7), witness_miss="no-entry", month="2026-08", day=9)
         _receipt(
@@ -1151,13 +1174,15 @@ class TestSupersededReceipts:
             day=9,
         )
         # Whole corpus: the witnessed line wins, nothing to report.
-        whole = build_readout(world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"])
+        whole = build_readout(
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
+        )
         assert whole.ok is True
         assert whole.witnessed_total == 1
 
         # Windowed to August: only the miss is in scope, and it IS reported.
         august = build_readout(
-            world["wiki"],
+            world["store"],
             witness_dir=world["witness"],
             cache_dir=world["cache"],
             since="2026-08",
@@ -1165,7 +1190,7 @@ class TestSupersededReceipts:
         assert august.witnessed_total == 1  # both months are >= 2026-08
 
         windowed = build_readout(
-            world["wiki"],
+            world["store"],
             witness_dir=world["witness"],
             cache_dir=world["cache"],
             since="2026-10",
@@ -1259,7 +1284,7 @@ print(json.dumps({{
         assert result["kinds_error"] == "ImportError"
 
     def test_witness_unavailable_receipt_is_not_an_incident_while_package_absent(
-        self, world: dict[str, Path]
+        self, world: dict[str, Any]
     ) -> None:
         """A NON-empty ledger: a ``witness-unavailable`` receipt read while
         the package is still missing does not fail the command (AC3)."""
@@ -1287,7 +1312,7 @@ print(json.dumps({{"rc": rc, "payload": json.loads(out.getvalue())}}))
         assert payload["ok"] is True
 
     def test_witness_unavailable_receipt_is_an_incident_once_package_present(
-        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+        self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         """After the install is repaired, receipts written during the outage
         are provenance incidents, so the outage does not disappear."""
@@ -1296,7 +1321,7 @@ print(json.dumps({{"rc": rc, "payload": json.loads(out.getvalue())}}))
 
         _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
         summary = build_readout(
-            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+            world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
         assert summary.witness_available is True
         assert summary.miss_counts == {"witness-unavailable": 1}

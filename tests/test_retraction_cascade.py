@@ -19,6 +19,7 @@ Acceptance criteria under test:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
@@ -45,7 +46,7 @@ def _write_wiki_page(path: Path, *, name: str, body: str = "body\n") -> None:
     )
 
 
-def _execute_merge(wiki: Path, *, target_name: str, sources: list[str]) -> str:
+def _execute_merge(store: Any, wiki: Path, *, target_name: str, sources: list[str]) -> str:
     """Run a real fold-into-existing merge, returning its merge id.
 
     The merge records provenance (issue athenaeum#425) listing ``sources`` as its
@@ -64,9 +65,10 @@ def _execute_merge(wiki: Path, *, target_name: str, sources: list[str]) -> str:
         draft_merged_body="merged\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     pm_id = parse_pending_merges(merges_path)[0].id
-    result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, pm_id, "approve", store=store)
     assert result["ok"] is True
     return pm_id
 
@@ -79,7 +81,7 @@ def _execute_merge(wiki: Path, *, target_name: str, sources: list[str]) -> str:
 
 class TestEndToEndCascade:
     def test_retracting_supporting_source_flags_dependent_merge(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -88,7 +90,7 @@ class TestEndToEndCascade:
         src = wiki / "old-a.md"
         _write_wiki_page(src, name="Old A", body="a\n")
 
-        merge_id = _execute_merge(wiki, target_name="Canonical", sources=[str(src)])
+        merge_id = _execute_merge(store, wiki, target_name="Canonical", sources=[str(src)])
         # A merge's provenance now lists str(src) as a supporting source.
         assert read_merge_provenance(wiki)[0]["source_paths"] == [str(src)]
 
@@ -100,7 +102,7 @@ class TestEndToEndCascade:
         newly = scan_retraction_cascade(wiki, contacts)
         assert len(newly) == 1
 
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(store)
         retractions = [d for d in decisions if d["type"] == "retraction"]
         assert len(retractions) == 1
         item = retractions[0]
@@ -140,7 +142,7 @@ class TestEndToEndCascade:
 
 
 class TestNoSpuriousFlags:
-    def test_retracting_unrelated_source_flags_nothing(self, tmp_path: Path) -> None:
+    def test_retracting_unrelated_source_flags_nothing(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -157,7 +159,7 @@ class TestNoSpuriousFlags:
         newly = scan_retraction_cascade(wiki, contacts)
         assert newly == []
         assert read_retraction_reviews(wiki) == []
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(store)
         assert [d for d in decisions if d["type"] == "retraction"] == []
 
     def test_no_supersessions_flags_nothing(self, tmp_path: Path) -> None:
@@ -187,7 +189,7 @@ class TestNoSpuriousFlags:
 
 
 class TestIdempotency:
-    def test_rescan_does_not_duplicate(self, tmp_path: Path) -> None:
+    def test_rescan_does_not_duplicate(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -207,7 +209,7 @@ class TestIdempotency:
 
         # Exactly one review item, both on disk and in the unified queue.
         assert len(read_retraction_reviews(wiki)) == 1
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(store)
         assert len([d for d in decisions if d["type"] == "retraction"]) == 1
 
     def test_two_supersessions_same_obs_flag_merge_once(self, tmp_path: Path) -> None:
@@ -254,14 +256,14 @@ class TestIdempotency:
 
 
 class TestNeverUnmerges:
-    def test_scan_leaves_merged_page_untouched(self, tmp_path: Path) -> None:
+    def test_scan_leaves_merged_page_untouched(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
         _write_wiki_page(wiki / "canonical.md", name="Canonical", body="old\n")
         src = wiki / "old-a.md"
         _write_wiki_page(src, name="Old A", body="a\n")
-        _execute_merge(wiki, target_name="Canonical", sources=[str(src)])
+        _execute_merge(store, wiki, target_name="Canonical", sources=[str(src)])
 
         canonical_before = (wiki / "canonical.md").read_text(encoding="utf-8")
         append_supersession(contacts, retracts=str(src), reason="x", at="2026-07-24T00:00:00Z")

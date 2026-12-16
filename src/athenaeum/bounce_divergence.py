@@ -53,6 +53,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.bounce_join import (
     UID_FIELD,
+    _wiki_arg,
     read_page_meta,
     wiki_bounced_value,
 )
@@ -249,7 +250,7 @@ def _scan_wiki(
         )
 
     try:
-        pages = list(iter_entity_pages(root))
+        pages = list(iter_entity_pages(_wiki_arg(res, root)))
     except (OSError, local.LocalRefusal, BackendKeyError) as exc:
         return (
             SurfaceScan(status=SurfaceStatus.UNREADABLE, detail=f"could not list pages: {exc}"),

@@ -185,6 +185,17 @@ _READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError
 _REWRITE_ATTEMPTS = 3
 
 
+def _wiki_arg(res: storage.Resolved, wiki: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking reader (athenaeum#3919).
+
+    The store, when *res* names its default wiki; a surface's root stays a path, because the
+    store alone would drop that location.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki
+
+
 def _decoded(data: bytes) -> str:
     """Text as ``Path.read_text(encoding="utf-8")`` returned it (universal newlines)."""
     return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -694,7 +705,10 @@ def build_subject_population_report(
     reader = content_reader_for(wiki.parent, config)
     index = load_entity_index(wiki, reader=reader)
     eligible_paths = {
-        c.path for c in discover_wiki_dedupe_candidates(wiki, config=config, reader=reader)
+        c.path
+        for c in discover_wiki_dedupe_candidates(
+            _wiki_arg(res, wiki), config=config, reader=reader
+        )
     }
 
     report = SubjectPopulationReport()
@@ -1087,7 +1101,7 @@ def discover_raw_member_candidates(
         if not isinstance(member_paths, list):
             continue
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(root_path, str(member_path))
+            resolved = _resolve_cluster_member_path(res.store, str(member_path))
             if not local.probe(resolved).is_file:
                 continue
             am = AutoMemoryFile(
@@ -1473,7 +1487,7 @@ def run_subject_population(
     wiki = storage.legacy_path(res, "wiki_root")
     registry = SubjectRegistry.load(wiki / SUBJECT_REGISTRY_FILENAME)
     report = build_subject_population_report(
-        wiki,
+        _wiki_arg(res, wiki),
         embedder=embedder,
         confirm=confirm,
         config=config,
@@ -1481,7 +1495,9 @@ def run_subject_population(
         registry=registry,
     )
     if apply:
-        apply_subject_population(report, registry, store=wiki, pending_path=pending_path)
+        apply_subject_population(
+            report, registry, store=_wiki_arg(res, wiki), pending_path=pending_path
+        )
     return report
 
 

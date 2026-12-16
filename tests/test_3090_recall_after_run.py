@@ -10,17 +10,34 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import athenaeum.librarian as lib
+from athenaeum import storage
 from athenaeum.init import init_knowledge_dir
+from athenaeum.request_context import RequestContext
 
 NOTE = "The launch code for Project Zephyr is ZX-9942."
 PAGE = (
     "---\nname: Project Zephyr\ntype: project\n---\n\n"
     "The compiled Zephyr launch code is ZX-9942.\n"
 )
+
+
+_OPEN_STORES: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    """Run as the ``cli`` caller; close every store a test opened (athenaeum#3919)."""
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+        while _OPEN_STORES:
+            close = getattr(_OPEN_STORES.pop(), "close", None)
+            if callable(close):
+                close()
 
 
 def _build_args(argv: list[str]) -> argparse.Namespace:
@@ -32,12 +49,12 @@ def _build_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _recall(knowledge: Path, cache: Path, backend: str) -> str:
+def _recall(store: Any, knowledge: Path, cache: Path, backend: str) -> str:
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.mcp_server import recall_search
 
     return recall_search(
-        knowledge / "wiki",
+        store,
         "Zephyr launch code",
         top_k=5,
         search_backend=backend,
@@ -46,16 +63,19 @@ def _recall(knowledge: Path, cache: Path, backend: str) -> str:
     )
 
 
-def _seed(tmp_path: Path, backend: str) -> tuple[Path, Path, Path]:
+def _seed(tmp_path: Path, backend: str) -> tuple[Any, Path, Path, Path]:
     from athenaeum.mcp_server import remember_write
 
     knowledge = tmp_path / "knowledge"
     init_knowledge_dir(knowledge)
     (knowledge / "athenaeum.yaml").write_text(f"search_backend: {backend}\n", encoding="utf-8")
-    raw_note = remember_write(knowledge / "raw", NOTE, sources="user-stated:test")
+    # The cache stays outside the knowledge root: a store location may not hold it.
+    store = storage.open_facade(storage.load_config(knowledge), knowledge)
+    _OPEN_STORES.append(store)
+    raw_note = remember_write(store, NOTE, sources="user-stated:test")
     cache = tmp_path / "cache"
-    lib.reindex(knowledge_root=knowledge, cache_dir=cache, backend=backend)
-    return knowledge, cache, Path(str(raw_note))
+    lib.reindex(store, cache_dir=cache, backend=backend)
+    return store, knowledge, cache, Path(str(raw_note))
 
 
 class TestRunRefreshesIndex:
@@ -64,9 +84,9 @@ class TestRunRefreshesIndex:
     ) -> None:
         from athenaeum._cmd_run import cmd_run
 
-        knowledge, cache, _ = _seed(tmp_path, "fts5")
+        store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-        assert "[uncompiled]" in _recall(knowledge, cache, "fts5")
+        assert "[uncompiled]" in _recall(store, knowledge, cache, "fts5")
         raw_files = [p for p in (knowledge / "raw").rglob("*.md") if NOTE in p.read_text()]
         assert raw_files
 
@@ -81,7 +101,7 @@ class TestRunRefreshesIndex:
         rc = cmd_run(_build_args(["run", "--knowledge-root", str(knowledge)]))
 
         assert rc == 0
-        out = _recall(knowledge, cache, "fts5")
+        out = _recall(store, knowledge, cache, "fts5")
         assert "project-zephyr.md" in out
         assert "[uncompiled]" not in out
         for p in raw_files:
@@ -92,7 +112,7 @@ class TestRunRefreshesIndex:
     ) -> None:
         from athenaeum._cmd_run import cmd_run
 
-        knowledge, cache, _ = _seed(tmp_path, "fts5")
+        store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         monkeypatch.setattr("athenaeum.librarian.run", lambda **k: 0)
         monkeypatch.setattr(
@@ -116,7 +136,7 @@ class TestRunRefreshesIndex:
         # that succeeded or failed, leaves run's exit code to the compile.
         from athenaeum._cmd_run import cmd_run
 
-        knowledge, cache, _ = _seed(tmp_path, "fts5")
+        store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         monkeypatch.setattr("athenaeum.librarian.run", lambda **k: compile_rc)
         monkeypatch.setattr("athenaeum.librarian._reindex_would_change", lambda *a, **k: True)
@@ -136,7 +156,7 @@ class TestRunRefreshesIndex:
     ) -> None:
         from athenaeum._cmd_run import cmd_run
 
-        knowledge, cache, _ = _seed(tmp_path, "fts5")
+        store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         monkeypatch.setattr("athenaeum.librarian.run", lambda **k: 0)
 
@@ -149,14 +169,14 @@ class TestRunRefreshesIndex:
 
 
 class TestStaleHitFilter:
-    def test_drop_vanished_hits_unit(self, tmp_path: Path) -> None:
+    def test_drop_vanished_hits_unit(self, tmp_path: Path, store: Any) -> None:
         from athenaeum.mcp_server import _drop_vanished_hits
 
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         (wiki / "here.md").write_text("x", encoding="utf-8")
         hits = [("here.md", "here", 1.0), ("gone.md", "gone", 0.9), ("nowhere/x.md", "x", 0.5)]
-        kept = _drop_vanished_hits(hits, wiki, [])
+        kept = _drop_vanished_hits(hits, store, [])
         # Existing file kept; deleted file dropped; unresolvable root kept as before.
         assert [h[0] for h in kept] == ["here.md", "nowhere/x.md"]
 
@@ -165,13 +185,13 @@ class TestStaleHitFilter:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
         surface: str,
     ) -> None:
-        knowledge, cache, _ = _seed(tmp_path, "fts5")
+        store, knowledge, cache, _ = _seed(tmp_path, "fts5")
         raw_files = [p for p in (knowledge / "raw").rglob("*.md") if NOTE in p.read_text()]
         for p in raw_files:
             p.unlink()  # index is now stale: it still lists the deleted note
 
         if surface == "mcp":
-            out = _recall(knowledge, cache, "fts5")
+            out = _recall(store, knowledge, cache, "fts5")
             assert "[uncompiled]" not in out
             assert not any(p.name in out for p in raw_files)
         else:

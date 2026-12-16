@@ -264,11 +264,9 @@ def load_queue(
     A resolution line (written by :func:`resolve_decision`) is folded into the
     record it names: that record's ``disposition`` becomes the resolution's.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    queue_path(knowledge_dir, store_id)  # refuses a value that is not a store id
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    queue_path(res.store, store_id)  # refuses a value that is not a store id
     raw = storage.dir_view(knowledge_dir).files.read(_queue_name(store_id))
     if raw is None:
         return []
@@ -325,14 +323,12 @@ def resolve_decision(
     is a second line that :func:`load_queue` folds into the first. A settled
     decision is no longer listed as pending.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if not disposition or disposition == "pending":
         raise StoreDecisionRefused("a resolution needs a disposition other than pending")
     line = json.dumps({"resolves": decision_id, "disposition": disposition}, sort_keys=True)
-    queue_path(knowledge_dir, store_id)  # refuses a value that is not a store id
+    queue_path(res.store, store_id)  # refuses a value that is not a store id
     storage.dir_view(knowledge_dir).files.append(
         _queue_name(store_id), (line + "\n").encode("utf-8")
     )
@@ -362,15 +358,13 @@ def file_decision(
     for the kind's own use (a ``raise`` decision keeps its waiting message there).
     Returns the stored record.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if mounts is not None and "compile" not in _rights(store_id, mounts, asserter):
         raise StoreDecisionRefused(
             f"this install does not hold compile on {store_id}; it raises no decision about it"
         )
-    queue_path(knowledge_dir, store_id)
+    queue_path(res.store, store_id)
     quoted: list[dict[str, str]] = []
     others: list[dict[str, str]] = []
     seen_other: set[tuple[str, str]] = set()
@@ -507,16 +501,13 @@ def collect_store_decisions(
 
     A store without that right is not even read: its queue file is never opened.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    held = dict(mounts) if mounts is not None else resolve_mounts(knowledge_dir, config)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    held = dict(mounts) if mounts is not None else resolve_mounts(res.store, config)
     items: list[dict] = []
     for store_id in sorted(held):
         if "answer" not in _rights(store_id, held, asserter):
             continue
-        for rec in load_queue(knowledge_dir, store_id):
+        for rec in load_queue(res.store, store_id):
             if rec.get("disposition") == "pending" and rec.get("store_id") == store_id:
                 items.append(render_item(rec, held, asserter))
     return items

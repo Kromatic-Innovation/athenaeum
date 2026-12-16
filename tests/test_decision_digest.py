@@ -48,9 +48,9 @@ def _item(dtype: str, n: int, *, created: str = "2026-11-10", **extra: Any) -> d
 
 
 @pytest.fixture
-def wiki(tmp_path: Path) -> Path:
-    w = tmp_path / "wiki"
-    w.mkdir()
+def wiki(tmp_path: Path, store: Any) -> Path:
+    w = tmp_path / "wiki"  # the wiki of the ``store`` fixture
+    w.mkdir(exist_ok=True)
     return w
 
 
@@ -59,9 +59,9 @@ def _patch_queue(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> list[dic
     return items
 
 
-def test_shape_core(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shape_core(wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_queue(monkeypatch, [_item("merge", 1), _item("audit", 1)])
-    d = queue_digest(wiki, now=NOW)
+    d = queue_digest(store, now=NOW)
     assert set(d) == SHAPE_KEYS
     assert d["contract_version"] == 1
     assert d["digest_id"].startswith("sha256:")
@@ -78,23 +78,23 @@ def test_shape_core(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_digest_id_stable_when_set_unchanged_and_changes_when_it_changes(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     items = _patch_queue(monkeypatch, [_item("merge", 1), _item("merge", 2)])
-    first = queue_digest(wiki, now=NOW)
-    later = queue_digest(wiki, now=datetime(2026, 11, 18, 18, 30, tzinfo=timezone.utc))
+    first = queue_digest(store, now=NOW)
+    later = queue_digest(store, now=datetime(2026, 11, 18, 18, 30, tzinfo=timezone.utc))
     assert first["generated_at"] != later["generated_at"]
     assert first["digest_id"] == later["digest_id"]
 
     items.append(_item("merge", 3))
-    assert queue_digest(wiki, now=NOW)["digest_id"] != first["digest_id"]
+    assert queue_digest(store, now=NOW)["digest_id"] != first["digest_id"]
     items.pop()
     items[0]["summary"] = "a changed question?"
-    assert queue_digest(wiki, now=NOW)["digest_id"] != first["digest_id"]
+    assert queue_digest(store, now=NOW)["digest_id"] != first["digest_id"]
 
 
 def test_actionable_is_pending_answerable_and_bounded(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_queue(
         monkeypatch,
@@ -105,7 +105,7 @@ def test_actionable_is_pending_answerable_and_bounded(
             _item("tier-movement-proposal", 1),
         ],
     )
-    d = queue_digest(wiki, now=NOW)
+    d = queue_digest(store, now=NOW)
     offered = {i["id"] for i in d["actionable_now"]}
     assert len(d["actionable_now"]) == 4  # default batch size
     assert all(i.startswith("merge-") for i in offered)
@@ -120,21 +120,23 @@ def test_actionable_is_pending_answerable_and_bounded(
     assert "question" not in d["by_type"]
 
 
-def test_batch_size_is_configurable(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_batch_size_is_configurable(
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _patch_queue(monkeypatch, [_item("merge", n) for n in range(6)])
     cfg = {"decisions": {"digest_batch_size": 2}}
-    assert len(queue_digest(wiki, config=cfg, now=NOW)["actionable_now"]) == 2
+    assert len(queue_digest(store, config=cfg, now=NOW)["actionable_now"]) == 2
 
 
 def test_surface_cap_limits_offering_default_audit_three(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_queue(
         monkeypatch,
         [*[_item("audit", n) for n in range(6)], _item("merge", 1)],
     )
     cfg = {"decisions": {"digest_batch_size": 10}}
-    d = queue_digest(wiki, config=cfg, now=NOW)
+    d = queue_digest(store, config=cfg, now=NOW)
     types = [i["type"] for i in d["actionable_now"]]
     assert types.count("audit") == 3 and types.count("merge") == 1
     assert d["budget"]["per_type_daily"]["audit"] == {
@@ -147,19 +149,19 @@ def test_surface_cap_limits_offering_default_audit_three(
 
 
 def test_surface_cap_configurable_and_spent_by_todays_answers(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_queue(monkeypatch, [_item("audit", n) for n in range(5)])
     record_decision_answered(
-        wiki, decision_id="audit-x", decision_type="audit", raised_at="2026-11-01",
+        store, decision_id="audit-x", decision_type="audit", raised_at="2026-11-01",
         answered_at="2026-11-18T08:00:00Z",
     )
     record_decision_answered(  # yesterday: does not count
-        wiki, decision_id="audit-y", decision_type="audit", raised_at="2026-11-01",
+        store, decision_id="audit-y", decision_type="audit", raised_at="2026-11-01",
         answered_at="2026-11-17T23:00:00Z",
     )
     cfg = {"decisions": {"surface_caps": {"audit": 2}, "digest_batch_size": 10}}
-    d = queue_digest(wiki, config=cfg, now=NOW)
+    d = queue_digest(store, config=cfg, now=NOW)
     assert d["budget"]["answered_today"] == 1
     assert d["budget"]["per_type_daily"]["audit"] == {
         "cap": 2,
@@ -170,16 +172,16 @@ def test_surface_cap_configurable_and_spent_by_todays_answers(
 
 
 def test_cap_zero_offers_none_but_still_counts(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_queue(monkeypatch, [_item("merge", 1)])
     cfg = {"decisions": {"surface_caps": {"merge": 0}}}
-    d = queue_digest(wiki, config=cfg, now=NOW)
+    d = queue_digest(store, config=cfg, now=NOW)
     assert d["actionable_now"] == [] and d["pending_total"] == 1
     assert d["headline"] == "No decisions need you"
 
 
-def test_no_llm_or_framing_call(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_llm_or_framing_call(wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     import athenaeum.decision_framing as framing
     import athenaeum.decisions as decisions
 
@@ -198,12 +200,12 @@ def test_no_llm_or_framing_call(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "**Description**: two conflicting statements\n",
         encoding="utf-8",
     )
-    d = queue_digest(wiki, now=NOW)  # real queue, real collector
+    d = queue_digest(store, now=NOW)  # real queue, real collector
     assert d["pending_total"] == 1 and len(d["actionable_now"]) == 1
 
 
 def test_framed_flag_reads_the_stored_presentation(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.decision_framing import state_digest_for
     from athenaeum.decision_presentations import save_presentations
@@ -216,33 +218,33 @@ def test_framed_flag_reads_the_stored_presentation(
         prune=False,
         live_ids=set(),
     )
-    framed = {i["id"]: i["framed"] for i in queue_digest(wiki, now=NOW)["actionable_now"]}
+    framed = {i["id"]: i["framed"] for i in queue_digest(store, now=NOW)["actionable_now"]}
     assert framed == {"merge-1": True, "merge-2": False}
 
 
 def test_page_recompile_in_by_type_and_backlog_slot(
-    wiki: Path, monkeypatch: pytest.MonkeyPatch
+    wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_queue(monkeypatch, [_item("page-recompile", 1)])
     big = "x" * 400
     (wiki / "aa11bb22-big.md").write_text(
         f"---\nname: Big\nuid: aa11bb22\nneeds_split: true\n---\n{big}\n", encoding="utf-8"
     )
-    d = queue_digest(wiki, now=NOW)
+    d = queue_digest(store, now=NOW)
     assert d["by_type"] == {"page-recompile": 1}
     assert d["backlog"] == {"page_recompile": 1}
     # a restricted audience gets no page counts
-    assert queue_digest(wiki, {"team"}, now=NOW)["backlog"] == {}
+    assert queue_digest(store, {"team"}, now=NOW)["backlog"] == {}
 
 
-def test_headline_names_types(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_headline_names_types(wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_queue(monkeypatch, [_item("audit", 1), _item("audit", 2), _item("merge", 1)])
-    assert queue_digest(wiki, now=NOW)["headline"] == "3 decisions need you — 2 audits, 1 merge"
+    assert queue_digest(store, now=NOW)["headline"] == "3 decisions need you — 2 audits, 1 merge"
 
 
 def _knowledge(tmp_path: Path) -> Path:
     wiki = tmp_path / "wiki"
-    wiki.mkdir()
+    wiki.mkdir(exist_ok=True)
     (wiki / "_pending_questions.md").write_text(
         "# Pending Questions\n\n"
         '## [2026-07-01] Entity: "Acme Corp" (from sessions/x.md)\n'
@@ -272,16 +274,14 @@ def test_cli_digest_json_and_text(tmp_path: Path) -> None:
     assert "1 decision needs you" in buf.getvalue()
 
 
-def test_mcp_tool_queue_digest(tmp_path: Path) -> None:
+def test_mcp_tool_queue_digest(tmp_path: Path, store: Any) -> None:
     pytest.importorskip("fastmcp")
     import asyncio
 
     from athenaeum.mcp_server import create_server
 
-    root = _knowledge(tmp_path)
-    raw = root / "raw"
-    raw.mkdir()
-    server = create_server(raw_root=raw, wiki_root=root / "wiki")
+    _knowledge(tmp_path)
+    server = create_server(store)
 
     async def _run() -> dict:
         tool = await server.get_tool("queue_digest")

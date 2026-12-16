@@ -184,9 +184,11 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 
     from athenaeum.provider import ProviderConfigError, build_llm_client, resolve_provider
     from athenaeum.provider_gate import store_allowed_providers
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
 
     config = load_config(knowledge_root)
+    # athenaeum#3919: the collection reads the wiki through the root's store, not a path.
+    store = facade_for(knowledge_root, config)
 
     try:
         provider = resolve_provider(config, knob="classify")
@@ -284,7 +286,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         append_report_line(json.dumps(decision_to_row(decision)) + "\n")
 
     report = build_subject_population_report(
-        wiki_root,
+        store,
         embedder=memoized_embed,
         confirm=confirm,
         config=config,
@@ -306,7 +308,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
     if args.include_raw_members is not None:
         raw_report = build_raw_member_subject_report(
             local.probe(args.include_raw_members.expanduser()).resolved,
-            knowledge_root,
+            store,
             embedder=memoized_embed,
             confirm=confirm,
             config=config,
@@ -359,12 +361,12 @@ def _cmd_apply_from_report(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     # Held for the whole command, so the page and registry writes below run under the
     # root's open store (athenaeum#3851) rather than whatever the process table kept.
-    store = facade_for(knowledge_root)  # noqa: F841
-    if not _has_history(knowledge_root):
+    store = facade_for(knowledge_root)
+    if not _has_history(store):
         print(f"error: {knowledge_root} is not a git repository", file=sys.stderr)
         return 1
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config=None)
+    lock: "RunLock | int" = _acquire_or_exit(store, args, config=None)
     if isinstance(lock, int):
         return lock
 
@@ -391,7 +393,7 @@ def _cmd_apply_from_report(args: argparse.Namespace) -> int:
         # docstring). Checking it would be vacuous at best; it is excluded
         # from this check entirely rather than silently "passing".
         target_paths = sorted({d.path for d in wiki_decisions})
-        dirty = _git_uncommitted_targets(knowledge_root, target_paths)
+        dirty = _git_uncommitted_targets(store, target_paths)
         if dirty:
             print(
                 "error: refusing to apply -- the following target page(s) "
@@ -439,7 +441,7 @@ def _cmd_apply_from_report(args: argparse.Namespace) -> int:
         wiki_report = SubjectPopulationReport(
             scanned=len(wiki_decisions), decisions=wiki_decisions
         )
-        changed = apply_subject_population(wiki_report, registry, wiki_root=wiki_root)
+        changed = apply_subject_population(wiki_report, registry, store=store)
 
         raw_rollback_rows: list[dict[str, object]] = []
         if raw_decisions:

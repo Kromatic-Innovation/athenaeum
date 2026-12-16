@@ -19,6 +19,7 @@ existing ``librarian.*`` resolver pattern (``resolve_page_warn_bytes`` /
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,13 @@ def _write_source(path: Path, *, name: str, body: str = "body\n") -> None:
         "---\n" f"name: {name}\n" "type: feedback\n" "---\n" f"{body}",
         encoding="utf-8",
     )
+
+
+def _wiki_merges(tmp_path: Path) -> Path:
+    """``_pending_merges.md`` under the wiki of the ``store`` fixture (athenaeum#3919)."""
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    return wiki / "_pending_merges.md"
 
 
 def _make_pending_merge(**overrides: object) -> PendingMerge:
@@ -64,8 +72,8 @@ def _make_pending_merge(**overrides: object) -> PendingMerge:
 
 
 class TestListPendingMergesBoundsDraftBody:
-    def test_oversized_body_is_truncated_by_default(self, tmp_path: Path) -> None:
-        merges = tmp_path / "_pending_merges.md"
+    def test_oversized_body_is_truncated_by_default(self, store: Any, tmp_path: Path) -> None:
+        merges = _wiki_merges(tmp_path)
         src_a = tmp_path / "feedback_a.md"
         src_b = tmp_path / "feedback_b.md"
         _write_source(src_a, name="a")
@@ -81,6 +89,7 @@ class TestListPendingMergesBoundsDraftBody:
             rationale="oversized",
             draft_merged_body=oversized_body,
             confidence=0.9,
+            store=store,
         )
 
         listed = list_pending_merges(merges)
@@ -92,8 +101,8 @@ class TestListPendingMergesBoundsDraftBody:
         assert len(item["draft_merged_body"]) == 2000
         assert item["draft_merged_body"] == oversized_body[:2000]
 
-    def test_full_body_retrievable_on_demand(self, tmp_path: Path) -> None:
-        merges = tmp_path / "_pending_merges.md"
+    def test_full_body_retrievable_on_demand(self, store: Any, tmp_path: Path) -> None:
+        merges = _wiki_merges(tmp_path)
         src_a = tmp_path / "feedback_a.md"
         src_b = tmp_path / "feedback_b.md"
         _write_source(src_a, name="a")
@@ -107,6 +116,7 @@ class TestListPendingMergesBoundsDraftBody:
             rationale="oversized",
             draft_merged_body=oversized_body,
             confidence=0.9,
+            store=store,
         )
 
         listed_full = list_pending_merges(merges, full_body=True)
@@ -116,9 +126,9 @@ class TestListPendingMergesBoundsDraftBody:
         assert item["draft_merged_body_truncated"] is False
         assert item["draft_merged_body_full_length"] == len(oversized_body)
 
-    def test_normal_sized_body_is_byte_identical(self, tmp_path: Path) -> None:
+    def test_normal_sized_body_is_byte_identical(self, store: Any, tmp_path: Path) -> None:
         """A small body must be unaffected by the cap (preserve existing behavior)."""
-        merges = tmp_path / "_pending_merges.md"
+        merges = _wiki_merges(tmp_path)
         src_a = tmp_path / "feedback_a.md"
         src_b = tmp_path / "feedback_b.md"
         _write_source(src_a, name="a")
@@ -132,6 +142,7 @@ class TestListPendingMergesBoundsDraftBody:
             rationale="normal",
             draft_merged_body=small_body,
             confidence=0.9,
+            store=store,
         )
 
         listed = list_pending_merges(merges)
@@ -141,8 +152,8 @@ class TestListPendingMergesBoundsDraftBody:
         assert item["draft_merged_body_truncated"] is False
         assert item["draft_merged_body_full_length"] == len(small_body)
 
-    def test_config_resolvable_preview_length(self, tmp_path: Path) -> None:
-        merges = tmp_path / "_pending_merges.md"
+    def test_config_resolvable_preview_length(self, store: Any, tmp_path: Path) -> None:
+        merges = _wiki_merges(tmp_path)
         src_a = tmp_path / "feedback_a.md"
         _write_source(src_a, name="a")
 
@@ -154,6 +165,7 @@ class TestListPendingMergesBoundsDraftBody:
             rationale="cfg",
             draft_merged_body=body,
             confidence=0.9,
+            store=store,
         )
 
         config = {"librarian": {"merge_body_preview_chars": 100}}
@@ -162,9 +174,9 @@ class TestListPendingMergesBoundsDraftBody:
         assert listed[0]["draft_merged_body_truncated"] is True
 
     def test_env_overrides_yaml_preview_length(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        merges = tmp_path / "_pending_merges.md"
+        merges = _wiki_merges(tmp_path)
         src_a = tmp_path / "feedback_a.md"
         _write_source(src_a, name="a")
 
@@ -176,6 +188,7 @@ class TestListPendingMergesBoundsDraftBody:
             rationale="env",
             draft_merged_body=body,
             confidence=0.9,
+            store=store,
         )
 
         monkeypatch.setenv("ATHENAEUM_MERGE_BODY_PREVIEW_CHARS", "50")
@@ -286,7 +299,7 @@ class TestMergeToDecisionCapsSources:
 
 
 class TestListPendingDecisionsThreadsSourceCap(object):
-    def test_list_pending_decisions_caps_merge_sources(self, tmp_path: Path) -> None:
+    def test_list_pending_decisions_caps_merge_sources(self, store: Any, tmp_path: Path) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki_root = tmp_path / "wiki"
@@ -306,16 +319,17 @@ class TestListPendingDecisionsThreadsSourceCap(object):
             rationale="many sources",
             draft_merged_body="body",
             confidence=0.7,
+            store=store,
         )
 
-        decisions = list_pending_decisions(wiki_root, max_sources_per_merge=20)
+        decisions = list_pending_decisions(store, max_sources_per_merge=20)
         assert len(decisions) == 1
         payload = decisions[0]["payload"]
         assert len(payload["sources"]) == 20
         assert payload["sources_omitted"] == 10
 
     def test_default_call_still_works_unbounded_arg_omitted(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         """Callers that don't pass max_sources_per_merge get the built-in default."""
         from athenaeum.decisions import list_pending_decisions
@@ -335,9 +349,10 @@ class TestListPendingDecisionsThreadsSourceCap(object):
             rationale="small",
             draft_merged_body="body",
             confidence=0.7,
+            store=store,
         )
 
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         payload = decisions[0]["payload"]
         assert len(payload["sources"]) == 2

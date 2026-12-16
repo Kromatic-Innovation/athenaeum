@@ -234,7 +234,7 @@ def run_after_publish(
         if result.findings:
             res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
             file_findings(
-                storage.legacy_path(res, "knowledge_root"),
+                res.store,
                 target_store_id,
                 result.findings,
                 result,

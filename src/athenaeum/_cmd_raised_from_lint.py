@@ -24,7 +24,10 @@ EXIT_FINDINGS = 2
 
 def cmd_raised_from_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum raised-from-lint``."""
-    report = scan_raised_from(_resolve_knowledge_root(args))
+    from athenaeum.storage import facade_for
+
+    # athenaeum#3919: read through the root's store, not its path.
+    report = scan_raised_from(facade_for(_resolve_knowledge_root(args)))
     if args.json:
         payload = [
             {"uid": f.uid, "page": f.page, "reasons": list(f.reasons)}

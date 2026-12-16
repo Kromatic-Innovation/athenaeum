@@ -454,7 +454,10 @@ def _current_receipts(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     newest: dict[tuple[str, str, str | None], transcript_receipts.ReceiptEntry] = {}
     superseded = 0
-    for entry in transcript_receipts.iter_receipts(storage.legacy_path(res, "wiki_root")):
+    # athenaeum#3919: hand the ledger reader the store (a surface's root stays a path).
+    wiki = storage.legacy_path(res, "wiki_root")
+    ledger = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki
+    for entry in transcript_receipts.iter_receipts(ledger):
         if not _in_window(entry.recorded_at[:7], since):
             continue
         key = _receipt_key(entry)

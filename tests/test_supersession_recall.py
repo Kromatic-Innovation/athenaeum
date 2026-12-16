@@ -34,17 +34,20 @@ cause a hang — there is nothing to traverse.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from athenaeum import search
+from athenaeum import search, storage
 from athenaeum.mcp_server import (
     _is_superseded,
     _recall_metadata_lines,
     _reorder_hits_by_supersession,
     recall_search,
 )
+from athenaeum.request_context import RequestContext
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitive): _is_superseded
@@ -91,31 +94,31 @@ class TestReorderHitsBySupersession:
         lines += ["---", "", f"Body for {name}."]
         (wiki / f"{name}.md").write_text("\n".join(lines), encoding="utf-8")
 
-    def test_reorders_superseded_to_the_end(self, tmp_path: Path) -> None:
+    def test_reorders_superseded_to_the_end(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._write(wiki, "former", superseded_by="'current'")
         self._write(wiki, "current", superseded_by=None)
         hits = [("former.md", "former", 9.0), ("current.md", "current", 1.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, store=store, indexed_roots=[])
         assert [h[0] for h in reordered] == ["current.md", "former.md"]
 
-    def test_no_supersession_anywhere_is_a_no_op(self, tmp_path: Path) -> None:
+    def test_no_supersession_anywhere_is_a_no_op(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._write(wiki, "a", superseded_by=None)
         self._write(wiki, "b", superseded_by=None)
         hits = [("a.md", "a", 5.0), ("b.md", "b", 1.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, store=store, indexed_roots=[])
         assert reordered == hits
 
-    def test_never_drops_a_hit(self, tmp_path: Path) -> None:
+    def test_never_drops_a_hit(self, tmp_path: Path, store: Any) -> None:
         """Deprioritizes, does not filter — AC2 needs the page present to mark."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._write(wiki, "former", superseded_by="'current'")
         hits = [("former.md", "former", 9.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, store=store, indexed_roots=[])
         assert reordered == hits
 
 
@@ -168,55 +171,56 @@ class TestRecallSupersessionIntegration:
             "---\nname: Office (current)\n---\n\nwidget office location\n"
         )
 
-    def test_superseded_page_stays_reachable(self, tmp_path: Path) -> None:
+    def test_superseded_page_stays_reachable(self, tmp_path: Path, store: Any) -> None:
         """Demotes, does not exclude — the pre-fix behavior (a hard exclusion
         inside ``_is_recall_inactive``) made this impossible; AC2 requires the
         page be present so it can be marked."""
         wiki = self._wiki(tmp_path)
         self._write_pair(wiki)
-        result = recall_search(wiki, "widget office location", top_k=5)
+        result = recall_search(store, "widget office location", top_k=5)
         assert "Office (former)" in result
         assert "Office (current)" in result
 
-    def test_current_outranks_superseded_keyword(self, tmp_path: Path) -> None:
+    def test_current_outranks_superseded_keyword(self, tmp_path: Path, store: Any) -> None:
         wiki = self._wiki(tmp_path)
         self._write_pair(wiki)
         # The former page has the higher raw keyword score (more "widget"
         # repeats) yet must still rank AFTER the current one.
-        result = recall_search(wiki, "widget office location", top_k=5)
+        result = recall_search(store, "widget office location", top_k=5)
         current_pos = result.index("Office (current)")
         former_pos = result.index("Office (former)")
         assert current_pos < former_pos
 
-    def test_current_outranks_superseded_fts5(self, tmp_path: Path) -> None:
+    def test_current_outranks_superseded_fts5(self, tmp_path: Path, store: Any) -> None:
         wiki = self._wiki(tmp_path)
         self._write_pair(wiki)
-        cache = tmp_path / "cache"
-        search.build_fts5_index(wiki, cache)
+        # outside the store: a machine-local index may not share a directory with it
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        search.build_fts5_index(store, cache)
         result = recall_search(
-            wiki, "widget office location", top_k=5, search_backend="fts5", cache_dir=cache
+            store, "widget office location", top_k=5, search_backend="fts5", cache_dir=cache
         )
         current_pos = result.index("Office (current)")
         former_pos = result.index("Office (former)")
         assert current_pos < former_pos
 
-    def test_superseded_hit_is_marked_in_rendered_text(self, tmp_path: Path) -> None:
+    def test_superseded_hit_is_marked_in_rendered_text(self, tmp_path: Path, store: Any) -> None:
         wiki = self._wiki(tmp_path)
         self._write_pair(wiki)
-        result = recall_search(wiki, "widget office location", top_k=5)
+        result = recall_search(store, "widget office location", top_k=5)
         # Only the FORMER page's block should carry the marker.
         former_block = result[result.index("Office (former)") :]
         assert "**Status:** superseded" in former_block
         current_block = result[result.index("Office (current)") : result.index("Office (former)")]
         assert "**Status:** superseded" not in current_block
 
-    def test_history_flag_disables_supersession_reorder(self, tmp_path: Path) -> None:
+    def test_history_flag_disables_supersession_reorder(self, tmp_path: Path, store: Any) -> None:
         """Mirrors ``test_history_flag_disables_currency_reorder`` (issue
         athenaeum#904): an explicit historical query gets the backend's own
         relevance order, not the demotion applied by default."""
         wiki = self._wiki(tmp_path)
         self._write_pair(wiki)
-        result = recall_search(wiki, "widget office location", top_k=5, history=True)
+        result = recall_search(store, "widget office location", top_k=5, history=True)
         former_pos = result.index("Office (former)")
         current_pos = result.index("Office (current)")
         # The former page has strictly higher keyword relevance in this
@@ -255,9 +259,18 @@ class TestTemporalProbesAgainstDeclaredField:
 
     @pytest.fixture(scope="class")
     @classmethod
-    def fts5_cache(cls, corpus_wiki: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    def corpus_store(cls, corpus_wiki: Path) -> Iterator[Any]:
+        """A store over the corpus root (athenaeum#3919), opened as the CLI caller."""
+        with storage.acting_as(RequestContext.system("cli")):
+            yield storage.open_facade(
+                {"storage": {"history": "none"}}, corpus_wiki.parent, create=True
+            )
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def fts5_cache(cls, corpus_store: Any, tmp_path_factory: pytest.TempPathFactory) -> Path:
         cache = tmp_path_factory.mktemp("supersession-fts5-cache")
-        search.build_fts5_index(corpus_wiki, cache)
+        search.build_fts5_index(corpus_store, cache)
         return cache
 
     @staticmethod
@@ -276,13 +289,13 @@ class TestTemporalProbesAgainstDeclaredField:
 
     @pytest.mark.parametrize("case", _temporal_probes(), ids=lambda c: c[0])
     def test_keyword_current_outranks_or_excludes_superseded(
-        self, corpus_wiki: Path, case: tuple[str, str, str, str]
+        self, corpus_store: Any, case: tuple[str, str, str, str]
     ) -> None:
         from tests.evals.metrics import uids_from_recall_output
 
         _probe_id, query, current_uid, superseded_uid = case
         output = recall_search(
-            corpus_wiki, query, top_k=10, search_backend="keyword", cache_dir=None
+            corpus_store, query, top_k=10, search_backend="keyword", cache_dir=None
         )
         ranked = uids_from_recall_output(output)
         # Relative order only (AC5) — whether the CURRENT page itself clears
@@ -299,13 +312,13 @@ class TestTemporalProbesAgainstDeclaredField:
 
     @pytest.mark.parametrize("case", _temporal_probes(), ids=lambda c: c[0])
     def test_fts5_current_outranks_or_excludes_superseded(
-        self, corpus_wiki: Path, fts5_cache: Path, case: tuple[str, str, str, str]
+        self, corpus_store: Any, fts5_cache: Path, case: tuple[str, str, str, str]
     ) -> None:
         from tests.evals.metrics import uids_from_recall_output
 
         _probe_id, query, current_uid, superseded_uid = case
         output = recall_search(
-            corpus_wiki, query, top_k=10, search_backend="fts5", cache_dir=fts5_cache
+            corpus_store, query, top_k=10, search_backend="fts5", cache_dir=fts5_cache
         )
         ranked = uids_from_recall_output(output)
         # See the keyword variant's comment: relative order only.
@@ -315,7 +328,7 @@ class TestTemporalProbesAgainstDeclaredField:
             )
 
     def test_at_least_one_probe_actually_exercises_both_pages_per_backend(
-        self, corpus_wiki: Path, fts5_cache: Path
+        self, corpus_store: Any, fts5_cache: Path
     ) -> None:
         """A pure-absence pass ('superseded never shows up so it never loses')
         would satisfy the two tests above vacuously. This asserts at least one
@@ -327,7 +340,7 @@ class TestTemporalProbesAgainstDeclaredField:
             saw_both = False
             for _probe_id, query, current_uid, superseded_uid in self._temporal_probes():
                 output = recall_search(
-                    corpus_wiki, query, top_k=10, search_backend=backend, cache_dir=cache
+                    corpus_store, query, top_k=10, search_backend=backend, cache_dir=cache
                 )
                 ranked = uids_from_recall_output(output)
                 if current_uid in ranked and superseded_uid in ranked:
@@ -355,14 +368,14 @@ class TestUnpromptedPushExcludesSuperseded:
         )
         return wiki
 
-    def test_explicit_recall_keeps_superseded_reachable(self, tmp_path: Path) -> None:
-        wiki = self._wiki(tmp_path)
-        result = recall_search(wiki, "widget office location", top_k=5, unprompted=False)
+    def test_explicit_recall_keeps_superseded_reachable(self, tmp_path: Path, store: Any) -> None:
+        self._wiki(tmp_path)
+        result = recall_search(store, "widget office location", top_k=5, unprompted=False)
         assert "Office (former)" in result
 
-    def test_unprompted_push_drops_superseded(self, tmp_path: Path) -> None:
-        wiki = self._wiki(tmp_path)
-        result = recall_search(wiki, "widget office location", top_k=5, unprompted=True)
+    def test_unprompted_push_drops_superseded(self, tmp_path: Path, store: Any) -> None:
+        self._wiki(tmp_path)
+        result = recall_search(store, "widget office location", top_k=5, unprompted=True)
         assert "Office (current)" in result
         assert "Office (former)" not in result
 
@@ -374,7 +387,7 @@ class TestUnpromptedPushExcludesSuperseded:
 
 class TestChainAndCycleSafety:
     def test_three_hop_chain_completes_and_demotes_each_non_current_hop(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """A (current) <- B (superseded_by A) <- C (superseded_by B).
 
@@ -395,7 +408,7 @@ class TestChainAndCycleSafety:
         (wiki / "c.md").write_text(
             "---\nname: C\nsuperseded_by: 'B'\n---\n\nwidget chain topic\n"
         )
-        result = recall_search(wiki, "widget chain topic", top_k=5)
+        result = recall_search(store, "widget chain topic", top_k=5)
         assert "A (current)" in result and "B" in result and "C" in result
         a_pos = result.index("A (current)")
         # Both B and C must be marked superseded and demoted after A.
@@ -405,7 +418,7 @@ class TestChainAndCycleSafety:
             block = result[block_start : block_start + 400]
             assert "**Status:** superseded" in block
 
-    def test_mutual_cycle_does_not_hang(self, tmp_path: Path) -> None:
+    def test_mutual_cycle_does_not_hang(self, tmp_path: Path, store: Any) -> None:
         """A superseded_by B, B superseded_by A -- a declared contradiction
         that intake/merge already rejects (``merge.py``'s MUST #3), included
         here only to prove recall itself never traverses the pointer and so
@@ -420,5 +433,5 @@ class TestChainAndCycleSafety:
         )
         # No assertion on ORDER (both claim to supersede the other -- there is
         # no defined winner); the assertion is that this returns at all.
-        result = recall_search(wiki, "widget cycle topic", top_k=5)
+        result = recall_search(store, "widget cycle topic", top_k=5)
         assert "A" in result and "B" in result

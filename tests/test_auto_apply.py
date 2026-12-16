@@ -25,7 +25,11 @@ Six scenarios, one class each, matching the issue's own enumeration:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from athenaeum import storage
 from athenaeum.auto_apply import AUTO_FOLD_EXECUTED_ACTION, enact_verdict_effect
 from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
@@ -38,6 +42,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.provenance import read_merge_provenance
+from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
 from athenaeum.unfold import UNFOLD_DIRECT, unfold_page
 from athenaeum.verdict_effects import _canonical_side, make_pair_key
@@ -45,6 +50,20 @@ from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry, mark_
 from tests.conftest import init_git_repo
 
 _AUTO_APPLY_CONFIG = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
+
+
+_OPEN_STORES: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    """Run as the ``cli`` caller; close every store a test opened (athenaeum#3919)."""
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+        while _OPEN_STORES:
+            close = getattr(_OPEN_STORES.pop(), "close", None)
+            if callable(close):
+                close()
 
 
 def _write_page(path: Path, *, name: str, body: str, type_: str = "concept") -> None:
@@ -68,7 +87,9 @@ def _basis(**overrides) -> Basis:
     return Basis(**defaults)
 
 
-def _append_entry(wiki_root: Path, id_a: str, id_b: str, *, stale: bool = False) -> None:
+def _append_entry(
+    store: Any, wiki_root: Path, id_a: str, id_b: str, *, stale: bool = False
+) -> None:
     entry = build_verdict_entry(
         id_a, id_b, "duplicate", basis=_basis(), decided_by="comparator"
     )
@@ -79,15 +100,15 @@ def _append_entry(wiki_root: Path, id_a: str, id_b: str, *, stale: bool = False)
     lock = RunLock(wiki_root)
     lock.acquire()
     try:
-        append_verdict(wiki_root, entry, lock=lock)
+        append_verdict(store, entry, lock=lock)
     finally:
         lock.release()
 
 
-def _setup_pair(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+def _setup_pair(tmp_path: Path) -> tuple[Any, Path, Path, Path, Path]:
     """Two equivalent-content pages plus a third page linking to BOTH
-    slugs, under a fresh git repo. Returns ``(wiki_root, a_path, b_path,
-    linker_path)``."""
+    slugs, under a fresh git repo, with the store open over *tmp_path*. Returns
+    ``(store, wiki_root, a_path, b_path, linker_path)``."""
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     a_path = wiki / "alpha.md"
@@ -97,7 +118,9 @@ def _setup_pair(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     _write_page(b_path, name="Beta", body="Shared content about X.\n")
     _write_page(linker_path, name="Linker", body="See [[alpha]] and [[beta]].\n")
     init_git_repo(wiki)
-    return wiki, a_path, b_path, linker_path
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    _OPEN_STORES.append(store)
+    return store, wiki, a_path, b_path, linker_path
 
 
 class TestGateOffNoFoldExecuted:
@@ -105,13 +128,13 @@ class TestGateOffNoFoldExecuted:
     behaviour unchanged (the default-off regression test)."""
 
     def test_gate_off_falls_back_to_evidence_and_queue(self, tmp_path: Path) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
 
         effect = enact_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki, path_a=a_path, path_b=b_path, config=None
+            page_a, page_b, outcome, store=store, path_a=a_path, path_b=b_path, config=None
         )
 
         assert effect.action == "fold-proposal"
@@ -130,8 +153,8 @@ class TestGateOnFreshDuplicateFoldExecutes:
     def test_fold_actually_writes_tombstone_aliases_links_and_provenance(
         self, tmp_path: Path
     ) -> None:
-        wiki, a_path, b_path, linker_path = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, linker_path = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
         side, _rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -142,7 +165,7 @@ class TestGateOnFreshDuplicateFoldExecutes:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -183,8 +206,8 @@ class TestGateOnStaleVerdictNoFoldExecuted:
     auto-apply path, executed this time, not merely authorized)."""
 
     def test_stale_verdict_blocks_execution(self, tmp_path: Path) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=True)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=True)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
 
@@ -192,7 +215,7 @@ class TestGateOnStaleVerdictNoFoldExecuted:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -216,8 +239,8 @@ class TestEffortBudgetBreachBlocksAutoApply:
     outcome."""
 
     def test_breach_refuses_then_clearing_reauthorizes(self, tmp_path: Path) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
 
@@ -228,7 +251,7 @@ class TestEffortBudgetBreachBlocksAutoApply:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -252,7 +275,7 @@ class TestEffortBudgetBreachBlocksAutoApply:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -273,8 +296,8 @@ class TestAlreadyAppliedOperationsStand:
     def test_marking_stale_after_the_fold_does_not_unfold_anything(
         self, tmp_path: Path
     ) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
         side, _rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -285,7 +308,7 @@ class TestAlreadyAppliedOperationsStand:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -298,7 +321,7 @@ class TestAlreadyAppliedOperationsStand:
         lock = RunLock(wiki)
         lock.acquire()
         try:
-            mark_pairs_stale(wiki, {pair_key: "test-induced-after-fold"}, lock=lock)
+            mark_pairs_stale(store, {pair_key: "test-induced-after-fold"}, lock=lock)
         finally:
             lock.release()
 
@@ -314,8 +337,8 @@ class TestAutoAppliedFoldIsUnfoldable:
     the fold -- the whole argument for why auto-applying is safe."""
 
     def test_unfold_page_restores_the_tombstone_directly(self, tmp_path: Path) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
         side, _rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -325,14 +348,14 @@ class TestAutoAppliedFoldIsUnfoldable:
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
         )
         assert effect.action == AUTO_FOLD_EXECUTED_ACTION
 
-        result = unfold_page(other_path, wiki_root=wiki)
+        result = unfold_page(other_path, store=store)
 
         assert result.action == UNFOLD_DIRECT
         restored_meta, _ = parse_frontmatter(other_path.read_text(encoding="utf-8"))
@@ -346,8 +369,8 @@ class TestNothingOutsideAllowlistReachesExecution:
     never fold anything."""
 
     def test_non_duplicate_verdicts_never_fold(self, tmp_path: Path) -> None:
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
 
         non_duplicate_outcomes = [
@@ -361,7 +384,7 @@ class TestNothingOutsideAllowlistReachesExecution:
                 page_a,
                 page_b,
                 outcome,
-                wiki_root=wiki,
+                store=store,
                 path_a=a_path,
                 path_b=b_path,
                 config=_AUTO_APPLY_CONFIG,
@@ -381,14 +404,14 @@ class TestEarlierRulingRationale:
 
     def _enact(self, tmp_path: Path, **kwargs) -> str:
         tmp_path.mkdir(parents=True, exist_ok=True)
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
-        _append_entry(wiki, "alpha", "beta", stale=False)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        _append_entry(store, wiki, "alpha", "beta", stale=False)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
         enact_verdict_effect(
             page_from_path(a_path),
             page_from_path(b_path),
             outcome,
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=_AUTO_APPLY_CONFIG,
@@ -402,7 +425,7 @@ class TestEarlierRulingRationale:
 
     def test_default_rationale_is_unchanged(self, tmp_path: Path) -> None:
         (tmp_path / "expected").mkdir()
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path / "expected")
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path / "expected")
         page_a, page_b = page_from_path(a_path), page_from_path(b_path)
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
         _side, rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -429,12 +452,12 @@ class TestEarlierRulingQuestionItem:
 
     def _questions(self, tmp_path: Path, **kwargs) -> str:
         tmp_path.mkdir(parents=True, exist_ok=True)
-        wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
+        store, wiki, a_path, b_path, _linker = _setup_pair(tmp_path)
         enact_verdict_effect(
             page_from_path(a_path),
             page_from_path(b_path),
             CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={}),
-            wiki_root=wiki,
+            store=store,
             path_a=a_path,
             path_b=b_path,
             config=None,

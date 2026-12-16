@@ -11,6 +11,7 @@ maps 1:1 to one of the issue's eight acceptance criteria.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -53,7 +54,7 @@ def _stub_embedder(vectors_by_text: dict[str, list[float]]):
 
 class TestAC1SameReferentDifferentNamesGetSameSubject:
     def test_two_different_names_different_uids_one_person_share_a_subject(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -71,7 +72,7 @@ class TestAC1SameReferentDifferentNamesGetSameSubject:
             assert [p.uid for p, _ in top] == ["u-bryan"]
             return Match("u-bryan")
 
-        report = build_subject_population_report(wiki, embedder=embed, confirm=confirm)
+        report = build_subject_population_report(store, embedder=embed, confirm=confirm)
 
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u-bryan"].reason == "minted"
@@ -82,7 +83,7 @@ class TestAC1SameReferentDifferentNamesGetSameSubject:
 
 class TestAC2SameNameDifferentReferentsGetDifferentSubjects:
     def test_two_same_named_pages_two_people_get_different_subjects(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -98,7 +99,7 @@ class TestAC2SameNameDifferentReferentsGetDifferentSubjects:
         def confirm(cand: SubjectPage, top: list[tuple[SubjectPage, float]]):
             return NoMatch()
 
-        report = build_subject_population_report(wiki, embedder=embed, confirm=confirm)
+        report = build_subject_population_report(store, embedder=embed, confirm=confirm)
 
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u-jordan-1"].reason == "minted"
@@ -107,7 +108,9 @@ class TestAC2SameNameDifferentReferentsGetDifferentSubjects:
 
 
 class TestAC3NoSubjectDerivedFromUid:
-    def test_minted_and_matched_subjects_never_equal_the_page_uid(self, tmp_path: Path) -> None:
+    def test_minted_and_matched_subjects_never_equal_the_page_uid(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="uid-aaa-111", name="Alpha")
@@ -115,7 +118,7 @@ class TestAC3NoSubjectDerivedFromUid:
 
         embed = _stub_embedder({"alpha": [1.0, 0.0], "alpha prime": [1.0, 0.0]})
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
+            store, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
         )
         for decision in report.decisions:
             assert decision.subject != decision.uid
@@ -137,7 +140,7 @@ class TestAC3NoSubjectDerivedFromUid:
 
 class TestAC4NoSubjectDerivedFromExactNameEquality:
     def test_confirm_is_always_consulted_never_bypassed_by_name_match(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -151,7 +154,7 @@ class TestAC4NoSubjectDerivedFromExactNameEquality:
             return NoMatch()
 
         embed = _stub_embedder({"taylor kim": [1.0, 0.0]})
-        build_subject_population_report(wiki, embedder=embed, confirm=confirm)
+        build_subject_population_report(store, embedder=embed, confirm=confirm)
         # The second (identically-named) page must have gone through the
         # confirmer -- a bare exact-string lookup would never call it.
         assert calls == ["u2"]
@@ -165,9 +168,11 @@ class TestAC5DegradedNeverMintsNeverGuesses:
         _page(wiki, "b.md", uid="u2", name="Existing Page Two")
         return wiki
 
-    def test_embedder_unavailable_is_undeterminable_not_minted(self, tmp_path: Path) -> None:
-        wiki = self._two_pages(tmp_path)
-        report = build_subject_population_report(wiki, embedder=lambda texts: None)
+    def test_embedder_unavailable_is_undeterminable_not_minted(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        self._two_pages(tmp_path)
+        report = build_subject_population_report(store, embedder=lambda texts: None)
         decisions = {d.uid: d for d in report.decisions}
         # u1 has an empty pool (genuine first-of-kind) -> mint is correct.
         assert decisions["u1"].reason == "minted"
@@ -177,20 +182,20 @@ class TestAC5DegradedNeverMintsNeverGuesses:
         assert decisions["u2"].subject == UNDETERMINABLE
 
     def test_absent_confirmer_with_high_similarity_is_undeterminable(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        wiki = self._two_pages(tmp_path)
+        self._two_pages(tmp_path)
         embed = _stub_embedder(
             {"existing page": [1.0, 0.0], "existing page two": [1.0, 0.0]}
         )
-        report = build_subject_population_report(wiki, embedder=embed, confirm=None)
+        report = build_subject_population_report(store, embedder=embed, confirm=None)
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u1"].reason == "minted"
         assert decisions["u2"].reason == "undeterminable-degraded"
         assert decisions["u2"].subject == UNDETERMINABLE
 
-    def test_confirmer_raising_is_undeterminable(self, tmp_path: Path) -> None:
-        wiki = self._two_pages(tmp_path)
+    def test_confirmer_raising_is_undeterminable(self, tmp_path: Path, store: Any) -> None:
+        self._two_pages(tmp_path)
         embed = _stub_embedder(
             {"existing page": [1.0, 0.0], "existing page two": [1.0, 0.0]}
         )
@@ -198,18 +203,20 @@ class TestAC5DegradedNeverMintsNeverGuesses:
         def confirm(cand, top):
             raise RuntimeError("boom")
 
-        report = build_subject_population_report(wiki, embedder=embed, confirm=confirm)
+        report = build_subject_population_report(store, embedder=embed, confirm=confirm)
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].reason == "undeterminable-degraded"
         assert decisions["u2"].subject == UNDETERMINABLE
 
-    def test_confirmer_uid_outside_candidates_is_undeterminable(self, tmp_path: Path) -> None:
-        wiki = self._two_pages(tmp_path)
+    def test_confirmer_uid_outside_candidates_is_undeterminable(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        self._two_pages(tmp_path)
         embed = _stub_embedder(
             {"existing page": [1.0, 0.0], "existing page two": [1.0, 0.0]}
         )
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Match("does-not-exist")
+            store, embedder=embed, confirm=lambda cand, top: Match("does-not-exist")
         )
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].reason == "undeterminable-degraded"
@@ -217,7 +224,9 @@ class TestAC5DegradedNeverMintsNeverGuesses:
 
 
 class TestAC6AmbiguousRecordsUndeterminableAndPendingQuestion:
-    def test_ambiguous_result_is_undeterminable_no_forced_pick(self, tmp_path: Path) -> None:
+    def test_ambiguous_result_is_undeterminable_no_forced_pick(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Casey Rivera")
@@ -225,13 +234,15 @@ class TestAC6AmbiguousRecordsUndeterminableAndPendingQuestion:
 
         embed = _stub_embedder({"casey rivera": [1.0, 0.0], "casey rivera jr": [1.0, 0.0]})
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Ambiguous(("u1",))
+            store, embedder=embed, confirm=lambda cand, top: Ambiguous(("u1",))
         )
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].reason == "undeterminable-ambiguous"
         assert decisions["u2"].subject == UNDETERMINABLE
 
-    def test_apply_raises_a_pending_question_for_ambiguous_pages(self, tmp_path: Path) -> None:
+    def test_apply_raises_a_pending_question_for_ambiguous_pages(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Casey Rivera")
@@ -240,7 +251,7 @@ class TestAC6AmbiguousRecordsUndeterminableAndPendingQuestion:
 
         embed = _stub_embedder({"casey rivera": [1.0, 0.0], "casey rivera jr": [1.0, 0.0]})
         report = run_subject_population(
-            wiki,
+            store,
             apply=True,
             embedder=embed,
             confirm=lambda cand, top: Ambiguous(("u1",)),
@@ -257,7 +268,7 @@ class TestAC6AmbiguousRecordsUndeterminableAndPendingQuestion:
 
 
 class TestAC7DryRunReportsCountsWithoutWriting:
-    def test_dry_run_reports_counts_and_writes_nothing(self, tmp_path: Path) -> None:
+    def test_dry_run_reports_counts_and_writes_nothing(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         a = _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -266,7 +277,7 @@ class TestAC7DryRunReportsCountsWithoutWriting:
 
         embed = _stub_embedder({"alpha": [1.0, 0.0], "alpha twin": [1.0, 0.0]})
         report = run_subject_population(
-            wiki, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
+            store, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
         )
 
         counts = report.counts()
@@ -279,7 +290,7 @@ class TestAC7DryRunReportsCountsWithoutWriting:
         assert b.read_bytes() == before_b
         assert not (wiki / "_subject_registry.json").exists()
 
-    def test_apply_true_writes_pages_and_registry(self, tmp_path: Path) -> None:
+    def test_apply_true_writes_pages_and_registry(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         a = _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -287,7 +298,7 @@ class TestAC7DryRunReportsCountsWithoutWriting:
 
         embed = _stub_embedder({"alpha": [1.0, 0.0], "alpha twin": [1.0, 0.0]})
         run_subject_population(
-            wiki, apply=True, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
+            store, apply=True, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
         )
 
         meta_a, _ = parse_frontmatter(a.read_text(encoding="utf-8"))
@@ -302,7 +313,7 @@ class TestAC7DryRunReportsCountsWithoutWriting:
 
 
 class TestAC8ScopedToComparatorEligibleOnly:
-    def test_ineligible_type_is_never_scanned(self, tmp_path: Path) -> None:
+    def test_ineligible_type_is_never_scanned(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "eligible.md", uid="u1", name="Eligible Page", type_="concept")
@@ -310,12 +321,14 @@ class TestAC8ScopedToComparatorEligibleOnly:
         # this pass entirely, not merely left undeterminable.
         _page(wiki, "ineligible.md", uid="u2", name="Ineligible Page", type_="person")
 
-        report = build_subject_population_report(wiki, embedder=lambda texts: None)
+        report = build_subject_population_report(store, embedder=lambda texts: None)
         touched_uids = {d.uid for d in report.decisions}
         assert touched_uids == {"u1"}
         assert report.scanned == 1
 
-    def test_archived_page_is_excluded_even_if_type_matches(self, tmp_path: Path) -> None:
+    def test_archived_page_is_excluded_even_if_type_matches(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "eligible.md", uid="u1", name="Eligible Page")
@@ -325,13 +338,13 @@ class TestAC8ScopedToComparatorEligibleOnly:
             encoding="utf-8",
         )
 
-        report = build_subject_population_report(wiki, embedder=lambda texts: None)
+        report = build_subject_population_report(store, embedder=lambda texts: None)
         touched_uids = {d.uid for d in report.decisions}
         assert touched_uids == {"u1"}
 
 
 class TestTypeScoping:
-    def test_same_name_different_types_never_compared(self, tmp_path: Path) -> None:
+    def test_same_name_different_types_never_compared(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Ambiguous Name", type_="concept")
@@ -341,7 +354,7 @@ class TestTypeScoping:
             raise AssertionError("cross-type candidates must never reach the confirmer")
 
         embed = _stub_embedder({"ambiguous name": [1.0, 0.0]})
-        report = build_subject_population_report(wiki, embedder=embed, confirm=confirm)
+        report = build_subject_population_report(store, embedder=embed, confirm=confirm)
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u1"].reason == "minted"
         assert decisions["u2"].reason == "minted"
@@ -410,13 +423,13 @@ class TestBuildTier2Confirm:
 
 
 class TestConfirmerRanAndTopKUids:
-    def test_empty_pool_mint_never_runs_confirmer(self, tmp_path: Path) -> None:
+    def test_empty_pool_mint_never_runs_confirmer(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
 
         report = build_subject_population_report(
-            wiki,
+            store,
             embedder=lambda texts: None,
             confirm=lambda cand, top: Match(top[0][0].uid),
         )
@@ -425,7 +438,9 @@ class TestConfirmerRanAndTopKUids:
         assert decision.confirmer_ran is False
         assert decision.top_k_uids == ()
 
-    def test_matched_decision_records_confirmer_ran_and_top_k_uids(self, tmp_path: Path) -> None:
+    def test_matched_decision_records_confirmer_ran_and_top_k_uids(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -433,13 +448,13 @@ class TestConfirmerRanAndTopKUids:
 
         embed = _stub_embedder({"alpha": [1.0, 0.0], "alpha prime": [1.0, 0.0]})
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
+            store, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
         )
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].confirmer_ran is True
         assert decisions["u2"].top_k_uids == ("u1",)
 
-    def test_below_threshold_mint_never_runs_confirmer(self, tmp_path: Path) -> None:
+    def test_below_threshold_mint_never_runs_confirmer(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -449,14 +464,14 @@ class TestConfirmerRanAndTopKUids:
             {"alpha": [1.0, 0.0], "zzz totally different": [0.0, 1.0]}
         )
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
+            store, embedder=embed, confirm=lambda cand, top: Match(top[0][0].uid)
         )
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].reason == "minted"
         assert decisions["u2"].confirmer_ran is False
         assert decisions["u2"].top_k_uids == ()
 
-    def test_ambiguous_decision_records_confirmer_ran(self, tmp_path: Path) -> None:
+    def test_ambiguous_decision_records_confirmer_ran(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Casey Rivera")
@@ -466,7 +481,7 @@ class TestConfirmerRanAndTopKUids:
             {"casey rivera": [1.0, 0.0], "casey rivera jr": [1.0, 0.0]}
         )
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=lambda cand, top: Ambiguous(("u1",))
+            store, embedder=embed, confirm=lambda cand, top: Ambiguous(("u1",))
         )
         decisions = {d.uid: d for d in report.decisions}
         assert decisions["u2"].reason == "undeterminable-ambiguous"
@@ -475,7 +490,7 @@ class TestConfirmerRanAndTopKUids:
 
 
 class TestOnDecisionHook:
-    def test_fires_once_per_new_decision_in_order(self, tmp_path: Path) -> None:
+    def test_fires_once_per_new_decision_in_order(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -483,20 +498,20 @@ class TestOnDecisionHook:
 
         seen: list[PageDecision] = []
         build_subject_population_report(
-            wiki, embedder=lambda texts: None, on_decision=seen.append
+            store, embedder=lambda texts: None, on_decision=seen.append
         )
         assert [d.uid for d in seen] == ["u1", "u2"]
 
-    def test_never_fires_for_a_replayed_prior_decision(self, tmp_path: Path) -> None:
+    def test_never_fires_for_a_replayed_prior_decision(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
         _page(wiki, "b.md", uid="u2", name="Beta")
 
-        full = build_subject_population_report(wiki, embedder=lambda texts: None)
+        full = build_subject_population_report(store, embedder=lambda texts: None)
         seen: list[PageDecision] = []
         build_subject_population_report(
-            wiki,
+            store,
             embedder=lambda texts: None,
             prior_decisions=full.decisions[:1],
             on_decision=seen.append,
@@ -530,11 +545,13 @@ class TestResume:
 
         return confirm
 
-    def test_resume_after_kill_matches_an_uninterrupted_run(self, tmp_path: Path) -> None:
-        wiki = self._build_wiki(tmp_path)
+    def test_resume_after_kill_matches_an_uninterrupted_run(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        self._build_wiki(tmp_path)
 
         full_report = build_subject_population_report(
-            wiki, embedder=self._embedder(), confirm=self._confirm()
+            store, embedder=self._embedder(), confirm=self._confirm()
         )
         assert [d.uid for d in full_report.decisions] == ["u1", "u2", "u3", "u4"]
 
@@ -544,7 +561,7 @@ class TestResume:
         prior = full_report.decisions[:2]
         resumed_new: list[PageDecision] = []
         resumed_report = build_subject_population_report(
-            wiki,
+            store,
             embedder=self._embedder(),
             confirm=self._confirm(),
             prior_decisions=prior,
@@ -556,14 +573,16 @@ class TestResume:
         # on_decision only fires for the genuinely NEW decisions.
         assert [d.uid for d in resumed_new] == ["u3", "u4"]
 
-    def test_resume_reproduces_identical_minted_subject_ids(self, tmp_path: Path) -> None:
-        wiki = self._build_wiki(tmp_path)
+    def test_resume_reproduces_identical_minted_subject_ids(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        self._build_wiki(tmp_path)
         full_report = build_subject_population_report(
-            wiki, embedder=self._embedder(), confirm=self._confirm()
+            store, embedder=self._embedder(), confirm=self._confirm()
         )
         prior = full_report.decisions[:2]
         resumed_report = build_subject_population_report(
-            wiki, embedder=self._embedder(), confirm=self._confirm(), prior_decisions=prior
+            store, embedder=self._embedder(), confirm=self._confirm(), prior_decisions=prior
         )
         full_by_uid = {d.uid: d.subject for d in full_report.decisions}
         resumed_by_uid = {d.uid: d.subject for d in resumed_report.decisions}
@@ -571,7 +590,9 @@ class TestResume:
 
 
 class TestLimitAndTypesFilters:
-    def test_limit_stops_after_n_new_decisions_without_error(self, tmp_path: Path) -> None:
+    def test_limit_stops_after_n_new_decisions_without_error(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
@@ -579,27 +600,27 @@ class TestLimitAndTypesFilters:
         _page(wiki, "c.md", uid="u3", name="Gamma")
 
         report = build_subject_population_report(
-            wiki, embedder=lambda texts: None, limit=2
+            store, embedder=lambda texts: None, limit=2
         )
         assert [d.uid for d in report.decisions] == ["u1", "u2"]
         assert report.stopped_reason is not None
         assert report.stopped_due_to_ceiling is False
 
-    def test_types_filter_narrows_scope(self, tmp_path: Path) -> None:
+    def test_types_filter_narrows_scope(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha", type_="concept")
         _page(wiki, "b.md", uid="u2", name="Beta", type_="reference")
 
         report = build_subject_population_report(
-            wiki, embedder=lambda texts: None, types=["concept"]
+            store, embedder=lambda texts: None, types=["concept"]
         )
         assert [d.uid for d in report.decisions] == ["u1"]
 
 
 class TestCeilingCheck:
     def test_trip_stops_before_the_next_page_resolves_and_is_resumable(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -626,7 +647,7 @@ class TestCeilingCheck:
             return next(trips)
 
         report = build_subject_population_report(
-            wiki, embedder=embed, confirm=confirm, ceiling_check=ceiling_check
+            store, embedder=embed, confirm=confirm, ceiling_check=ceiling_check
         )
 
         # u1 (empty pool) mints with zero confirmer cost; the ceiling trips
@@ -638,20 +659,20 @@ class TestCeilingCheck:
         assert report.stopped_reason == "spend ceiling: per-run token cap reached"
 
     def test_never_consulted_once_a_page_is_a_replayed_prior_decision(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _page(wiki, "a.md", uid="u1", name="Alpha")
         _page(wiki, "b.md", uid="u2", name="Beta")
 
-        full = build_subject_population_report(wiki, embedder=lambda texts: None)
+        full = build_subject_population_report(store, embedder=lambda texts: None)
 
         def ceiling_check() -> str | None:
             raise AssertionError("must never be consulted for a replayed decision")
 
         report = build_subject_population_report(
-            wiki,
+            store,
             embedder=lambda texts: None,
             prior_decisions=full.decisions,
             ceiling_check=ceiling_check,
@@ -733,7 +754,7 @@ class TestRewriteReplansOnConflict:
     """A page changed between the read and the write is re-planned from a fresh read."""
 
     def test_apply_keeps_the_concurrent_edit_and_still_stamps(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any
     ) -> None:
         from athenaeum.subject_population import apply_subject_population
 
@@ -753,7 +774,7 @@ class TestRewriteReplansOnConflict:
             page.write_text(page.read_text(encoding="utf-8") + "Edited meanwhile.\n")
 
         _race_on_pages(monkeypatch, race, times=1)
-        changed = apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+        changed = apply_subject_population(report, SubjectRegistry(), store=store)
 
         text = page.read_text(encoding="utf-8")
         assert changed == 1
@@ -761,7 +782,7 @@ class TestRewriteReplansOnConflict:
         assert parse_frontmatter(text)[0].get("subject") == "subject-000001"
 
     def test_a_concurrent_stamp_of_the_same_page_is_not_counted_as_ours(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any
     ) -> None:
         from athenaeum.subject_population import apply_subject_population
 
@@ -781,13 +802,13 @@ class TestRewriteReplansOnConflict:
         )
 
         _race_on_pages(monkeypatch, lambda: page.write_text(other, encoding="utf-8"), times=1)
-        changed = apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+        changed = apply_subject_population(report, SubjectRegistry(), store=store)
 
         assert changed == 0  # the re-plan saw a subject already set and wrote nothing
         assert parse_frontmatter(page.read_text(encoding="utf-8"))[0]["subject"] == "other"
 
     def test_a_page_that_keeps_changing_is_reported_not_dropped(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any
     ) -> None:
         from athenaeum.storage import ConflictError
         from athenaeum.subject_population import apply_subject_population
@@ -809,7 +830,7 @@ class TestRewriteReplansOnConflict:
 
         _race_on_pages(monkeypatch, race, times=99)
         with pytest.raises(ConflictError):
-            apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+            apply_subject_population(report, SubjectRegistry(), store=store)
 
     def test_raw_stamp_replans_and_reports_what_was_written(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

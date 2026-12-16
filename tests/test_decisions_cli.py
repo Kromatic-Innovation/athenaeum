@@ -10,6 +10,7 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -96,7 +97,7 @@ def test_scan_retractions_empty(tmp_path: Path) -> None:
     assert json.loads(out) == {"flagged": 0, "items": []}
 
 
-def test_scan_retractions_flags_and_surfaces_in_queue(tmp_path: Path) -> None:
+def test_scan_retractions_flags_and_surfaces_in_queue(store: Any, tmp_path: Path) -> None:
     from athenaeum.pii import append_supersession, contacts_surface_root
     from athenaeum.provenance import record_merge_provenance
     from athenaeum.storage import load_config
@@ -110,7 +111,7 @@ def test_scan_retractions_flags_and_surfaces_in_queue(tmp_path: Path) -> None:
         canonical_slug="topic",
         source_paths=["obs-1"],
     )
-    contacts_root = contacts_surface_root(tmp_path, load_config(tmp_path))
+    contacts_root = contacts_surface_root(store, load_config(tmp_path))
     append_supersession(
         contacts_root, retracts="obs-1", reason="bad source", at="2026-07-24T00:00:00Z"
     )
@@ -494,7 +495,7 @@ def test_raise_confirmation_blank_required_field_is_reported_not_written(
     assert not (tmp_path / "wiki" / "_pending_questions.md").exists()
 
 
-def test_challenge_coordinate_stale_marks_named_pairs_only(tmp_path: Path) -> None:
+def test_challenge_coordinate_stale_marks_named_pairs_only(store: Any, tmp_path: Path) -> None:
     """`athenaeum decisions challenge-coordinate <id>` stale-marks every
     live verdict whose basis.coord_origins names the id, and leaves an
     unrelated verdict (a DIFFERENT answer id) untouched (issue
@@ -513,7 +514,7 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(tmp_path: Path) -> No
             basis=Basis(coord_origins={"subject": "answer-1"}),
             decided_by="comparator",
         )
-        append_verdict(wiki, challenged, lock=lock)
+        append_verdict(store, challenged, lock=lock)
 
         unrelated = build_verdict_entry(
             "page-c",
@@ -522,7 +523,7 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(tmp_path: Path) -> No
             basis=Basis(coord_origins={"subject": "answer-2"}),
             decided_by="comparator",
         )
-        append_verdict(wiki, unrelated, lock=lock)
+        append_verdict(store, unrelated, lock=lock)
 
     rc, out = _run(
         ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path), "--json"]
@@ -536,7 +537,7 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(tmp_path: Path) -> No
         "pairs": ["page-a+page-b"],
     }
 
-    entries = {e.pair: e for _, e in iter_live_entries(wiki)}
+    entries = {e.pair: e for _, e in iter_live_entries(store)}
     assert entries["page-a+page-b"].stale is True
     assert entries["page-c+page-d"].stale is False
 
@@ -548,7 +549,9 @@ def test_challenge_coordinate_no_match_is_a_clean_noop(tmp_path: Path) -> None:
     assert "no live verdict names" in out
 
 
-def test_challenge_coordinate_already_stale_is_distinct_from_no_match(tmp_path: Path) -> None:
+def test_challenge_coordinate_already_stale_is_distinct_from_no_match(
+    store: Any, tmp_path: Path
+) -> None:
     """Seer finding on PR athenaeum#2010: `marked_stale == 0` means EITHER
     "nothing matched" OR "everything matching was already stale" -- two
     different facts. The CLI text output must not conflate them."""
@@ -565,10 +568,10 @@ def test_challenge_coordinate_already_stale_is_distinct_from_no_match(tmp_path: 
             basis=Basis(coord_origins={"subject": "answer-1"}),
             decided_by="comparator",
         )
-        append_verdict(wiki, entry, lock=lock)
+        append_verdict(store, entry, lock=lock)
         # Already stale BEFORE the challenge (e.g. some other invalidation
         # wave already marked it).
-        mark_pairs_stale(wiki, {"page-a+page-b": "unrelated reason"}, lock=lock)
+        mark_pairs_stale(store, {"page-a+page-b": "unrelated reason"}, lock=lock)
 
     rc, out = _run(
         ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path)]

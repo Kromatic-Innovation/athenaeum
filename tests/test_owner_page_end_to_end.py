@@ -107,7 +107,8 @@ def _install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, with_owner: boo
 def _compile(knowledge: Path) -> None:
     from athenaeum.librarian import run
 
-    run(raw_root=knowledge / "raw", wiki_root=knowledge / "wiki", knowledge_root=knowledge)
+    store = facade_for(knowledge)
+    run(raw_store=store, wiki_store=store, store=store)
 
 
 def test_owner_preference_compiles_and_recall_returns_it(
@@ -200,7 +201,8 @@ def test_alias_update_replans_when_the_page_changes_under_it(
 
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
-    first = set_owner(knowledge, OWNER_NAME)
+    store = facade_for(knowledge)
+    first = set_owner(store, OWNER_NAME)
     page = first.page_path
 
     def race() -> None:
@@ -216,7 +218,7 @@ def test_alias_update_replans_when_the_page_changes_under_it(
     # The first call opened the store (writing its marker): the page is store content now,
     # so the update runs under the store, as `athenaeum owner set` does (athenaeum#3646).
     with open_store_scope(knowledge):
-        second = set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
+        second = set_owner(store, OWNER_NAME, ["Rye Quill"])
 
     meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
     assert second.page_aliases_added == ["Rye Quill"]
@@ -233,21 +235,21 @@ def test_a_page_created_under_the_lookup_is_updated_not_replaced(
     real_find = owner_page._find_page
     calls = [0]
 
-    def find_then_appear(wiki_root: Path, uid: str) -> Path | None:
+    def find_then_appear(store: object, uid: str) -> Path | None:
         calls[0] += 1
-        found = real_find(wiki_root, uid)
+        found = real_find(store, uid)
         if calls[0] == 1:
             # Another run creates the page just after this one found none.
             other = owner_page.WikiEntity(
                 uid=uid, type="person", name=OWNER_NAME, access="personal", body="# Riley\n"
             )
-            (wiki_root / other.filename).write_text(other.render(), encoding="utf-8")
+            (knowledge / "wiki" / other.filename).write_text(other.render(), encoding="utf-8")
         return found
 
     monkeypatch.setattr(owner_page, "_find_page", find_then_appear)
     # Pin the uid so both runs agree on the page name.
     monkeypatch.setattr(owner_page, "generate_uid", lambda: "aabbccdd")
-    result = owner_page.set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
+    result = owner_page.set_owner(facade_for(knowledge), OWNER_NAME, ["Rye Quill"])
 
     assert result.page_created is False
     assert result.page_aliases_added == ["Rye Quill"]

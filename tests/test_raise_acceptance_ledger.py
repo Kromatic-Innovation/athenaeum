@@ -300,7 +300,7 @@ class TestCounterExample:
             "---\nname: Alpha\ntype: principle\n---\nUnrelated page about gardening.\n"
         )
         record_acceptance(store, **_base(adjustment=Adjustment(type="zzquuxtype")))
-        build_fts5_index(wiki, cache, incremental=False)
+        build_fts5_index(store, cache, incremental=False)
         assert _path(kr).exists()
         for term in ("zzquuxtype", RID, "acceptance"):
             assert query_fts5_index(term, cache) == []

@@ -44,23 +44,23 @@ def _event(decision_id: str, decision_type: str, raised_at: str, answered_at: st
     }
 
 
-def test_record_and_read_roundtrip(tmp_path: Path) -> None:
+def test_record_and_read_roundtrip(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     record_decision_answered(
-        wiki_root,
+        store,
         decision_id="x1",
         decision_type="question",
         raised_at="2026-10-01T00:00:00Z",
         answered_at="2026-10-01T00:30:00Z",
     )
-    events = read_decision_budget_events(wiki_root)
+    events = read_decision_budget_events(store)
     assert len(events) == 1
     assert events[0]["decision_id"] == "x1"
     assert events[0]["answered_at"] == "2026-10-01T00:30:00Z"
 
 
-def test_read_tolerates_torn_trailing_line(tmp_path: Path) -> None:
+def test_read_tolerates_torn_trailing_line(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     events_path = wiki_root / "_decision_budget_events.jsonl"
@@ -69,7 +69,7 @@ def test_read_tolerates_torn_trailing_line(tmp_path: Path) -> None:
         '"raised_at": "2026-10-01T00:00:00Z", "answered_at": "2026-10-01T00:10:00Z"}\n'
         '{"decision_id": "b", "decision_typ'  # torn trailing line
     )
-    events = read_decision_budget_events(wiki_root)
+    events = read_decision_budget_events(store)
     assert len(events) == 1
     assert events[0]["decision_id"] == "a"
 
@@ -167,20 +167,20 @@ def test_record_overflow_shapes_noop_without_breach(tmp_path: Path) -> None:
     assert not (wiki_root / "_decision_budget_shapes.jsonl").exists()
 
 
-def test_budget_report_flags_breach_and_records_shape(tmp_path: Path) -> None:
+def test_budget_report_flags_breach_and_records_shape(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     # 25 answered-today events exceeds a max of 1/day.
     for i in range(25):
         record_decision_answered(
-            wiki_root,
+            store,
             decision_id=f"q{i}",
             decision_type="question",
             raised_at="2026-10-07T00:00:00Z",
             answered_at="2026-10-07T00:05:00Z",
         )
     report = budget_report(
-        wiki_root,
+        store,
         pending_items=[],
         items_per_day_max=1,
         decision_minutes_p50_max=30,
@@ -194,11 +194,11 @@ def test_budget_report_flags_breach_and_records_shape(tmp_path: Path) -> None:
     assert report["recorded_shape"] is not None
 
 
-def test_budget_report_within_budget_on_empty_queue(tmp_path: Path) -> None:
+def test_budget_report_within_budget_on_empty_queue(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     report = budget_report(
-        wiki_root,
+        store,
         pending_items=[],
         items_per_day_max=20,
         decision_minutes_p50_max=30,
@@ -212,7 +212,7 @@ def test_budget_report_within_budget_on_empty_queue(tmp_path: Path) -> None:
     assert report["item_age_p95_days"] is None
 
 
-def test_raised_at_answered_at_pairing_through_question_apply(tmp_path: Path) -> None:
+def test_raised_at_answered_at_pairing_through_question_apply(tmp_path: Path, store: Any) -> None:
     """End-to-end: raising, answering, and applying a question produces a
     budget event whose raised_at/answered_at pairs correctly."""
     wiki_root = tmp_path / "wiki"
@@ -223,11 +223,11 @@ def test_raised_at_answered_at_pairing_through_question_apply(tmp_path: Path) ->
 
     raised = raise_pending_question(pending_path, "Is X true?", "ctx", entity="X")
     qid = raised["decision_id"]
-    write_decision_answer(raw_root, decision_id=qid, decision_type="question", verdict="yes")
-    report = apply_decision_answers(wiki_root, raw_root)
+    write_decision_answer(store, decision_id=qid, decision_type="question", verdict="yes")
+    report = apply_decision_answers(store, store)
     assert report.applied == 1
 
-    events = read_decision_budget_events(wiki_root)
+    events = read_decision_budget_events(store)
     assert len(events) == 1
     event = events[0]
     assert event["decision_id"] == qid
@@ -238,7 +238,7 @@ def test_raised_at_answered_at_pairing_through_question_apply(tmp_path: Path) ->
     assert minutes >= 0
 
 
-def test_raised_at_answered_at_pairing_through_merge_apply(tmp_path: Path) -> None:
+def test_raised_at_answered_at_pairing_through_merge_apply(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     raw_root = tmp_path / "raw"
     wiki_root.mkdir()
@@ -252,13 +252,14 @@ def test_raised_at_answered_at_pairing_through_merge_apply(tmp_path: Path) -> No
         rationale="r",
         draft_merged_body="body",
         confidence=0.9,
+        store=store,
     )
     pm = parse_pending_merges(merges_path)[0]
-    write_decision_answer(raw_root, decision_id=pm.id, decision_type="merge", verdict="reject")
-    report = apply_decision_answers(wiki_root, raw_root)
+    write_decision_answer(store, decision_id=pm.id, decision_type="merge", verdict="reject")
+    report = apply_decision_answers(store, store)
     assert report.applied == 1
 
-    events = read_decision_budget_events(wiki_root)
+    events = read_decision_budget_events(store)
     assert len(events) == 1
     assert events[0]["decision_id"] == pm.id
     assert events[0]["decision_type"] == "merge"
@@ -277,7 +278,7 @@ class _FakeRaw:
         return f"{self.source}/{self.path.name}"
 
 
-def test_quarantine_release_records_budget_event(tmp_path: Path) -> None:
+def test_quarantine_release_records_budget_event(tmp_path: Path, store: Any) -> None:
     from athenaeum.quarantine import (
         list_pending_quarantine,
         quarantine_file,
@@ -295,18 +296,18 @@ def test_quarantine_release_records_budget_event(tmp_path: Path) -> None:
 
     quarantine_file(
         raw,
-        wiki_root=wiki_root,
-        raw_root=raw_root,
+        wiki_store=store,
+        raw_store=store,
         bound="byte_size",
         detail="too big",
         violations=1,
     )
-    pending = list_pending_quarantine(wiki_root)
+    pending = list_pending_quarantine(store)
     assert len(pending) == 1
     qid = pending[0]["id"]
 
-    release_quarantine(wiki_root, raw_root, quarantine_id=qid)
-    events = read_decision_budget_events(wiki_root)
+    release_quarantine(store, store, quarantine_id=qid)
+    events = read_decision_budget_events(store)
     assert len(events) == 1
     assert events[0]["decision_type"] == "quarantine"
     assert events[0]["decision_id"] == qid
@@ -323,7 +324,7 @@ def test_quarantine_release_records_budget_event(tmp_path: Path) -> None:
 
 def _minimal_report(**overrides: object) -> dict:
     report = budget_report(
-        overrides.pop("wiki_root"),
+        overrides.pop("store"),
         pending_items=[],
         items_per_day_max=20,
         decision_minutes_p50_max=30,
@@ -337,21 +338,21 @@ def _minimal_report(**overrides: object) -> dict:
 
 
 def test_format_budget_report_omits_rubber_stamp_line_when_key_absent(
-    tmp_path: Path,
+    tmp_path: Path, store: Any,
 ) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
-    report = _minimal_report(wiki_root=wiki_root)
+    report = _minimal_report(store=store)
     assert "default_acceptance_rubber_stamp" not in report
     rendered = format_budget_report(report)
     assert "rubber-stamp" not in rendered.lower()
 
 
-def test_format_budget_report_renders_rubber_stamp_when_present(tmp_path: Path) -> None:
+def test_format_budget_report_renders_rubber_stamp_when_present(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     report = _minimal_report(
-        wiki_root=wiki_root,
+        store=store,
         default_acceptance_rubber_stamp={
             "sampled": 10,
             "reviewed": 10,
@@ -367,12 +368,12 @@ def test_format_budget_report_renders_rubber_stamp_when_present(tmp_path: Path) 
 
 
 def test_format_budget_report_rate_none_renders_as_not_yet_reviewed(
-    tmp_path: Path,
+    tmp_path: Path, store: Any,
 ) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     report = _minimal_report(
-        wiki_root=wiki_root,
+        store=store,
         default_acceptance_rubber_stamp={
             "sampled": 2,
             "reviewed": 0,
@@ -385,7 +386,7 @@ def test_format_budget_report_rate_none_renders_as_not_yet_reviewed(
 
 
 def test_cmd_decisions_budget_surfaces_the_rate_via_the_shared_rendering(
-    tmp_path: Path,
+    tmp_path: Path, store: Any,
 ) -> None:
     """The real `athenaeum decisions budget` surface (issue athenaeum#1996):
     extends the SAME shared format_budget_report call with the measured
@@ -395,17 +396,17 @@ def test_cmd_decisions_budget_surfaces_the_rate_via_the_shared_rendering(
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
     sample_default_acceptance(
-        wiki_root,
+        store,
         decision_id="merge-1",
         answer_source="rule",
         config={"librarian": {"default_acceptance_audit_sample_rate": 1.0}},
     )
-    report = _minimal_report(wiki_root=wiki_root)
+    report = _minimal_report(store=store)
 
     from athenaeum.calibration import default_acceptance_rubber_stamp_rate
 
     report["default_acceptance_rubber_stamp"] = default_acceptance_rubber_stamp_rate(
-        wiki_root
+        store
     )
     rendered = format_budget_report(report)
     assert "Default-acceptance rubber-stamp rate: n/a (none reviewed yet)" in rendered
@@ -466,13 +467,13 @@ def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
     wiki_root = tmp_path / "knowledge" / "wiki"
     wiki_root.mkdir(parents=True)
     record_decision_answered(
-        wiki_root,
+        store,
         decision_id="x1",
         decision_type="question",
         raised_at="2026-10-01T00:00:00Z",
         answered_at="2026-10-01T00:30:00Z",
     )
-    assert [e["decision_id"] for e in read_decision_budget_events(wiki_root)] == ["x1"]
+    assert [e["decision_id"] for e in read_decision_budget_events(store)] == ["x1"]
 
 
 # -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
