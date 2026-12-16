@@ -339,9 +339,10 @@ def test_the_handler_opens_the_store_itself(
 
 def _server(root: Path) -> Any:
     pytest.importorskip("fastmcp")
+    from athenaeum import storage
     from athenaeum.mcp_server import create_server
 
-    return create_server(raw_root=root / "raw", wiki_root=root / "wiki")
+    return create_server(storage.facade_for(root))
 
 
 def _call_tool(server: Any, name: str, *args: Any, **kwargs: Any) -> Any:
