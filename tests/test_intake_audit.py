@@ -150,7 +150,6 @@ class TestFindUnclaimedRawFiles:
         _write(raw, "auto-memory/scope-a/feedback_something.md", "---\n---\nbody\n")
         assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-
     def test_auto_memory_entity_schema_fallthrough_stays_silent(
         self, tmp_path: Path, store
     ) -> None:
@@ -234,7 +233,6 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
             == []
         )
 
-
     def test_discover_raw_files_output_unaffected(
         self, tmp_path: Path, content_reader, store
     ) -> None:
@@ -249,7 +247,6 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         after = discover_raw_files(store, {}, reader=content_reader)
         assert before == after
         assert len(before) == 1  # only the recognised sessions/ file
-
 
     def test_max_content_bytes_resolved_from_config(
         self, tmp_path: Path, content_reader, store

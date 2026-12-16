@@ -99,7 +99,6 @@ class TestMappingIsTheDefault:
                 got = destination_for_entity(etype, cfg, store).root
                 assert got == page_write_root_for_class(etype, cfg, tmp_path), (etype, cfg)
 
-
     def test_mapping_to_read_only_surface_still_refuses_as_before(
         self, tmp_path: Path, store
     ) -> None:

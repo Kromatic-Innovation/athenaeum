@@ -110,7 +110,6 @@ class TestFrontmatterTypeFallback:
         _write(raw, "auto-memory/repo-a/no-frontmatter.md", "just prose\n")
         assert discover_auto_memory_files(store, None, reader=content_reader) == []
 
-
     def test_entity_schema_file_still_falls_through(
         self, tmp_path: Path, content_reader, store
     ) -> None:

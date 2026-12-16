@@ -120,7 +120,6 @@ class TestExtraIntakeCandidateDiscovery:
 
         assert discover_shape_rule_extra_intake_files(store, reader=content_reader) == []
 
-
     def test_non_extra_intake_source_is_not_visited(
         self, tmp_path: Path, content_reader, store
     ) -> None:

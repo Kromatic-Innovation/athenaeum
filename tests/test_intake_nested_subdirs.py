@@ -50,7 +50,6 @@ class TestNestedSourceSubdirDiscovery:
         files = discover_raw_files(store, reader=content_reader)
         assert [f.path for f in files] == [nested]
 
-
     def test_nested_file_keeps_top_level_source_name(
         self, tmp_path: Path, content_reader, store
     ) -> None:
@@ -110,7 +109,6 @@ class TestNestedSourceSubdirDiscovery:
         raw_root = tmp_path / "raw"
         _write(raw_root / "answers" / "sub" / "20260821T000000Z-aaaaaaaa.md")
         assert discover_raw_files(store, reader=content_reader) == []
-
 
     def test_gitkeep_still_skipped_in_nested_subdir(
         self, tmp_path: Path, content_reader, store
