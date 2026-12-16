@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -998,3 +999,49 @@ class TestReadLatestEmbedderCounts:
         ledger = tmp_path / "run_summary.jsonl"
         write_run_summary_record(_PRE_1279_AUTO_MEMORY_PROFILE, ledger_path=ledger)
         assert read_latest_embedder_counts(ledger_path=ledger) is None
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3995: the correction backlog's growth streak.
+# ---------------------------------------------------------------------------
+
+
+def _correction_record(carried: int | None) -> dict:
+    phases: dict = {"entity": {"secs": 1.0, "reason": "completed"}}
+    if carried is not None:
+        phases["correction"] = {"secs": 0.0, "reason": "completed", "carried_over": carried}
+    return {"v": 4, "ts": "2026-12-01T00:00:00Z", "phases": phases}
+
+
+class TestCorrectionsBacklogGrowthStreak:
+    def test_counts_consecutive_growth_ending_with_this_run(self) -> None:
+        from athenaeum.run_summary_log import corrections_backlog_growth_streak
+
+        history = [_correction_record(c) for c in (120, 108, 143, 171)]
+        assert corrections_backlog_growth_streak(178, history) == 3
+
+    def test_a_run_that_did_not_grow_ends_the_streak(self) -> None:
+        from athenaeum.run_summary_log import corrections_backlog_growth_streak
+
+        history = [_correction_record(c) for c in (100, 110, 110)]
+        assert corrections_backlog_growth_streak(120, history) == 1
+        assert corrections_backlog_growth_streak(110, history) == 0
+
+    def test_runs_without_a_correction_segment_are_skipped(self) -> None:
+        from athenaeum.run_summary_log import corrections_backlog_growth_streak
+
+        history = [_correction_record(5), _correction_record(None), _correction_record(9)]
+        assert corrections_backlog_growth_streak(12, history) == 2
+
+    def test_reader_is_fail_open_and_reads_the_ledger(self, tmp_path: Path) -> None:
+        from athenaeum.run_summary_log import read_corrections_backlog_growth_streak
+
+        missing = tmp_path / "missing.jsonl"
+        assert read_corrections_backlog_growth_streak(50, ledger_path=missing) == 0
+        ledger = tmp_path / "run_summary.jsonl"
+        ledger.write_text(
+            "".join(json.dumps(_correction_record(c)) + "\n" for c in (1, 2, 3))
+            + "not json\n"
+        )
+        assert read_corrections_backlog_growth_streak(4, ledger_path=ledger) == 3
+        assert read_corrections_backlog_growth_streak(0, ledger_path=ledger) == 0

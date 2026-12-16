@@ -107,7 +107,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     # Issue athenaeum#2210: type-only, same discipline this module already
@@ -612,6 +612,12 @@ class EmailHandleResolution:
     reason: str | None = None
 
 
+def _is_email_handle_target(target: Any) -> bool:
+    """Whether *target* names its entity by an ``email`` handle (athenaeum#884)."""
+    handle = target.get("handle") if isinstance(target, dict) else None
+    return isinstance(handle, dict) and EMAIL_HANDLE_KEY in handle
+
+
 def _resolve_email_handle(
     value: str,
     declared_type: str | None,
@@ -704,6 +710,57 @@ def _resolve_email_handle(
 #: persisted. A real (non-dry) run never writes to it, so every check below
 #: reduces to today's behaviour when it is empty or `None`.
 DryRunPageOverlay = dict[Path, tuple[dict[str, Any], str]]
+
+
+class SurfaceRecordIndexes:
+    """One :class:`~athenaeum.pii.ExcludedRecordIndex` per excluded surface, for a run.
+
+    Issue athenaeum#3995: resolving an ``email`` handle, and finding a routed
+    field's record by uid, each scanned the whole surface once per correction
+    record, so a batch cost grew with the corpus. A run builds one of these and
+    passes it down; each surface is scanned at most once, on its first lookup.
+
+    The indexes are kept in step with this run's own writes: every surface record
+    the applier writes is passed to :meth:`note_write`, which re-indexes it
+    (:meth:`~athenaeum.pii.ExcludedRecordIndex.reindex`), so an address a
+    correction added resolves to it and one a correction removed no longer does.
+    """
+
+    def __init__(self) -> None:
+        self._by_root: dict[Path, Any] = {}
+
+    def for_root(self, root: Path) -> Any:
+        """The index over *root*, created (not yet loaded) on first request."""
+        from athenaeum import pii
+
+        key = local.probe(root).resolved
+        found = self._by_root.get(key)
+        if found is None:
+            found = pii.ExcludedRecordIndex(root)
+            self._by_root[key] = found
+        return found
+
+    def contacts(self, store: storage.StoreArg | None, config: dict[str, Any] | None) -> Any:
+        """The index over the contacts surface the ``email`` handle joins through."""
+        from athenaeum import pii
+
+        return self.for_root(pii.contacts_surface_root(store, config))
+
+    def note_write(self, root: Path, path: Path) -> None:
+        """Bring the index over *root* in step with a write of *path*.
+
+        An index not yet created has nothing stale to correct. *path* is named in
+        the index's own spelling of the root, so a later write or removal of the
+        same record finds the entry already there.
+        """
+        found = self._by_root.get(local.probe(root).resolved)
+        if found is None:
+            return
+        try:
+            path = found.contacts_root / Path(path).relative_to(root)
+        except ValueError:
+            pass
+        found.reindex(path)
 
 
 def _page_exists(path: Path, dry_run_pages: DryRunPageOverlay | None) -> bool:
@@ -1381,16 +1438,20 @@ def decide_verdict(
 # ---------------------------------------------------------------------------
 
 
-def _read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, Any], str]:
+def _read_surface_record(
+    surface_root: Path, uid: str, *, surface_indexes: SurfaceRecordIndexes | None = None
+) -> tuple[Path, dict[str, Any], str]:
     """Resolve *uid*'s record on the sensitivity-routed surface (athenaeum#872).
 
     Delegates to :func:`athenaeum.pii.read_surface_record`, the one reader the
     named-section writer (athenaeum#3179) shares; the name stays here because
-    the corrections path and its tests call it.
+    the corrections path and its tests call it. With *surface_indexes* the record
+    is found through the run's index over *surface_root* (athenaeum#3995).
     """
     from athenaeum import pii
 
-    return pii.read_surface_record(surface_root, uid)
+    index = surface_indexes.for_root(surface_root) if surface_indexes is not None else None
+    return pii.read_surface_record(surface_root, uid, index=index)
 
 
 def _write_surface_record(path: Path, record: dict[str, Any], *, body: str = "") -> None:
@@ -1553,12 +1614,15 @@ def process_correction_record(
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
+    surface_indexes: "SurfaceRecordIndexes | None" = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity (the tier-0 applier);
     see :func:`_process_correction_record` for the full contract. Never raises for a
     non-conformant record. The page is written only if it is still the version that was
     read: a page that changed is read again and the record re-decided (5 attempts), and
-    a page that never settles ends ``raised-tier`` (the §8 hand-off), never overwritten."""
+    a page that never settles ends ``raised-tier`` (the §8 hand-off), never overwritten.
+    A caller applying many records passes one *surface_indexes* for all of them
+    (athenaeum#3995)."""
     return _process_correction_record(
         raw_record,
         envelope,
@@ -1572,6 +1636,7 @@ def process_correction_record(
         ratified_source=ratified_source,
         attribution_context=attribution_context,
         replans=_REPLAN_ATTEMPTS,
+        surface_indexes=surface_indexes,
     )
 
 
@@ -1662,6 +1727,7 @@ def _process_correction_record(
     replans: int,
     batch_touches: "dict[Path, list[Any]] | None" = None,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
+    surface_indexes: SurfaceRecordIndexes | None = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
     applier. Never raises for a non-conformant record; every failure mode
@@ -1908,6 +1974,11 @@ def _process_correction_record(
         registry_entities=registry_entities,
         store=res.store,
         config=config,
+        excluded_index=(
+            surface_indexes.contacts(res.store, config)
+            if surface_indexes is not None and _is_email_handle_target(target)
+            else None
+        ),
         dry_run_pages=dry_run_pages,
     )
     if resolution.kind == "unresolvable":
@@ -1961,6 +2032,7 @@ def _process_correction_record(
             attribution_context=attribution_context,
             replans=replans - 1,
             batch_touches=batch_touches,
+            surface_indexes=surface_indexes,
         )
 
     if resolution.kind == "existing":
@@ -2206,7 +2278,9 @@ def _process_correction_record(
         surface_root = (
             available_adapters(config)[surface_targets[0]].resolve_root(knowledge_path)
         )
-        surface_path, surface_meta, surface_body = _read_surface_record(surface_root, uid)
+        surface_path, surface_meta, surface_body = _read_surface_record(
+            surface_root, uid, surface_indexes=surface_indexes
+        )
         read_meta = dict(surface_meta)
         read_meta.setdefault("uid", uid)
     else:
@@ -2474,7 +2548,7 @@ def _process_correction_record(
         root = target_root(name, config, knowledge_path)
         if op == "remove" and not _is_dir(root):
             raise FileNotFoundError(f"target root of {name!r} is not reachable")
-        path, meta, body = _read_surface_record(root, uid)
+        path, meta, body = _read_surface_record(root, uid, surface_indexes=surface_indexes)
         meta.setdefault("uid", uid)
         held = meta.get(write_field)
         listed = isinstance(held, list) and any(_value_key(v) == _value_key(value) for v in held)
@@ -2485,6 +2559,8 @@ def _process_correction_record(
         wrote = not in_step
         if wrote:
             _write_surface_record(path, _merge_into(meta), body=body)
+            if surface_indexes is not None:
+                surface_indexes.note_write(root, path)
         if usage_class is not None:
             _apply_usage_classification(
                 root, value, usage_class=usage_class, source=source, observed_at=observed_at
@@ -2566,13 +2642,19 @@ def _process_correction_record(
             def _write_target(name: str) -> None:
                 if name == surface_targets[0]:
                     assert surface_path is not None
+                    assert surface_root is not None
                     _write_surface_record(surface_path, merged_read, body=surface_body)
+                    if surface_indexes is not None:
+                        surface_indexes.note_write(surface_root, surface_path)
                 else:
                     _sync_secondary(name)
 
             apply_to_targets(surface_targets, _write_target)
         else:
             _write_surface_record(surface_path, merged_read, body=surface_body)
+            if surface_indexes is not None:
+                assert surface_root is not None
+                surface_indexes.note_write(surface_root, surface_path)
         if usage_class is not None:
             # athenaeum#872: the value is now listed on the surface record (the
             # write just above), so `classify_contact_value` can resolve it —
@@ -2697,8 +2779,9 @@ def find_correction_batches(raw_root: Path) -> list[tuple[Path, str, dict[str, A
     This is NOT a second discovery walk in the sense §3.1 forbids (a
     reserved subtree invisible to ordinary discovery) — it walks the SAME
     ordinary `raw/<source>/` tree discovery already covers, filtering for
-    the complementary shape. Returns ``(path, source, envelope)`` tuples
-    sorted by filename so batches apply FIFO across submitters (§10.2).
+    the complementary shape. Returns ``(path, source, envelope)`` tuples in
+    :func:`order_batches_by_source` order: oldest first within each source,
+    round-robin across sources (§10.2, athenaeum#3995).
     """
     candidates: list[tuple[Path, str, dict[str, Any]]] = []
     files = dir_view(raw_root).files
@@ -2719,8 +2802,33 @@ def find_correction_batches(raw_root: Path) -> list[tuple[Path, str, dict[str, A
             envelope = parse_batch_envelope(first_line)
             if envelope is not None:
                 candidates.append((raw_root / name, source, envelope))
-    candidates.sort(key=lambda c: c[0].name)
-    return candidates
+    return order_batches_by_source(candidates)
+
+
+_Batch = TypeVar("_Batch", bound=tuple[Any, ...])
+
+
+def order_batches_by_source(candidates: Iterable[_Batch]) -> list[_Batch]:
+    """Order batches so one source's backlog cannot starve another (athenaeum#3995).
+
+    Each item is ``(path, source, ...)``. Within a source, batches keep filename
+    order (oldest first), so one submitter's corrections still apply in the order
+    it wrote them. Across sources, the order is round-robin: every source's oldest
+    batch, then every source's second, and so on; within a round, the source whose
+    batch is older goes first. A source with one batch is therefore reached within
+    the first round, however many batches another source has queued.
+    """
+    queues: dict[str, list[_Batch]] = {}
+    for item in sorted(candidates, key=lambda c: (c[0].name, str(c[1]))):
+        queues.setdefault(str(item[1]), []).append(item)
+    ordered: list[_Batch] = []
+    depth = 0
+    while True:
+        round_ = [queue[depth] for queue in queues.values() if depth < len(queue)]
+        if not round_:
+            return ordered
+        ordered.extend(sorted(round_, key=lambda c: (c[0].name, str(c[1]))))
+        depth += 1
 
 
 def _line_correction_id(line: str) -> str:
@@ -2743,6 +2851,7 @@ def process_batch_file(
     dry_run_pages: DryRunPageOverlay | None = None,
     attribution_context: "AttributionContext | None" = None,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
+    surface_indexes: SurfaceRecordIndexes | None = None,
 ) -> BatchOutcome:
     """Process every correction record in one batch file.
 
@@ -2770,7 +2879,12 @@ def process_batch_file(
     them instead (same convention as ``registry_entities``/
     ``dry_run_pages`` above), which additionally avoids re-reading the
     per-deployment HMAC key file once per batch file.
-    Never built under ``dry_run`` (even when the caller passed ``None``):
+
+    ``surface_indexes`` (issue athenaeum#3995) follows the same convention: built
+    here when omitted, so every record in the file shares one scan of each
+    excluded surface; :func:`run_correction_phase` shares one across the run.
+
+    ``attribution_context`` is never built under ``dry_run`` (even when the caller passed ``None``):
     building it mints the per-deployment HMAC key file on first use, and
     calling the seam at all appends a log row as its own side effect
     (:func:`athenaeum.pii_attribution.check_contact_attribution`'s own "pure
@@ -2786,6 +2900,8 @@ def process_batch_file(
         registry_entities = load_registry(res.store)
     if dry_run_pages is None:
         dry_run_pages = {}
+    if surface_indexes is None:
+        surface_indexes = SurfaceRecordIndexes()
     if attribution_context is None and not dry_run:
         from athenaeum import pii_attribution
 
@@ -2846,6 +2962,7 @@ def process_batch_file(
                 # all appends a log row, and dry_run must write nothing.
                 attribution_context=attribution_context if not dry_run else None,
                 batch_touches=batch_touches,
+                surface_indexes=surface_indexes,
             )
         )
         for placed in results[n_before:]:
@@ -3651,6 +3768,7 @@ def retry_parked_corrections(
     applied_so_far: int,
     deadline_check: Callable[[], bool] | None = None,
     only_ids: set[str] | None = None,
+    surface_indexes: SurfaceRecordIndexes | None = None,
 ) -> tuple[dict[str, int], int]:
     """§8.2: re-resolve every parked record AFTER this run's ordinary batch
     loop. Returns ``(disposition_counts, newly_applied)`` for the caller to
@@ -3677,6 +3795,9 @@ def retry_parked_corrections(
       once the caller confirms the question was actually RECORDED (mirrors
       §5.4's ``escalations_recorded`` distinction) -- a rate-cap miss
       leaves the row parked for the next run rather than dropping it.
+
+    ``surface_indexes`` (athenaeum#3995): the run's shared surface indexes, so a
+    retry re-resolves its handle without a scan of the surface per row.
     """
     counts: dict[str, int] = {}
     store = load_parked_corrections(wiki_root)
@@ -3716,6 +3837,7 @@ def retry_parked_corrections(
             dry_run=False,
             dry_run_pages=dry_run_pages,
             attribution_context=attribution_context,
+            surface_indexes=surface_indexes,
         )
         # The parked row keeps the record's ORIGINAL ordinal in its batch, so
         # the ledger line and the note refer to it as the batch pass did. A row
@@ -4587,6 +4709,10 @@ def run_correction_phase(
     # batch file must be readable by a later record even if that record
     # lands in a DIFFERENT batch file processed later in this same run.
     dry_run_pages: DryRunPageOverlay = {}
+    # athenaeum#3995: one index per excluded surface for the whole run, so a
+    # record that resolves an email handle or reads a routed field's record pays
+    # no scan of the surface; built lazily, on the first such record.
+    surface_indexes = SurfaceRecordIndexes()
     applied_this_run = 0
 
     retry_days = resolve_corrections_retry_days(config)
@@ -4634,6 +4760,7 @@ def run_correction_phase(
             dry_run=dry_run,
             registry_entities=registry_entities,
             dry_run_pages=dry_run_pages,
+            surface_indexes=surface_indexes,
         )
         applied_this_run += sum(
             1 for r in outcome.results if r.disposition in ("applied", "routed-elsewhere")
@@ -4731,6 +4858,7 @@ def run_correction_phase(
             applied_so_far=applied_this_run,
             deadline_check=deadline_check,
             only_ids=parked_before_run,
+            surface_indexes=surface_indexes,
         )
         applied_this_run += retry_applied
         for k, v in retry_counts.items():

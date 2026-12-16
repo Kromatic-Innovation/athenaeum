@@ -1070,6 +1070,104 @@ def read_starvation_streaks(
 
 
 
+# ---------------------------------------------------------------------------
+# Correction-backlog growth streak (issue athenaeum#3995)
+# ---------------------------------------------------------------------------
+#
+# The field-correction phase carries over every batch it does not reach before
+# its runtime share runs out, and a backlog that grows a little every night was
+# silent: each night's summary line looked like any other. Same "no new state
+# file" shape as the starvation streak above: the correction phase records its
+# carried-over count on its own profile segment, the durable ledger copies it
+# verbatim, and the streak is read back from the trailing records.
+
+#: Profile segment the correction phase writes (``librarian._run_correction_phase``).
+CORRECTIONS_PHASE = "correction"
+
+#: Field on that segment: batches left for a later run.
+CORRECTIONS_CARRIED_FIELD = "carried_over"
+
+#: Field on that segment: batches processed this run.
+CORRECTIONS_PROCESSED_FIELD = "processed"
+
+#: Consecutive runs whose carried-over count grew before the WARNING fires.
+CORRECTIONS_BACKLOG_GROWTH_THRESHOLD = 3
+
+#: Stable, greppable WARNING prefix for the growing-backlog alarm.
+CORRECTIONS_BACKLOG_ALERT_PREFIX = "librarian-corrections-backlog-growing"
+
+
+def corrections_carried_in_record(record: dict[str, Any]) -> int | None:
+    """The correction phase's carried-over batch count in one ledger *record*.
+
+    ``None`` when the record has no correction segment (the phase found no
+    batches that run, or the record predates the field): such a run says nothing
+    about the backlog, so :func:`corrections_backlog_growth_streak` skips it.
+    """
+    phases = record.get("phases")
+    if not isinstance(phases, dict):
+        return None
+    segment = phases.get(CORRECTIONS_PHASE)
+    if not isinstance(segment, dict):
+        return None
+    carried = segment.get(CORRECTIONS_CARRIED_FIELD)
+    if isinstance(carried, bool) or not isinstance(carried, int):
+        return None
+    return carried
+
+
+def corrections_backlog_growth_streak(
+    carried_now: int, history: "list[dict[str, Any]]"
+) -> int:
+    """How many consecutive runs, ending with this one, the backlog GREW.
+
+    *history* is the ledger oldest-first, read BEFORE this run's record is
+    appended. This run counts when *carried_now* is above the last recorded
+    count; each earlier run counts while its count was above the one before it.
+    A run whose count did not grow ends the streak; a run with no correction
+    segment is skipped (see :func:`corrections_carried_in_record`).
+    """
+    prior = [
+        carried
+        for carried in (corrections_carried_in_record(rec) for rec in history)
+        if carried is not None
+    ]
+    streak = 0
+    current = carried_now
+    for previous in reversed(prior):
+        if current <= previous:
+            break
+        streak += 1
+        current = previous
+    return streak
+
+
+def read_corrections_backlog_growth_streak(
+    carried_now: int,
+    *,
+    cache_dir: Path | None = None,
+    ledger_path: Path | None = None,
+) -> int:
+    """:func:`corrections_backlog_growth_streak` against the durable ledger.
+
+    Best-effort, like every reader here: a missing or corrupt ledger reads as no
+    history (streak ``0``) and nothing raises into the run it observes.
+    """
+    if carried_now <= 0:
+        return 0
+    try:
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else default_run_summary_ledger_path(cache_dir)
+        )
+        history = read_run_summary_ledger(target)
+    except Exception as exc:  # noqa: BLE001 — observability must never raise
+        log.debug("run-summary: corrections backlog history read skipped: %s", exc)
+        return 0
+    return corrections_backlog_growth_streak(carried_now, history)
+
+
 def starvation_priority(history: "list[dict[str, Any]]") -> list[str]:
     """The next run's scheduling priority head: LONGEST-STARVED SOURCE FIRST.
 

@@ -673,6 +673,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The field-correction phase no longer falls further behind each night (athenaeum#3995). Resolving an `email` handle, and reading a routed field's contact record by uid, each scanned the whole contacts surface once per correction record, so a near-cap batch took minutes on a large store and every later batch was carried over. The phase now builds one index per surface for the run and keeps it in step with its own writes. Batches are also ordered round-robin across `raw/<source>/` folders (oldest first within each), so one source's backlog no longer delays the others, and a WARNING prefixed `librarian-corrections-backlog-growing` names a carried-over count that has grown on three consecutive runs.
 - The corrections stage now retries parked records after this run's fresh batches instead of before them. A parked email-handle retry scans the whole corpus, and run first it could use the stage's entire runtime share (`librarian.corrections.runtime_share`) on every run, so every new allowlisted batch was carried over and none applied. Batches already carried over need no manual step: they are picked up in order on the next runs, within `max_records_per_run` (athenaeum#3897).
 - The MCP `remember` tool no longer masks a failing value-routing import with
   `UnboundLocalError` (athenaeum#3878). The import of `SensitivityRoutingError`

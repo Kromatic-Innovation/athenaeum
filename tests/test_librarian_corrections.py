@@ -1322,3 +1322,84 @@ class TestFreshBatchesAreNotStarvedByParkedRetries:
             carried.append(ctx.corrections_summary["batches_carried_over"])
         assert carried == [2, 1, 0]
         assert not list((tmp_path / "raw").rglob("*.jsonl"))
+
+
+class TestCorrectionBacklogVisibility:
+    """athenaeum#3995: a backlog that grows run after run is warned about, not silent."""
+
+    _CONFIG = {
+        "librarian": {
+            "corrections": {
+                "fields": {"backlinks": {"shape": "list", "writers": ["graph-writer"]}},
+                "max_records_per_run": 1,
+            }
+        }
+    }
+
+    def _two_batches(self, tmp_path: Path) -> None:
+        _write_page(tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        raw = tmp_path / "raw" / "graph-writer"
+        raw.mkdir(parents=True)
+        for stamp, value in (("20261201T030000Z", "c1"), ("20261202T030000Z", "c2")):
+            batch_id = f"{stamp}-1a2b3c4d"
+            (raw / f"{batch_id}.jsonl").write_text(
+                _batch(
+                    {
+                        "record": "correction",
+                        "target": {"uid": "person-a"},
+                        "op": "add",
+                        "field": "backlinks",
+                        "value": value,
+                        "source": "script:graph-writer",
+                        "observed_at": "2026-12-01T03:00:00Z",
+                    },
+                    batch_id=batch_id,
+                )
+            )
+        _git_init(tmp_path)
+
+    @pytest.mark.parametrize("streak, warned", [(3, True), (2, False)])
+    def test_warns_once_the_growth_streak_reaches_the_threshold(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        streak: int,
+        warned: bool,
+    ) -> None:
+        from athenaeum.run_summary_log import CORRECTIONS_BACKLOG_ALERT_PREFIX
+
+        self._two_batches(tmp_path)
+        seen: list[int] = []
+
+        def _streak(carried: int) -> int:
+            seen.append(carried)
+            return streak
+
+        monkeypatch.setattr(librarian_mod, "read_corrections_backlog_growth_streak", _streak)
+        ctx = _make_ctx(tmp_path, self._CONFIG)
+        ctx.run_profile = []
+        with caplog.at_level("WARNING", logger="athenaeum.librarian"):
+            _run_correction_phase(ctx)
+
+        assert seen == [1]
+        assert ("correction", 0.0, {"reason": "completed", "processed": 1, "carried_over": 1}) in (
+            ctx.run_profile
+        )
+        alerts = [r for r in caplog.records if CORRECTIONS_BACKLOG_ALERT_PREFIX in r.getMessage()]
+        assert bool(alerts) is warned
+
+    def test_the_ledger_record_carries_the_counts_the_streak_reads(
+        self, tmp_path: Path
+    ) -> None:
+        from athenaeum.run_summary_log import (
+            build_run_summary_ledger_record,
+            corrections_carried_in_record,
+        )
+
+        self._two_batches(tmp_path)
+        ctx = _make_ctx(tmp_path, self._CONFIG)
+        ctx.run_profile = []
+        _run_correction_phase(ctx)
+        record = json.loads(json.dumps(build_run_summary_ledger_record(ctx.run_profile)))
+        assert corrections_carried_in_record(record) == 1
