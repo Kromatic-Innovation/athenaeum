@@ -150,7 +150,15 @@ def restore_page(
     try:
         restore_undo(opened, undo_id, cache_dir=cache_dir)
     except UndoError as exc:
-        days = window_days(wiki_arg if wiki_arg is res.store else knowledge_root_of(wiki_arg))
+        # A store whose own wiki is this one answers for its config; a path (or the old
+        # keyword) with no store open resolves to a temporary store rooted at the wiki, so
+        # the config is read from the knowledge root above it, as on develop.
+        days = window_days(
+            res.store
+            if wiki_arg is res.store
+            and res.store.directory("wiki") == res.store.directory().joinpath("wiki")
+            else knowledge_root_of(wiki_arg)
+        )
         raise FoldBodyAgedOut(
             f"the body of this folded page is no longer in the undo area ({exc}). "
             f"The undo window is {days} day(s) (librarian.undo_window_days); after it, "

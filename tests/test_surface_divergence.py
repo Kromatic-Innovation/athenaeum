@@ -319,6 +319,32 @@ class TestCli:
 
         assert rc == 0
 
+    def test_explicit_wiki_root_other_than_the_default_wiki_is_the_one_read(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        """A mark only in <root>/altwiki matches the excluded surface's mark: the explicit
+        --wiki-root is read, not <root>/wiki (which is empty)."""
+        contacts_root, alt = tmp_path / "contacts", tmp_path / "altwiki"
+        (tmp_path / "wiki").mkdir()
+        _dne_wiki_page(alt, marked=True)
+        _dne_contact_record(contacts_root, marked=True)
+
+        rc = main(
+            [
+                "surface-divergence",
+                "--field",
+                "do_not_email",
+                "--path",
+                str(tmp_path),
+                "--wiki-root",
+                str(alt),
+                "--contacts-root",
+                str(contacts_root),
+            ]
+        )
+
+        assert rc == 0
+
     def test_do_not_email_excluded_only_mark_exits_nonzero(self, tmp_path: Path, capsys) -> None:
         """The real divergence: the excluded surface newly carries the field."""
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"

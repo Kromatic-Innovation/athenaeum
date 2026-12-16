@@ -99,9 +99,11 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     contacts_root = args.contacts_root or contacts_surface_root(knowledge_root, config)
 
-    # athenaeum#3919: the wiki is read through the root's store, not a path (the wiki root is
-    # refused above unless it is the store's own).
-    report = spec.compute(facade_for(knowledge_root, config), contacts_root, None)
+    # athenaeum#3919: the default wiki is read through the root's store. An explicit
+    # --wiki-root (inside the root, but not necessarily <root>/wiki) is passed as the path it
+    # names, as before.
+    wiki = args.wiki_root if args.wiki_root is not None else facade_for(knowledge_root, config)
+    report = spec.compute(wiki, contacts_root, None)
 
     if args.json:
         # athenaeum#1111: "diverged" is overridden to track exceeds_allowance

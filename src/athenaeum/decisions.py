@@ -1652,7 +1652,15 @@ def collect_unframed_decisions(
         # per-store queues of every store on which the owner holds ``answer``
         # (a store without it contributes nothing). Owner-only like the
         # proposal types above: a restricted caller sees no store's queue.
-        decisions += _store_decisions(res.store if wiki_arg is res.store else knowledge_root)
+        # A store whose own wiki is this one is passed on. A wiki path (or the old keyword)
+        # with no store open resolves to a temporary store rooted at the wiki directory, which
+        # would read the config and the mounted stores from there, so the knowledge root stays
+        # the path as on develop (athenaeum#3919).
+        resolved_store: storage.StorageFacade = res.store
+        owns_wiki = wiki_root == resolved_store.directory().joinpath("wiki")
+        decisions += _store_decisions(
+            resolved_store if owns_wiki and wiki_arg is resolved_store else knowledge_root
+        )
     return decisions
 
 

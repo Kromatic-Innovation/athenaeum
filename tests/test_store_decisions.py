@@ -49,10 +49,7 @@ def _page(root: Path, uid: str, title: str, desc: str) -> Path:
     return path
 
 
-@pytest.fixture
-def kr(tmp_path: Path) -> Iterator[Path]:
-    """Knowledge root with three declared surfaces: alpha (answer), bravo (answer), charlie."""
-    root = tmp_path / "knowledge"
+def _build_root(root: Path) -> None:
     (root / "wiki").mkdir(parents=True)
     surfaces = {}
     for name in ("alpha", "bravo", "charlie"):
@@ -66,6 +63,13 @@ def kr(tmp_path: Path) -> Iterator[Path]:
     _declare(root / "bravo", BRAVO, _roles(["read", "compile", "answer"]))
     # The owner holds read and compile but NOT answer on charlie.
     _declare(root / "charlie", CHARLIE, _roles(["read", "compile"]))
+
+
+@pytest.fixture
+def kr(tmp_path: Path) -> Iterator[Path]:
+    """Knowledge root with three declared surfaces: alpha (answer), bravo (answer), charlie."""
+    root = tmp_path / "knowledge"
+    _build_root(root)
     # The queues are store content of the knowledge root: the tests file and read them
     # the way the commands do, under its open store (athenaeum#3646).
     with sd.open_store_scope(root):
@@ -215,6 +219,27 @@ def test_listing_spans_personal_and_answerable_stores_and_names_each_store(
     store_items = [i for i in items if i["type"] == "store-decision"]
     assert [i["summary"] for i in store_items] == ["alpha q", "bravo q"]
     assert [i["store_id"] for i in items if i["type"] != "store-decision"] == ["personal"]
+
+
+def test_listing_by_wiki_path_with_no_store_open_still_includes_the_mounted_stores_items(
+    tmp_path: Path,
+) -> None:
+    """The path form (the wiki directory, no store open) reads the config and the mounted
+    stores from the knowledge root above it, not from the wiki directory (athenaeum#3919)."""
+    root = tmp_path / "knowledge"
+    _build_root(root)
+    with sd.open_store_scope(root):
+        file_decision(
+            storage.facade_for(root),
+            store_id=ALPHA,
+            question="alpha q",
+            created_at="2026-01-01T00:00:00Z",
+        )
+    for items in (
+        list_pending_decisions(root / "wiki"),
+        list_pending_decisions(wiki_root=root / "wiki"),
+    ):
+        assert [i["summary"] for i in items if i["type"] == "store-decision"] == ["alpha q"]
 
 
 def test_store_without_answer_contributes_no_items(kr: Path, kstore: Any) -> None:
