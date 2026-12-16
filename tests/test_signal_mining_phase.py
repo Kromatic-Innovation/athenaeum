@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from athenaeum.dimension_proposals import read_dimension_proposals_ledger
 from athenaeum.librarian import RunContext, _run_signal_mining_phase
@@ -31,7 +32,7 @@ def _basis() -> Basis:
 
 
 def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
-    knowledge_root = overrides.pop("knowledge_root", tmp_path / "knowledge")
+    knowledge_root = overrides.pop("knowledge_root", tmp_path)
     wiki_root = overrides.pop("wiki_root", knowledge_root / "wiki")
     raw_root = overrides.pop("raw_root", knowledge_root / "raw")
     wiki_root.mkdir(parents=True, exist_ok=True)
@@ -65,7 +66,7 @@ def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
     return ctx
 
 
-def _seed_underdetermined(wiki_root: Path, *, id_a: str, id_b: str, missing: list[str]) -> None:
+def _seed_underdetermined(store: Any, *, id_a: str, id_b: str, missing: list[str]) -> None:
     entry = build_verdict_entry(
         id_a,
         id_b,
@@ -75,8 +76,8 @@ def _seed_underdetermined(wiki_root: Path, *, id_a: str, id_b: str, missing: lis
         at="2026-09-01",
         decided_by="comparator",
     )
-    with RunLock(wiki_root.parent) as lock:
-        append_verdict(wiki_root, entry, lock=lock)
+    with RunLock(store.directory()) as lock:
+        append_verdict(store, entry, lock=lock)
 
 
 def _signal_mining_config(*, enabled: bool, dry_run: bool | None = None) -> dict:
@@ -107,32 +108,30 @@ class TestMasterGate:
 class TestDimensionProposalsOwnSwitch:
     """athenaeum#3647: dimension proposals have their own enabled/dry_run."""
 
-    def test_own_switch_off_drafts_nothing(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
+    def test_own_switch_off_drafts_nothing(self, tmp_path: Path, store: Any) -> None:
         config = _signal_mining_config(enabled=True, dry_run=False)
         config["librarian"]["dimension_proposals"] = {"enabled": False, "dry_run": False}
         ctx = _make_ctx(tmp_path, config=config)
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
         assert ctx.signal_mining_summary is None
-        assert read_dimension_proposals_ledger(wiki_root) == []
-        assert not (wiki_root / "_dimension_proposals.jsonl").exists()
+        assert read_dimension_proposals_ledger(store) == []
+        assert not (tmp_path / "wiki" / "_dimension_proposals.jsonl").exists()
 
-    def test_own_switch_defaults_off(self, tmp_path: Path) -> None:
+    def test_own_switch_defaults_off(self, tmp_path: Path, store: Any) -> None:
         config = {"librarian": {"signal_mining": {"enabled": True, "dry_run": False}}}
         ctx = _make_ctx(tmp_path, config=config)
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
         _run_signal_mining_phase(ctx)
         assert ctx.signal_mining_summary is None
 
-    def test_own_dry_run_lists_but_does_not_write(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
+    def test_own_dry_run_lists_but_does_not_write(self, tmp_path: Path, store: Any) -> None:
         config = _signal_mining_config(enabled=True, dry_run=False)
         config["librarian"]["dimension_proposals"] = {"enabled": True, "dry_run": True}
         ctx = _make_ctx(tmp_path, config=config)
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
@@ -140,27 +139,25 @@ class TestDimensionProposalsOwnSwitch:
         assert ctx.signal_mining_summary["dry_run"] is True
         assert ctx.signal_mining_summary["drafted_ids"]
         assert ctx.signal_mining_summary["proposed"] == 0
-        assert read_dimension_proposals_ledger(wiki_root) == []
+        assert read_dimension_proposals_ledger(store) == []
 
     def test_signal_mining_off_runs_nothing_even_with_own_switch_on(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
         config = _signal_mining_config(enabled=False, dry_run=False)
         ctx = _make_ctx(tmp_path, config=config)
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
         assert ctx.signal_mining_summary is None
-        assert read_dimension_proposals_ledger(wiki_root) == []
+        assert read_dimension_proposals_ledger(store) == []
 
 
 class TestDryRunDefault:
-    def test_enabled_dry_run_lists_without_queueing(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
+    def test_enabled_dry_run_lists_without_queueing(self, tmp_path: Path, store: Any) -> None:
         ctx = _make_ctx(tmp_path, config=_signal_mining_config(enabled=True))
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
@@ -169,35 +166,33 @@ class TestDryRunDefault:
         assert ctx.signal_mining_summary["drafted_ids"]
         assert ctx.signal_mining_summary["proposed"] == 0
         # Dry-run must make no persistence call at all.
-        assert read_dimension_proposals_ledger(wiki_root) == []
+        assert read_dimension_proposals_ledger(store) == []
 
 
 class TestLiveQueueing:
-    def test_enabled_live_queues_proposals(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
+    def test_enabled_live_queues_proposals(self, tmp_path: Path, store: Any) -> None:
         ctx = _make_ctx(tmp_path, config=_signal_mining_config(enabled=True, dry_run=False))
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
         assert ctx.signal_mining_summary["dry_run"] is False
         assert ctx.signal_mining_summary["proposed"] == 1
-        records = read_dimension_proposals_ledger(wiki_root)
+        records = read_dimension_proposals_ledger(store)
         assert len(records) == 1
         assert records[0]["name"] == "jurisdiction"
 
     def test_global_run_dry_run_forces_dry_run_even_if_knob_says_false(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
         ctx = _make_ctx(
             tmp_path,
             config=_signal_mining_config(enabled=True, dry_run=False),
             dry_run=True,
         )
-        _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
+        _seed_underdetermined(store, id_a="a1", id_b="b1", missing=["jurisdiction"])
 
         _run_signal_mining_phase(ctx)
 
         assert ctx.signal_mining_summary["dry_run"] is True
-        assert read_dimension_proposals_ledger(wiki_root) == []
+        assert read_dimension_proposals_ledger(store) == []

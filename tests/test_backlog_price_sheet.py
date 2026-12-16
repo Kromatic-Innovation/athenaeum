@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -86,78 +87,84 @@ class TestSensitivityTable:
 
 
 class TestBuildPriceSheet:
-    def test_recounts_backlog_from_raw_tree(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_recounts_backlog_from_raw_tree(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 7)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.backlog_count == 7
 
     def test_calls_and_tokens_per_file_come_from_ledger_when_present(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        root = tmp_path / "knowledge"
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 2)
         _write_ledger(
             [_ledger_record(files_processed=2, api_calls=40, input_tokens=2000, output_tokens=200)],
         )
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.calls_per_file == 20.0
         assert result.calls_per_file_source == "ledger"
         assert result.avg_input_tokens_per_file == 1000.0
         assert result.tokens_source == "ledger"
 
-    def test_falls_back_honestly_when_no_ledger_history(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_falls_back_honestly_when_no_ledger_history(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 1)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.calls_per_file is None
         assert "none" in result.calls_per_file_source
         assert "NOT a measured figure" in result.tokens_source
         assert result.avg_input_tokens_per_file == bps.DEFAULT_AVG_INPUT_TOKENS_PER_FILE
 
-    def test_wall_clock_is_n_a_without_a_summary_log(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_wall_clock_is_n_a_without_a_summary_log(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 1)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.wall_clock_per_file_seconds is None
         assert result.wall_clock_without_prefilter_seconds is None
 
-    def test_wall_clock_derived_from_summary_log_when_given(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_wall_clock_derived_from_summary_log_when_given(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 10)
         log_text = "librarian-run-summary total_secs=100 | entity secs=100 files=5"
         records = parse_run_summary_text(log_text)
         result = bps.build_price_sheet(
-            root, summary_log_records=records
+            store, summary_log_records=records
         )
         assert result.wall_clock_per_file_seconds == 20.0
         assert result.wall_clock_without_prefilter_seconds == 200.0  # 20 * 10 files
         assert result.wall_clock_source == "run-summary log (entity phase)"
 
     def test_prefilter_column_is_n_a_without_operator_supplied_fraction(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        root = tmp_path / "knowledge"
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 3)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.prefilter_excluded_fraction is None
         assert result.cost_with_prefilter_usd is None
 
-    def test_prefilter_column_computed_when_fraction_supplied(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_prefilter_column_computed_when_fraction_supplied(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 100)
         result = bps.build_price_sheet(
-            root, prefilter_excluded_fraction=0.5
+            store, prefilter_excluded_fraction=0.5
         )
         assert result.cost_with_prefilter_usd is not None
         assert result.cost_with_prefilter_usd == pytest.approx(
             result.cost_without_prefilter_usd * 0.5, rel=0.01
         )
 
-    def test_render_includes_both_narrative_notes_and_the_table(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_render_includes_both_narrative_notes_and_the_table(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 5)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         text = bps.render_snapshot_entry(result)
         assert "QUEUE CAPACITY" in text
         assert "Triage valve" in text
@@ -166,17 +173,17 @@ class TestBuildPriceSheet:
 
 
 class TestWriteSnapshot:
-    def test_refuses_on_empty_backlog(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_refuses_on_empty_backlog(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         with pytest.raises(ValueError, match="backlog_count=0"):
             bps.write_snapshot(result, docs_path=tmp_path / "measurements.md")
 
-    def test_writes_snapshot(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_writes_snapshot(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 4)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         docs_path = tmp_path / "docs" / "measurements.md"
         bps.write_snapshot(result, docs_path=docs_path)
         text = docs_path.read_text(encoding="utf-8")
@@ -189,20 +196,22 @@ class TestOperatorSuppliedOverrides:
     wall-clock/file must be explicitly overridable, defaulting to the
     existing derived path with unchanged provenance when omitted."""
 
-    def test_omitting_overrides_preserves_the_derived_path(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_omitting_overrides_preserves_the_derived_path(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 5)
-        result = bps.build_price_sheet(root)
+        result = bps.build_price_sheet(store)
         assert result.backlog_count == 5
         assert result.backlog_count_source == "re-counted, not copied"
         assert result.calls_per_file is None
         assert "none" in result.calls_per_file_source
         assert result.wall_clock_per_file_seconds is None
 
-    def test_backlog_count_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_backlog_count_override_takes_effect(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 5)
-        result = bps.build_price_sheet(root, backlog_count=9999)
+        result = bps.build_price_sheet(store, backlog_count=9999)
         assert result.backlog_count == 9999
         assert result.backlog_count_source == "operator-supplied"
         # Sensitivity table and cost are computed against the override, not
@@ -210,26 +219,28 @@ class TestOperatorSuppliedOverrides:
         rate = result.sensitivity[0].rate_per_100
         assert result.sensitivity[0].decisions == round(9999 * rate / 100)
 
-    def test_calls_per_file_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_calls_per_file_override_takes_effect(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 1)
-        result = bps.build_price_sheet(root, calls_per_file=42.5)
+        result = bps.build_price_sheet(store, calls_per_file=42.5)
         assert result.calls_per_file == 42.5
         assert result.calls_per_file_source == "operator-supplied"
 
-    def test_wall_clock_per_file_seconds_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_wall_clock_per_file_seconds_override_takes_effect(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 4)
-        result = bps.build_price_sheet(root, wall_clock_per_file_seconds=12.0)
+        result = bps.build_price_sheet(store, wall_clock_per_file_seconds=12.0)
         assert result.wall_clock_per_file_seconds == 12.0
         assert result.wall_clock_source == "operator-supplied"
         assert result.wall_clock_without_prefilter_seconds == 48.0  # 12.0 * 4 files
 
-    def test_override_provenance_visible_in_json_dict(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_override_provenance_visible_in_json_dict(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 2)
         result = bps.build_price_sheet(
-            root,
+            store,
             backlog_count=10,
             calls_per_file=1.0,
             wall_clock_per_file_seconds=2.0,
@@ -239,10 +250,12 @@ class TestOperatorSuppliedOverrides:
         assert payload["calls_per_file_source"] == "operator-supplied"
         assert payload["wall_clock_source"] == "operator-supplied"
 
-    def test_override_provenance_visible_in_rendered_snapshot(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_override_provenance_visible_in_rendered_snapshot(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 2)
-        result = bps.build_price_sheet(root, backlog_count=10)
+        result = bps.build_price_sheet(store, backlog_count=10)
         text = bps.render_snapshot_entry(result)
         assert "raw_backlog_count: 10 (operator-supplied)" in text
 
@@ -260,18 +273,20 @@ class TestPriceTableInvariant:
     restores the default table after this test.
     """
 
-    def test_price_sheet_cost_moves_with_the_active_rate_table(self, tmp_path: Path) -> None:
+    def test_price_sheet_cost_moves_with_the_active_rate_table(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         from athenaeum.models import configure_model_rates
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         _write_raw_files(root / "raw", "source-a", 10)
-        baseline = bps.build_price_sheet(root)
+        baseline = bps.build_price_sheet(store)
 
         configure_model_rates({baseline.write_model: (2.0, 2.0)})
-        at_2 = bps.build_price_sheet(root)
+        at_2 = bps.build_price_sheet(store)
 
         configure_model_rates({baseline.write_model: (4.0, 4.0)})
-        at_4 = bps.build_price_sheet(root)
+        at_4 = bps.build_price_sheet(store)
 
         assert at_2.cost_without_prefilter_usd != baseline.cost_without_prefilter_usd
         assert at_4.cost_without_prefilter_usd == pytest.approx(

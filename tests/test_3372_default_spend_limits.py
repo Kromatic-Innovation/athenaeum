@@ -278,10 +278,10 @@ class TestDoctorAndStatus:
         assert "per-run: $10.00 (default value" in result.detail
         assert "per-day: $20.00 (default value" in result.detail
 
-    def test_status_shows_the_limits(self, tmp_path: Path) -> None:
-        (tmp_path / "wiki").mkdir()
-        (tmp_path / "raw").mkdir()
-        out = format_status(status(tmp_path))
+    def test_status_shows_the_limits(self, tmp_path: Path, store) -> None:
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        (tmp_path / "raw").mkdir(exist_ok=True)
+        out = format_status(status(store))
         assert "Spend limit, per run: $10.00 (default)" in out
         assert "Spend limit, per day: $20.00 (default)" in out
 
@@ -383,11 +383,14 @@ class TestDrain:
         from athenaeum import drain
 
         ledger = _ledger_with_spend_today(tmp_path / "ledger.jsonl", 25.0)
+        # A knowledge root of its own: the cache directory (``tmp_path``) may not share a
+        # directory with the store the stop note looks the in-flight reservations up in.
+        kr = tmp_path / "knowledge"
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
             rc = drain.run_drain(
-                knowledge_root=tmp_path,
-                raw_root=tmp_path / "raw",
-                wiki_root=tmp_path / "wiki",
+                knowledge_root=kr,
+                raw_root=kr / "raw",
+                wiki_root=kr / "wiki",
                 max_usd=1000.0,
                 max_files=None,
                 config={},
@@ -425,7 +428,7 @@ class TestDrain:
 
 class TestProviderQualifier:
     def test_non_metered_global_provider_keeps_the_value_and_adds_a_qualifier(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER")
         config = {"llm": {"provider": "claude-cli"}}
@@ -440,9 +443,9 @@ class TestProviderQualifier:
         (tmp_path / "athenaeum.yaml").write_text(
             "llm:\n  provider: claude-cli\n", encoding="utf-8"
         )
-        (tmp_path / "wiki").mkdir()
-        (tmp_path / "raw").mkdir()
-        out = format_status(status(tmp_path))
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        (tmp_path / "raw").mkdir(exist_ok=True)
+        out = format_status(status(store))
         assert f"Spend limit, per run: $10.00 (default; {qualifier})" in out
         assert "not applicable" not in out
 

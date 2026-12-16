@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.coordinate_coverage import (
     NO_TYPE_BUCKET,
@@ -26,7 +27,7 @@ def _page(root: Path, name: str, frontmatter: str, body: str = "Body.\n") -> Pat
 
 
 class TestMeasureCoordinateCoverage:
-    def test_reproduces_hand_computed_per_type_counts(self, tmp_path: Path) -> None:
+    def test_reproduces_hand_computed_per_type_counts(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
 
         # concept: three pages -- real subject, undeterminable, absent.
@@ -64,7 +65,7 @@ class TestMeasureCoordinateCoverage:
         # excluded/ subdirectory: never entered.
         _page(wiki, "excluded/e1.md", "uid: 'e1'\ntype: concept\nname: Excluded")
 
-        report = measure_coordinate_coverage(wiki)
+        report = measure_coordinate_coverage(store)
 
         concept = report.by_type["concept"]
         assert concept.pages == 3
@@ -90,17 +91,17 @@ class TestMeasureCoordinateCoverage:
         assert totals.subject_real == 1
         assert totals.subject_undeterminable == 1
 
-    def test_json_output_has_no_page_names_or_uids(self, tmp_path: Path) -> None:
+    def test_json_output_has_no_page_names_or_uids(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         _page(wiki, "c1.md", "uid: 'c1'\ntype: concept\nname: Alpha Secret Name")
 
-        report = measure_coordinate_coverage(wiki)
+        report = measure_coordinate_coverage(store)
         payload = json.dumps(report.to_dict())
         assert "c1" not in payload
         assert "Alpha Secret Name" not in payload
 
-    def test_empty_wiki_root_returns_empty_report(self, tmp_path: Path) -> None:
-        report = measure_coordinate_coverage(tmp_path / "does-not-exist")
+    def test_empty_wiki_root_returns_empty_report(self, tmp_path: Path, store: Any) -> None:
+        report = measure_coordinate_coverage(store)
         assert report.by_type == {}
         assert report.no_frontmatter == 0
 
@@ -124,9 +125,11 @@ class TestSubjectRelationCountsFromReport:
             "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
         )
 
-    def test_hand_computed_equal_unknown_disjoint_counts(self, tmp_path: Path) -> None:
+    def test_hand_computed_equal_unknown_disjoint_counts(
+        self, tmp_path: Path, store: Any, tmp_path_factory
+    ) -> None:
         wiki = self._wiki(tmp_path)
-        report_path = tmp_path / "report.jsonl"
+        report_path = tmp_path_factory.mktemp("report") / "report.jsonl"  # outside the store
 
         decisions = [
             # u1 (subject-A) vs u2 (subject-A) -> EQUAL.
@@ -165,16 +168,18 @@ class TestSubjectRelationCountsFromReport:
         ]
         self._write_report(report_path, decisions)
 
-        counts = subject_relation_counts_from_report(wiki, report_path)
+        counts = subject_relation_counts_from_report(store, report_path)
         assert counts == {Relation.EQUAL: 1, Relation.UNKNOWN: 2, Relation.DISJOINT: 0}
 
-    def test_disjoint_is_always_zero_without_ratification(self, tmp_path: Path) -> None:
+    def test_disjoint_is_always_zero_without_ratification(
+        self, tmp_path: Path, store: Any, tmp_path_factory
+    ) -> None:
         # Two DIFFERENT real subject ids -- still UNKNOWN, never DISJOINT,
         # because gate1_separator_relations is never called with
         # subject_ratified=True here (ratification wiring is out of scope
         # for this issue).
         wiki = self._wiki(tmp_path)
-        report_path = tmp_path / "report.jsonl"
+        report_path = tmp_path_factory.mktemp("report") / "report.jsonl"  # outside the store
         decisions = [
             PageDecision(
                 uid="u1",
@@ -187,13 +192,15 @@ class TestSubjectRelationCountsFromReport:
             ),
         ]
         self._write_report(report_path, decisions)
-        counts = subject_relation_counts_from_report(wiki, report_path)
+        counts = subject_relation_counts_from_report(store, report_path)
         assert counts[Relation.DISJOINT] == 0
         assert counts[Relation.UNKNOWN] == 1
 
-    def test_unresolvable_uid_is_silently_skipped(self, tmp_path: Path) -> None:
+    def test_unresolvable_uid_is_silently_skipped(
+        self, tmp_path: Path, store: Any, tmp_path_factory
+    ) -> None:
         wiki = self._wiki(tmp_path)
-        report_path = tmp_path / "report.jsonl"
+        report_path = tmp_path_factory.mktemp("report") / "report.jsonl"  # outside the store
         decisions = [
             PageDecision(
                 uid="u1",
@@ -206,7 +213,7 @@ class TestSubjectRelationCountsFromReport:
             ),
         ]
         self._write_report(report_path, decisions)
-        counts = subject_relation_counts_from_report(wiki, report_path)
+        counts = subject_relation_counts_from_report(store, report_path)
         assert counts == {Relation.EQUAL: 0, Relation.UNKNOWN: 0, Relation.DISJOINT: 0}
 
 
@@ -218,8 +225,8 @@ class TestSubjectRelationCountsFromClusters:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"---\n{frontmatter}\n---\nBody.\n", encoding="utf-8")
 
-    def test_hand_computed_counts_over_one_cluster(self, tmp_path: Path) -> None:
-        knowledge = tmp_path / "knowledge"
+    def test_hand_computed_counts_over_one_cluster(self, tmp_path: Path, store: Any) -> None:
+        knowledge = tmp_path
         self._write_cluster_member(
             knowledge, "m1.md", "type: auto-memory\nname: M1\nsubject: subject-A"
         )
@@ -241,14 +248,14 @@ class TestSubjectRelationCountsFromClusters:
             encoding="utf-8",
         )
 
-        counts = subject_relation_counts_from_clusters(knowledge, clusters_path)
+        counts = subject_relation_counts_from_clusters(store, clusters_path)
         # Pairs: (m1,m2) EQUAL; (m1,m3) UNKNOWN; (m2,m3) UNKNOWN.
         assert counts == {Relation.EQUAL: 1, Relation.UNKNOWN: 2, Relation.DISJOINT: 0}
 
     def test_defaults_to_newest_rotation_by_lexicographic_timestamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        knowledge = tmp_path / "knowledge"
+        knowledge = tmp_path
         raw = knowledge / "raw"
         raw.mkdir(parents=True)
         (raw / "_librarian-clusters-20260101T000000Z.jsonl").write_text(
@@ -259,11 +266,10 @@ class TestSubjectRelationCountsFromClusters:
             json.dumps({"cluster_id": "new", "member_paths": []}) + "\n", encoding="utf-8"
         )
 
-        assert newest_clusters_file(knowledge) == newest
+        assert newest_clusters_file(store) == newest
 
-    def test_no_clusters_file_returns_zero_counts(self, tmp_path: Path) -> None:
-        knowledge = tmp_path / "knowledge"
-        counts = subject_relation_counts_from_clusters(knowledge)
+    def test_no_clusters_file_returns_zero_counts(self, tmp_path: Path, store: Any) -> None:
+        counts = subject_relation_counts_from_clusters(store)
         assert counts == {Relation.EQUAL: 0, Relation.UNKNOWN: 0, Relation.DISJOINT: 0}
 
 
@@ -272,8 +278,8 @@ class TestRawMemberSubjectCoverageFromClusters:
     undeterminable / absent), same counting rule as the per-type coverage
     above, over a fixture clusters file."""
 
-    def test_present_undeterminable_absent_split(self, tmp_path: Path) -> None:
-        knowledge = tmp_path / "knowledge"
+    def test_present_undeterminable_absent_split(self, tmp_path: Path, store: Any) -> None:
+        knowledge = tmp_path
         raw_dir = knowledge / "raw" / "auto-memory" / "scope-a"
         raw_dir.mkdir(parents=True)
         (raw_dir / "feedback_one.md").write_text(
@@ -303,10 +309,9 @@ class TestRawMemberSubjectCoverageFromClusters:
             encoding="utf-8",
         )
 
-        counts = raw_member_subject_coverage_from_clusters(knowledge, clusters_path)
+        counts = raw_member_subject_coverage_from_clusters(store, clusters_path)
         assert counts == {"present": 1, "undeterminable": 1, "absent": 1}
 
-    def test_no_clusters_file_returns_zero_counts(self, tmp_path: Path) -> None:
-        knowledge = tmp_path / "knowledge"
-        counts = raw_member_subject_coverage_from_clusters(knowledge)
+    def test_no_clusters_file_returns_zero_counts(self, tmp_path: Path, store: Any) -> None:
+        counts = raw_member_subject_coverage_from_clusters(store)
         assert counts == {"present": 0, "undeterminable": 0, "absent": 0}

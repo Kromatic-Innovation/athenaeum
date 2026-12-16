@@ -70,6 +70,7 @@ import sys
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 
 
@@ -163,7 +164,7 @@ def cmd_shadow_linkage(args: argparse.Namespace) -> int:
     from athenaeum import shadow_linkage
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    result = shadow_linkage.run_shadow_linkage(knowledge_root)
+    result = shadow_linkage.run_shadow_linkage(facade_for(knowledge_root))
 
     docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     written = False
@@ -204,7 +205,7 @@ def cmd_backlog_price(args: argparse.Namespace) -> int:
     summary_records = _read_summary_log(args.summary_log)
 
     result = backlog_price_sheet.build_price_sheet(
-        knowledge_root,
+        facade_for(knowledge_root),
         cache_dir=args.cache_dir,
         summary_log_records=summary_records,
         prefilter_excluded_fraction=args.prefilter_excluded_fraction,
@@ -277,7 +278,7 @@ def cmd_ordinary_night(args: argparse.Namespace) -> int:
     )
 
     result = ont.build_ordinary_night_table(
-        knowledge_root,
+        facade_for(knowledge_root),
         cache_dir=args.cache_dir,
         summary_log_records=summary_records,
         amortized=amortized,
@@ -419,13 +420,13 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    wiki_root = knowledge_root / "wiki"
+    store = facade_for(knowledge_root)
 
-    report = measure_coordinate_coverage(wiki_root)
+    report = measure_coordinate_coverage(store)
 
     if args.pairs_from_report is not None:
         report.pair_relation_counts = subject_relation_counts_from_report(
-            wiki_root, _local_storage.probe(args.pairs_from_report.expanduser()).resolved
+            store, _local_storage.probe(args.pairs_from_report.expanduser()).resolved
         )
 
     if args.clusters is not False:
@@ -435,12 +436,12 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
             else None
         )
         report.cluster_relation_counts = subject_relation_counts_from_clusters(
-            knowledge_root, clusters_path
+            store, clusters_path
         )
         # Issue athenaeum#1946 AC1: raw-member subject coverage (present/
         # undeterminable/absent), the same --clusters flag.
         report.raw_member_subject_coverage = raw_member_subject_coverage_from_clusters(
-            knowledge_root, clusters_path
+            store, clusters_path
         )
 
     if args.json:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,8 +36,8 @@ def _write_ledger(records: list[dict]) -> None:
 
 
 class TestMeasureFilesPerDay:
-    def test_counts_only_files_in_window(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_counts_only_files_in_window(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         # 3 files within the last 3 days, 1 file 30 days old (outside a 14d window).
         _write_raw_file_at(root / "raw", "s", now - timedelta(days=1), 1)
@@ -44,24 +45,24 @@ class TestMeasureFilesPerDay:
         _write_raw_file_at(root / "raw", "s", now - timedelta(days=3), 3)
         _write_raw_file_at(root / "raw", "s", now - timedelta(days=30), 4)
 
-        rate, count = ont.measure_files_per_day(root, window_days=14, now=now)
+        rate, count = ont.measure_files_per_day(store, window_days=14, now=now)
         assert count == 3
         assert rate == pytest.approx(3 / 14)
 
-    def test_unparseable_timestamps_are_excluded(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_unparseable_timestamps_are_excluded(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         src = root / "raw" / "s"
         src.mkdir(parents=True)
         (src / "not-a-timestamped-file.md").write_text("x")
-        rate, count = ont.measure_files_per_day(root, window_days=14)
+        rate, count = ont.measure_files_per_day(store, window_days=14)
         assert count == 0
         assert rate == 0.0
 
-    def test_zero_window_days_is_zero_rate(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_zero_window_days_is_zero_rate(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         _write_raw_file_at(root / "raw", "s", now, 1)
-        rate, count = ont.measure_files_per_day(root, window_days=0, now=now)
+        rate, count = ont.measure_files_per_day(store, window_days=0, now=now)
         assert rate == 0.0
 
 
@@ -136,16 +137,16 @@ class TestAmortizedLoadAssumptions:
 
 
 class TestBuildOrdinaryNightTable:
-    def test_indeterminate_without_ledger_or_log(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_indeterminate_without_ledger_or_log(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root)
+        result = ont.build_ordinary_night_table(store)
         assert result.verdict == "indeterminate"
         assert result.nightly_call_budget == 800  # DEFAULT_MAX_API_CALLS
         assert result.nightly_window_seconds == 3600  # DEFAULT_MAX_RUNTIME
 
-    def test_closes_with_light_measured_load(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_closes_with_light_measured_load(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         for i in range(2):
             _write_raw_file_at(root / "raw", "s", now - timedelta(days=1), i)
@@ -169,7 +170,7 @@ class TestBuildOrdinaryNightTable:
             "librarian-run-summary total_secs=10 | entity secs=10 files=2"
         )
         result = ont.build_ordinary_night_table(
-            root,
+            store,
             summary_log_records=log_records,
             intake_window_days=14,
             now=now,
@@ -178,8 +179,8 @@ class TestBuildOrdinaryNightTable:
         assert result.wall_clock_per_file_seconds == 5.0
         assert result.verdict == "closes"
 
-    def test_does_not_close_with_heavy_amortized_load(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_does_not_close_with_heavy_amortized_load(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         for i in range(2):
             _write_raw_file_at(root / "raw", "s", now - timedelta(days=1), i)
@@ -207,37 +208,37 @@ class TestBuildOrdinaryNightTable:
             comparator_calls_per_pair=1,
         )
         result = ont.build_ordinary_night_table(
-            root,
+            store,
             summary_log_records=log_records,
             amortized=heavy,
             now=now,
         )
         assert result.verdict == "does-not-close"
 
-    def test_duty_cycle_flows_through(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_duty_cycle_flows_through(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
         result = ont.build_ordinary_night_table(
-            root, nights_in_wave=1, total_nights=10
+            store, nights_in_wave=1, total_nights=10
         )
         assert result.duty_cycle == 0.1
 
 
 class TestRenderSnapshotEntry:
     def test_non_closing_verdict_lists_documented_options_but_does_not_pick_one(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        root = tmp_path / "knowledge"
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root)
+        result = ont.build_ordinary_night_table(store)
         assert result.verdict == "indeterminate"
         text = ont.render_snapshot_entry(result)
         for option in ont.DOCUMENTED_NON_CLOSURE_OPTIONS:
             assert option in text
         assert "operator decision required" in text
 
-    def test_closing_verdict_omits_the_options_menu(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_closing_verdict_omits_the_options_menu(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         _write_raw_file_at(root / "raw", "s", now - timedelta(days=1), 0)
         _write_ledger(
@@ -260,7 +261,7 @@ class TestRenderSnapshotEntry:
             "librarian-run-summary total_secs=1 | entity secs=1 files=1"
         )
         result = ont.build_ordinary_night_table(
-            root, summary_log_records=log_records, now=now
+            store, summary_log_records=log_records, now=now
         )
         assert result.verdict == "closes"
         text = ont.render_snapshot_entry(result)
@@ -268,10 +269,10 @@ class TestRenderSnapshotEntry:
 
 
 class TestWriteSnapshot:
-    def test_writes_even_when_indeterminate(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_writes_even_when_indeterminate(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root)
+        result = ont.build_ordinary_night_table(store)
         docs_path = tmp_path / "docs" / "measurements.md"
         ont.write_snapshot(result, docs_path=docs_path)
         text = docs_path.read_text(encoding="utf-8")
@@ -284,10 +285,12 @@ class TestOperatorSuppliedOverrides:
     must be explicit named inputs, defaulting to the existing derived path
     with unchanged provenance when omitted."""
 
-    def test_omitting_overrides_preserves_the_derived_path(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_omitting_overrides_preserves_the_derived_path(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root)
+        result = ont.build_ordinary_night_table(store)
         assert result.files_per_day == 0.0
         assert result.files_per_day_source == "measured (trailing window, lower bound)"
         assert result.calls_per_file is None
@@ -303,36 +306,38 @@ class TestOperatorSuppliedOverrides:
             "14d, n=0): 0.000" in text
         )
 
-    def test_calls_per_file_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_calls_per_file_override_takes_effect(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root, calls_per_file=7.5)
+        result = ont.build_ordinary_night_table(store, calls_per_file=7.5)
         assert result.calls_per_file == 7.5
         assert result.calls_per_file_source == "operator-supplied"
 
-    def test_files_per_day_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_files_per_day_override_takes_effect(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root, files_per_day=3.0)
+        result = ont.build_ordinary_night_table(store, files_per_day=3.0)
         assert result.files_per_day == 3.0
         assert result.files_per_day_source == "operator-supplied"
         assert result.files_per_day_sample_count == 0
 
-    def test_wall_clock_per_file_seconds_override_takes_effect(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_wall_clock_per_file_seconds_override_takes_effect(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
         result = ont.build_ordinary_night_table(
-            root, calls_per_file=1.0, files_per_day=2.0, wall_clock_per_file_seconds=10.0
+            store, calls_per_file=1.0, files_per_day=2.0, wall_clock_per_file_seconds=10.0
         )
         assert result.wall_clock_per_file_seconds == 10.0
         assert result.wall_clock_source == "operator-supplied"
         assert result.ordinary_seconds_total == 20.0  # 10.0 * 2.0 files/day
 
-    def test_overrides_flow_into_the_closure_verdict(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_overrides_flow_into_the_closure_verdict(self, tmp_path: Path, store: Any) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
         result = ont.build_ordinary_night_table(
-            root,
+            store,
             calls_per_file=1.0,
             files_per_day=1.0,
             wall_clock_per_file_seconds=1.0,
@@ -341,9 +346,11 @@ class TestOperatorSuppliedOverrides:
         assert result.nightly_calls_total == 1.0
         assert result.nightly_seconds_total == 1.0
 
-    def test_override_provenance_visible_in_rendered_snapshot(self, tmp_path: Path) -> None:
-        root = tmp_path / "knowledge"
+    def test_override_provenance_visible_in_rendered_snapshot(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        root = tmp_path
         (root / "raw").mkdir(parents=True)
-        result = ont.build_ordinary_night_table(root, files_per_day=6.5)
+        result = ont.build_ordinary_night_table(store, files_per_day=6.5)
         text = ont.render_snapshot_entry(result)
         assert "files_per_day: 6.500 [operator-supplied]" in text

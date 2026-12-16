@@ -115,14 +115,11 @@ def measure_files_per_day(
     Files with an unparseable/absent timestamp are excluded, never counted
     as "now".
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    raw_root = knowledge_dir / "raw"
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     resolved_config = config if config is not None else load_config(knowledge_dir)
     files = discover_raw_files(
-        raw_root, resolved_config, reader=content_reader_for(knowledge_dir, resolved_config)
+        res.store, resolved_config, reader=content_reader_for(knowledge_dir, resolved_config)
     )
 
     reference = now if now is not None else datetime.now(timezone.utc)
@@ -338,10 +335,8 @@ def build_ordinary_night_table(
             re-derives it from ``summary_log_records``, exactly as before
             this override existed.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     resolved_config = config if config is not None else load_config(knowledge_dir)
 
     if files_per_day is not None:
@@ -350,13 +345,11 @@ def build_ordinary_night_table(
         files_per_day_source = "operator-supplied"
     else:
         resolved_files_per_day, sample_count = measure_files_per_day(
-            knowledge_dir, config=resolved_config, window_days=intake_window_days, now=now
+            res.store, config=resolved_config, window_days=intake_window_days, now=now
         )
         files_per_day_source = "measured (trailing window, lower bound)"
 
-    ledger = read_ledger(
-        resolve_ledger_path(resolved_config, cache_dir=cache_dir, wiki_root=knowledge_dir / "wiki")
-    )
+    ledger = read_ledger(resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=res.store))
     resolved_calls_per_file: float | None
     if calls_per_file is not None:
         resolved_calls_per_file = calls_per_file

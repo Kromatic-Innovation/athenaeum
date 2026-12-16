@@ -263,13 +263,10 @@ def build_price_sheet(
             this override existed. When supplied, recorded as
             ``wall_clock_source == "operator-supplied"``.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     from athenaeum.tiers import DEFAULT_WRITE_MODEL
 
-    raw_root = knowledge_dir / "raw"
     resolved_config = config if config is not None else load_config(knowledge_dir)
 
     if backlog_count is not None:
@@ -278,7 +275,7 @@ def build_price_sheet(
     else:
         backlog = len(
             discover_raw_files(
-                raw_root,
+                res.store,  # athenaeum#3919: the store, not a path to its raw namespace
                 resolved_config,
                 reader=content_reader_for(knowledge_dir, resolved_config),
             )
@@ -286,7 +283,7 @@ def build_price_sheet(
         backlog_source = "re-counted, not copied"
 
     ledger = read_ledger(
-        resolve_ledger_path(resolved_config, cache_dir=cache_dir, wiki_root=knowledge_dir / "wiki")
+        resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=res.store)
     )
     resolved_calls_per_file: float | None
     if calls_per_file is not None:

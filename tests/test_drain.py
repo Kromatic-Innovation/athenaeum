@@ -727,11 +727,13 @@ class TestLedgerFilesProcessed:
 # ---------------------------------------------------------------------------
 
 
-def _seed_knowledge(tmp_path: Path, *, raw_files: int) -> Path:
-    kr = tmp_path / "knowledge"
-    (kr / "wiki").mkdir(parents=True)
+def _seed_knowledge(tmp_path: Path, *, raw_files: int, in_place: bool = False) -> Path:
+    """Seed a knowledge root: ``tmp_path/knowledge``, or ``tmp_path`` itself when *in_place*
+    (the ``store`` fixture's root)."""
+    kr = tmp_path if in_place else tmp_path / "knowledge"
+    (kr / "wiki").mkdir(parents=True, exist_ok=True)
     src = kr / "raw" / "test"
-    src.mkdir(parents=True)
+    src.mkdir(parents=True, exist_ok=True)
     for i in range(raw_files):
         (src / f"2026010{i % 9 + 1}T000000Z-abcd12{i:02d}.md").write_text(
             "raw note", encoding="utf-8"
@@ -828,29 +830,31 @@ class TestDrainCli:
 
 class TestStatusSurfacing:
     def test_status_surfaces_advisory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store, tmp_path_factory
     ) -> None:
         from athenaeum.status import format_status, status
 
-        kr = _seed_knowledge(tmp_path, raw_files=100)
-        ledger = tmp_path / "spend.jsonl"
+        _seed_knowledge(tmp_path, raw_files=100, in_place=True)
+        # outside the store: a ledger inside a store root is refused
+        ledger = tmp_path_factory.mktemp("ledger") / "spend.jsonl"
         _write_ledger(ledger, [_ledger_record(files_processed=5)])  # slow: 5/night
         monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(ledger))
-        info = status(kr)
+        info = status(store)
         assert info["drain_advisory"] is not None
         assert "athenaeum drain" in info["drain_advisory"]
         assert "Backlog drain:" in format_status(info)
 
     def test_status_silent_below_threshold(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store, tmp_path_factory
     ) -> None:
         from athenaeum.status import format_status, status
 
-        kr = _seed_knowledge(tmp_path, raw_files=2)
-        ledger = tmp_path / "spend.jsonl"
+        _seed_knowledge(tmp_path, raw_files=2, in_place=True)
+        # outside the store: a ledger inside a store root is refused
+        ledger = tmp_path_factory.mktemp("ledger") / "spend.jsonl"
         _write_ledger(ledger, [_ledger_record(files_processed=50)])  # fast
         monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(ledger))
-        info = status(kr)
+        info = status(store)
         assert info["drain_advisory"] is None
         assert "Backlog drain:" not in format_status(info)
 
