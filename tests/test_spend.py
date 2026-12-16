@@ -9,6 +9,7 @@ the ledger tolerates a torn trailing line, and the ceiling halts on breach.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_lifecycle, spend
+from athenaeum import _cmd_lifecycle, spend, storage
 from athenaeum.cli import main
 from athenaeum.config import (
     resolve_spend_ledger_enabled,
@@ -31,7 +32,32 @@ from athenaeum.config import (
     resolve_spend_weekly_token_limit,
 )
 from athenaeum.models import TokenUsage
+from athenaeum.request_context import RequestContext
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
+
+
+@pytest.fixture
+def open_over() -> Any:
+    """Opens (once per root) a files-backed store over a directory (athenaeum#3919).
+
+    Opened inside ``acting_as(RequestContext.system("cli"))``, as the ``store`` fixture is;
+    the stores close and the caller is left when the test ends.
+    """
+    opened: dict[str, Any] = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(storage.acting_as(RequestContext.system("cli")))
+
+        def _open(root: Path) -> Any:
+            key = str(Path(root).resolve())
+            if key not in opened:
+                facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+                close = getattr(facade, "close", None)
+                if callable(close):
+                    stack.callback(close)
+                opened[key] = facade
+            return opened[key]
+
+        yield _open
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -2986,7 +3012,7 @@ class TestDurableLedgerPath:
         assert decl.location == "cache dir"
 
     def test_reservation_ledger_path_now_also_always_resolves_cache_dir(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """``reservation_ledger_path`` (``batch_reservations.jsonl``) used to
         be a DIFFERENT artifact, out of issue athenaeum#1601's scope, that
@@ -2995,14 +3021,14 @@ class TestDurableLedgerPath:
         ``durable_ledger_path`` already has — see ``TestReservationLedgerPathMigration``
         below for the migration behaviour this function now also performs on
         the way there."""
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root = tmp_path / "kr" / "wiki"
+        wiki_root.mkdir(parents=True)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         new_path = wiki_root / spend.RESERVATION_LEDGER_FILENAME
         new_path.write_text('{"v":1}\n', encoding="utf-8")
 
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
 
@@ -3097,22 +3123,26 @@ class TestDurableLedgerPath:
 class TestReservationLedgerPathMigration:
     @staticmethod
     def _roots(tmp_path: Path) -> tuple[Path, Path]:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        # The store opens over ``wiki_root.parent``; the cache dir stays outside it (a
+        # machine-local kind may not share a directory with store content).
+        wiki_root = tmp_path / "kr" / "wiki"
+        wiki_root.mkdir(parents=True)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         return wiki_root, cache_dir
 
-    def test_a_fresh_install_writes_only_to_the_cache_dir(self, tmp_path: Path) -> None:
+    def test_a_fresh_install_writes_only_to_the_cache_dir(
+        self, tmp_path: Path, open_over: Any
+    ) -> None:
         wiki_root, cache_dir = self._roots(tmp_path)
 
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         assert not (wiki_root / spend.RESERVATION_LEDGER_FILENAME).exists()
 
     def test_b_a_legacy_ledger_is_migrated_with_every_record_preserved(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """Fails on today's code: before issue athenaeum#2469,
         ``reservation_ledger_path`` just kept reading/writing the legacy
@@ -3126,7 +3156,7 @@ class TestReservationLedgerPathMigration:
             encoding="utf-8",
         )
 
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         assert not legacy.exists()
@@ -3135,22 +3165,24 @@ class TestReservationLedgerPathMigration:
             '{"v":1,"state":"reserved","batch_id":"b"}',
         ]
 
-    def test_c_running_the_migration_twice_changes_nothing(self, tmp_path: Path) -> None:
+    def test_c_running_the_migration_twice_changes_nothing(
+        self, tmp_path: Path, open_over: Any
+    ) -> None:
         wiki_root, cache_dir = self._roots(tmp_path)
         legacy = wiki_root / spend.RESERVATION_LEDGER_FILENAME
         legacy.write_text('{"v":1,"state":"reserved","batch_id":"a"}\n', encoding="utf-8")
 
-        first = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        first = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
         first_content = first.read_text(encoding="utf-8")
 
-        second = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        second = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert second == first
         assert second.read_text(encoding="utf-8") == first_content
         assert not legacy.exists()
 
     def test_d_a_legacy_file_with_only_a_header_line_does_not_raise(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """A legacy file that carries bytes but no parseable record (a
         header/garbage line, or an entirely empty file) must not make the
@@ -3160,7 +3192,7 @@ class TestReservationLedgerPathMigration:
         legacy = wiki_root / spend.RESERVATION_LEDGER_FILENAME
         legacy.write_text("# batch reservation ledger\n", encoding="utf-8")
 
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         assert not legacy.exists()
@@ -3174,7 +3206,9 @@ class TestReservationLedgerPathMigration:
         empty_legacy = wiki_root2 / spend.RESERVATION_LEDGER_FILENAME
         empty_legacy.write_text("", encoding="utf-8")
 
-        resolved2 = spend.reservation_ledger_path(wiki_root2, cache_dir=cache_dir2)
+        resolved2 = spend.reservation_ledger_path(
+            open_over(wiki_root2.parent), cache_dir=cache_dir2
+        )
 
         assert resolved2 == cache_dir2 / spend.RESERVATION_LEDGER_FILENAME
         assert empty_legacy.exists()
@@ -3231,7 +3265,7 @@ class TestReservationLedgerPathMigration:
     # --- failure paths (Seer bug prediction on PR athenaeum#2511) ---
 
     def test_an_unreadable_claim_is_handed_back_for_a_later_attempt(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_over: Any
     ) -> None:
         """A read failure must not strand the records under `.migrating`.
 
@@ -3247,8 +3281,9 @@ class TestReservationLedgerPathMigration:
         def _boom(*_args: object, **_kwargs: object) -> str:
             raise OSError("simulated read failure")
 
+        store = open_over(wiki_root.parent)
         monkeypatch.setattr("athenaeum.storage.wiki_dir._Files.read", _boom)
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(store, cache_dir=cache_dir)
         monkeypatch.undo()
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
@@ -3256,14 +3291,14 @@ class TestReservationLedgerPathMigration:
         assert legacy.read_text(encoding="utf-8") == '{"v": 1, "batch_id": "b1"}\n'
         assert not list(wiki_root.glob("*.migrating"))
         # And the retry succeeds.
-        spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
         assert not legacy.exists()
         assert [r["batch_id"] for r in spend.read_reservation_ledger(
-            wiki_root, cache_dir=cache_dir
+            open_over(wiki_root.parent), cache_dir=cache_dir
         )] == ["b1"]
 
     def test_a_failing_append_leaves_the_claim_in_place_and_does_not_raise(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_over: Any
     ) -> None:
         """A partial append must NOT be retried, and must not break the caller.
 
@@ -3281,7 +3316,7 @@ class TestReservationLedgerPathMigration:
             raise OSError("simulated append failure")
 
         monkeypatch.setattr("athenaeum.storage.local.Ledger.append_line", _boom)
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
         monkeypatch.undo()
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
@@ -3290,7 +3325,7 @@ class TestReservationLedgerPathMigration:
         assert claims[0].read_text(encoding="utf-8") == '{"v": 1, "batch_id": "b1"}\n'
 
     def test_an_undecodable_byte_does_not_strand_the_file(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """A corrupt byte migrates (replaced) rather than raising forever.
 
@@ -3302,13 +3337,13 @@ class TestReservationLedgerPathMigration:
         legacy = wiki_root / spend.RESERVATION_LEDGER_FILENAME
         legacy.write_bytes(b'{"v": 1, "batch_id": "b1"}\n\xff\xfe bad\n')
 
-        resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         assert not legacy.exists()
         assert not list(wiki_root.glob("*.migrating"))
         assert [r["batch_id"] for r in spend.read_reservation_ledger(
-            wiki_root, cache_dir=cache_dir
+            open_over(wiki_root.parent), cache_dir=cache_dir
         )] == ["b1"]
 
 class TestSpendReportsOutstandingReservations:
@@ -3332,12 +3367,12 @@ class TestSpendReportsOutstandingReservations:
         cache_dir.mkdir()
         return target, cache_dir
 
-    def test_json_reports_outstanding_reservations(self, tmp_path: Path) -> None:
+    def test_json_reports_outstanding_reservations(self, tmp_path: Path, open_over: Any) -> None:
         import json as _json
 
         target, cache_dir = self._seed(tmp_path)
         spend.record_reservation(
-            target / "wiki",
+            open_over(target),
             batch_id="msgbatch_inflight",
             knob="write",
             est_input_tokens=500_000,
@@ -3355,10 +3390,10 @@ class TestSpendReportsOutstandingReservations:
             b["batch_id"] for b in payload["outstanding_reservations"]["batches"]
         ] == ["msgbatch_inflight"]
 
-    def test_text_report_names_the_in_flight_batch(self, tmp_path: Path) -> None:
+    def test_text_report_names_the_in_flight_batch(self, tmp_path: Path, open_over: Any) -> None:
         target, cache_dir = self._seed(tmp_path)
         spend.record_reservation(
-            target / "wiki",
+            open_over(target),
             batch_id="msgbatch_inflight",
             knob="write",
             est_input_tokens=500_000,
@@ -3375,14 +3410,14 @@ class TestSpendReportsOutstandingReservations:
         assert "$2.25" in out
 
     def test_a_settled_reservation_drops_out_of_the_report(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """A settlement supersedes its reservation; both stay on the ledger."""
         import json as _json
 
         target, cache_dir = self._seed(tmp_path)
         spend.record_reservation(
-            target / "wiki",
+            open_over(target),
             batch_id="msgbatch_done",
             knob="classify",
             est_input_tokens=10,
@@ -3392,7 +3427,7 @@ class TestSpendReportsOutstandingReservations:
             cache_dir=cache_dir,
         )
         spend.record_settlement(
-            target / "wiki",
+            open_over(target),
             batch_id="msgbatch_done",
             knob="classify",
             actual_input_tokens=12,
@@ -3406,7 +3441,7 @@ class TestSpendReportsOutstandingReservations:
         payload = _json.loads(self._report(target, cache_dir, as_json=True))
         assert payload["outstanding_reservations"]["count"] == 0
         # Both records are still there — the delta is the point of a ledger.
-        records = spend.read_reservation_ledger(target / "wiki", cache_dir=cache_dir)
+        records = spend.read_reservation_ledger(open_over(target), cache_dir=cache_dir)
         assert [r["state"] for r in records] == ["reserved", "settled"]
         assert records[1]["delta_usd"] == pytest.approx(0.001)
 
