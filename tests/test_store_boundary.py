@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum._cmd_store_link_lint import EXIT_VIOLATIONS_FOUND, cmd_store_link_lint
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.librarian import _apply_tier3_results
@@ -66,10 +67,15 @@ def _page(path: Path, uid: str, name: str, body: str = "", extra: str = "") -> P
     return path
 
 
+def _ws(kroot: Path) -> Any:
+    """The open store over the knowledge root (the ``store`` fixture's)."""
+    return storage.facade_for(kroot)
+
+
 @pytest.fixture
-def kroot(tmp_path: Path) -> Path:
+def kroot(tmp_path: Path, store: Any) -> Path:
     """A knowledge root with a private wiki page and two shared `recipes` pages."""
-    (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki").mkdir(exist_ok=True)
     _page(tmp_path / "wiki" / f"{PRIVATE_UID}-alice.md", PRIVATE_UID, "Alice")
     _page(tmp_path / "recipes" / f"{SHARED_UID}-soup.md", SHARED_UID, "Soup")
     _page(tmp_path / "recipes" / f"{SHARED2_UID}-bread.md", SHARED2_UID, "Bread")
@@ -110,7 +116,7 @@ class TestWriteBoundaryLinkGuard:
     def _guard(self, kroot, cfg, page_path, meta, body, content_reader, **kw):
         rendered = "---\nuid: x\n---\n\n" + body
         return guard_entity_store_links(
-            kroot / "wiki",
+            _ws(kroot),
             page_path.name,
             rendered,
             meta,
@@ -240,7 +246,7 @@ class TestWriteBoundaryLinkGuard:
             pending_updates=[(target, new)],
             updated_uids=[SHARED_UID],
             escalations=[],
-            wiki_root=kroot / "wiki",
+            store=_ws(kroot),
             index=_index(kroot, cfg, content_reader=content_reader),
             config=cfg,
         )
@@ -284,7 +290,7 @@ class TestLint:
 
 class TestNoMergeAcrossStores:
     def test_assert_same_surface(self, kroot) -> None:
-        loc = locator_for(kroot / "wiki", _config(1))
+        loc = locator_for(_ws(kroot), _config(1))
         wiki = kroot / "wiki" / f"{PRIVATE_UID}-alice.md"
         a = kroot / "recipes" / f"{SHARED_UID}-soup.md"
         b = kroot / "recipes" / f"{SHARED2_UID}-bread.md"
@@ -304,7 +310,7 @@ class TestNoMergeAcrossStores:
             absorbed_path=str(kroot / "recipes" / f"{SHARED_UID}-soup.md"),
         )
         with pytest.raises(CrossStoreMergeError):
-            merge_duplicate_persons([pair], apply=True, wiki_root=kroot / "wiki")
+            merge_duplicate_persons([pair], apply=True, store=_ws(kroot))
         assert (kroot / "recipes" / f"{SHARED_UID}-soup.md").exists()
 
     def test_resolve_merge_refuses_cross_store_approval(self, kroot) -> None:
@@ -326,7 +332,7 @@ class TestNoMergeAcrossStores:
         )
         before = merges.read_text()
         mid = parse_pending_merges(merges)[0].id
-        res = resolve_merge(merges, mid, "approve", wiki_root=kroot / "wiki")
+        res = resolve_merge(merges, mid, "approve", store=_ws(kroot))
         assert res["ok"] is False
         assert res["error_code"] == CROSS_STORE_MERGE_ERROR_CODE
         assert merges.read_text() == before
@@ -359,7 +365,7 @@ class TestOtherWritePaths:
         out = tier0_structured_upsert(
             raw,
             _index(kroot, cfg, content_reader=content_reader),
-            kroot / "wiki",
+            _ws(kroot),
             ["reference"],
             config=cfg,
         )
@@ -390,7 +396,7 @@ class TestOtherWritePaths:
         out = tier0_structured_upsert(
             raw,
             _index(kroot, cfg, content_reader=content_reader),
-            kroot / "wiki",
+            _ws(kroot),
             ["reference"],
             config=cfg,
         )
@@ -438,7 +444,7 @@ class TestOtherWritePaths:
         # index built WITHOUT the surfaces: the helper still judges correctly
         assert (
             admit_page_write(
-                kroot / "wiki",
+                _ws(kroot),
                 page,
                 bad,
                 index=load_entity_index(kroot / "wiki", reader=content_reader),
@@ -446,7 +452,7 @@ class TestOtherWritePaths:
             )
             is False
         )
-        assert admit_page_write(kroot / "wiki", kroot / "wiki" / "x.md", bad, config=cfg) is True
+        assert admit_page_write(_ws(kroot), kroot / "wiki" / "x.md", bad, config=cfg) is True
 
     def test_dedupe_merge_refused_when_it_would_add_a_private_link(
         self, kroot, monkeypatch
@@ -460,7 +466,7 @@ class TestOtherWritePaths:
         a = _page(kroot / "wiki" / "ffff6666-a.md", "ffff6666", "Same")
         b = _page(kroot / "wiki" / "ffff7777-b.md", "ffff7777", "Same")
         pair = DuplicatePair("ffff6666", "ffff7777", "name_exact", "HIGH", str(a), str(b))
-        rep = merge_duplicate_persons([pair], apply=True, wiki_root=kroot / "wiki")
+        rep = merge_duplicate_persons([pair], apply=True, store=_ws(kroot))
         assert calls == ["dedupe-merge"] and rep.merged == 0 and b.exists() and rep.errors
 
 
@@ -476,10 +482,10 @@ class TestPendingMergesAcrossSurfaces:
 
         self._surface_cfg(kroot)
         assert (
-            resolve_target_page("Soup", kroot / "wiki")
+            resolve_target_page("Soup", _ws(kroot))
             == kroot / "recipes" / f"{SHARED_UID}-soup.md"
         )
-        assert resolve_source_path(f"{SHARED2_UID}-bread.md", wiki_root=kroot / "wiki") == (
+        assert resolve_source_path(f"{SHARED2_UID}-bread.md", store=_ws(kroot)) == (
             kroot / "recipes" / f"{SHARED2_UID}-bread.md"
         )
 
@@ -493,7 +499,7 @@ class TestPendingMergesAcrossSurfaces:
         )
         before = merges.read_text()
         res = resolve_merge(
-            merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki"
+            merges, parse_pending_merges(merges)[0].id, "approve", store=_ws(kroot)
         )
         assert res["error_code"] == CROSS_STORE_MERGE_ERROR_CODE
         assert merges.read_text() == before
@@ -508,7 +514,7 @@ class TestPendingMergesAcrossSurfaces:
             rationale="same", draft_merged_body="merged", confidence=0.9,
         )
         res = resolve_merge(
-            merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki"
+            merges, parse_pending_merges(merges)[0].id, "approve", store=_ws(kroot)
         )
         assert res["error_code"] == CROSS_STORE_MERGE_ERROR_CODE
         assert not (kroot / "wiki" / "brand-new-dish.md").exists()
@@ -545,7 +551,7 @@ class TestRoutedCreate:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=kroot / "wiki",
+            store=_ws(kroot),
             index=_index(kroot, cfg, content_reader=content_reader),
             config=cfg,
         )
@@ -584,7 +590,7 @@ class TestRoutedCreate:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=kroot / "wiki",
+            store=_ws(kroot),
             index=_index(kroot, cfg, content_reader=content_reader),
             config=cfg,
         )
