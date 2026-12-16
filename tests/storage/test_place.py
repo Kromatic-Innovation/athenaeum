@@ -1,4 +1,4 @@
-"""The generic placement entry points: ask the table, get a place the store issued (#3526)."""
+"""The generic placement entry points: ask the table, get a place the store issued."""
 
 from __future__ import annotations
 
