@@ -836,7 +836,6 @@ pii,delete_record_section,legacy_path,1
 pii,delete_record_section,param:knowledge_root,1
 pii,entity_read_by_uid,legacy_path,1
 pii,entity_read_by_uid,param:knowledge_root,1
-pii,excluded_surface_root,legacy_path,1
 pii,excluded_surface_root,param:knowledge_root,1
 pii,iter_corpus_files,legacy_path,1
 pii,iter_corpus_files,param:wiki_root,1

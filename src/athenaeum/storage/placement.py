@@ -33,11 +33,11 @@ from typing import Any, Protocol
 
 from athenaeum.config import (
     ALL_PAGE_TYPES,
-    CONTACT_DETAILS_CLASS,
-    CONTACT_DETAILS_PROTECT_RULE,
+    SCOPE_ANY,
+    SCOPE_WRITTEN,
     StorageConfigError,
+    class_shorthand_rules,
     default_field_rules,
-    resolve_contact_details,
     resolve_off_corpus_adapter_name,
     resolve_off_corpus_enabled,
     resolve_storage_mapping,
@@ -102,6 +102,7 @@ class PlacementEntry:
     key: tuple[str, ...]
     location: str | None
     setting: str
+    scope: str = SCOPE_ANY
 
 
 @dataclass(frozen=True)
@@ -165,8 +166,13 @@ class PlacementTable:
         field: str | None = None,
         value_class: str | None = None,
         erasure: bool = False,
+        on_page: bool = False,
     ) -> Placement:
         """Where the thing named goes. At most one question per call.
+
+        With *on_page*, the question is about a value already in a page's frontmatter:
+        a field rule whose scope is :data:`~athenaeum.config.SCOPE_WRITTEN` (the default
+        rule for engine-written values) is skipped, so the value stays on its page.
 
         * ``erasure=True``: where erasure-class records go.
         * ``value_class=C``: where a value of class ``C`` found in text goes.
@@ -186,7 +192,7 @@ class PlacementTable:
                 if hit is not None:
                     return self._answer(hit, FIELD)
             hit = self._find(FIELD, (ALL_PAGE_TYPES, field))
-            if hit is not None:
+            if hit is not None and not (on_page and hit.scope == SCOPE_WRITTEN):
                 return self._answer(hit, "all-types field")
         if page is not None:
             return self._answer(self._find(RECORD, (page,)), RECORD)
@@ -230,19 +236,15 @@ def _entries(routes: Sequence[_Route], config: dict[str, Any] | None) -> list[Pl
             for name in route.fields:
                 out.append(PlacementEntry(FIELD, (route.page_type, name), destination, setting))
     try:
-        choice = resolve_contact_details(config)
+        shorthands = class_shorthand_rules(config)
     except ValueError:
         # A malformed choice is reported where it is acted on, not by every route read.
-        choice = None
-    if choice is not None and choice[0] == "protect" and choice[1] is not None:
-        out.append(
-            PlacementEntry(
-                VALUE_CLASS, (CONTACT_DETAILS_CLASS,), choice[1], CONTACT_DETAILS_PROTECT_RULE
-            )
-        )
-    for names, location, setting in default_field_rules(config):
+        shorthands = ()
+    for value_class, location, setting in shorthands:
+        out.append(PlacementEntry(VALUE_CLASS, (value_class,), location, setting))
+    for names, location, setting, scope in default_field_rules(config):
         for name in names:
-            out.append(PlacementEntry(FIELD, (ALL_PAGE_TYPES, name), location, setting))
+            out.append(PlacementEntry(FIELD, (ALL_PAGE_TYPES, name), location, setting, scope))
     if resolve_off_corpus_enabled(config):
         adapter = resolve_off_corpus_adapter_name(config)
         # An enabled switch with no adapter is refused where off-corpus is used.
@@ -279,4 +281,7 @@ def build_placement_table(
             continue
         if earlier.location != entry.location:
             raise _conflict(earlier, entry)
+        if earlier.scope == SCOPE_WRITTEN and entry.scope == SCOPE_ANY:
+            # The same place from a rule that also covers a value on a page: that one wins.
+            first_seen[slot] = entry
     return PlacementTable(tuple(first_seen.values()))
