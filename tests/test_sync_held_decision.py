@@ -7,6 +7,7 @@ local bare directory and no model is called. All people and organisations are in
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 from typing import Any
@@ -77,7 +78,14 @@ class Env:
             },
         }
         (self.kr / "athenaeum.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
-        self.store = storage.facade_for(self.kr, {"storage": {"history": "none"}})
+
+    @functools.cached_property
+    def store(self) -> Any:
+        """The open store over the knowledge root, opened on first use.
+
+        Lazy because one test needs no open store over the root at all.
+        """
+        return storage.facade_for(self.kr, {"storage": {"history": "none"}})
 
     def settings(self) -> SyncSettings:
         filer = make_held_filer(
@@ -394,8 +402,10 @@ def test_a_filer_with_no_open_store_logs_and_never_stops_the_sync(
 ) -> None:
     """athenaeum#3646: an unbound filing is refused; the filer logs it and files nothing,
     keeping its contract that it never stops a sync."""
+    # The path form on purpose: a store handed in is an open store, and the point is a
+    # knowledge root that has none (env.store is opened on first use, after this).
     filer = make_held_filer(
-        env.h.second.root, (PageRoot("wiki"),), store=env.store, store_id=STORE, asserter=ME
+        env.h.second.root, (PageRoot("wiki"),), knowledge_root=env.kr, store_id=STORE, asserter=ME
     )
     item = HeldItem("page", ("conflict",), UID, path="wiki/jordan.md", local="b", remote="c")
     with caplog.at_level("WARNING"):
