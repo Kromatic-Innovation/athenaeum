@@ -489,7 +489,9 @@ class TestEntityTierWiring:
         "---\nThe cover uses Montserrat, set in assets/styles/cover.css.\n"
     )
 
-    def test_refused_file_never_reaches_the_llm_tiers(self, tmp_path: Path, content_reader) -> None:
+    def test_refused_file_never_reaches_the_llm_tiers(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         from athenaeum.librarian import process_one
         from athenaeum.storage import load_entity_index
 
@@ -509,7 +511,7 @@ class TestEntityTierWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -522,7 +524,9 @@ class TestEntityTierWiring:
         assert not result.escalated
         assert result.skipped == ["never-ingest:mirror-of-live-source"]
 
-    def test_refused_file_sets_retain_raw_by_design(self, tmp_path: Path, content_reader) -> None:
+    def test_refused_file_sets_retain_raw_by_design(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         """Issue athenaeum#2363: the never-ingest return path sets BOTH
         ``retain_raw`` (so the entity loop keeps the file on disk at all)
         and ``retain_raw_by_design`` (so the entity loop does NOT count this
@@ -546,7 +550,7 @@ class TestEntityTierWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             None,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -557,7 +561,8 @@ class TestEntityTierWiring:
         assert result.retain_raw_by_design is True
 
     def test_refused_file_never_deleted_and_no_wiki_page_written(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         from athenaeum.librarian import process_one
         from athenaeum.storage import load_entity_index
@@ -575,7 +580,7 @@ class TestEntityTierWiring:
         process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             None,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -588,7 +593,8 @@ class TestEntityTierWiring:
         assert list(wiki.glob("*.md")) == []
 
     def test_refused_entity_tier_file_creates_no_refusal_ledger(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader,
+        store,
     ) -> None:
         """Issue athenaeum#2468: a test per removed writer asserting the run
         no longer creates that file. FAILS on pre-athenaeum#2468 code, which
@@ -611,7 +617,7 @@ class TestEntityTierWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             None,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -623,7 +629,9 @@ class TestEntityTierWiring:
         assert result.retain_raw_by_design is True
         assert not list(tmp_path.rglob("_never_ingest_refusals.jsonl"))
 
-    def test_no_manifest_threaded_is_a_complete_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_no_manifest_threaded_is_a_complete_noop(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         """``never_ingest_manifest=None`` (the default -- every pre-athenaeum#968
         caller) must behave byte-identically to before this issue: the
         matching content reaches Tier 1 normally instead of being refused.
@@ -645,7 +653,7 @@ class TestEntityTierWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             None,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -730,7 +738,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
         process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             None,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -802,7 +810,8 @@ class TestRunLevelNeverIngestSurvival:
     """
 
     def test_survives_sequential_transport(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         import anthropic as anthropic_mod
 
@@ -820,9 +829,9 @@ class TestRunLevelNeverIngestSurvival:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_api_calls=100,
         )
 
@@ -833,7 +842,8 @@ class TestRunLevelNeverIngestSurvival:
         client.messages.create.assert_not_called()
 
     def test_survives_batch_transport(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         import anthropic as anthropic_mod
 
@@ -848,9 +858,9 @@ class TestRunLevelNeverIngestSurvival:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -865,7 +875,8 @@ class TestRunLevelNeverIngestSurvival:
         client.messages.batches.create.assert_not_called()
 
     def test_retained_by_design_never_crosses_stuck_threshold(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         """Design-decision test (issue athenaeum#2363): a never-ingest
         retention must NOT accrue toward the athenaeum#663 stuck-file ledger /
@@ -895,9 +906,9 @@ class TestRunLevelNeverIngestSurvival:
         for _ in range(3):
             stats: dict = {}
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=store_at(root),
+                wiki_store=store_at(root),
+                store=store_at(root),
                 max_api_calls=100,
                 max_runtime=0,
                 out_run_stats=stats,
@@ -935,7 +946,8 @@ class TestNeverIngestWindowStarvation:
     """
 
     def test_workable_file_gets_a_slot_despite_never_ingest_backlog(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         import anthropic as anthropic_mod
 
@@ -981,9 +993,9 @@ class TestNeverIngestWindowStarvation:
         # workable file.
         for _ in range(2):
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=store_at(root),
+                wiki_store=store_at(root),
+                store=store_at(root),
                 max_api_calls=100,
                 max_files=2,
             )
