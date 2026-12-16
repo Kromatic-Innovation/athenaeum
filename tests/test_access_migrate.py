@@ -1380,8 +1380,11 @@ def _vault_classes_root(
             "routes": [{"sensitivity_class": name, "to": ["vault"]} for name in policies],
         },
     }
+    # an allow-listed identity, so an unpinned plan is a real plan, not "nothing to do"
+    _principals(root)
+    doc["serve"] = {"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}}
     if pinned:
-        doc["serve"] = {"audience": ["ops"]}
+        doc["serve"]["audience"] = ["ops"]
     config = _config(root, **doc)
     from athenaeum.sensitivity import available_classes
     from athenaeum.storage import route_for_sensitivity_class
@@ -1426,7 +1429,8 @@ def test_a_mixed_vault_is_not_refused_when_no_pin_or_audience_tags_exist(tmp_pat
         tmp_path, {"ops-notes": _OPS, "budget": _FINANCE}, pinned=False
     )
     plan = plan_migration(config, root)
-    assert plan.audience_using is False
+    assert plan.audience_using is False and not plan.nothing_to_do
+    assert plan.check.ok
 
 
 def test_a_mixed_vault_is_refused_when_pages_carry_audience_tags(tmp_path: Path) -> None:
@@ -1444,3 +1448,12 @@ def test_the_cli_prints_the_vault_refusal_and_exits_non_zero(
     assert main(["access", "migrate", "--path", str(root)]) != 0
     captured = capsys.readouterr()
     assert "budget" in captured.out + captured.err
+
+
+def test_an_invalid_class_storage_rule_refuses_rather_than_skipping_the_check(
+    tmp_path: Path,
+) -> None:
+    root, config = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
+    config["storage"]["routes"].append({"sensitivity_class": "budget", "to": ["nowhere"]})
+    with pytest.raises(MigrationRefused, match="'budget' has an invalid storage rule"):
+        plan_migration(config, root)
