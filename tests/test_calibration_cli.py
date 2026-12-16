@@ -27,11 +27,9 @@ def _tiers_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", "1")
 
 
-def _seed_audit(knowledge_root: Path, *, tier: str, verdict: str, pid: str) -> str:
-    wiki = knowledge_root / "wiki"
-    wiki.mkdir(exist_ok=True)
+def _seed_audit(store, *, tier: str, verdict: str, pid: str) -> str:
     rec = sample_tier_decision(
-        wiki,
+        store,
         tier=tier,
         verdict=verdict,
         proposal_id=pid,
@@ -89,15 +87,15 @@ def test_summary_empty(tmp_path: Path, _tiers_enabled: None) -> None:
     assert payload == {"T1": empty_bucket_t1, "T2": empty_bucket_t2}
 
 
-def test_summary_after_sampling(tmp_path: Path, _tiers_enabled: None) -> None:
-    _seed_audit(tmp_path, tier="T2", verdict="approve", pid="p1")
+def test_summary_after_sampling(tmp_path: Path, _tiers_enabled: None, store) -> None:
+    _seed_audit(store, tier="T2", verdict="approve", pid="p1")
     rc, out = _run(["calibration", "summary", "--path", str(tmp_path), "--json"])
     assert rc == 0
     assert json.loads(out)["T2"]["sampled"] == 1
 
 
-def test_review_overturn_flow(tmp_path: Path, _tiers_enabled: None) -> None:
-    audit_id = _seed_audit(tmp_path, tier="T2", verdict="approve", pid="p2")
+def test_review_overturn_flow(tmp_path: Path, _tiers_enabled: None, store) -> None:
+    audit_id = _seed_audit(store, tier="T2", verdict="approve", pid="p2")
     rc, out = _run(
         [
             "calibration",
@@ -145,8 +143,8 @@ def test_review_unknown_id_exits_nonzero(tmp_path: Path, _tiers_enabled: None) -
     assert rc == 1
 
 
-def test_summary_text_output(tmp_path: Path, _tiers_enabled: None) -> None:
-    _seed_audit(tmp_path, tier="T1", verdict="reject", pid="p3")
+def test_summary_text_output(tmp_path: Path, _tiers_enabled: None, store) -> None:
+    _seed_audit(store, tier="T1", verdict="reject", pid="p3")
     rc, out = _run(["calibration", "summary", "--path", str(tmp_path)])
     assert rc == 0
     assert "T1: sampled 1" in out
@@ -162,13 +160,9 @@ def test_summary_text_output(tmp_path: Path, _tiers_enabled: None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _seed_decision_log(
-    knowledge_root: Path, *, tier: str, verdict: str, proposal_id: str
-) -> None:
+def _seed_decision_log(store, *, tier: str, verdict: str, proposal_id: str) -> None:
     from athenaeum.reasoning_tiers import ReasoningTierDecision, record_reasoning_tier_decision
 
-    wiki = knowledge_root / "wiki"
-    wiki.mkdir(exist_ok=True)
     decision = ReasoningTierDecision(
         tier=tier,
         verdict=verdict,
@@ -177,7 +171,7 @@ def _seed_decision_log(
         model=None,
         proposal_id=proposal_id,
     )
-    ok = record_reasoning_tier_decision(wiki, decision)
+    ok = record_reasoning_tier_decision(store, decision)
     assert ok
 
 
@@ -202,12 +196,12 @@ def test_summary_reports_armed_but_silent_when_no_decisions_logged(
 
 
 def test_summary_not_armed_but_silent_once_a_decision_is_logged(
-    tmp_path: Path, _tiers_enabled: None
+    tmp_path: Path, _tiers_enabled: None, store
 ) -> None:
     """The flip side of the guard above: once even one decision has been
     logged (reject OR pass-up — the unsampled log records both), the tier is
     no longer reported as silent, and the count/timestamp are visible."""
-    _seed_decision_log(tmp_path, tier="T1", verdict="pass_up", proposal_id="prop-1")
+    _seed_decision_log(store, tier="T1", verdict="pass_up", proposal_id="prop-1")
 
     rc, out = _run(["calibration", "summary", "--path", str(tmp_path), "--json"])
     assert rc == 0
@@ -262,12 +256,11 @@ def test_armed_but_silent_callable_means_no_decisions_reached(
     assert "NO DECISIONS REACHED IT" in text_out
 
 
-def _seed_default_acceptance_audit(wiki: Path, pid: str) -> str:
+def _seed_default_acceptance_audit(store, pid: str) -> str:
     from athenaeum.calibration import sample_default_acceptance
 
-    wiki.mkdir(exist_ok=True)
     rec = sample_default_acceptance(
-        wiki,
+        store,
         decision_id=pid,
         answer_source="rule",
         config={"librarian": {"default_acceptance_audit_sample_rate": 1.0}},
@@ -276,7 +269,7 @@ def _seed_default_acceptance_audit(wiki: Path, pid: str) -> str:
     return rec["id"]
 
 
-def test_close_not_applicable_dry_run_then_apply(tmp_path: Path) -> None:
+def test_close_not_applicable_dry_run_then_apply(tmp_path: Path, store) -> None:
     """athenaeum#2079 AC3: dry-run by default; --apply closes the items so they
     count toward no rate and leave the pending queue. Works with the tier gate
     OFF (ledger hygiene is not a tier surface)."""
@@ -286,23 +279,22 @@ def test_close_not_applicable_dry_run_then_apply(tmp_path: Path) -> None:
         read_calibration_ledger,
     )
 
-    wiki = tmp_path / "wiki"
-    ids = [_seed_default_acceptance_audit(wiki, f"merge-{i}") for i in range(3)]
-    t1_id = _seed_audit(tmp_path, tier="T1", verdict="reject", pid="keep-me")
+    ids = [_seed_default_acceptance_audit(store, f"merge-{i}") for i in range(3)]
+    t1_id = _seed_audit(store, tier="T1", verdict="reject", pid="keep-me")
 
     rc, out = _run(["calibration", "close-not-applicable", "--path", str(tmp_path)])
     assert rc == 0
     assert out.count("would close") == 3
-    assert len(list_pending_audit(wiki)) == 4  # nothing written
+    assert len(list_pending_audit(store)) == 4  # nothing written
 
     rc, out = _run(
         ["calibration", "close-not-applicable", "--path", str(tmp_path), "--apply"]
     )
     assert rc == 0
     assert out.count("closed ") == 3
-    pending = {r["id"] for r in list_pending_audit(wiki)}
+    pending = {r["id"] for r in list_pending_audit(store)}
     assert pending == {t1_id}  # T1 item untouched, circular ones resolved
-    summary = calibration_summary(wiki)
+    summary = calibration_summary(store)
     assert summary["default_acceptance"] == {
         "sampled": 0, "reviewed": 0, "overturned": 0,
         "applied": 0, "overturned_applied": 0,
@@ -310,15 +302,15 @@ def test_close_not_applicable_dry_run_then_apply(tmp_path: Path) -> None:
     assert summary["T1"]["sampled"] == 1
     ledger_notes = [
         r["note"]
-        for r in read_calibration_ledger(wiki)
+        for r in read_calibration_ledger(store)
         if r.get("not_applicable")
     ]
     assert len(ledger_notes) == 3 and all("athenaeum#2079" in n for n in ledger_notes)
-    assert {r["id"] for r in read_calibration_ledger(wiki) if r.get("not_applicable")} == set(ids)
+    assert {r["id"] for r in read_calibration_ledger(store) if r.get("not_applicable")} == set(ids)
 
 
-def test_close_not_applicable_rejects_non_default_acceptance_id(tmp_path: Path) -> None:
-    t1_id = _seed_audit(tmp_path, tier="T1", verdict="reject", pid="p")
+def test_close_not_applicable_rejects_non_default_acceptance_id(tmp_path: Path, store) -> None:
+    t1_id = _seed_audit(store, tier="T1", verdict="reject", pid="p")
     rc, _ = _run(
         ["calibration", "close-not-applicable", "--path", str(tmp_path),
          "--id", t1_id, "--apply"]
