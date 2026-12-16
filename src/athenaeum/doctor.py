@@ -1596,6 +1596,30 @@ def check_spend_limits(config: dict) -> CheckResult:
     )
 
 
+def check_placement_conflicts(config: dict) -> CheckResult:
+    """FAIL when two settings place the same information in different locations.
+
+    Every reader refuses such a config at load (athenaeum#3526), so a doctor that
+    reported the storage checks as skipped and exited 0 would hide it. Names both
+    settings and both locations; nothing is moved. Any other invalid storage
+    setting is reported by the checks that read it, not here.
+    """
+    from athenaeum.storage import PlacementConflictError, StorageConfigError, compile_placement
+
+    try:
+        compile_placement(config)
+    except PlacementConflictError as exc:
+        return CheckResult(
+            "placement_conflicts",
+            "fail",
+            str(exc),
+            fix="remove one of the two settings, or point both at the same location",
+        )
+    except StorageConfigError as exc:
+        return CheckResult("placement_conflicts", "skip", f"storage config invalid: {exc}")
+    return CheckResult("placement_conflicts", "ok", "no two settings place one thing apart")
+
+
 def check_unmarked_vault_locations(config: dict) -> CheckResult:
     """WARN for each outside-the-corpus location that holds routed fields but is unmarked.
 
@@ -2191,6 +2215,7 @@ def run_checks(
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
+        check_placement_conflicts(config),
         check_unmarked_vault_locations(config),
         check_undeclared_vault_data(config, knowledge_dir),
         check_storage_history(config, knowledge_dir),
