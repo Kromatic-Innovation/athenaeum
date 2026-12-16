@@ -697,9 +697,9 @@ def _vault_class_conflicts(config: dict[str, Any] | None) -> list[str]:
     The removed ``serve.audience`` pin applied a class-level read check to vault values;
     the new policy grants per storage location and has no such rule, so a location
     holding classes the pin kept apart would become readable in full by whoever holds a
-    grant on it. A class with no read policy, a class that is discarded, and a class no
-    rule places are left out. An invalid sensitivity or storage rule refuses, because
-    the check could not be made.
+    grant on it. A class with no read policy counts as ``open``: every caller read it.
+    A class that is discarded, and a class no rule places, are left out. An invalid
+    sensitivity or storage rule refuses, because the check could not be made.
     """
     # athenaeum.sensitivity imports the storage package, so it is resolved at call time.
     sensitivity = importlib.import_module("athenaeum.sensitivity")
@@ -713,14 +713,11 @@ def _vault_class_conflicts(config: dict[str, Any] | None) -> list[str]:
             "and run the migration again"
         ) from exc
     by_vault: dict[str, dict[str, Any]] = {}
+    shown: dict[str, str] = {}
     for name in sorted(classes):
         policy = classes[name].read_policy
-        if policy is None:
-            continue
         try:
-            decision = route_for_sensitivity_class(name, config) or route_for(
-                name, config=config
-            )
+            decision = route_for_sensitivity_class(name, config) or route_for(name, config=config)
         except StorageConfigError as exc:
             raise MigrationRefused(
                 f"sensitivity class {name!r} has an invalid storage rule ({exc}), so the "
@@ -729,23 +726,29 @@ def _vault_class_conflicts(config: dict[str, Any] | None) -> list[str]:
             ) from exc
         if decision.rule is None:
             continue
+        # A class with no read policy (a built-in class the configuration does not
+        # redefine) was readable by every caller, exactly like an ``open`` one.
         rule: Any = (
             "open"
-            if policy.access.strip().lower() == "open"
+            if policy is None or policy.access.strip().lower() == "open"
             else frozenset(_normalize_roles(list(policy.audience)))
+        )
+        shown[name] = (
+            "no read policy, read by every caller"
+            if policy is None
+            else "open"
+            if rule == "open"
+            else "audience [" + ", ".join(sorted(rule)) + "]"
         )
         for target in decision.targets:
             by_vault.setdefault(target, {})[name] = rule
-
-    def _show(rule: Any) -> str:
-        return "open" if rule == "open" else "audience [" + ", ".join(sorted(rule)) + "]"
 
     lines = []
     for vault in sorted(by_vault):
         members = by_vault[vault]
         if len(set(members.values())) < 2:
             continue
-        held = "; ".join(f"{n} ({_show(members[n])})" for n in sorted(members))
+        held = "; ".join(f"{n} ({shown[n]})" for n in sorted(members))
         lines.append(f"vault {vault!r} holds classes with different read audiences: {held}")
     return lines
 

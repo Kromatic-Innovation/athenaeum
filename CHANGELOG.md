@@ -712,7 +712,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum access migrate` now refuses an audience-using install in which one vault
   location holds sensitivity classes whose `read_policy` differs (a different
-  `audience`, or `open` against an audience), naming the location and the classes. The
+  `audience`, or `open` or no read policy against an audience), naming the location and the classes. The
   new policy grants per storage location and has no class-level read check, so deleting
   the audience pin would have made every class in that location readable by anyone
   granted it. `docs/guides/access-migration.md` says what to do before deleting the pin

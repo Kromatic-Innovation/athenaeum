@@ -169,7 +169,8 @@ A migration is not run twice: once the file has a versioned `access:` block,
   become readable in full by anyone granted that location. In an audience-using
   install `access migrate` refuses while one vault location holds such classes,
   and names the location and each class with its audience (`open` where the class
-  is open). Route the classes to separate vault locations (`storage.mapping` /
+  is open). A class with no `read_policy` counts as open, because every caller
+  read its values. Route the classes to separate vault locations (`storage.mapping` /
   `storage.routes`) and run the migration again. Before you delete the pin, check
   that each vault location is granted only to the people its classes' audience
   allowed. An install with no pin and no audience-tagged pages is not affected:

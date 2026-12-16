@@ -1457,3 +1457,20 @@ def test_an_invalid_class_storage_rule_refuses_rather_than_skipping_the_check(
     config["storage"]["routes"].append({"sensitivity_class": "budget", "to": ["nowhere"]})
     with pytest.raises(MigrationRefused, match="'budget' has an invalid storage rule"):
         plan_migration(config, root)
+
+
+def test_a_vault_mixing_a_class_with_no_read_policy_and_an_audience_class_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The built-in ``pii`` class has no read policy, so every caller read its values
+    # before; sharing a vault with an audience class would widen that class's read.
+    root, config = _vault_classes_root(tmp_path, {"budget": _FINANCE})
+    config["storage"]["routes"].append({"sensitivity_class": "pii", "to": ["vault"]})
+    from athenaeum.sensitivity import available_classes
+    from athenaeum.storage import route_for_sensitivity_class
+
+    assert available_classes(config)["pii"].read_policy is None
+    decision = route_for_sensitivity_class("pii", config)
+    assert decision is not None and decision.targets == ("vault",)
+    with pytest.raises(MigrationRefused, match="pii \\(no read policy"):
+        plan_migration(config, root)
