@@ -65,15 +65,10 @@ def _observe_preserve_rule(**overrides) -> dict:
     return d
 
 
-def _run(tmp_path: Path, *, config: dict | None = None):
+def _run(tmp_path: Path, store, *, config: dict | None = None):
     if config is None:
         config = {}
-    return run_shape_rule_phase(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
-        config=config,
-    )
+    return run_shape_rule_phase(knowledge_store=store, config=config)
 
 
 class TestExtraIntakeCandidateDiscovery:
@@ -171,7 +166,8 @@ class TestShapeRulePhaseReachesAutoMemory:
     tree matches against fixtures, without moving anything."""
 
     def test_observe_mode_preserve_rule_matches_instead_of_no_match(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        store,
     ) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _observe_preserve_rule())
         raw_path = _write_raw_jsonl(
@@ -181,7 +177,7 @@ class TestShapeRulePhaseReachesAutoMemory:
             {"lane": "1096"},
         )
 
-        summary = _run(tmp_path)
+        summary = _run(tmp_path, store)
 
         assert summary["files_evaluated"] == 1
         assert summary["files_matched"] == 1

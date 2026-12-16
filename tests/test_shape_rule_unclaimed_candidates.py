@@ -102,9 +102,7 @@ def _run_shape_rules(tmp_path: Path, content_reader, store, **kwargs):
         tmp_path / "raw", tmp_path, kwargs.get("config"), reader=content_reader, store=store
     )
     return run_shape_rule_phase(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
+        knowledge_store=store,
         config=kwargs.pop("config", None),
         unclaimed_candidates=candidates,
         **kwargs,
