@@ -24,6 +24,7 @@ from athenaeum.storage import (
     HistoryError,
     Repository,
     dir_view,
+    facade_for,
     load_config,
     load_entity_index,
     resolve_indexed_surfaces,
@@ -125,6 +126,11 @@ def _cfg(kb: Path) -> dict[str, Any]:
     return load_config(kb)
 
 
+def _store(kb: Path, cfg: dict[str, Any] | None = None) -> Any:
+    """The store over the knowledge root *kb* (athenaeum#3919)."""
+    return facade_for(kb, _cfg(kb) if cfg is None else cfg)
+
+
 def _recipes(kb: Path) -> Path:
     """The recipes store: its own git repository OUTSIDE the knowledge root."""
     return kb.parent / "recipes-repo"
@@ -152,7 +158,7 @@ class TestDryRun:
     ) -> None:
         # A moved recipe linking to a private (rank 0) wiki note.
         _page(kb / "wiki" / "loaf.md", "recipe-loaf", "recipe", "Pistachio Loaf", "see [[Diary]]")
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert [v.source_uid for v in plan.violations] == ["recipe-loaf"]
         assert plan.violations[0].target_uid == "note-diary"
         assert plan.violations[0].target_surface == "wiki"
@@ -162,7 +168,7 @@ class TestDryRun:
         assert "1 link(s) would break" in out and "recipe-loaf" in out and "note-diary" in out
 
     def test_a_private_page_linking_to_moved_pages_is_fine(self, kb: Path) -> None:
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert plan.violations == ()  # diary -> loaf / soup points at a MORE shared store
         assert plan.can_apply
 
@@ -176,7 +182,7 @@ class TestDryRun:
         }
         _init_repo(kb.parent / "shared-repo")
         _page(kb.parent / "shared-repo" / "menu.md", "menu-1", "menu", "Menu", "[[Leek Soup]]")
-        plan = storage_move.plan_move(cfg, kb, "recipe", "recipes")
+        plan = storage_move.plan_move(cfg, _store(kb, cfg), "recipe", "recipes")
         assert [(v.source_uid, v.target_uid) for v in plan.violations] == [
             ("menu-1", "recipe-soup")
         ]
@@ -223,13 +229,13 @@ class TestApply:
         assert (kb / "wiki" / "scratch.md").is_file()
 
     def test_nothing_to_move_is_refused(self, kb: Path) -> None:
-        plan = storage_move.plan_move(_cfg(kb), kb, "ghost", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "ghost", "recipes")
         with pytest.raises(storage_move.MoveRefused, match="no page of type"):
             storage_move.apply_move(plan, _cfg(kb), kb)
 
     def test_destination_collision_is_refused(self, kb: Path) -> None:
         _page(_recipes(kb) / "loaf.md", "other", "recipe", "Other")
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert plan.collisions and not plan.can_apply
         with pytest.raises(storage_move.MoveRefused, match="already exist"):
             storage_move.apply_move(plan, _cfg(kb), kb)
@@ -249,7 +255,7 @@ class TestApply:
             return real(self, name, data, **kwargs)
 
         monkeypatch.setattr(pages, "put", flaky)
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         with pytest.raises(OSError):
             storage_move.apply_move(plan, _cfg(kb), kb)
         assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
@@ -268,7 +274,7 @@ class TestApply:
             return out
 
         monkeypatch.setattr(files, "put", put_then_concurrent_write)
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         record = storage_move.apply_move(plan, _cfg(kb), kb)
         assert record.skipped == ("loaf.md",)
         assert record.moved == ("soup.md",)
@@ -295,7 +301,7 @@ class TestApply:
 
         before = listing()
         with pytest.raises(BackendKeyError, match="soup.md"):
-            storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+            storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert listing() == before
 
     def test_a_moved_page_keeps_its_mode_and_modified_time(self, kb: Path) -> None:
@@ -303,7 +309,7 @@ class TestApply:
         source.chmod(0o640)
         os.utime(source, (1_600_000_000, 1_600_000_123))
         before = source.stat()
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         storage_move.apply_move(plan, _cfg(kb), kb)
         after = (_recipes(kb) / "loaf.md").stat()
         assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode) == 0o640
@@ -312,7 +318,7 @@ class TestApply:
     def test_page_appearing_on_the_target_after_the_plan_is_never_overwritten(
         self, kb: Path
     ) -> None:
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert not plan.collisions
         # A writer creates soup.md on the target between the plan and the apply.
         (_recipes(kb) / "soup.md").write_text("theirs\n")
@@ -327,7 +333,7 @@ class TestApply:
     def test_the_record_is_written_where_record_path_names_it(
         self, kb: Path, tmp_path: Path
     ) -> None:
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         record = storage_move.apply_move(plan, _cfg(kb), kb, cache_dir=tmp_path / "cache")
         written = storage_move.record_path(record.record_id, tmp_path / "cache")
         assert written.is_file()
@@ -355,7 +361,7 @@ class TestApply:
             return real(self, label, **kwargs)
 
         monkeypatch.setattr(Repository, "snapshot", flaky)
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         with pytest.raises(HistoryError):
             storage_move.apply_move(plan, _cfg(kb), kb)
         assert calls["n"] == 4
@@ -389,7 +395,9 @@ class TestAfterTheMove:
         assert main(["store-link-lint", "--path", str(moved)]) == 0
 
     def test_read_entity_works(self, moved: Path) -> None:
-        out = json.loads(entity_read(moved, "recipe-loaf", page_class="recipe", config=_cfg(moved)))
+        out = json.loads(
+            entity_read(_store(moved), "recipe-loaf", page_class="recipe", config=_cfg(moved))
+        )
         assert out.get("ok") is not False, out
         assert out["frontmatter"]["name"] == "Pistachio Loaf"
 
@@ -406,7 +414,9 @@ class TestAfterTheMove:
         index = load_entity_index(
             moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
         )
-        out = tier0_structured_upsert(raw, index, moved / "wiki", ["recipe", "note"], config=cfg)
+        out = tier0_structured_upsert(
+            raw, index, _store(moved, cfg), ["recipe", "note"], config=cfg
+        )
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter((_recipes(moved) / "loaf.md").read_text(encoding="utf-8"))
         assert meta["tags"] == ["base", "new"] and "Try less sugar." in body
@@ -417,7 +427,7 @@ class TestAfterTheMove:
     ) -> None:
         cfg = _cfg(moved)
         rendered = recall_search(
-            moved / "wiki",
+            _store(moved, cfg),
             "zephyrloaf",
             top_k=3,
             search_backend="fts5",
@@ -491,11 +501,11 @@ class TestUndo:
 class TestTargetRefusals:
     def test_unconfigured_surface(self, kb: Path) -> None:
         with pytest.raises(storage_move.MoveRefused, match="not a configured target"):
-            storage_move.plan_move(_cfg(kb), kb, "recipe", "nope")
+            storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "nope")
 
     def test_surface_not_indexed(self, kb: Path) -> None:
         with pytest.raises(storage_move.MoveRefused, match="not indexed"):
-            storage_move.plan_move(_cfg(kb), kb, "recipe", "excluded")
+            storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "excluded")
 
     def test_surface_not_its_own_repo(self, kb: Path) -> None:
         cfg = _cfg(kb)
@@ -506,23 +516,23 @@ class TestTargetRefusals:
         }
         (kb / "plain").mkdir()
         with pytest.raises(storage_move.MoveRefused, match="own git repository"):
-            storage_move.plan_move(cfg, kb, "recipe", "plain")
+            storage_move.plan_move(cfg, _store(kb, cfg), "recipe", "plain")
 
     def test_wiki_not_in_git(self, kb: Path) -> None:
         import shutil
 
         shutil.rmtree(kb / ".git")
         with pytest.raises(storage_move.MoveRefused, match="wiki is not in a git"):
-            storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+            storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
 
     def test_default_wiki_surface_is_not_a_target(self, kb: Path) -> None:
         with pytest.raises(storage_move.MoveRefused, match="not a configured target"):
-            storage_move.plan_move(_cfg(kb), kb, "recipe", "wiki-markdown-embedded")
+            storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "wiki-markdown-embedded")
 
     def test_mapping_note_absent_once_routed(self, kb: Path) -> None:
         cfg = _cfg(kb)
         cfg["storage"]["mapping"] = {"recipe": "recipes"}
-        assert storage_move.plan_move(cfg, kb, "recipe", "recipes").mapping_routes_type
+        assert storage_move.plan_move(cfg, _store(kb, cfg), "recipe", "recipes").mapping_routes_type
 
     def test_cli_requires_type_and_surface(
         self, kb: Path, capsys: pytest.CaptureFixture[str]
@@ -559,7 +569,7 @@ class TestReadOnlyTarget:
         from athenaeum import storage_move
         from athenaeum.storage import ReadOnlySurfaceError
 
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")  # writable then
+        plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")  # writable then
         self._make_read_only(kb)
         (_recipes(kb) / "wip.txt").write_text("uncommitted\n")
         heads = (_git(kb, "rev-parse", "HEAD"), _git(_recipes(kb), "rev-parse", "HEAD"))
