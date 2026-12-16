@@ -14,6 +14,7 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
@@ -65,3 +66,19 @@ def test_the_check_is_not_vacuous() -> None:
     assert "dependencies" in groups
     assert "witness" in groups
     assert not _has_upper_bound(Requirement("opentimestamps>=0.4"))
+
+
+def test_vector_extra_caps_tokenizers_below_the_release_chromadb_cannot_use() -> None:
+    # athenaeum#4012: chromadb's MiniLM embedder calls `Tokenizer.enable_truncation`,
+    # which tokenizers 1.0.0 removed; chromadb itself sets no upper bound.
+    reqs = {req.name: req for group, req in _runtime_requirements() if group == "vector"}
+    assert "tokenizers" in reqs
+    assert not reqs["tokenizers"].specifier.contains("1.0.0")
+    assert reqs["tokenizers"].specifier.contains("0.23.3")
+
+
+def test_installed_tokenizers_has_the_api_chromadb_calls() -> None:
+    # The installed tokenizers must still offer what chromadb's embedder calls, so a
+    # breaking release fails here, in the ordinary suite, not only in the MiniLM job.
+    tokenizers = pytest.importorskip("tokenizers")
+    assert hasattr(tokenizers.Tokenizer, "enable_truncation")
