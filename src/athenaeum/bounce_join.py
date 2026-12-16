@@ -156,6 +156,18 @@ def wiki_bounced_value(meta: dict[str, Any] | None) -> str | None:
 _MISSING: Any = object()
 
 
+def _wiki_arg(res: storage.Resolved, wiki: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking reader (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the reader finds the same directory from
+    it and the call crosses no path seam. A surface's root is not the store's wiki directory,
+    and the store alone would drop that location, so the directory stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki
+
+
 def wiki_page_for_uid(
     store: storage.StoreArg | None = None,
     uid: str = _MISSING,
@@ -178,7 +190,8 @@ def wiki_page_for_uid(
     wanted = (uid or "").strip()
     if not wanted:
         return None
-    for path in iter_entity_pages(storage.legacy_path(res, "wiki_root")):
+    wiki = storage.legacy_path(res, "wiki_root")
+    for path in iter_entity_pages(_wiki_arg(res, wiki)):
         if _uid_of(read_page_meta(path)) == wanted:
             return path
     return None

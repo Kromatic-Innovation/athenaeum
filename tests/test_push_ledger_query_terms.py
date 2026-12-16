@@ -155,7 +155,14 @@ def test_viewer_last_turn_prefers_recorded_terms(cache: Path) -> None:
     _turn(cache, use_llm=False)
     records = list(push_metrics.tail_records(cache_dir=cache))
     payload = shape_viewer_payload(session_id="sess-t", records=records)
-    payload = enrich_payload(payload, wiki_root=cache / "wiki", cache_dir=cache)
+    # An empty store of its own: the cache directory may not sit inside a store location
+    # (athenaeum#3919).
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade({"storage": {"history": "none"}}, cache / "kb", create=True)
+        payload = enrich_payload(payload, store=store, cache_dir=cache)
     turn = payload["last_turn"]
     assert turn["topics_status"] == "ok"
     assert "zebrafish" in turn["topics"]

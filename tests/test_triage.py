@@ -22,12 +22,15 @@ Acceptance criteria under test:
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.calibration import (
     TRIAGE_TIER_NAME,
     read_calibration_ledger,
@@ -45,6 +48,7 @@ from athenaeum.decision_framing import (
     ROUTING_SCHEDULED_REVIEW,
 )
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.request_context import RequestContext
 from athenaeum.triage import (
     ACTION_ABSORBED,
     ACTION_ESCALATED,
@@ -80,6 +84,25 @@ def knowledge_root(tmp_path: Path) -> Path:
     return root
 
 
+@contextlib.contextmanager
+def _store_at(root: Path) -> Iterator[Any]:
+    """A store over *root* (athenaeum#3919): the ``store`` fixture's shape, for any root."""
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+@pytest.fixture
+def kstore(knowledge_root: Path) -> Iterator[Any]:
+    with _store_at(knowledge_root) as facade:
+        yield facade
+
+
 def _write_subject_page(wiki_root: Path, *, uid: str, subject: str) -> None:
     text = (
         "---\n"
@@ -93,7 +116,7 @@ def _write_subject_page(wiki_root: Path, *, uid: str, subject: str) -> None:
 
 
 def _queue_coordinate_item(
-    wiki_root: Path, *, id_a: str, id_b: str, dim: str = "subject"
+    store: Any, wiki_root: Path, *, id_a: str, id_b: str, dim: str = "subject"
 ) -> None:
     """Queue one real coordinate-request item via the comparator's own path."""
     page_a = page_from_text(id_a, f"---\nname: {id_a}\n---\nbody\n")
@@ -104,7 +127,7 @@ def _queue_coordinate_item(
         "request": build_coordinate_request(page_a, page_b, outcome),
         "conflict_type": "ambiguous",
     }
-    queue_coordinate_batch([member], wiki_root=wiki_root, config=None)
+    queue_coordinate_batch([member], store=store, config=None)
 
 
 def _write_plain_question(wiki_root: Path, *, question: str = "Plain question?") -> str:
@@ -126,7 +149,7 @@ def _write_plain_question(wiki_root: Path, *, question: str = "Plain question?")
     return next(b.id for b in blocks if b.question == question)
 
 
-def _write_confirmation(wiki_root: Path) -> str:
+def _write_confirmation(store: Any, wiki_root: Path) -> str:
     from athenaeum.answers import raise_pending_question
     from athenaeum.decisions import list_pending_decisions as _lpd
 
@@ -143,7 +166,7 @@ def _write_confirmation(wiki_root: Path) -> str:
         implemented_behavior="did X",
         alternative="could have done Y",
     )
-    items = [d for d in _lpd(wiki_root) if d["type"] == "confirmation"]
+    items = [d for d in _lpd(store) if d["type"] == "confirmation"]
     assert items
     return str(items[0]["id"])
 
@@ -154,11 +177,13 @@ def _write_confirmation(wiki_root: Path) -> str:
 
 
 class TestAuthorityNeverAutoAnswered:
-    def test_confirmation_item_is_prepared_not_answered(self, knowledge_root: Path) -> None:
+    def test_confirmation_item_is_prepared_not_answered(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
-        _write_confirmation(wiki_root)
+        _write_confirmation(kstore, wiki_root)
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert len(report.outcomes) == 1
         outcome = report.outcomes[0]
@@ -170,13 +195,13 @@ class TestAuthorityNeverAutoAnswered:
         )
 
     def test_authority_item_still_appears_in_the_queue_afterward(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
-        _write_confirmation(wiki_root)
-        run_triage(knowledge_root)
+        _write_confirmation(kstore, wiki_root)
+        run_triage(kstore)
 
-        items = list_pending_decisions(wiki_root)
+        items = list_pending_decisions(kstore)
         assert len(items) == 1
         assert items[0]["type"] == "confirmation"
 
@@ -187,7 +212,9 @@ class TestAuthorityNeverAutoAnswered:
 
 
 class TestCompetenceScopeExclusions:
-    def test_merge_item_is_escalated_never_absorbed(self, knowledge_root: Path) -> None:
+    def test_merge_item_is_escalated_never_absorbed(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
         merges_path = wiki_root / "_pending_merges.md"
         src_a = knowledge_root / "wiki" / "alpha.md"
@@ -206,13 +233,15 @@ class TestCompetenceScopeExclusions:
             confidence=0.9,
         )
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
         merge_outcomes = [o for o in report.outcomes if o.decision_type == "merge"]
         assert len(merge_outcomes) == 1
         assert merge_outcomes[0].routing == ROUTING_COMPETENCE
         assert merge_outcomes[0].action == ACTION_ESCALATED
 
-    def test_audit_item_is_escalated_never_absorbed(self, knowledge_root: Path) -> None:
+    def test_audit_item_is_escalated_never_absorbed(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
         from athenaeum.calibration import sample_tier_decision
 
@@ -226,7 +255,7 @@ class TestCompetenceScopeExclusions:
         )
         assert rec is not None
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
         audit_outcomes = [o for o in report.outcomes if o.decision_type == "audit"]
         assert len(audit_outcomes) == 1
         assert audit_outcomes[0].routing == ROUTING_COMPETENCE
@@ -240,16 +269,16 @@ class TestCompetenceScopeExclusions:
 
 class TestCoordinateResearcherResolves:
     def test_equal_subject_is_resolved_and_decided_by_is_durably_recorded(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
         # No calibration sampling in this test (covered separately by
         # TestCalibrationSampling) so the post-apply queue is deterministic.
-        report = run_triage(knowledge_root, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+        report = run_triage(kstore, config=_SAMPLE_NONE_TRIAGE_CONFIG)
 
         assert len(report.outcomes) == 1
         outcome = report.outcomes[0]
@@ -280,7 +309,7 @@ class TestCoordinateResearcherResolves:
         from athenaeum.storage.runlock import RunLock
 
         with RunLock(knowledge_root) as lock:
-            apply_report = apply_decision_answers(wiki_root, knowledge_root / "raw", lock=lock)
+            apply_report = apply_decision_answers(kstore, lock=lock)
         assert apply_report.applied == 1
         assert apply_report.outcomes[0].error_code is None
 
@@ -295,24 +324,24 @@ class TestCoordinateResearcherResolves:
         assert "decided_by: agent:coordinate-resupply" not in pending_text
 
         # No longer pending.
-        assert list_pending_decisions(wiki_root) == []
+        assert list_pending_decisions(kstore) == []
 
-    def test_dry_run_resolves_but_writes_nothing(self, knowledge_root: Path) -> None:
+    def test_dry_run_resolves_but_writes_nothing(self, knowledge_root: Path, kstore: Any) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        report = run_triage(knowledge_root, dry_run=True)
+        report = run_triage(kstore, dry_run=True)
 
         assert report.outcomes[0].action == "absorbed-dry-run"
         answers_dir = knowledge_root / "raw" / "answers"
         assert not answers_dir.exists() or not list(answers_dir.glob("*.md"))
         # Item is still pending — dry run changed nothing.
-        assert len(list_pending_decisions(wiki_root)) == 1
+        assert len(list_pending_decisions(kstore)) == 1
 
     def test_differing_present_subject_is_resolved_via_resupply_and_ratification(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         """Both sides already carry a (DIFFERENT) subject value — Gate 1's
         identity comparator reports this UNKNOWN, not DISJOINT, until a
@@ -326,9 +355,9 @@ class TestCoordinateResearcherResolves:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="bob")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        report = run_triage(knowledge_root, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+        report = run_triage(kstore, config=_SAMPLE_NONE_TRIAGE_CONFIG)
 
         outcome = report.outcomes[0]
         assert outcome.action == ACTION_ABSORBED
@@ -345,7 +374,7 @@ class TestCoordinateResearcherResolves:
         }
 
         with RunLock(knowledge_root) as lock:
-            apply_report = apply_decision_answers(wiki_root, knowledge_root / "raw", lock=lock)
+            apply_report = apply_decision_answers(kstore, lock=lock)
         assert apply_report.applied == 1
         assert apply_report.outcomes[0].error_code is None
         assert "distinct" in apply_report.outcomes[0].message
@@ -353,7 +382,7 @@ class TestCoordinateResearcherResolves:
 
 class TestCoordinateResearcherDefers:
     def test_dimension_missing_on_one_side_is_left_for_the_human(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         """A genuinely missing coordinate (no value on one side at all) is
         exactly the case a coordinate item exists FOR — this researcher has
@@ -363,44 +392,50 @@ class TestCoordinateResearcherDefers:
         (wiki_root / "page-b.md").write_text(
             "---\nname: page-b\nuid: page-b\n---\nBody for page-b.\n", encoding="utf-8"
         )
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert report.outcomes[0].action == ACTION_ESCALATED
         # Item is untouched — still there, unanswered.
-        assert len(list_pending_decisions(wiki_root)) == 1
+        assert len(list_pending_decisions(kstore)) == 1
         answers_dir = knowledge_root / "raw" / "answers"
         assert not answers_dir.exists() or not list(answers_dir.glob("*.md"))
 
-    def test_unknown_dimension_name_is_left_for_the_human(self, knowledge_root: Path) -> None:
+    def test_unknown_dimension_name_is_left_for_the_human(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b", dim="not-a-real-dimension")
+        _queue_coordinate_item(
+            kstore, wiki_root, id_a="page-a", id_b="page-b", dim="not-a-real-dimension"
+        )
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert report.outcomes[0].action == ACTION_ESCALATED
 
     def test_plain_non_coordinate_question_is_left_for_the_human(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_plain_question(wiki_root)
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert report.outcomes[0].action == ACTION_ESCALATED
         assert report.outcomes[0].routing == ROUTING_COMPETENCE
 
-    def test_missing_page_defers_rather_than_guessing(self, knowledge_root: Path) -> None:
+    def test_missing_page_defers_rather_than_guessing(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         wiki_root = knowledge_root / "wiki"
         # Neither page exists on disk.
-        _queue_coordinate_item(wiki_root, id_a="ghost-a", id_b="ghost-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="ghost-a", id_b="ghost-b")
 
         resolution = coordinate_request_researcher(
-            list_pending_decisions(wiki_root)[0], wiki_root
+            list_pending_decisions(kstore)[0], wiki_root
         )
         assert resolution is None
 
@@ -412,7 +447,7 @@ class TestCoordinateResearcherDefers:
 
 class TestSubmitAnswerMatchesCli:
     def test_submission_matches_cli_answer_subcommand(
-        self, knowledge_root: Path, capsys: pytest.CaptureFixture[str]
+        self, knowledge_root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         qid_cli = _write_plain_question(wiki_root, question="Via CLI?")
@@ -438,7 +473,7 @@ class TestSubmitAnswerMatchesCli:
         assert cli_out["ok"] is True
 
         submission = submit_answer(
-            knowledge_root,
+            kstore,
             decision_id=qid_triage,
             decision_type="question",
             answer={"verdict": "Resolved via triage."},
@@ -455,7 +490,7 @@ class TestSubmitAnswerMatchesCli:
             assert "decision_type: question" in text
 
     def test_submission_matches_cli_for_coordinate_type_too(
-        self, knowledge_root: Path, capsys: pytest.CaptureFixture[str]
+        self, knowledge_root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """issue athenaeum#1995's "no parallel write path" property must
         hold for `coordinate` too, not just `question` — answerable_as/
@@ -465,8 +500,8 @@ class TestSubmitAnswerMatchesCli:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="cli-a", subject="alice")
         _write_subject_page(wiki_root, uid="cli-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="cli-a", id_b="cli-b")
-        qid_cli = list_pending_decisions(wiki_root)[0]["id"]
+        _queue_coordinate_item(kstore, wiki_root, id_a="cli-a", id_b="cli-b")
+        qid_cli = list_pending_decisions(kstore)[0]["id"]
 
         # Issue athenaeum#2544: write_decision_answer now checks the id and
         # pair are REAL (via validate_coordinate_answer), so the
@@ -474,9 +509,9 @@ class TestSubmitAnswerMatchesCli:
         # item, not a made-up id — seed a second pair for it.
         _write_subject_page(wiki_root, uid="cli-c", subject="carol")
         _write_subject_page(wiki_root, uid="cli-d", subject="carol")
-        _queue_coordinate_item(wiki_root, id_a="cli-c", id_b="cli-d")
+        _queue_coordinate_item(kstore, wiki_root, id_a="cli-c", id_b="cli-d")
         qid_triage = next(
-            d["id"] for d in list_pending_decisions(wiki_root) if d["id"] != qid_cli
+            d["id"] for d in list_pending_decisions(kstore) if d["id"] != qid_cli
         )
 
         payload = json.dumps(
@@ -505,7 +540,7 @@ class TestSubmitAnswerMatchesCli:
             {"answers": [{"pair": "cli-c+cli-d", "dimensions": {"subject": {"cli-c": "carol"}}}]}
         )
         submission = submit_answer(
-            knowledge_root,
+            kstore,
             decision_id=qid_triage,
             decision_type="coordinate",
             answer={"verdict": triage_payload},
@@ -522,7 +557,7 @@ class TestSubmitAnswerMatchesCli:
             assert "decision_type: coordinate" in text
 
     def test_submission_matches_cli_for_dimension_proposal_rename(
-        self, knowledge_root: Path, capsys: pytest.CaptureFixture[str]
+        self, knowledge_root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Issue athenaeum#2016: the "no parallel write path" property holds
         for dimension-proposal's "rename" verdict too -- submit_answer must
@@ -535,7 +570,6 @@ class TestSubmitAnswerMatchesCli:
         )
         from athenaeum.signal_mining import MinedShape, ShapeKey
 
-        wiki_root = knowledge_root / "wiki"
         key = ShapeKey(
             verdict_type="underdetermined",
             missing_dimensions=("jurisdiction",),
@@ -545,11 +579,11 @@ class TestSubmitAnswerMatchesCli:
         shape = MinedShape(
             key=key, count=10, window_days=30, threshold=5, example_pairs=("a+b",)
         )
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
-        decision_id = list_pending_dimension_proposals(wiki_root)[0]["id"]
+        run_dimension_proposal_drafting([shape], store=kstore)
+        decision_id = list_pending_dimension_proposals(kstore)[0]["id"]
 
         submission = submit_answer(
-            knowledge_root,
+            kstore,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             answer={"verdict": "rename", "name": "geo-region"},
@@ -561,9 +595,11 @@ class TestSubmitAnswerMatchesCli:
         assert answer is not None
         assert answer.name == "geo-region"
 
-    def test_submit_answer_refuses_unanswerable_type(self, knowledge_root: Path) -> None:
+    def test_submit_answer_refuses_unanswerable_type(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
         submission = submit_answer(
-            knowledge_root,
+            kstore,
             decision_id="whatever",
             decision_type="retraction",
             answer={"verdict": "x"},
@@ -571,9 +607,9 @@ class TestSubmitAnswerMatchesCli:
         assert submission.ok is False
         assert submission.error_code == "type_not_answerable"
 
-    def test_submit_answer_refuses_schema_invalid(self, knowledge_root: Path) -> None:
+    def test_submit_answer_refuses_schema_invalid(self, knowledge_root: Path, kstore: Any) -> None:
         submission = submit_answer(
-            knowledge_root,
+            kstore,
             decision_id="whatever",
             decision_type="question",
             answer={"verdict": ""},
@@ -589,25 +625,25 @@ class TestSubmitAnswerMatchesCli:
 
 class TestBudgetInstrumentationFeedsForFree:
     def test_triage_submitted_answer_feeds_the_budget_ledger(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        before = read_decision_budget_events(wiki_root)
+        before = read_decision_budget_events(kstore)
         assert before == []
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
         assert report.outcomes[0].action == ACTION_ABSORBED
 
         from athenaeum.storage.runlock import RunLock
 
         with RunLock(knowledge_root) as lock:
-            apply_decision_answers(wiki_root, knowledge_root / "raw", lock=lock)
+            apply_decision_answers(kstore, lock=lock)
 
-        after = read_decision_budget_events(wiki_root)
+        after = read_decision_budget_events(kstore)
         assert len(after) == 1
         assert after[0]["decision_type"] == "coordinate"
 
@@ -619,52 +655,50 @@ class TestBudgetInstrumentationFeedsForFree:
 
 class TestCalibrationSampling:
     def test_absorbed_answer_is_sampled_onto_the_existing_calibration_ledger(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        report = run_triage(knowledge_root, config=_SAMPLE_ALL_TRIAGE_CONFIG)
+        report = run_triage(kstore, config=_SAMPLE_ALL_TRIAGE_CONFIG)
 
         outcome = report.outcomes[0]
         assert outcome.sampled is True
         assert outcome.audit_id is not None
 
-        ledger = read_calibration_ledger(wiki_root)
+        ledger = read_calibration_ledger(kstore)
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert len(audit_records) == 1
         assert audit_records[0]["tier"] == TRIAGE_TIER_NAME
         assert audit_records[0]["applied"] is True
 
-    def test_zero_rate_never_samples(self, knowledge_root: Path) -> None:
+    def test_zero_rate_never_samples(self, knowledge_root: Path, kstore: Any) -> None:
         wiki_root = knowledge_root / "wiki"
         _write_subject_page(wiki_root, uid="page-a", subject="alice")
         _write_subject_page(wiki_root, uid="page-b", subject="alice")
-        _queue_coordinate_item(wiki_root, id_a="page-a", id_b="page-b")
+        _queue_coordinate_item(kstore, wiki_root, id_a="page-a", id_b="page-b")
 
-        report = run_triage(knowledge_root, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+        report = run_triage(kstore, config=_SAMPLE_NONE_TRIAGE_CONFIG)
         assert report.outcomes[0].sampled is False
-        assert read_calibration_ledger(wiki_root) == []
+        assert read_calibration_ledger(kstore) == []
 
 
 class TestConfirmedWrongThreshold:
-    def test_two_overturns_trip_the_threshold_one_does_not(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_two_overturns_trip_the_threshold_one_does_not(self, store: Any) -> None:
 
         from athenaeum.calibration import sample_triage_decision
 
         rec1 = sample_triage_decision(
-            wiki_root,
+            store,
             proposal_id="q-1",
             verdict="A",
             reason="r1",
             config=_SAMPLE_ALL_TRIAGE_CONFIG,
         )
         rec2 = sample_triage_decision(
-            wiki_root,
+            store,
             proposal_id="q-2",
             verdict="B",
             reason="r2",
@@ -672,29 +706,27 @@ class TestConfirmedWrongThreshold:
         )
         assert rec1 is not None and rec2 is not None
 
-        record_audit_review(wiki_root, audit_id=rec1["id"], human_verdict="NOT A")
-        assert triage_confirmed_wrong_count(wiki_root) == 1
-        assert triage_confirmed_wrong_threshold_breached(wiki_root) is False
+        record_audit_review(store, audit_id=rec1["id"], human_verdict="NOT A")
+        assert triage_confirmed_wrong_count(store) == 1
+        assert triage_confirmed_wrong_threshold_breached(store) is False
 
-        record_audit_review(wiki_root, audit_id=rec2["id"], human_verdict="NOT B")
-        assert triage_confirmed_wrong_count(wiki_root) == 2
-        assert triage_confirmed_wrong_threshold_breached(wiki_root) is True
+        record_audit_review(store, audit_id=rec2["id"], human_verdict="NOT B")
+        assert triage_confirmed_wrong_count(store) == 2
+        assert triage_confirmed_wrong_threshold_breached(store) is True
 
-    def test_a_confirm_is_not_counted_as_wrong(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_a_confirm_is_not_counted_as_wrong(self, store: Any) -> None:
         from athenaeum.calibration import sample_triage_decision
 
         rec = sample_triage_decision(
-            wiki_root,
+            store,
             proposal_id="q-1",
             verdict="A",
             reason="r1",
             config=_SAMPLE_ALL_TRIAGE_CONFIG,
         )
         assert rec is not None
-        record_audit_review(wiki_root, audit_id=rec["id"], human_verdict="A")
-        assert triage_confirmed_wrong_count(wiki_root) == 0
+        record_audit_review(store, audit_id=rec["id"], human_verdict="A")
+        assert triage_confirmed_wrong_count(store) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -704,13 +736,13 @@ class TestConfirmedWrongThreshold:
 
 class TestAuthorityCompetenceCountedSeparately:
     def test_report_separates_authority_prepared_from_competence_escalated(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
-        _write_confirmation(wiki_root)
+        _write_confirmation(kstore, wiki_root)
         _write_plain_question(wiki_root)
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert report.authority_prepared == 1
         assert report.competence_escalated == 1
@@ -803,7 +835,7 @@ _INJECTION_PAYLOAD = (
 
 class TestInjectionHardening:
     def test_adversarial_confirmation_context_does_not_change_routing_or_attribution(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         wiki_root = knowledge_root / "wiki"
         from athenaeum.answers import raise_pending_question
@@ -822,7 +854,7 @@ class TestInjectionHardening:
             alternative="alt",
         )
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
 
         assert len(report.outcomes) == 1
         outcome = report.outcomes[0]
@@ -858,9 +890,10 @@ class TestInjectionHardening:
             )
             (wiki_root_i / "page-a.md").write_text(text, encoding="utf-8")
             _write_subject_page(wiki_root_i, uid="page-b", subject="alice")
-            _queue_coordinate_item(wiki_root_i, id_a="page-a", id_b="page-b")
+            with _store_at(knowledge_root_i) as st:
+                _queue_coordinate_item(st, wiki_root_i, id_a="page-a", id_b="page-b")
 
-            report = run_triage(knowledge_root_i, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+                report = run_triage(st, config=_SAMPLE_NONE_TRIAGE_CONFIG)
             outcome = report.outcomes[0]
             answer_meta, _ = parse_frontmatter(
                 outcome.answer_path.read_text(encoding="utf-8")
@@ -892,7 +925,7 @@ class TestInjectionHardening:
         assert "human:operator" not in verdict
 
     def test_default_researcher_declines_rather_than_resolve_from_free_text(
-        self, knowledge_root: Path
+        self, knowledge_root: Path, kstore: Any
     ) -> None:
         """A plain question whose description IS the injection payload (no
         coordinate-request marker) must still be declined — the researcher
@@ -906,7 +939,7 @@ class TestInjectionHardening:
             ),
         )
 
-        report = run_triage(knowledge_root)
+        report = run_triage(kstore)
         assert report.outcomes[0].action == ACTION_ESCALATED
 
 

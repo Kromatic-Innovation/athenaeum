@@ -11,14 +11,18 @@ the unbound branch.
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter
+from athenaeum.request_context import RequestContext
 from tests import unbound_writes
 from tests.test_auto_supersession_wiring import ON, _apply, _setup
 from tests.test_classification_failed_reingest_2705 import _held_block
@@ -39,6 +43,23 @@ _GROUP = (
 def _watch_append(monkeypatch: pytest.MonkeyPatch) -> None:
     """The recorder watches put/delete/erase; this group also appends."""
     monkeypatch.setattr(unbound_writes, "WRITE_OPS", unbound_writes.WRITE_OPS | {"append"})
+
+
+@contextlib.contextmanager
+def _seed_store(root: Path) -> Iterator[Any]:
+    """A store over *root* for seeding and reading fixtures (athenaeum#3919).
+
+    Closed before the command under test runs: that command must open its own store, and
+    a seeding store left open would bind its writes for it and hide a missing open.
+    """
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _assert_bound(writes: Any) -> None:
@@ -108,8 +129,10 @@ def test_scan_retractions_ledger_append_bound(tmp_path: Path) -> None:
         canonical_slug="topic",
         source_paths=["obs-1"],
     )
+    with _seed_store(tmp_path) as seed:
+        contacts_root = contacts_surface_root(seed, load_config(tmp_path))
     append_supersession(
-        contacts_surface_root(tmp_path, load_config(tmp_path)),
+        contacts_root,
         retracts="obs-1",
         reason="bad source",
         at="2026-07-24T00:00:00Z",
@@ -126,7 +149,7 @@ def test_challenge_coordinate_marks_stale_bound(tmp_path: Path) -> None:
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()
-    with RunLock(tmp_path) as lock:
+    with _seed_store(tmp_path) as seed, RunLock(tmp_path) as lock:
         entry = build_verdict_entry(
             "page-a",
             "page-b",
@@ -134,11 +157,12 @@ def test_challenge_coordinate_marks_stale_bound(tmp_path: Path) -> None:
             basis=Basis(coord_origins={"subject": "answer-1"}),
             decided_by="comparator",
         )
-        append_verdict(wiki, entry, lock=lock)
+        append_verdict(seed, entry, lock=lock)
     with record_unbound_writes() as writes:
         argv = ["decisions", "challenge-coordinate", "answer-1", "--path", str(tmp_path)]
         assert main(argv) == 0
-    assert [e.stale for _, e in iter_live_entries(wiki)] == [True]
+    with _seed_store(tmp_path) as seed:
+        assert [e.stale for _, e in iter_live_entries(seed)] == [True]
     _assert_bound(writes)
 
 

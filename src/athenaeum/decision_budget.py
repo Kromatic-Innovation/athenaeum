@@ -424,9 +424,15 @@ def budget_report(
     if events_path is None or store is not None or wiki_root is not None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         wiki_root = res.store.directory("wiki", location=res.location)
+        # The store when *res* names the default wiki; a surface's root stays a path so
+        # the callee's seam keeps the location (athenaeum#3919).
+        read_arg: Any = (
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_root
+        )
     else:  # only the override names a ledger: no store is needed to read it
         wiki_root = Path()
-    events = read_decision_budget_events(wiki_root, events_path=events_path)
+        read_arg = wiki_root
+    events = read_decision_budget_events(read_arg, events_path=events_path)
     items_day = items_per_day(events, window_days=window_days, now=now)
     decision_time = decision_time_percentiles(events)
     context_dist = context_size_distribution(pending_items)

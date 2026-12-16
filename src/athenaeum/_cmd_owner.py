@@ -41,7 +41,7 @@ def apply_owner_set(
     root = storage.legacy_path(res, "knowledge_root")
     facade_for(root)  # the page and config writes run under an open store
     try:
-        result = set_owner(root, name, aliases)
+        result = set_owner(res.store, name, aliases)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -104,10 +104,14 @@ def cmd_owner(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args)
+    # athenaeum#3919: the lock and the owner write go through the root's store, not a path.
+    from athenaeum.storage import facade_for
+
+    store = facade_for(knowledge_root)
+    lock: "RunLock | int" = _acquire_or_exit(store, args)
     if isinstance(lock, int):
         return lock
     try:
-        return apply_owner_set(knowledge_root, args.name, args.alias)
+        return apply_owner_set(store, args.name, args.alias)
     finally:
         lock.release()

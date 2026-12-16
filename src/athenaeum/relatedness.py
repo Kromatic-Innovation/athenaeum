@@ -580,7 +580,9 @@ def run_index(
     wiki = storage.legacy_path(res, "wiki_root")
     key = local.probe(wiki).resolved
     if key not in _RUN_INDEX:
-        _RUN_INDEX[key] = build_index_from_wiki(wiki)
+        # athenaeum#3919: the store, when *res* names its default wiki (a surface keeps its path).
+        default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        _RUN_INDEX[key] = build_index_from_wiki(res.store if default else wiki)
     return _RUN_INDEX[key]
 
 

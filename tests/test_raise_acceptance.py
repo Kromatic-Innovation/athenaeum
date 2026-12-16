@@ -115,7 +115,7 @@ class Env:
 
     def submit(self, record: object, location: str = "install_raw") -> ra.Outcome:
         return submit_raise(
-            self.kr,
+            self.store,
             record,
             target_store_id=TARGET,
             target_root=self.root,
@@ -139,7 +139,7 @@ def _reasons(env: Env) -> list[str | None]:
 
 
 def _kinds(env: Env) -> list[str]:
-    return [r["kind"] for r in load_queue(env.kr, TARGET)]
+    return [r["kind"] for r in load_queue(env.store, TARGET)]
 
 
 # AC1 -- the rule checks run first ------------------------------------------
@@ -168,7 +168,7 @@ def test_ac1_unparseable_is_raised_as_a_decision(env: Env, record: object, reaso
     out = env.submit(record)
     assert (out.status, out.reason) == ("held", reason)
     assert _kinds(env) == ["raise_held"]
-    assert load_queue(env.kr, TARGET)[0]["detail"]["reason"] == reason
+    assert load_queue(env.store, TARGET)[0]["detail"]["reason"] == reason
 
 
 def test_ac1_target_must_be_this_store(env: Env) -> None:
@@ -270,7 +270,7 @@ def test_ac1_checks_run_before_anyone_is_asked(env: Env) -> None:
 
 def test_ac2_decision_shows_the_payload(env: Env) -> None:
     env.submit(env.msg())
-    rec = load_queue(env.kr, TARGET)[0]
+    rec = load_queue(env.store, TARGET)[0]
     assert rec["kind"] == "raise" and rec["disposition"] == "pending"
     assert PAGE["name"] in rec["question"]
     assert "31 December" in rec["question"]
@@ -281,7 +281,7 @@ def test_ac2_decision_shows_the_payload(env: Env) -> None:
 def test_ac2_decision_is_listed_for_an_owner_who_may_answer(env: Env) -> None:
     env.submit(env.msg())
     items = collect_store_decisions(
-        env.kr,
+        env.store,
         {"owner": {"asserter": COMPILER}},
         COMPILER,
         mounts={TARGET: env.root},
@@ -351,11 +351,11 @@ def test_resolved_decision_is_no_longer_pending(env: Env) -> None:
 
     out = env.submit(env.msg())
     did = out.decision["id"]  # type: ignore[index]
-    resolve_decision(env.kr, store_id=TARGET, decision_id=did, disposition="accepted")
-    (rec,) = load_queue(env.kr, TARGET)
+    resolve_decision(env.store, store_id=TARGET, decision_id=did, disposition="accepted")
+    (rec,) = load_queue(env.store, TARGET)
     assert rec["disposition"] == "accepted" and "resolves" not in rec
     with pytest.raises(ValueError):
-        resolve_decision(env.kr, store_id=TARGET, decision_id=did, disposition="pending")
+        resolve_decision(env.store, store_id=TARGET, decision_id=did, disposition="pending")
 
 
 def test_has_link() -> None:
@@ -396,7 +396,7 @@ def _reject(env: Env, decision_id: str, reason: str = "declined") -> None:
     Records the ``rejected`` row for the waiting message and resolves its decision:
     nothing in the package answers a decision this way.
     """
-    (rec,) = [r for r in load_queue(env.kr, TARGET) if r["id"] == decision_id]
+    (rec,) = [r for r in load_queue(env.store, TARGET) if r["id"] == decision_id]
     detail = rec["detail"]
     msg = detail["message"]
     record_acceptance(
@@ -405,7 +405,7 @@ def _reject(env: Env, decision_id: str, reason: str = "declined") -> None:
         origin=msg["origin"], target=TARGET, proposer=msg["proposer"],
         location=detail["location"],
     )
-    resolve_decision(env.kr, store_id=TARGET, decision_id=decision_id, disposition="rejected")
+    resolve_decision(env.store, store_id=TARGET, decision_id=decision_id, disposition="rejected")
 
 
 def test_s7b_ac1_a_rejected_message_is_recorded_with_its_reason(env: Env) -> None:
@@ -414,18 +414,18 @@ def test_s7b_ac1_a_rejected_message_is_recorded_with_its_reason(env: Env) -> Non
     row = find_rejection(env.store, RID)
     assert row is not None and row.reason == "store_refuses" and row.message_id == MID
     assert is_rejected(env.store, RID)
-    assert load_queue(env.kr, TARGET)[0]["disposition"] == "rejected"
+    assert load_queue(env.store, TARGET)[0]["disposition"] == "rejected"
     assert not list(env.root.glob(f"{derived_uid(TARGET, RID)}*.md"))
 
 
 def test_s7b_ac2_later_message_for_a_rejected_raise_is_dropped_and_recorded(env: Env) -> None:
     out = env.submit(env.msg())
     _reject(env, out.decision["id"])  # type: ignore[index]
-    before = len(load_queue(env.kr, TARGET))
+    before = len(load_queue(env.store, TARGET))
     later = _supersede(env, RID2_MID, 2)
     dropped = env.submit(later)
     assert (dropped.status, dropped.reason) == ("dropped", "already_rejected")
-    assert len(load_queue(env.kr, TARGET)) == before  # no decision raised
+    assert len(load_queue(env.store, TARGET)) == before  # no decision raised
     row = disposition_of(env.store, RID2_MID)
     assert row is not None and row.disposition == "rejected" and row.reason == "already_rejected"
 
@@ -449,7 +449,7 @@ def test_s7b_ac2_any_kind_is_dropped(env: Env) -> None:
     assert dropped.status == "dropped"
     row = disposition_of(env.store, RID2_MID)
     assert row is not None and row.kind == "retract" and row.reason == "already_rejected"
-    assert len(load_queue(env.kr, TARGET)) == 1
+    assert len(load_queue(env.store, TARGET)) == 1
 
 
 def test_s7b_ac3_taken_uid_hold_names_uid_reason_and_waiting_message(env: Env) -> None:
@@ -458,7 +458,7 @@ def test_s7b_ac3_taken_uid_hold_names_uid_reason_and_waiting_message(env: Env) -
     original = "---\nuid: x\ntype: note\nname: Mine\n---\nKeep me.\n"
     other.write_text(original, encoding="utf-8")
     out = env.submit(env.msg())
-    rec = load_queue(env.kr, TARGET)[0]
+    rec = load_queue(env.store, TARGET)[0]
     assert rec["kind"] == "raise_held"
     assert rec["detail"]["uid"] == uid and rec["detail"]["reason"] == "uid_taken"
     assert rec["detail"]["message"]["message_id"] == MID
@@ -491,5 +491,5 @@ def test_s7b_ac6_each_message_ends_in_exactly_one_disposition(env: Env) -> None:
     for mid in (MID, MID3):
         row = disposition_of(env.store, mid)
         assert row is not None and row.disposition == "rejected", mid
-    assert {r["disposition"] for r in load_queue(env.kr, TARGET)} == {"rejected"}
+    assert {r["disposition"] for r in load_queue(env.store, TARGET)} == {"rejected"}
 

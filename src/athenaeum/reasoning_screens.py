@@ -189,11 +189,12 @@ def t1_screen_rejects_merge_proposal(
     )
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    result = run_reasoning_pipeline(proposal, tier_chain=tier_chain, wiki_root=wiki_path)
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    result = run_reasoning_pipeline(proposal, tier_chain=tier_chain, wiki_root=wiki_arg)
     if result.rejected and result.rejecting_decision is not None:
         decision = result.rejecting_decision
         sample_tier_decision(
-            wiki_path,
+            wiki_arg,
             tier=decision.tier,
             verdict=decision.verdict,
             proposal_id=decision.proposal_id,

@@ -45,6 +45,16 @@ from athenaeum.verdicts import (
 )
 
 
+def _open_store(root: Path) -> Any:
+    """A files-backed store over *root*, beside the ``store`` fixture's (athenaeum#3919).
+
+    Opened inside the fixture's ``acting_as`` scope, which is still active in the test.
+    """
+    from athenaeum import storage
+
+    return storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+
+
 def _basis(**overrides) -> Basis:
     defaults = dict(
         content_hashes=["hash-a", "hash-b"],
@@ -435,11 +445,10 @@ class TestSingleAppenderEnforced:
         with pytest.raises(LockNotHeld):
             append_verdict(tmp_path / "wiki", _entry(), lock=lock)
 
-    def test_append_with_acquired_lock_succeeds(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_append_with_acquired_lock_succeeds(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            path = append_verdict(wiki_root, _entry(), lock=lock)
+            path = append_verdict(store, _entry(), lock=lock)
         assert path.exists()
 
     def test_second_lock_on_same_root_is_held(self, tmp_path: Path) -> None:
@@ -467,27 +476,24 @@ class TestSingleAppenderEnforced:
 
 
 class TestWriteAndLookup:
-    def test_lookup_pair_missing_is_none(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        assert lookup_pair(wiki_root, "alpha+beta") is None
+    def test_lookup_pair_missing_is_none(self, tmp_path: Path, store: Any) -> None:
+        assert lookup_pair(store, "alpha+beta") is None
 
-    def test_lookup_pair_after_append(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_lookup_pair_after_append(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         entry = _entry()
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-        found = lookup_pair(wiki_root, entry.pair)
+            append_verdict(store, entry, lock=lock)
+        found = lookup_pair(store, entry.pair)
         assert found is not None
         assert found.verdict == "duplicate"
 
-    def test_get_verdict_status_one_call(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_get_verdict_status_one_call(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         entry = _entry()
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-        status = get_verdict_status(wiki_root, entry.pair)
+            append_verdict(store, entry, lock=lock)
+        status = get_verdict_status(store, entry.pair)
         assert status == {
             "decided": True,
             "fresh": True,
@@ -495,36 +501,33 @@ class TestWriteAndLookup:
             "at": "2026-08-01",
             "stale_reason": None,
         }
-        assert get_verdict_status(wiki_root, "nope+nothing")["decided"] is False
+        assert get_verdict_status(store, "nope+nothing")["decided"] is False
 
-    def test_ledger_count_and_list_by_verdict(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_ledger_count_and_list_by_verdict(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            append_verdict(wiki_root, _entry("a", "b", verdict="duplicate"), lock=lock)
-            append_verdict(wiki_root, _entry("c", "d", verdict="distinct"), lock=lock)
-        assert ledger_count(wiki_root) == 2
-        dup = list_by_verdict(wiki_root, verdict="duplicate")
+            append_verdict(store, _entry("a", "b", verdict="duplicate"), lock=lock)
+            append_verdict(store, _entry("c", "d", verdict="distinct"), lock=lock)
+        assert ledger_count(store) == 2
+        dup = list_by_verdict(store, verdict="duplicate")
         assert len(dup) == 1
         assert dup[0]["pair"] == "a+b"
 
-    def test_show_one_pair_cli_helper(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_show_one_pair_cli_helper(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         entry = _entry()
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-        assert show_one_pair(wiki_root, entry.pair)["verdict"] == "duplicate"
-        assert show_one_pair(wiki_root, "missing+pair") is None
+            append_verdict(store, entry, lock=lock)
+        assert show_one_pair(store, entry.pair)["verdict"] == "duplicate"
+        assert show_one_pair(store, "missing+pair") is None
 
-    def test_show_stale_cli_helper(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_show_stale_cli_helper(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            append_verdict(wiki_root, _entry("a", "b", verdict="duplicate"), lock=lock)
-            append_verdict(wiki_root, _entry("c", "d", verdict="distinct"), lock=lock)
-            mark_pairs_stale(wiki_root, {"a+b": "changed_page"}, lock=lock)
-        stale = show_stale(wiki_root)
+            append_verdict(store, _entry("a", "b", verdict="duplicate"), lock=lock)
+            append_verdict(store, _entry("c", "d", verdict="distinct"), lock=lock)
+            mark_pairs_stale(store, {"a+b": "changed_page"}, lock=lock)
+        stale = show_stale(store)
         assert [e["pair"] for e in stale] == ["a+b"]
         assert stale[0]["stale"] is True
         assert stale[0]["stale_reason"] == "changed_page"
@@ -536,7 +539,9 @@ class TestWriteAndLookup:
 
 
 class TestLedgerGrowthLinear:
-    def test_record_pair_decision_writes_exactly_one_verdict(self, tmp_path: Path) -> None:
+    def test_record_pair_decision_writes_exactly_one_verdict(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Issue athenaeum#712 AC: no code path writes a verdict for a pair that
         was never a clustering candidate — a corpus of N pages with exactly
         ONE real proposal (2 sources) must produce exactly ONE verdict, never
@@ -552,7 +557,7 @@ class TestLedgerGrowthLinear:
         lock = RunLock(tmp_path)
         with lock:
             result = record_pair_decision(
-                wiki_root,
+                store,
                 source_a=str(pages[0]),
                 source_b=str(pages[1]),
                 verdict="duplicate",
@@ -562,7 +567,7 @@ class TestLedgerGrowthLinear:
         assert result["ok"] is True
         # 6 pages -> C(6,2) = 15 possible pairs; only the ONE real
         # disposition may ever be recorded.
-        assert ledger_count(wiki_root) == 1
+        assert ledger_count(store) == 1
 
 
 class TestRecordPairDecisionScopedIds:
@@ -573,7 +578,7 @@ class TestRecordPairDecisionScopedIds:
     the other's verdict."""
 
     def test_same_stem_pages_in_different_directories_get_distinct_ledger_rows(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         (wiki_root / "dir-a").mkdir(parents=True)
@@ -588,7 +593,7 @@ class TestRecordPairDecisionScopedIds:
         lock = RunLock(tmp_path)
         with lock:
             result_1 = record_pair_decision(
-                wiki_root,
+                store,
                 source_a=str(anchor),
                 source_b=str(note_a),
                 verdict="duplicate",
@@ -596,7 +601,7 @@ class TestRecordPairDecisionScopedIds:
                 lock=lock,
             )
             result_2 = record_pair_decision(
-                wiki_root,
+                store,
                 source_a=str(anchor),
                 source_b=str(note_b),
                 verdict="distinct",
@@ -613,9 +618,9 @@ class TestRecordPairDecisionScopedIds:
         assert result_1["pair"] != result_2["pair"]
         # ...and therefore two separate ledger rows, each still bearing its
         # own correct verdict.
-        assert ledger_count(wiki_root) == 2
-        row_1 = lookup_pair(wiki_root, result_1["pair"])
-        row_2 = lookup_pair(wiki_root, result_2["pair"])
+        assert ledger_count(store) == 2
+        row_1 = lookup_pair(store, result_1["pair"])
+        row_2 = lookup_pair(store, result_2["pair"])
         assert row_1 is not None and row_1.verdict == "duplicate"
         assert row_2 is not None and row_2.verdict == "distinct"
 
@@ -688,7 +693,7 @@ class TestStaleMarkingRules:
         assert gate1.pair not in selected
 
     def test_mark_pairs_stale_persists_and_is_side_effect_free_elsewhere(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir(parents=True)
@@ -700,10 +705,10 @@ class TestStaleMarkingRules:
         lock = RunLock(tmp_path)
         entry = _entry("alpha", "beta")
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-            marked = mark_pairs_stale(wiki_root, {entry.pair: "content changed"}, lock=lock)
+            append_verdict(store, entry, lock=lock)
+            marked = mark_pairs_stale(store, {entry.pair: "content changed"}, lock=lock)
         assert marked == 1
-        found = lookup_pair(wiki_root, entry.pair)
+        found = lookup_pair(store, entry.pair)
         assert found.stale is True
         assert found.stale_reason == "content changed"
         assert sentinel.read_text(encoding="utf-8") == "untouched\n"
@@ -715,17 +720,18 @@ class TestStaleAuthorization:
     def test_fresh_verdict_can_authorize(self) -> None:
         assert can_authorize_auto_operation(_entry()) is True
 
-    def test_stale_verdict_cannot_authorize(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_stale_verdict_cannot_authorize(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         entry = _entry()
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-            mark_pairs_stale(wiki_root, {entry.pair: "reason"}, lock=lock)
-        stale_entry = lookup_pair(wiki_root, entry.pair)
+            append_verdict(store, entry, lock=lock)
+            mark_pairs_stale(store, {entry.pair: "reason"}, lock=lock)
+        stale_entry = lookup_pair(store, entry.pair)
         assert can_authorize_auto_operation(stale_entry) is False
 
-    def test_marking_stale_does_not_touch_already_applied_state(self, tmp_path: Path) -> None:
+    def test_marking_stale_does_not_touch_already_applied_state(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Half 2: an already-applied operation (modeled here as an
         untouched sentinel file elsewhere in the wiki tree) is unaffected
         by a stale-mark call — it stands until a real re-comparison."""
@@ -738,8 +744,8 @@ class TestStaleAuthorization:
         lock = RunLock(tmp_path)
         entry = _entry()
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
-            mark_pairs_stale(wiki_root, {entry.pair: "reason"}, lock=lock)
+            append_verdict(store, entry, lock=lock)
+            mark_pairs_stale(store, {entry.pair: "reason"}, lock=lock)
         assert applied_page.read_text(encoding="utf-8") == before
 
 
@@ -814,7 +820,9 @@ class TestErasureClassGuard:
         _write_page(page, name="topic")
         assert refuse_if_erasure_class(page) is None
 
-    def test_record_pair_decision_refuses_erasure_class_pair(self, tmp_path: Path) -> None:
+    def test_record_pair_decision_refuses_erasure_class_pair(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir(parents=True)
         pii_page = wiki_root / "jane.md"
@@ -827,7 +835,7 @@ class TestErasureClassGuard:
         lock = RunLock(tmp_path)
         with lock:
             result = record_pair_decision(
-                wiki_root,
+                store,
                 source_a=str(pii_page),
                 source_b=str(ordinary),
                 verdict="duplicate",
@@ -836,7 +844,7 @@ class TestErasureClassGuard:
             )
         assert result["ok"] is False
         assert result["error_code"] == "erasure_class_refused"
-        assert ledger_count(wiki_root) == 0
+        assert ledger_count(store) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -874,7 +882,7 @@ class TestOffCorpusLedgerRouting:
         }
 
     def test_cross_boundary_pair_routes_to_off_corpus_and_not_git(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """AC3's adversarial test: EXACTLY ONE side of the pair is
         erasure-class (the other is an ordinary corpus page) — a
@@ -886,6 +894,7 @@ class TestOffCorpusLedgerRouting:
         knowledge_root = tmp_path / "knowledge"
         wiki_root = knowledge_root / "wiki"
         wiki_root.mkdir(parents=True)
+        kstore = _open_store(knowledge_root)  # the in-git ledger of this knowledge root
         pii_page = wiki_root / "jane.md"
         pii_page.write_text(
             "---\nname: Jane\ntype: person\npii: true\n---\nfact\n", encoding="utf-8"
@@ -900,7 +909,7 @@ class TestOffCorpusLedgerRouting:
         lock = RunLock(knowledge_root)
         with lock:
             result = record_pair_decision(
-                wiki_root,
+                kstore,
                 source_a=str(pii_page),
                 source_b=str(ordinary),
                 verdict="duplicate",
@@ -915,13 +924,13 @@ class TestOffCorpusLedgerRouting:
 
         # AC3's core assertion: the pair must NOT appear in git (the in-git
         # ledger stays empty).
-        assert ledger_count(wiki_root) == 0
+        assert ledger_count(kstore) == 0
 
         # ...and MUST appear in the off-corpus ledger shard, physically
         # outside the git working tree (off_corpus_dir is a sibling of
         # knowledge_root, never a subdirectory of it).
-        store = off_corpus.off_corpus_store(config, knowledge_root)
-        assert store is not None
+        off_store = off_corpus.off_corpus_store(config, kstore)
+        assert off_store is not None
         assert knowledge_root not in off_corpus_dir.parents
 
         import json as _json
@@ -938,13 +947,14 @@ class TestOffCorpusLedgerRouting:
         assert len(lines) == 1
         assert lines[0]["pair"] == result["pair"]
 
-    def test_fully_off_corpus_pair_also_routes_off_git(self, tmp_path: Path) -> None:
+    def test_fully_off_corpus_pair_also_routes_off_git(self, tmp_path: Path, store: Any) -> None:
         """Both sides erasure-class — the simpler, non-adversarial case,
         checked too so the adversarial cross-boundary test above is not the
         only coverage."""
         knowledge_root = tmp_path / "knowledge"
         wiki_root = knowledge_root / "wiki"
         wiki_root.mkdir(parents=True)
+        kstore = _open_store(knowledge_root)  # the in-git ledger of this knowledge root
         jane = wiki_root / "jane.md"
         jane.write_text(
             "---\nname: Jane\ntype: person\npii: true\n---\nfact one\n", encoding="utf-8"
@@ -961,7 +971,7 @@ class TestOffCorpusLedgerRouting:
         lock = RunLock(knowledge_root)
         with lock:
             result = record_pair_decision(
-                wiki_root,
+                kstore,
                 source_a=str(jane),
                 source_b=str(jane2),
                 verdict="duplicate",
@@ -972,9 +982,11 @@ class TestOffCorpusLedgerRouting:
             )
         assert result["ok"] is True
         assert result["ledger"] == "off-corpus"
-        assert ledger_count(wiki_root) == 0
+        assert ledger_count(kstore) == 0
 
-    def test_without_config_still_refuses_exactly_as_before(self, tmp_path: Path) -> None:
+    def test_without_config_still_refuses_exactly_as_before(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """The pre-athenaeum#984 default: config/knowledge_root omitted ->
         refuse-and-drop, byte-identical to before this issue."""
         wiki_root = tmp_path / "wiki"
@@ -989,7 +1001,7 @@ class TestOffCorpusLedgerRouting:
         lock = RunLock(tmp_path)
         with lock:
             result = record_pair_decision(
-                wiki_root,
+                store,
                 source_a=str(pii_page),
                 source_b=str(ordinary),
                 verdict="duplicate",
@@ -998,10 +1010,10 @@ class TestOffCorpusLedgerRouting:
             )
         assert result["ok"] is False
         assert result["error_code"] == "erasure_class_refused"
-        assert ledger_count(wiki_root) == 0
+        assert ledger_count(store) == 0
 
     def test_misconfigured_off_corpus_falls_back_to_refuse(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, store: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
         """issue athenaeum#1280 finding A / athenaeum#984 follow-up: the defensive
         branch in ``record_pair_decision`` around
@@ -1041,7 +1053,7 @@ class TestOffCorpusLedgerRouting:
         with caplog.at_level(logging.WARNING, logger="athenaeum.verdicts"):
             with lock:
                 result = record_pair_decision(
-                    wiki_root,
+                    store,
                     source_a=str(pii_page),
                     source_b=str(ordinary),
                     verdict="duplicate",
@@ -1055,7 +1067,7 @@ class TestOffCorpusLedgerRouting:
         assert result["ok"] is False
         assert result["error_code"] == "erasure_class_refused"
         assert "ledger" not in result
-        assert ledger_count(wiki_root) == 0
+        assert ledger_count(store) == 0
         # ...but reached via the misconfiguration branch specifically, not
         # merely "off_corpus disabled" — pin the branch, not just the
         # outcome, so a future change that silently skips logging (or
@@ -1071,14 +1083,14 @@ class TestOffCorpusLedgerRouting:
 
 
 class TestEnsureLedgerInitialized:
-    def test_creates_well_formed_empty_ledger(self, tmp_path: Path) -> None:
+    def test_creates_well_formed_empty_ledger(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         lock = RunLock(tmp_path)
         with lock:
             d = ensure_ledger_initialized(wiki_root, lock=lock)
         assert d.is_dir()
         assert (d / "_verdicts_epochs.json").exists()
-        assert ledger_count(wiki_root) == 0  # well-formed, comparator-empty
+        assert ledger_count(store) == 0  # well-formed, comparator-empty
 
     def test_idempotent(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
@@ -1116,14 +1128,13 @@ def _race_first_put(monkeypatch: pytest.MonkeyPatch, interfere) -> dict:
 
 class TestConflictInjection:
     def test_mark_pairs_stale_re_plans_and_counts_what_it_wrote(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import json
 
-        wiki_root = tmp_path / "wiki"
         lock = RunLock(tmp_path)
         with lock:
-            part = append_verdict(wiki_root, _entry("a1", "a2"), lock=lock)
+            part = append_verdict(store, _entry("a1", "a2"), lock=lock)
             first = _entry("a1", "a2")
 
             def interfere() -> None:
@@ -1131,11 +1142,11 @@ class TestConflictInjection:
                     fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
 
             calls = _race_first_put(monkeypatch, interfere)
-            marked = mark_pairs_stale(wiki_root, {first.pair: "page changed"}, lock=lock)
+            marked = mark_pairs_stale(store, {first.pair: "page changed"}, lock=lock)
         assert marked == 1
         assert calls["n"] == 2
-        assert lookup_pair(wiki_root, first.pair).stale is True
-        assert lookup_pair(wiki_root, _entry("c1", "c2").pair) is not None  # the racer survives
+        assert lookup_pair(store, first.pair).stale is True
+        assert lookup_pair(store, _entry("c1", "c2").pair) is not None  # the racer survives
 
     def test_epoch_registry_edit_re_plans_against_the_newer_registry(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

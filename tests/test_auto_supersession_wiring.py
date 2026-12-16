@@ -60,40 +60,44 @@ def _setup(
     return wiki, old_path, page_old, page_new
 
 
-def _apply(wiki: Path, old_path: Path, page_old: Any, page_new: Any, config: Any) -> Any:
+def _apply(store: Any, old_path: Path, page_old: Any, page_new: Any, config: Any) -> Any:
     outcome = CompareOutcome(verdict=VERDICT_CONTRADICTION, conflicting_passages=["x", "y"])
     return apply_verdict_effect(
         page_old,
         page_new,
         outcome,
-        wiki_root=wiki,
+        store=store,
         path_a=old_path,
-        path_b=wiki / "new.md",
+        path_b=old_path.parent / "new.md",
         config=config,
     )
 
 
-def _queued(wiki: Path) -> list[Any]:
-    return list_pending_decisions(wiki)
+def _queued(store: Any) -> list[Any]:
+    return list_pending_decisions(store)
 
 
 class TestSwitchOn:
     def test_retires_loser_and_does_not_queue(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
-        result = _apply(wiki, old_path, page_old, page_new, ON)
+        result = _apply(store, old_path, page_old, page_new, ON)
         assert result.action == "superseded"
         assert result.details["enacted"] is True
         assert result.queued == []
-        assert _queued(wiki) == []
+        assert _queued(store) == []
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert meta["superseded_by"] == "new"
-        records = read_supersession_records(wiki)
+        records = read_supersession_records(store)
         assert [r["action"] for r in records] == ["applied"]
 
     def test_enact_failure_queues_the_verdict(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
 
@@ -101,17 +105,17 @@ class TestSwitchOn:
             raise sup_mod.SupersessionNotEnactable("disk on fire")
 
         monkeypatch.setattr(sup_mod, "enact_supersession", _boom)
-        result = _apply(wiki, old_path, page_old, page_new, ON)
+        result = _apply(store, old_path, page_old, page_new, ON)
         assert result.action == "queued"
         assert "disk on fire" in result.details["supersession_enact_failed"]
         assert result.queued
-        assert len(_queued(wiki)) == 1
+        assert len(_queued(store)) == 1
         assert "disk on fire" in caplog.text
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert "superseded_by" not in meta
 
     def test_unexpected_exception_also_queues(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
 
@@ -119,16 +123,18 @@ class TestSwitchOn:
             raise RuntimeError("unexpected")
 
         monkeypatch.setattr(sup_mod, "enact_supersession", _boom)
-        result = _apply(wiki, old_path, page_old, page_new, ON)
+        result = _apply(store, old_path, page_old, page_new, ON)
         assert result.action == "queued"
-        assert len(_queued(wiki)) == 1
+        assert len(_queued(store)) == 1
 
-    def test_no_loser_path_queues(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_loser_path_queues(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         wiki, _old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
         outcome = CompareOutcome(verdict=VERDICT_CONTRADICTION, conflicting_passages=["x"])
-        result = apply_verdict_effect(page_old, page_new, outcome, wiki_root=wiki, config=ON)
+        result = apply_verdict_effect(page_old, page_new, outcome, store=store, config=ON)
         assert result.action == "queued"
-        assert len(_queued(wiki)) == 1
+        assert len(_queued(store)) == 1
 
 
 class TestLedgerAppendFailure:
@@ -139,15 +145,15 @@ class TestLedgerAppendFailure:
         monkeypatch.setattr(sup_mod, "append_supersession_record", _boom)
 
     def test_page_rolled_back_and_verdict_queued_not_flagged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
         before = old_path.read_bytes()
         self._fail_append(monkeypatch)
-        result = _apply(wiki, old_path, page_old, page_new, ON)
+        result = _apply(store, old_path, page_old, page_new, ON)
         assert result.action == "queued"
         assert "ledger disk full" in result.details["supersession_enact_failed"]
-        assert len(_queued(wiki)) == 1
+        assert len(_queued(store)) == 1
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert "superseded_by" not in meta
         # Page content is restored, then queued and flagged contested as with the switch off.
@@ -157,11 +163,12 @@ class TestLedgerAppendFailure:
             k: v for k, v in meta.items() if k not in ("status", "contradictions_detected")
         } == {"name": "old"}
         assert before.split(b"---\n")[2] == old_path.read_bytes().split(b"---\n")[2]
-        assert read_supersession_records(wiki) == []
+        assert read_supersession_records(store) == []
 
     def test_rollback_failure_is_not_queued_and_logs_error(
         self,
         tmp_path: Path,
+        store: Any,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -193,11 +200,11 @@ class TestLedgerAppendFailure:
                 return self._p.put(key, data, **kw)
 
         monkeypatch.setattr(storage_mod, "dir_view", lambda path: _View(real_view(path)))
-        result = _apply(wiki, old_path, page_old, page_new, ON)
+        result = _apply(store, old_path, page_old, page_new, ON)
         assert result.action == "superseded"
         assert "enacted_without_ledger_record" in result.details
         assert result.queued == []
-        assert _queued(wiki) == []
+        assert _queued(store) == []
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert meta["superseded_by"] == "new"
         assert "contradictions_detected" not in meta
@@ -207,28 +214,28 @@ class TestLedgerAppendFailure:
 
 class TestSwitchOff:
     def test_real_decision_queues_and_retires_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch, stub=False)
         before = old_path.read_text(encoding="utf-8")
-        result = _apply(wiki, old_path, page_old, page_new, None)
+        result = _apply(store, old_path, page_old, page_new, None)
         assert result.action == "queued"
-        assert len(_queued(wiki)) == 1
+        assert len(_queued(store)) == 1
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert "superseded_by" not in meta
         assert before.split("---")[2] == old_path.read_text(encoding="utf-8").split("---")[2]
-        assert read_supersession_records(wiki) == []
+        assert read_supersession_records(store) == []
 
     def test_applied_decision_is_recorded_not_enacted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
-        result = _apply(wiki, old_path, page_old, page_new, None)
+        result = _apply(store, old_path, page_old, page_new, None)
         assert result.action == "superseded"
         assert "enacted" not in result.details
         meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert "superseded_by" not in meta
-        assert read_supersession_records(wiki) == []
+        assert read_supersession_records(store) == []
 
 
 class TestUnfoldCommand:
@@ -237,10 +244,10 @@ class TestUnfoldCommand:
         return rc, capsys.readouterr().out
 
     def test_restores_superseded_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch, capsys: Any
     ) -> None:
         wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
-        _apply(wiki, old_path, page_old, page_new, ON)
+        _apply(store, old_path, page_old, page_new, ON)
         retired = old_path.read_text(encoding="utf-8")
 
         rc, out = self._run(tmp_path, capsys, "old")
@@ -254,7 +261,7 @@ class TestUnfoldCommand:
         meta, body = parse_frontmatter(old_path.read_text(encoding="utf-8"))
         assert meta == {"name": "old"}
         assert body == "the old claim\n"
-        assert [r["action"] for r in read_supersession_records(wiki)] == ["applied", "reversed"]
+        assert [r["action"] for r in read_supersession_records(store)] == ["applied", "reversed"]
 
     def test_restores_folded_page(self, tmp_path: Path, capsys: Any) -> None:
         from athenaeum.verdicts import content_hash

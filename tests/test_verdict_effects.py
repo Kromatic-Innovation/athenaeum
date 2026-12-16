@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import athenaeum.verdict_effects as ve_mod
+from athenaeum import storage
 from athenaeum.comparator import (
     COEXIST_SEPARATOR,
     VERDICT_CONTRADICTION,
@@ -34,6 +35,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import parse_frontmatter
+from athenaeum.request_context import RequestContext
 from athenaeum.tiers import tier4_escalate
 from athenaeum.verdict_effects import (
     COORDINATE_BATCH_PREFIX,
@@ -53,6 +55,14 @@ from athenaeum.verdicts import make_pair_key
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _open_store(root: Path) -> Any:
+    """A files-backed store over *root*, beside the ``store`` fixture's (athenaeum#3919).
+
+    Opened inside the fixture's ``acting_as`` scope, which is still active in the test.
+    """
+    return storage.open_facade({"storage": {"history": "none"}}, root, create=True)
 
 
 def _page(
@@ -208,10 +218,10 @@ class TestEF1PublicAPIShape:
     def test_fold_evidence_dirname_constant(self) -> None:
         assert FOLD_EVIDENCE_DIRNAME == "_fold_evidence"
 
-    def test_unknown_verdict_raises_value_error(self) -> None:
+    def test_unknown_verdict_raises_value_error(self, store: Any) -> None:
         outcome = _outcome("not-a-real-verdict")
         with pytest.raises(ValueError):
-            apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=Path("/tmp/wontuse"))
+            apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
 
     def test_none_verdict_raises_value_error_not_silent_noop(self, tmp_path: Path) -> None:
         outcome = _outcome(None, reason="llm-unavailable")
@@ -340,12 +350,14 @@ class TestEF4CanonicalSideRule:
 
 
 class TestEF5DuplicateEffectQueuesProposal(object):
-    def test_apply_verdict_effect_writes_evidence_and_queues(self, tmp_path: Path) -> None:
+    def test_apply_verdict_effect_writes_evidence_and_queues(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         page_a = _page("alpha", body="claim one")
         page_b = _page("beta", body="claim one restated")
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        result = apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(page_a, page_b, outcome, store=store)
         assert result.verdict == VERDICT_DUPLICATE
         assert result.action == "fold-proposal"
         assert len(result.artifacts) == 1
@@ -357,7 +369,7 @@ class TestEF5DuplicateEffectQueuesProposal(object):
         assert "Approve folding" in questions.read_text(encoding="utf-8")
 
     def test_question_wording_states_approving_folds_immediately(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Issue athenaeum#2518 AC5: the question text itself must say that
         approving folds the two pages immediately, not that "a human writes
@@ -367,23 +379,25 @@ class TestEF5DuplicateEffectQueuesProposal(object):
         page_a = _page("alpha", body="claim one")
         page_b = _page("beta", body="claim one restated")
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root)
+        apply_verdict_effect(page_a, page_b, outcome, store=store)
         text = (wiki_root / "_pending_questions.md").read_text(encoding="utf-8")
         assert "folds the two pages immediately" in text
         assert "a human writes the actual fold" not in text
 
-    def test_duplicate_never_writes_pending_merges_file(self, tmp_path: Path) -> None:
+    def test_duplicate_never_writes_pending_merges_file(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
+        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
         assert not (wiki_root / "_pending_merges.md").exists()
 
-    def test_duplicate_queue_item_is_visible_in_unified_decisions(self, tmp_path: Path) -> None:
+    def test_duplicate_queue_item_is_visible_in_unified_decisions(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
+        decisions = list_pending_decisions(store)
         assert any(d["type"] == "question" for d in decisions)
         assert all(d["confidence"] is None for d in decisions if d["type"] == "question")
 
@@ -394,7 +408,9 @@ class TestEF5DuplicateEffectQueuesProposal(object):
 
 
 class TestEF6SpecializationWritesRefines:
-    def test_specific_side_a_gets_refines_naming_general_b(self, tmp_path: Path) -> None:
+    def test_specific_side_a_gets_refines_naming_general_b(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha", claimed_scope="eng", body="specific claim")
@@ -402,9 +418,8 @@ class TestEF6SpecializationWritesRefines:
         _write_page(path_a, page_a)
         _write_page(path_b, page_b)
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side="a")
-        wiki_root = tmp_path / "wiki"
         result = apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
         )
         assert result.action == "refines-written"
         assert result.artifacts == [str(path_a)]
@@ -413,7 +428,9 @@ class TestEF6SpecializationWritesRefines:
         # General side untouched.
         assert path_b.read_text(encoding="utf-8") == page_b.text
 
-    def test_specific_side_b_gets_refines_naming_general_a(self, tmp_path: Path) -> None:
+    def test_specific_side_b_gets_refines_naming_general_a(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha", body="general claim")
@@ -421,9 +438,8 @@ class TestEF6SpecializationWritesRefines:
         _write_page(path_a, page_a)
         _write_page(path_b, page_b)
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side="b")
-        wiki_root = tmp_path / "wiki"
         result = apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
         )
         assert result.action == "refines-written"
         meta, _body = parse_frontmatter(path_b.read_text(encoding="utf-8"))
@@ -449,33 +465,34 @@ class TestEF6SpecializationWritesRefines:
 
 
 class TestEF7SpecializationNoSilentNoop:
-    def test_none_specific_side_queues_not_noop(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_none_specific_side_queues_not_noop(self, tmp_path: Path, store: Any) -> None:
         page_a = _page("alpha")
         page_b = _page("beta")
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None)
-        result = apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(page_a, page_b, outcome, store=store)
         assert result.action == "queued"
         assert result.action != "noop"
         assert result.details["reason"] == "no_specific_side_determined"
         assert result.queued
 
-    def test_missing_path_for_specific_side_queues_with_reason(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_missing_path_for_specific_side_queues_with_reason(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         page_a = _page("alpha")
         page_b = _page("beta")
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side="a")
-        result = apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root, path_a=None)
+        result = apply_verdict_effect(page_a, page_b, outcome, store=store, path_a=None)
         assert result.action == "queued"
         assert result.details["reason"] == "specific_side_path_missing"
         assert result.details["general_id"] == "beta"
 
-    def test_missing_path_never_raises_and_never_writes_a_page(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_missing_path_never_raises_and_never_writes_a_page(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         page_a = _page("alpha")
         page_b = _page("beta")
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side="b")
-        result = apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root, path_b=None)
+        result = apply_verdict_effect(page_a, page_b, outcome, store=store, path_b=None)
         assert result.artifacts == []
         assert result.action == "queued"
 
@@ -487,11 +504,11 @@ class TestEF8RefinesReservedForSpecialization:
     def _run(
         self,
         tmp_path: Path,
+        store: Any,
         outcome: CompareOutcome,
         *,
         monkeypatch: pytest.MonkeyPatch | None = None,
     ) -> tuple[EffectResult, Path, Path]:
-        wiki_root = tmp_path / "wiki"
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha", body="claim a")
@@ -499,34 +516,34 @@ class TestEF8RefinesReservedForSpecialization:
         _write_page(path_a, page_a)
         _write_page(path_b, page_b)
         result = apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
         )
         return result, path_a, path_b
 
-    def test_distinct_never_writes_refines(self, tmp_path: Path) -> None:
+    def test_distinct_never_writes_refines(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_DISTINCT, separator=["scope"])
-        _result, path_a, path_b = self._run(tmp_path, outcome)
+        _result, path_a, path_b = self._run(tmp_path, store, outcome)
         assert "refines" not in path_a.read_text(encoding="utf-8")
         assert "refines" not in path_b.read_text(encoding="utf-8")
 
-    def test_underdetermined_never_writes_refines(self, tmp_path: Path) -> None:
+    def test_underdetermined_never_writes_refines(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        _result, path_a, path_b = self._run(tmp_path, outcome)
+        _result, path_a, path_b = self._run(tmp_path, store, outcome)
         assert "refines" not in path_a.read_text(encoding="utf-8")
         assert "refines" not in path_b.read_text(encoding="utf-8")
 
-    def test_duplicate_never_writes_refines(self, tmp_path: Path) -> None:
+    def test_duplicate_never_writes_refines(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        _result, path_a, path_b = self._run(tmp_path, outcome)
+        _result, path_a, path_b = self._run(tmp_path, store, outcome)
         assert "refines" not in path_a.read_text(encoding="utf-8")
         assert "refines" not in path_b.read_text(encoding="utf-8")
 
     def test_contradiction_never_writes_refines(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        _result, path_a, path_b = self._run(tmp_path, outcome)
+        _result, path_a, path_b = self._run(tmp_path, store, outcome)
         assert "refines" not in path_a.read_text(encoding="utf-8")
         assert "refines" not in path_b.read_text(encoding="utf-8")
 
@@ -546,31 +563,25 @@ class TestEF8RefinesReservedForSpecialization:
 
 
 class TestEF9Distinct:
-    def test_distinct_action_is_noop(self) -> None:
+    def test_distinct_action_is_noop(self, store: Any) -> None:
         outcome = _outcome(VERDICT_DISTINCT, separator=["scope"])
-        result = apply_verdict_effect(
-            _page("a"), _page("b"), outcome, wiki_root=Path("/tmp/unused-wiki")
-        )
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "noop"
         assert result.artifacts == []
         assert result.queued == []
 
-    def test_distinct_breadcrumbs_separator(self) -> None:
+    def test_distinct_breadcrumbs_separator(self, store: Any) -> None:
         outcome = _outcome(VERDICT_DISTINCT, separator=["scope", "valid-time"])
-        result = apply_verdict_effect(
-            _page("a"), _page("b"), outcome, wiki_root=Path("/tmp/unused-wiki")
-        )
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.details["separator"] == ["scope", "valid-time"]
 
-    def test_distinct_breadcrumbs_coexist_marker(self) -> None:
+    def test_distinct_breadcrumbs_coexist_marker(self, store: Any) -> None:
         outcome = _outcome(VERDICT_DISTINCT, separator=[COEXIST_SEPARATOR])
-        result = apply_verdict_effect(
-            _page("a"), _page("b"), outcome, wiki_root=Path("/tmp/unused-wiki")
-        )
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.details["coexist"] is True
         assert result.details["separator"] == [COEXIST_SEPARATOR]
 
-    def test_distinct_never_touches_either_page(self, tmp_path: Path) -> None:
+    def test_distinct_never_touches_either_page(self, tmp_path: Path, store: Any) -> None:
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha")
@@ -578,16 +589,14 @@ class TestEF9Distinct:
         _write_page(path_a, page_a)
         _write_page(path_b, page_b)
         outcome = _outcome(VERDICT_DISTINCT, separator=["scope"])
-        apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=tmp_path / "wiki", path_a=path_a, path_b=path_b
-        )
+        apply_verdict_effect(page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b)
         assert path_a.read_text(encoding="utf-8") == page_a.text
         assert path_b.read_text(encoding="utf-8") == page_b.text
 
-    def test_distinct_never_creates_any_wiki_root_files(self, tmp_path: Path) -> None:
+    def test_distinct_never_creates_any_wiki_root_files(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_DISTINCT, separator=["scope"])
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert not wiki_root.exists()
 
 
@@ -622,24 +631,25 @@ class TestEF10UnderdeterminedCoordinateRequest:
         assert req["sides"]["b"] == {"id": "beta", "title": "Beta Page"}
 
     def test_apply_verdict_effect_queues_and_never_creates_merge_proposal(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "queued"
         assert result.queued
         assert not (wiki_root / "_pending_merges.md").exists()
         assert "conflict" not in result.details
 
-    def test_apply_verdict_effect_sets_no_conflict_flag(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_apply_verdict_effect_sets_no_conflict_flag(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         for key in result.details:
             assert "conflict" not in key
 
-    def test_question_first_line_is_the_small_answerable_question(self, tmp_path: Path) -> None:
+    def test_question_first_line_is_the_small_answerable_question(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Issue athenaeum#1991: a no-sink (batch-of-one) call still produces
         exactly one small, answerable item -- its summary now names the
         batch shape rather than embedding the single pair's own question
@@ -648,8 +658,8 @@ class TestEF10UnderdeterminedCoordinateRequest:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         assert "differ by scope" in decisions[0]["summary"]
 
@@ -662,70 +672,69 @@ class TestEF10UnderdeterminedCoordinateRequest:
 
 
 class TestEF10bConflictTypeThreading:
-    def test_specialization_no_side_uses_outcome_conflict_type(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_specialization_no_side_uses_outcome_conflict_type(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         outcome = _outcome(
             VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None, conflict_type="stance"
         )
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
+        decisions = list_pending_decisions(store)
         assert decisions[0]["payload"]["conflict_type"] == "stance"
 
-    def test_specialization_missing_path_uses_outcome_conflict_type(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_specialization_missing_path_uses_outcome_conflict_type(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         outcome = _outcome(
             VERDICT_SPECIALIZATION,
             separator=["scope"],
             specific_side="a",
             conflict_type="prescriptive",
         )
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root, path_a=None)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store, path_a=None)
+        decisions = list_pending_decisions(store)
         assert decisions[0]["payload"]["conflict_type"] == "prescriptive"
 
-    def test_underdetermined_uses_outcome_conflict_type(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_underdetermined_uses_outcome_conflict_type(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"], conflict_type="factual")
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
+        decisions = list_pending_decisions(store)
         assert decisions[0]["payload"]["conflict_type"] == "factual"
 
     def test_contradiction_uses_outcome_conflict_type(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(
             VERDICT_CONTRADICTION,
             conflicting_passages=["p1", "p2"],
             conflict_type="stance",
         )
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
+        decisions = list_pending_decisions(store)
         assert decisions[0]["payload"]["conflict_type"] == "stance"
 
     def test_unset_conflict_type_falls_back_to_pre_existing_values(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """No caller populates ``CompareOutcome.conflict_type`` yet (the field is
         additive, athenaeum#1679 §3.2) -- confirm the four sites keep their
         pre-existing literal so this is a pure addition, not a behavior change."""
         _uninstall_supersession(monkeypatch)
 
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None)
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
-        assert list_pending_decisions(wiki_root)[0]["payload"]["conflict_type"] == "ambiguous"
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
+        assert list_pending_decisions(store)[0]["payload"]["conflict_type"] == "ambiguous"
 
-        wiki_root2 = tmp_path / "wiki2"
+        store2 = _open_store(tmp_path / "second")
         outcome2 = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        apply_verdict_effect(_page("a"), _page("b"), outcome2, wiki_root=wiki_root2)
-        assert list_pending_decisions(wiki_root2)[0]["payload"]["conflict_type"] == "ambiguous"
+        apply_verdict_effect(_page("a"), _page("b"), outcome2, store=store2)
+        assert list_pending_decisions(store2)[0]["payload"]["conflict_type"] == "ambiguous"
 
-        wiki_root3 = tmp_path / "wiki3"
+        store3 = _open_store(tmp_path / "third")
         outcome3 = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        apply_verdict_effect(_page("a"), _page("b"), outcome3, wiki_root=wiki_root3)
-        assert list_pending_decisions(wiki_root3)[0]["payload"]["conflict_type"] == "principled"
+        apply_verdict_effect(_page("a"), _page("b"), outcome3, store=store3)
+        assert list_pending_decisions(store3)[0]["payload"]["conflict_type"] == "principled"
 
 
 # ---------------------------------------------------------------------------
@@ -735,18 +744,17 @@ class TestEF10bConflictTypeThreading:
 
 class TestEF11ContradictionSupersessionUnavailable:
     def test_missing_supersession_module_falls_back_to_queue(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["a says X", "b says Y"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "queued"
         assert result.details["supersession_available"] is False
         assert result.queued
 
     def test_unavailable_queue_carries_located_passages_not_full_bodies(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
         wiki_root = tmp_path / "wiki"
@@ -757,7 +765,7 @@ class TestEF11ContradictionSupersessionUnavailable:
             VERDICT_CONTRADICTION,
             conflicting_passages=["short conflict snippet a", "short conflict snippet b"],
         )
-        apply_verdict_effect(page_a, page_b, outcome, wiki_root=wiki_root)
+        apply_verdict_effect(page_a, page_b, outcome, store=store)
         text = (wiki_root / "_pending_questions.md").read_text(encoding="utf-8")
         assert "short conflict snippet a" in text
         assert "a" * 5000 not in text
@@ -765,7 +773,7 @@ class TestEF11ContradictionSupersessionUnavailable:
 
 class TestEF12ContradictionSupersessionApplied:
     def test_applied_is_recorded_not_enacted_by_this_module(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         decision = _FakeSupersessionDecision(
             "applied", winner_id="alpha", loser_id="beta", located_passages=["p1"]
@@ -773,7 +781,7 @@ class TestEF12ContradictionSupersessionApplied:
         _install_fake_supersession(monkeypatch, lambda *a, **kw: decision)
         wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
         assert result.action == "superseded"
         assert result.details["winner_id"] == "alpha"
         assert result.details["loser_id"] == "beta"
@@ -784,26 +792,25 @@ class TestEF12ContradictionSupersessionApplied:
         assert not wiki_root.exists()
 
     def test_applied_passes_wiki_root_config_and_now_through(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[dict[str, Any]] = []
 
-        def _decide(page_a, page_b, outcome, *, wiki_root, config=None, now=None, live_claims=()):
-            calls.append({"wiki_root": wiki_root, "config": config})
+        def _decide(page_a, page_b, outcome, *, store, config=None, now=None, live_claims=()):
+            calls.append({"store": store, "config": config})
             return _FakeSupersessionDecision("applied", winner_id="a", loser_id="b")
 
         _install_fake_supersession(monkeypatch, _decide)
-        wiki_root = tmp_path / "wiki"
         cfg = {"some": "config"}
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p"])
-        apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root, config=cfg)
-        assert calls[0]["wiki_root"] == wiki_root
+        apply_verdict_effect(_page("a"), _page("b"), outcome, store=store, config=cfg)
+        assert calls[0]["store"] is store
         assert calls[0]["config"] == cfg
 
 
 class TestEF13ContradictionSupersessionQueues:
     def test_queue_action_routes_with_blocked_by(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         decision = _FakeSupersessionDecision(
             "queue", blocked_by=["needs-human-ratification"], reason="ambiguous winner"
@@ -812,20 +819,19 @@ class TestEF13ContradictionSupersessionQueues:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
         assert result.action == "queued"
         assert result.details["blocked_by"] == ["needs-human-ratification"]
         text = (wiki_root / "_pending_questions.md").read_text(encoding="utf-8")
         assert "needs-human-ratification" in text
 
     def test_rate_limited_flag_recorded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         decision = _FakeSupersessionDecision("queue", rate_limited=True)
         _install_fake_supersession(monkeypatch, lambda *a, **kw: decision)
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.details["rate_limited"] is True
 
 
@@ -843,10 +849,9 @@ class TestEF13bContestedPageFlag:
         assert ve_mod.CONTRADICTION_STATUS_FLAGGED == merge_flag == "contradiction-flagged"
 
     def test_queued_contradiction_writes_both_fields_on_both_pages(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha", body="claim a")
@@ -855,7 +860,7 @@ class TestEF13bContestedPageFlag:
         _write_page(path_b, page_b)
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
         result = apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
         )
         assert result.action == "queued"
         assert sorted(result.details["contested_pages"]) == sorted([str(path_a), str(path_b)])
@@ -880,17 +885,16 @@ class TestEF13bContestedPageFlag:
             assert contested
 
     def test_no_paths_supplied_writes_nothing_and_records_empty_list(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "queued"
         assert result.details["contested_pages"] == []
 
     def test_superseded_contradiction_does_not_write_contested_flag(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A resolved (superseded) pair is not an open conflict -- confirms
         the existing 'this module writes nothing on applied' contract
@@ -899,7 +903,6 @@ class TestEF13bContestedPageFlag:
             "applied", winner_id="alpha", loser_id="beta", located_passages=["p1"]
         )
         _install_fake_supersession(monkeypatch, lambda *a, **kw: decision)
-        wiki_root = tmp_path / "wiki"
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         page_a = _page("alpha", body="claim a")
@@ -908,7 +911,7 @@ class TestEF13bContestedPageFlag:
         _write_page(path_b, page_b)
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
         result = apply_verdict_effect(
-            page_a, page_b, outcome, wiki_root=wiki_root, path_a=path_a, path_b=path_b
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
         )
         assert result.action == "superseded"
         assert "contested_pages" not in result.details
@@ -935,53 +938,55 @@ class TestEF13bContestedPageFlag:
 class TestEF14NoConfidenceOrSimilarityScalars:
     def _all_results(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[EffectResult]:
         _uninstall_supersession(monkeypatch)
-        results = []
-        wr = tmp_path / "wiki1"
-        results.append(
-            apply_verdict_effect(
-                _page("a1"),
-                _page("b1"),
-                _outcome(VERDICT_DUPLICATE, widened_coords={}),
-                wiki_root=wr,
+        # No fixture is open here, so the stores are opened and written as the CLI caller.
+        with storage.acting_as(RequestContext.system("cli")):
+            results = []
+            wr = _open_store(tmp_path / "k1")
+            results.append(
+                apply_verdict_effect(
+                    _page("a1"),
+                    _page("b1"),
+                    _outcome(VERDICT_DUPLICATE, widened_coords={}),
+                    store=wr,
+                )
             )
-        )
-        wr = tmp_path / "wiki2"
-        results.append(
-            apply_verdict_effect(
-                _page("a2"),
-                _page("b2"),
-                _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None),
-                wiki_root=wr,
+            wr = _open_store(tmp_path / "k2")
+            results.append(
+                apply_verdict_effect(
+                    _page("a2"),
+                    _page("b2"),
+                    _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None),
+                    store=wr,
+                )
             )
-        )
-        wr = tmp_path / "wiki3"
-        results.append(
-            apply_verdict_effect(
-                _page("a3"),
-                _page("b3"),
-                _outcome(VERDICT_DISTINCT, separator=["scope"]),
-                wiki_root=wr,
+            wr = _open_store(tmp_path / "k3")
+            results.append(
+                apply_verdict_effect(
+                    _page("a3"),
+                    _page("b3"),
+                    _outcome(VERDICT_DISTINCT, separator=["scope"]),
+                    store=wr,
+                )
             )
-        )
-        wr = tmp_path / "wiki4"
-        results.append(
-            apply_verdict_effect(
-                _page("a4"),
-                _page("b4"),
-                _outcome(VERDICT_UNDERDETERMINED, missing=["scope"]),
-                wiki_root=wr,
+            wr = _open_store(tmp_path / "k4")
+            results.append(
+                apply_verdict_effect(
+                    _page("a4"),
+                    _page("b4"),
+                    _outcome(VERDICT_UNDERDETERMINED, missing=["scope"]),
+                    store=wr,
+                )
             )
-        )
-        wr = tmp_path / "wiki5"
-        results.append(
-            apply_verdict_effect(
-                _page("a5"),
-                _page("b5"),
-                _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"]),
-                wiki_root=wr,
+            wr = _open_store(tmp_path / "k5")
+            results.append(
+                apply_verdict_effect(
+                    _page("a5"),
+                    _page("b5"),
+                    _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"]),
+                    store=wr,
+                )
             )
-        )
-        return results
+            return results
 
     def test_no_confidence_key_in_any_details_dict(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -995,7 +1000,7 @@ class TestEF14NoConfidenceOrSimilarityScalars:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._all_results(tmp_path, monkeypatch)
-        for wiki_root in [tmp_path / f"wiki{i}" for i in (1, 2, 4, 5)]:
+        for wiki_root in [tmp_path / f"k{i}" / "wiki" for i in (1, 2, 4, 5)]:
             qpath = wiki_root / "_pending_questions.md"
             if qpath.is_file():
                 # Strip any embedded tmp-path/evidence-path strings first —
@@ -1011,7 +1016,7 @@ class TestEF14NoConfidenceOrSimilarityScalars:
     ) -> None:
         self._all_results(tmp_path, monkeypatch)
         for i in range(1, 6):
-            assert not (tmp_path / f"wiki{i}" / "_pending_merges.md").exists()
+            assert not (tmp_path / f"k{i}" / "wiki" / "_pending_merges.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1020,20 +1025,20 @@ class TestEF14NoConfidenceOrSimilarityScalars:
 
 
 class TestEF15NoSilentNoops:
-    def test_specialization_queue_paths_always_carry_a_reason(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_specialization_queue_paths_always_carry_a_reason(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side=None)
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "queued"
         assert "reason" in result.details and result.details["reason"]
 
     def test_contradiction_unavailable_supersession_explains_itself(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.details.get("supersession_available") is False
 
     def test_distinct_is_the_only_legitimate_noop(
@@ -1054,40 +1059,41 @@ class TestEF15NoSilentNoops:
 
 class TestEF16IOScopedToWikiRoot:
     def test_no_write_reaches_outside_wiki_root(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         home_sentinel = tmp_path / "poisoned-home"
         home_sentinel.mkdir()
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home_sentinel))
         _uninstall_supersession(monkeypatch)
-        wiki_root = tmp_path / "wiki"
         apply_verdict_effect(
             _page("a"),
             _page("b"),
             _outcome(VERDICT_DUPLICATE, widened_coords={}),
-            wiki_root=wiki_root,
+            store=store,
         )
         apply_verdict_effect(
             _page("c"),
             _page("d"),
             _outcome(VERDICT_UNDERDETERMINED, missing=["scope"]),
-            wiki_root=wiki_root,
+            store=store,
         )
         apply_verdict_effect(
             _page("e"),
             _page("f"),
             _outcome(VERDICT_CONTRADICTION, conflicting_passages=["p1", "p2"]),
-            wiki_root=wiki_root,
+            store=store,
         )
         assert list(home_sentinel.iterdir()) == []
 
-    def test_evidence_and_queue_paths_are_all_under_wiki_root(self, tmp_path: Path) -> None:
+    def test_evidence_and_queue_paths_are_all_under_wiki_root(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         result = apply_verdict_effect(
             _page("a"),
             _page("b"),
             _outcome(VERDICT_DUPLICATE, widened_coords={}),
-            wiki_root=wiki_root,
+            store=store,
         )
         for artifact in result.artifacts:
             assert Path(artifact).resolve().is_relative_to(wiki_root.resolve())
@@ -1147,12 +1153,12 @@ class TestEF17HouseStyle:
 
 
 class TestEF11CoordinateBatching:
-    def test_sink_defers_queueing_and_never_writes_a_file(self, tmp_path: Path) -> None:
+    def test_sink_defers_queueing_and_never_writes_a_file(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         sink: list[dict[str, Any]] = []
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
         result = apply_verdict_effect(
-            _page("a"), _page("b"), outcome, wiki_root=wiki_root, coordinate_sink=sink
+            _page("a"), _page("b"), outcome, store=store, coordinate_sink=sink
         )
         assert result.action == "coordinate-pending"
         assert result.queued == []
@@ -1161,16 +1167,16 @@ class TestEF11CoordinateBatching:
         assert not (wiki_root / "_pending_questions.md").exists()
 
     def test_no_sink_still_queues_a_batch_of_one_never_a_silent_no_op(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
-        result = apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("a"), _page("b"), outcome, store=store)
         assert result.action == "queued"
         assert result.queued
         assert (wiki_root / "_pending_questions.md").exists()
 
-    def test_batch_ref_is_never_the_retired_comparator_pair_prefix(self) -> None:
+    def test_batch_ref_is_never_the_retired_comparator_pair_prefix(self, store: Any) -> None:
         pair_key = make_pair_key("a", "b")
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
         member = {
@@ -1178,16 +1184,13 @@ class TestEF11CoordinateBatching:
             "request": build_coordinate_request(_page("a"), _page("b"), outcome),
             "conflict_type": "ambiguous",
         }
-        effect = queue_coordinate_batch(
-            [member], wiki_root=Path("/tmp/wontwrite-ve"), config=None
-        )
+        effect = queue_coordinate_batch([member], store=store, config=None)
         ref = effect.details["batch_ref"]
         assert ref != pair_key
         assert not ref.startswith("comparator:")
         assert ref.startswith(COORDINATE_BATCH_PREFIX)
 
-    def test_many_members_produce_exactly_one_queued_item(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_many_members_produce_exactly_one_queued_item(self, tmp_path: Path, store: Any) -> None:
         members = []
         for i in range(5):
             a, b = _page(f"a{i}"), _page(f"b{i}")
@@ -1199,15 +1202,15 @@ class TestEF11CoordinateBatching:
                     "conflict_type": "ambiguous",
                 }
             )
-        effect = queue_coordinate_batch(members, wiki_root=wiki_root, config=None)
+        effect = queue_coordinate_batch(members, store=store, config=None)
         assert effect.action == "queued"
         assert len(effect.queued) == 1
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         assert len(effect.details["members"]) == 5
 
     def test_cap_decomposes_a_large_batch_rather_than_admitting_it_whole(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Issue athenaeum#1991 AC: the per-item context cap
         (``decision_framing.frame_decision``) is checked AFTER batching.
@@ -1217,7 +1220,6 @@ class TestEF11CoordinateBatching:
         land in DECOMPOSE, not fall through to a pointer-only
         scheduled-review, and the batch ref (a pointer key) must survive
         either way (AC5)."""
-        wiki_root = tmp_path / "wiki"
         pages = [_page(f"p{i}") for i in range(8)]
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
         members = [
@@ -1230,9 +1232,9 @@ class TestEF11CoordinateBatching:
             for j in range(i + 1, 8)
         ]
         assert len(members) == 28
-        queue_coordinate_batch(members, wiki_root=wiki_root, config=None)
+        queue_coordinate_batch(members, store=store, config=None)
 
-        decisions = list_pending_decisions(wiki_root, max_item_context_tokens=200)
+        decisions = list_pending_decisions(store, max_item_context_tokens=200)
         assert len(decisions) == 1
         item = decisions[0]
         assert item["context_decomposed"] is True
@@ -1249,7 +1251,7 @@ class TestEF11CoordinateBatching:
         assert "members" in item["context_dropped"]
         assert item["context_bundle"]["batch_ref"].startswith(COORDINATE_BATCH_PREFIX)
 
-    def test_batch_ref_is_stable_regardless_of_member_order(self) -> None:
+    def test_batch_ref_is_stable_regardless_of_member_order(self, store: Any) -> None:
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
         m1 = {
             "pair_key": make_pair_key("a", "b"),
@@ -1261,17 +1263,18 @@ class TestEF11CoordinateBatching:
             "request": build_coordinate_request(_page("c"), _page("d"), outcome),
             "conflict_type": "ambiguous",
         }
-        e1 = queue_coordinate_batch([m1, m2], wiki_root=Path("/tmp/wontwrite-ve2"), config=None)
-        e2 = queue_coordinate_batch([m2, m1], wiki_root=Path("/tmp/wontwrite-ve3"), config=None)
+        e1 = queue_coordinate_batch([m1, m2], store=store, config=None)
+        e2 = queue_coordinate_batch([m2, m1], store=store, config=None)
         assert e1.details["batch_ref"] == e2.details["batch_ref"]
 
-    def test_empty_batch_is_a_recorded_noop_not_a_silent_one(self) -> None:
-        effect = queue_coordinate_batch([], wiki_root=Path("/tmp/wontwrite-ve4"), config=None)
+    def test_empty_batch_is_a_recorded_noop_not_a_silent_one(self, store: Any) -> None:
+        effect = queue_coordinate_batch([], store=store, config=None)
         assert effect.action == "noop"
         assert effect.details
 
-    def test_member_provenance_stamps_human_batch_per_pair(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_member_provenance_stamps_human_batch_per_pair(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a, b = _page("alpha"), _page("beta")
         c, d = _page("gamma"), _page("delta")
         outcome = _outcome(VERDICT_UNDERDETERMINED, missing=["scope"])
@@ -1287,10 +1290,8 @@ class TestEF11CoordinateBatching:
                 "conflict_type": "ambiguous",
             },
         ]
-        effect = queue_coordinate_batch(members, wiki_root=wiki_root, config=None)
-        provenance = member_provenance_for_batch(
-            effect.details["members"], answer_ref="ans-42"
-        )
+        effect = queue_coordinate_batch(members, store=store, config=None)
+        provenance = member_provenance_for_batch(effect.details["members"], answer_ref="ans-42")
         assert len(provenance) == 2
         pairs = {p["pair"] for p in provenance}
         assert pairs == {make_pair_key(a.id, b.id), make_pair_key(c.id, d.id)}
@@ -1302,7 +1303,7 @@ class TestEF11CoordinateBatching:
         assert member_provenance_for_batch([], answer_ref="ans-1") == []
 
     def test_members_round_trip_through_the_on_disk_pending_question_block(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Issue athenaeum#1991 AC4: the inbound coordinate-answer loop
         (issue athenaeum#1993) runs in a LATER process with no access to
@@ -1329,7 +1330,7 @@ class TestEF11CoordinateBatching:
                 "conflict_type": "ambiguous",
             },
         ]
-        effect = queue_coordinate_batch(members, wiki_root=wiki_root, config=None)
+        effect = queue_coordinate_batch(members, store=store, config=None)
         batch_ref = effect.details["batch_ref"]
 
         questions = parse_pending_questions(wiki_root / "_pending_questions.md")

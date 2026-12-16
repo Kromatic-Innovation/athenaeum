@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.bounce_divergence import (
     SurfaceStatus,
@@ -44,6 +45,7 @@ from athenaeum.bounce_divergence import (
     report_as_dict,
 )
 from athenaeum.pii import mark_bounced
+from athenaeum.storage import facade_for
 
 ADDRESS = "alex@example.org"
 SECOND_ADDRESS = "alex.example@example.net"
@@ -92,13 +94,13 @@ def _mark(contacts_root: Path, identifier: str = ADDRESS) -> None:
 class TestDivergenceCases:
     """The four cases the issue's test criterion names."""
 
-    def test_both_populated_and_agreeing(self, tmp_path: Path) -> None:
+    def test_both_populated_and_agreeing(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         _wiki_page(wiki_root, bounced="MailboxDoesNotExist")
         _mark(contacts_root)
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is True
         assert report.wiki.count == 1
@@ -107,7 +109,9 @@ class TestDivergenceCases:
         assert report.marked_not_on_wiki == []
         assert report.on_wiki_not_marked == []
 
-    def test_both_populated_and_diverging_in_both_directions(self, tmp_path: Path) -> None:
+    def test_both_populated_and_diverging_in_both_directions(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         # One person is marked but has no wiki bounce; another carries a wiki
         # bounce but no mark — the report must see BOTH directions.
@@ -117,7 +121,7 @@ class TestDivergenceCases:
         _wiki_page(wiki_root, uid="19053", bounced="DomainHasNullMx")
         _mark(contacts_root)  # lands on whichever record lists the address
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is True
         assert report.diverged is True
@@ -126,12 +130,12 @@ class TestDivergenceCases:
         assert report.marked_not_on_wiki[0].kind == "digest"
         assert report.on_wiki_not_marked[0].kind == "uid"
 
-    def test_wiki_populated_contacts_empty(self, tmp_path: Path) -> None:
+    def test_wiki_populated_contacts_empty(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir(parents=True)
         _wiki_page(wiki_root, bounced="MailboxDoesNotExist")
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is True
         assert report.wiki.count == 1
@@ -140,13 +144,13 @@ class TestDivergenceCases:
         assert len(report.on_wiki_not_marked) == 1
         assert report.marked_not_on_wiki == []
 
-    def test_contacts_populated_wiki_empty(self, tmp_path: Path) -> None:
+    def test_contacts_populated_wiki_empty(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         wiki_root.mkdir(parents=True)
         _mark(contacts_root)
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is True
         assert report.wiki.count == 0
@@ -154,51 +158,53 @@ class TestDivergenceCases:
         assert len(report.marked_not_on_wiki) == 1
         assert report.on_wiki_not_marked == []
 
-    def test_unreadable_surface_is_reported_as_such(self, tmp_path: Path) -> None:
-        contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
+    def test_unreadable_surface_is_reported_as_such(self, tmp_path: Path, store: Any) -> None:
+        contacts_root = tmp_path / "contacts"
         _person_record(contacts_root)
         _mark(contacts_root)
         # wiki_root never created — a missing surface is NOT an empty one.
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is False
         assert report.wiki.status is SurfaceStatus.MISSING
         assert report.wiki.detail is not None
         assert report.contacts.status is SurfaceStatus.READ
 
-    def test_unreadable_page_makes_the_count_a_lower_bound(self, tmp_path: Path) -> None:
+    def test_unreadable_page_makes_the_count_a_lower_bound(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir(parents=True)
         _wiki_page(wiki_root, bounced="MailboxDoesNotExist")
         (wiki_root / "binary.md").write_bytes(b"\xff\xfe\x00broken")
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.wiki.unreadable_paths == 1
         assert report.wiki.reliable is False
         assert report.complete is False
         assert "lower bound" in (report.wiki.detail or "")
 
-    def test_clean_zero_report_is_not_an_error(self, tmp_path: Path) -> None:
+    def test_clean_zero_report_is_not_an_error(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)  # a person record, but no bounce mark
         _wiki_page(wiki_root)  # a page, but no bounced: field
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.complete is True
         assert report.clean_zero is True
         assert report.diverged is False
         assert report.wiki.count == 0 and report.contacts.count == 0
 
-    def test_wholly_empty_store_is_a_clean_zero(self, tmp_path: Path) -> None:
+    def test_wholly_empty_store_is_a_clean_zero(self, tmp_path: Path, store: Any) -> None:
         (tmp_path / "contacts").mkdir()
         (tmp_path / "wiki").mkdir()
-        report = compute_divergence(tmp_path / "wiki", tmp_path / "contacts")
+        report = compute_divergence(store, tmp_path / "contacts")
         assert report.clean_zero is True
 
-    def test_unjoinable_items_are_reported_not_hidden(self, tmp_path: Path) -> None:
+    def test_unjoinable_items_are_reported_not_hidden(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir(parents=True)
         wiki_root.mkdir(parents=True)
@@ -207,7 +213,7 @@ class TestDivergenceCases:
         )
         _mark(contacts_root)  # slug-keyed record: no uid
 
-        report = compute_divergence(wiki_root, contacts_root)
+        report = compute_divergence(store, contacts_root)
 
         assert report.unjoinable_wiki_pages == 1
         assert report.unjoinable_marks == 1
@@ -221,26 +227,31 @@ class TestDivergenceCases:
 class TestEmptyIsNotUnreadable:
     """An empty result and a failed scan must never render identically."""
 
-    def test_data_distinguishes_them(self, tmp_path: Path) -> None:
+    def test_data_distinguishes_them(self, tmp_path: Path, store: Any) -> None:
+        # The store's wiki is ``tmp_path/wiki``: absent first (missing), then present and empty.
         (tmp_path / "empty").mkdir()
-        empty = compute_divergence(tmp_path / "empty", tmp_path / "empty")
-        missing = compute_divergence(tmp_path / "gone", tmp_path / "absent")
+        missing = compute_divergence(store, tmp_path / "absent")
+        (tmp_path / "wiki").mkdir()
+        empty = compute_divergence(store, tmp_path / "empty")
 
         assert empty.wiki.status is SurfaceStatus.READ
         assert missing.wiki.status is SurfaceStatus.MISSING
         assert empty.complete is True and missing.complete is False
 
-    def test_rendered_text_distinguishes_them(self, tmp_path: Path) -> None:
+    def test_rendered_text_distinguishes_them(self, tmp_path: Path, store: Any) -> None:
         (tmp_path / "empty").mkdir()
-        empty_text = render_report(compute_divergence(tmp_path / "empty", tmp_path / "empty"))
-        missing_text = render_report(compute_divergence(tmp_path / "gone", tmp_path / "absent"))
+        missing_text = render_report(compute_divergence(store, tmp_path / "absent"))
+        (tmp_path / "wiki").mkdir()
+        empty_text = render_report(compute_divergence(store, tmp_path / "empty"))
 
         assert empty_text != missing_text
         assert "NOT READ" in missing_text
         assert "NOT READ" not in empty_text
         assert "INCOMPLETE" in missing_text
 
-    def test_the_mark_is_found_by_the_field_it_actually_writes(self, tmp_path: Path) -> None:
+    def test_the_mark_is_found_by_the_field_it_actually_writes(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         # The false negative athenaeum#850 records: a `bounced:` key is NEVER
         # written on the contacts surface, so a report keying on it would
         # count 0 after a fully successful mark.
@@ -249,7 +260,7 @@ class TestEmptyIsNotUnreadable:
         _mark(contacts_root)
 
         assert "bounced:" not in person.read_text(encoding="utf-8")
-        report = compute_divergence(tmp_path / "wiki", contacts_root)
+        report = compute_divergence(store, contacts_root)
         assert report.contacts.count == 1
 
     def test_record_has_bounce_mark_reads_both_shapes(self, tmp_path: Path) -> None:
@@ -289,9 +300,9 @@ class TestOutputIsPublicSafe:
         _mark(contacts_root)
         return wiki_root, contacts_root
 
-    def test_rendered_text_leaks_nothing(self, tmp_path: Path) -> None:
+    def test_rendered_text_leaks_nothing(self, tmp_path: Path, store: Any) -> None:
         wiki_root, contacts_root = self._populated(tmp_path)
-        text = render_report(compute_divergence(wiki_root, contacts_root))
+        text = render_report(compute_divergence(store, contacts_root))
 
         assert ADDRESS not in text
         assert SECOND_ADDRESS not in text
@@ -299,9 +310,9 @@ class TestOutputIsPublicSafe:
         assert "alex" not in text.lower()  # catches slugified filenames too
         assert str(tmp_path) not in text
 
-    def test_json_form_leaks_nothing(self, tmp_path: Path) -> None:
+    def test_json_form_leaks_nothing(self, tmp_path: Path, store: Any) -> None:
         wiki_root, contacts_root = self._populated(tmp_path)
-        payload = json.dumps(report_as_dict(compute_divergence(wiki_root, contacts_root)))
+        payload = json.dumps(report_as_dict(compute_divergence(store, contacts_root)))
 
         assert ADDRESS not in payload
         assert PERSON_NAME not in payload
@@ -324,19 +335,19 @@ class TestOutputIsPublicSafe:
 class TestNumbersAreReDerived:
     """Counts come from the store passed in — nothing is hard-coded."""
 
-    def test_counts_track_the_store(self, tmp_path: Path) -> None:
+    def test_counts_track_the_store(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir(parents=True)
         wiki_root.mkdir(parents=True)
 
-        assert compute_divergence(wiki_root, contacts_root).wiki.count == 0
+        assert compute_divergence(store, contacts_root).wiki.count == 0
 
         for uid in ("1", "2", "3"):
             _wiki_page(wiki_root, uid=uid, bounced="MailboxDoesNotExist")
-        assert compute_divergence(wiki_root, contacts_root).wiki.count == 3
+        assert compute_divergence(store, contacts_root).wiki.count == 3
 
         _wiki_page(wiki_root, uid="4", bounced="DomainHasNullMx")
-        assert compute_divergence(wiki_root, contacts_root).wiki.count == 4
+        assert compute_divergence(store, contacts_root).wiki.count == 4
 
     def test_a_different_store_gives_a_different_report(self, tmp_path: Path) -> None:
         first, second = tmp_path / "a", tmp_path / "b"
@@ -345,7 +356,7 @@ class TestNumbersAreReDerived:
             (root / "contacts").mkdir(parents=True)
         _wiki_page(first / "wiki", bounced="MailboxDoesNotExist")
 
-        assert compute_divergence(first / "wiki", first / "contacts").wiki.count == 1
-        assert compute_divergence(second / "wiki", second / "contacts").wiki.count == 0
+        assert compute_divergence(facade_for(first), first / "contacts").wiki.count == 1
+        assert compute_divergence(facade_for(second), second / "contacts").wiki.count == 0
 
 

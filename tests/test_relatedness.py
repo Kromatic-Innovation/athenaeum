@@ -229,6 +229,7 @@ def test_a_none_index_is_a_no_op():
 
 
 def _write_page(root, uid: str, name: str, body: str, tags: str = "") -> None:
+    root.mkdir(parents=True, exist_ok=True)
     tag_block = f"tags:\n  - {tags}\n" if tags else ""
     (root / f"{uid}.md").write_text(
         f"---\nuid: {uid}\ntype: concept\nname: {name!r}\n{tag_block}"
@@ -237,33 +238,35 @@ def _write_page(root, uid: str, name: str, body: str, tags: str = "") -> None:
     )
 
 
-def test_build_index_from_wiki_reads_uid_name_tags_and_body(tmp_path):
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour scheduling", "delivery")
-    _write_page(tmp_path, "u-2", "Quay ledger", "invoice reconciliation vat")
-    index = build_index_from_wiki(tmp_path)
+def test_build_index_from_wiki_reads_uid_name_tags_and_body(tmp_path, store):
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour scheduling", "delivery")
+    _write_page(tmp_path / "wiki", "u-2", "Quay ledger", "invoice reconciliation vat")
+    index = build_index_from_wiki(store)
     assert index is not None
     assert set(index.uids) == {"u-1", "u-2"}
 
 
-def test_build_index_from_wiki_skips_sidecars_and_cluster_outputs(tmp_path):
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour")
-    _write_page(tmp_path, "_pending_merges", "Pending", "quayside harbour")
-    _write_page(tmp_path, "auto-cluster-3", "Cluster", "quayside harbour")
-    index = build_index_from_wiki(tmp_path)
+def test_build_index_from_wiki_skips_sidecars_and_cluster_outputs(tmp_path, store):
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour")
+    _write_page(tmp_path / "wiki", "_pending_merges", "Pending", "quayside harbour")
+    _write_page(tmp_path / "wiki", "auto-cluster-3", "Cluster", "quayside harbour")
+    index = build_index_from_wiki(store)
     assert index is not None
     assert index.uids == ["u-1"]
 
 
-def test_build_index_from_wiki_declines_above_the_page_ceiling(tmp_path):
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour")
-    _write_page(tmp_path, "u-2", "Quay ledger", "invoice vat")
-    assert build_index_from_wiki(tmp_path, max_pages=1) is None
+def test_build_index_from_wiki_declines_above_the_page_ceiling(tmp_path, store):
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour")
+    _write_page(tmp_path / "wiki", "u-2", "Quay ledger", "invoice vat")
+    assert build_index_from_wiki(store, max_pages=1) is None
 
 
-def test_build_index_from_wiki_survives_a_page_with_no_uid(tmp_path):
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour")
-    (tmp_path / "broken.md").write_text("---\ntype: concept\n---\n\nbody\n", encoding="utf-8")
-    index = build_index_from_wiki(tmp_path)
+def test_build_index_from_wiki_survives_a_page_with_no_uid(tmp_path, store):
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour")
+    (tmp_path / "wiki" / "broken.md").write_text(
+        "---\ntype: concept\n---\n\nbody\n", encoding="utf-8"
+    )
+    index = build_index_from_wiki(store)
     assert index is not None
     assert index.uids == ["u-1"]
 
@@ -293,8 +296,8 @@ def _clear_run_index():
     reset_run_index()
 
 
-def test_run_index_is_built_once_per_wiki_root(tmp_path, monkeypatch):
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour")
+def test_run_index_is_built_once_per_wiki_root(tmp_path, monkeypatch, store):
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour")
     builds = []
     import athenaeum.relatedness as relatedness
 
@@ -305,17 +308,17 @@ def test_run_index_is_built_once_per_wiki_root(tmp_path, monkeypatch):
         return real(root, **kwargs)
 
     monkeypatch.setattr(relatedness, "build_index_from_wiki", counting)
-    assert run_index(tmp_path) is not None
-    assert run_index(tmp_path) is not None
+    assert run_index(store) is not None
+    assert run_index(store) is not None
     assert len(builds) == 1
 
 
-def test_removed_env_var_no_longer_disables_the_writer(tmp_path, monkeypatch):
+def test_removed_env_var_no_longer_disables_the_writer(tmp_path, monkeypatch, store):
     """athenaeum#2461: ``ATHENAEUM_RELATEDNESS_WRITER`` is removed; setting it
     must have no effect."""
     monkeypatch.setenv("ATHENAEUM_RELATEDNESS_WRITER", "0")
-    _write_page(tmp_path, "u-1", "Berth rota", "quayside harbour")
-    assert run_index(tmp_path) is not None
+    _write_page(tmp_path / "wiki", "u-1", "Berth rota", "quayside harbour")
+    assert run_index(store) is not None
 
 
 def test_page_ceiling_default_is_not_accidentally_small():

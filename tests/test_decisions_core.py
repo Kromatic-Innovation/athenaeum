@@ -111,9 +111,9 @@ def test_source_info_missing_file(tmp_path: Path) -> None:
     assert info["gist"] == ""
 
 
-def test_list_pending_decisions_empty(tmp_path: Path) -> None:
+def test_list_pending_decisions_empty(store: Any, tmp_path: Path) -> None:
     (tmp_path / "wiki").mkdir()
-    assert list_pending_decisions(tmp_path / "wiki") == []
+    assert list_pending_decisions(store) == []
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +208,7 @@ def test_coordinate_to_decision_shape() -> None:
 
 
 def test_plain_question_payload_shape_unchanged_by_confirmation_field(
-    tmp_path: Path,
+    store: Any, tmp_path: Path
 ) -> None:
     """An ordinary (decision_kind="question") item's dict is UNAFFECTED by
     the new PendingQuestion fields athenaeum#1290 added — same keys as
@@ -220,7 +220,7 @@ def test_plain_question_payload_shape_unchanged_by_confirmation_field(
     pending = wiki / "_pending_questions.md"
     raise_pending_question(pending, "Plain Q?", "plain context")
 
-    decisions = list_pending_decisions(wiki)
+    decisions = list_pending_decisions(store)
     assert len(decisions) == 1
     decision = decisions[0]
     assert decision["type"] == "question"
@@ -276,7 +276,7 @@ def test_quarantine_to_decision_shape() -> None:
 
 
 def test_quarantine_item_surfaces_in_decisions_distinct_from_escalations(
-    tmp_path: Path,
+    store: Any, tmp_path: Path
 ) -> None:
     """A quarantined file appears in list_pending_decisions alongside an
     ordinary escalation, distinguishable by type — same shape as the
@@ -299,14 +299,14 @@ def test_quarantine_item_surfaces_in_decisions_distinct_from_escalations(
     fpath.write_text("poison content\n", encoding="utf-8")
     quarantine_file(
         _FakeRaw(fpath, "sessions"),
-        wiki_root=wiki,
-        raw_root=raw_root,
+        wiki_store=store,
+        raw_store=store,
         bound="bytes",
         detail="9.7MB > 5MB limit",
         violations=2,
     )
 
-    decisions = list_pending_decisions(wiki)
+    decisions = list_pending_decisions(store)
     types = {d["type"] for d in decisions}
     assert "question" in types and "quarantine" in types
 
@@ -316,7 +316,7 @@ def test_quarantine_item_surfaces_in_decisions_distinct_from_escalations(
     assert quarantine_item["confidence"] is None
 
 
-def test_quarantine_item_withheld_from_restricted_caller(tmp_path: Path) -> None:
+def test_quarantine_item_withheld_from_restricted_caller(store: Any, tmp_path: Path) -> None:
     """Issue athenaeum#538 parity: quarantine items reference raw-intake files by
     ref, not a readable compiled-wiki source path, so they are owner-only —
     mirroring retraction/audit."""
@@ -328,14 +328,14 @@ def test_quarantine_item_withheld_from_restricted_caller(tmp_path: Path) -> None
     fpath.write_text("poison content\n", encoding="utf-8")
     quarantine_file(
         _FakeRaw(fpath, "sessions"),
-        wiki_root=wiki,
-        raw_root=raw_root,
+        wiki_store=store,
+        raw_store=store,
         bound="bytes",
         detail="d",
         violations=2,
     )
 
-    decisions = list_pending_decisions(wiki, caller_audience={"Operations"})
+    decisions = list_pending_decisions(store, caller_audience={"Operations"})
     assert not any(d["type"] == "quarantine" for d in decisions)
 
 

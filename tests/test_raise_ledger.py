@@ -264,7 +264,7 @@ class TestRegistryAndState:
             "---\nname: Alpha\ntype: principle\n---\nUnrelated page about gardening.\n"
         )
         record_raise(store, **_kw(source_uid="5e1d09c3a7b24f86"))
-        build_fts5_index(wiki, cache, incremental=False)
+        build_fts5_index(store, cache, incremental=False)
         assert _path(kr).exists()
         for term in ("5e1d09c3a7b24f86", RID, "proposer"):
             assert query_fts5_index(term, cache) == []

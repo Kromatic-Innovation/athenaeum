@@ -462,7 +462,7 @@ def check_paths(
 ) -> CheckReport:
     """Check every file named by *paths* against the deployment at *store*."""
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    vocab = load_vocabulary(storage.legacy_path(res, "knowledge_root"), config)
+    vocab = load_vocabulary(res.store, config)
     return CheckReport(files=[check_file(p, vocab) for p in expand_paths(paths)])
 
 

@@ -445,7 +445,6 @@ field_constraints,guard_entity_field_constraints,legacy_path,1
 field_constraints,guard_entity_field_constraints,param:wiki_root,1
 field_constraints,load_field_constraints,legacy_path,1
 field_constraints,load_field_constraints,param:wiki_root,1
-filing_checks,file_findings,legacy_path,1
 filing_checks,file_findings,param:knowledge_root,1
 fingerprint,_cache_path,legacy_path,1
 fingerprint,_cache_path,param:knowledge_root,1
@@ -487,17 +486,14 @@ fold_target_repair,_repair_one,legacy_path,1
 fold_target_repair,_rewrite_ledger_canonical_slugs,legacy_path,1
 fold_target_repair,repair_dangling_fold_targets,legacy_path,1
 fold_target_repair,repair_dangling_fold_targets,param:wiki_root,1
-identity_resolution,_root_of,legacy_path,1
 identity_resolution,_wiki_for,legacy_path,2
 identity_resolution,_wiki_for,param:wiki_root,1
 identity_resolution,_wiki_of,legacy_path,1
 identity_resolution,match_person_mentions,param:wiki_root,1
 identity_resolution,prepare_excluded_index,legacy_path,1
 identity_resolution,prepare_excluded_index,param:knowledge_root,1
-identity_resolution,resolve_handle_query,legacy_path,1
 identity_resolution,resolve_handle_query,param:knowledge_root,1
 identity_resolution,resolve_handle_query,param:wiki_root,1
-identity_resolution,resolve_handles,legacy_path,1
 identity_resolution,resolve_handles,param:knowledge_root,1
 identity_resolution,resolve_handles,param:wiki_root,1
 identity_resolution,resolve_person_mention,legacy_path,2
@@ -527,7 +523,6 @@ intake,store_raw_dir,legacy_path,1
 intake,store_raw_dir,param:raw_root,1
 intake,tier0_passthrough,legacy_path,1
 intake,tier0_passthrough,param:wiki_root,1
-intake_check,check_paths,legacy_path,1
 intake_check,check_paths,param:knowledge_root,1
 intake_check,load_vocabulary,legacy_path,1
 intake_check,load_vocabulary,param:knowledge_root,1
@@ -946,7 +941,6 @@ raise_acceptance,_file_held,param:knowledge_root,1
 raise_acceptance,_pages_at_uid,legacy_path,1
 raise_acceptance,_pages_at_uid,param:wiki_root,1
 raise_acceptance,submit_raise,param:knowledge_root,1
-raise_filing_checks,run_after_publish,legacy_path,1
 raise_filing_checks,run_after_publish,param:knowledge_root,1
 raise_provenance,scan_raised_from,legacy_path,1
 raise_provenance,scan_raised_from,param:knowledge_root,1
@@ -1300,7 +1294,6 @@ store_access_check,check_access,param:knowledge_root,1
 store_boundary,extra_surface_roots,param:wiki_root,1
 store_boundary,locator_for,legacy_path,1
 store_boundary,locator_for,param:wiki_root,1
-store_decisions,collect_store_decisions,legacy_path,1
 store_decisions,collect_store_decisions,param:knowledge_root,1
 store_decisions,file_decision,legacy_path,1
 store_decisions,file_decision,param:knowledge_root,1
@@ -1414,7 +1407,6 @@ tombstone_repair,repair_tombstone_status,legacy_path,1
 tombstone_repair,repair_tombstone_status,param:wiki_root,1
 triage,run_triage,legacy_path,1
 triage,run_triage,param:knowledge_root,1
-triage,submit_answer,legacy_path,1
 triage,submit_answer,param:knowledge_root,1
 type_guidance,_has_any_type_fragment,legacy_path,1
 type_guidance,_has_any_type_fragment,param:wiki_root,1

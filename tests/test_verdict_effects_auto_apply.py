@@ -61,18 +61,16 @@ def _basis(**overrides) -> Basis:
     return Basis(**defaults)
 
 
-def _append_entry(wiki_root: Path, id_a: str, id_b: str, *, stale: bool = False) -> None:
-    entry = build_verdict_entry(
-        id_a, id_b, "duplicate", basis=_basis(), decided_by="comparator"
-    )
+def _append_entry(store: Any, id_a: str, id_b: str, *, stale: bool = False) -> None:
+    entry = build_verdict_entry(id_a, id_b, "duplicate", basis=_basis(), decided_by="comparator")
     if stale:
         import dataclasses
 
         entry = dataclasses.replace(entry, stale=True, stale_reason="test-induced")
-    lock = RunLock(wiki_root)
+    lock = RunLock(store.directory("wiki"))
     lock.acquire()
     try:
-        append_verdict(wiki_root, entry, lock=lock)
+        append_verdict(store, entry, lock=lock)
     finally:
         lock.release()
 
@@ -99,29 +97,32 @@ class TestAutoApplyAllowlist:
             with pytest.raises(ValueError, match="not an auto-appliable operation"):
                 _check_auto_apply_operation(bogus)
 
-    def test_only_duplicate_branch_ever_populates_auto_apply_details(self, tmp_path: Path) -> None:
+    def test_only_duplicate_branch_ever_populates_auto_apply_details(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Issue athenaeum#716 AC: "nothing else can reach the auto-apply
         path" -- distinct/underdetermined/an unresolved contradiction never
         even consult the gate, so their EffectResult carries no
         auto_apply_authorized key at all (as opposed to carrying it and
         reporting False -- the absence itself is the proof those branches
         never asked)."""
-        wiki_root = tmp_path / "wiki"
         page_a, page_b = _page("alpha"), _page("beta")
 
         distinct_result = apply_verdict_effect(
-            page_a, page_b, _outcome(VERDICT_DISTINCT, separator=["scope"]), wiki_root=wiki_root
+            page_a, page_b, _outcome(VERDICT_DISTINCT, separator=["scope"]), store=store
         )
         assert "auto_apply_authorized" not in distinct_result.details
 
         underdetermined_result = apply_verdict_effect(
-            page_a, page_b, _outcome(VERDICT_UNDERDETERMINED, missing=["scope"]),
-            wiki_root=wiki_root,
+            page_a,
+            page_b,
+            _outcome(VERDICT_UNDERDETERMINED, missing=["scope"]),
+            store=store,
         )
         assert "auto_apply_authorized" not in underdetermined_result.details
 
         contradiction_result = apply_verdict_effect(
-            page_a, page_b, _outcome(VERDICT_CONTRADICTION), wiki_root=wiki_root
+            page_a, page_b, _outcome(VERDICT_CONTRADICTION), store=store
         )
         assert "auto_apply_authorized" not in contradiction_result.details
 
@@ -132,37 +133,35 @@ class TestAutoApplyAllowlist:
 
 
 class TestDuplicateAutoApplyAuthorization:
-    def test_default_off_never_authorizes(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_default_off_never_authorizes(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, wiki_root=wiki_root)
+        result = apply_verdict_effect(_page("alpha"), _page("beta"), outcome, store=store)
         assert result.action == "fold-proposal"  # existing evidence+queue behavior, unchanged
         assert result.details["auto_apply_authorized"] is False
         assert result.details["auto_apply_reason"] == "auto_apply_disabled"
         assert "auto_apply_blocked_reason" not in result.details
 
-    def test_gate_on_but_no_ledger_entry_fails_closed(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_gate_on_but_no_ledger_entry_fails_closed(self, tmp_path: Path, store: Any) -> None:
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
         config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
         result = apply_verdict_effect(
-            _page("alpha"), _page("beta"), outcome, wiki_root=wiki_root, config=config
+            _page("alpha"), _page("beta"), outcome, store=store, config=config
         )
         assert result.details["auto_apply_authorized"] is False
         assert result.details["auto_apply_reason"] == "no_verdict_ledger_entry"
 
-    def test_stale_verdict_blocks_auto_apply(self, tmp_path: Path) -> None:
+    def test_stale_verdict_blocks_auto_apply(self, tmp_path: Path, store: Any) -> None:
         """Issue athenaeum#716 AC: "test the stale-blocks-auto-apply path
         explicitly" -- a stale-marked verdict (athenaeum#712's own
         invalidation signal) must never authorize a new automatic fold, even
         with the gate on."""
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        _append_entry(wiki_root, "alpha", "beta", stale=True)
+        _append_entry(store, "alpha", "beta", stale=True)
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
         config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
         result = apply_verdict_effect(
-            _page("alpha"), _page("beta"), outcome, wiki_root=wiki_root, config=config
+            _page("alpha"), _page("beta"), outcome, store=store, config=config
         )
         assert result.details["auto_apply_authorized"] is False
         assert result.details["auto_apply_reason"] == "stale_verdict"
@@ -172,7 +171,7 @@ class TestDuplicateAutoApplyAuthorization:
         assert result.queued
 
     def test_fresh_verdict_with_gate_on_is_authorized_but_not_yet_executed(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Authorization is granted (gate on + fresh basis), but this module
         does not itself perform the fold write -- see
@@ -182,11 +181,11 @@ class TestDuplicateAutoApplyAuthorization:
         own docstring states it does not import)."""
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        _append_entry(wiki_root, "alpha", "beta", stale=False)
+        _append_entry(store, "alpha", "beta", stale=False)
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
         config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
         result = apply_verdict_effect(
-            _page("alpha"), _page("beta"), outcome, wiki_root=wiki_root, config=config
+            _page("alpha"), _page("beta"), outcome, store=store, config=config
         )
         assert result.details["auto_apply_authorized"] is True
         assert result.details["auto_apply_reason"] == "authorized"
@@ -206,7 +205,7 @@ class TestDuplicateAutoApplyAuthorization:
 
 class TestSpecializationRemainsUngated:
     def test_specialization_still_writes_refines_with_gate_off_and_no_ledger_entry(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Pre-existing behavior since issue athenaeum#715 -- NOT newly gated
         by this issue's auto-apply key. See
@@ -219,10 +218,13 @@ class TestSpecializationRemainsUngated:
         path_a.write_text("---\nname: alpha\n---\nspecific\n", encoding="utf-8")
         path_b.write_text("---\nname: beta\n---\ngeneral\n", encoding="utf-8")
         outcome = _outcome(VERDICT_SPECIALIZATION, separator=["scope"], specific_side="a")
-        wiki_root = tmp_path / "wiki"
         result = apply_verdict_effect(
-            _page("alpha"), _page("beta"), outcome,
-            wiki_root=wiki_root, path_a=path_a, path_b=path_b,
+            _page("alpha"),
+            _page("beta"),
+            outcome,
+            store=store,
+            path_a=path_a,
+            path_b=path_b,
         )
         assert result.action == "refines-written"
         from athenaeum.models import parse_frontmatter
