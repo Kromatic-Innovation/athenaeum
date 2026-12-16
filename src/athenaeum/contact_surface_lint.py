@@ -286,9 +286,7 @@ def scan_contact_surface(
 ) -> SurfaceLintReport:
     """The base, deterministic surface report (design §10.4). Read-only."""
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    plan = plan_contact_record_repair(
-        storage.legacy_path(res, "knowledge_root"), context.contacts_root
-    )
+    plan = plan_contact_record_repair(res.store, context.contacts_root)
     pageless_uids = tuple(uid for uid, _paths in plan.pageless_records)
 
     idx = context.excluded_index
@@ -540,7 +538,7 @@ def run_contact_surface_lint(
     resolved_contacts_root = (
         Path(contacts_root)
         if contacts_root is not None
-        else resolve_contacts_root(storage.legacy_path(res, "knowledge_root"), config)
+        else resolve_contacts_root(res.store, config)
     )
     if resolved_contacts_root is None:
         raise ContactSurfaceLintError(

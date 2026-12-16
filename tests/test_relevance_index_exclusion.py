@@ -7,12 +7,14 @@ import io
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.init import init_knowledge_dir
 from athenaeum.mcp_server import _refresh_extra_root_index, recall_search, remember_write
+from athenaeum.storage import facade_for
 
 POLICY = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
 SECRET = "zorblaxsecretgizmo"
@@ -40,9 +42,14 @@ def kb(tmp_path: Path) -> Path:
     return root
 
 
+def _store(kb: Path) -> Any:
+    """The store over the knowledge root *kb* (athenaeum#3919)."""
+    return facade_for(kb)
+
+
 def _recall(kb: Path, cache: Path, query: str) -> str:
     return recall_search(
-        kb / "wiki",
+        _store(kb),
         query,
         top_k=10,
         search_backend="fts5",
@@ -89,7 +96,7 @@ def test_never_raw_is_not_recalled_or_injected_but_ordinary_raw_is(
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
     _plant(kb, "20260101T000000Z-bbbbbbbb.md", _raw("active", f"Ada also knows {VISIBLE} well."))
-    _refresh_extra_root_index("fts5", wiki_root=kb / "wiki", cache_dir=cache, config=None)
+    _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
 
     assert "Ada keeps" not in _recall(kb, cache, SECRET)
     # Positive control: the same path DOES return the ordinary raw.
@@ -105,18 +112,14 @@ def test_remember_refresh_path_excludes_unflagged_and_keeps_explicit(
     kb: Path, tmp_path: Path
 ) -> None:
     cache = tmp_path / "cache"
-    raw, wiki = kb / "raw", kb / "wiki"
+    remember_write(_store(kb), _raw("personal", f"Plain {SECRET}"), sources="user-stated:t")
     remember_write(
-        raw, _raw("personal", f"Plain {SECRET}"), sources="user-stated:t", wiki_root=wiki
-    )
-    remember_write(
-        raw,
+        _store(kb),
         _raw("personal", "Asked-for quibbletonian fact"),
         sources="user-stated:t",
-        wiki_root=wiki,
         explicit_request=True,
     )
-    _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
+    _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
     assert "Plain" not in _recall(kb, cache, SECRET)
     assert "quibbletonian" in _recall(kb, cache, "quibbletonian")
 
@@ -128,7 +131,7 @@ def test_full_rebuild_over_raw_applies_the_same_filter(kb: Path, tmp_path: Path)
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
     get_backend("fts5").build_index(
-        kb / "wiki", cache, indexed_roots=resolve_extra_intake_roots(kb), incremental=False
+        _store(kb), cache, indexed_roots=resolve_extra_intake_roots(kb), incremental=False
     )
     assert "Ada keeps" not in _recall(kb, cache, SECRET)
 
@@ -137,7 +140,7 @@ def test_no_policy_file_indexes_exactly_as_before(kb: Path, tmp_path: Path) -> N
     (kb / "wiki" / "_schema" / "relevance-policy.md").unlink()
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
-    _refresh_extra_root_index("fts5", wiki_root=kb / "wiki", cache_dir=cache, config=None)
+    _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
     assert SECRET in _recall(kb, cache, SECRET)
 
 
@@ -147,7 +150,7 @@ def test_invalid_policy_fails_open(kb: Path, tmp_path: Path) -> None:
     )
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
-    _refresh_extra_root_index("fts5", wiki_root=kb / "wiki", cache_dir=cache, config=None)
+    _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
     assert SECRET in _recall(kb, cache, SECRET)
 
 
@@ -155,7 +158,7 @@ def test_mixed_raw_is_kept_out_whole(kb: Path, tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     mixed = _raw("active", f"Kept {VISIBLE}.") + _raw("personal", f"Covered {SECRET}.")
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", mixed)
-    _refresh_extra_root_index("fts5", wiki_root=kb / "wiki", cache_dir=cache, config=None)
+    _refresh_extra_root_index("fts5", store=_store(kb), cache_dir=cache, config=None)
     # A hit renders the raw file itself, so a raw with ANY covered item stays out whole.
     for query in (VISIBLE, SECRET):
         out = _recall(kb, cache, query)

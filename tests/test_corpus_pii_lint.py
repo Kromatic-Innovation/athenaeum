@@ -16,9 +16,11 @@ Mirrors ``test_storage_migrate_pii.py``'s in-process ``cli.main([...])`` +
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
@@ -58,6 +60,11 @@ def _wiki(tmp_path: Path) -> Path:
     return root
 
 
+def _store(root: Path) -> Any:
+    """The store over the knowledge root *root* (athenaeum#3919)."""
+    return storage.facade_for(root, {})
+
+
 class TestScanCorpusPii:
     def test_flags_body_text_email_in_queue_file(self, tmp_path: Path) -> None:
         # THE required regression (AC #4): a queue-file-shaped fixture with an
@@ -67,7 +74,7 @@ class TestScanCorpusPii:
             _QUEUE_FILE_FIXTURE, encoding="utf-8"
         )
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
 
         assert len(findings) == 1
         f = findings[0]
@@ -82,7 +89,7 @@ class TestScanCorpusPii:
             "old draft: carol@example.com\n", encoding="utf-8"
         )
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
 
         assert [f.path.name for f in findings] == [
             "_pending_questions.md.bak.20260523_102517"
@@ -96,7 +103,7 @@ class TestScanCorpusPii:
             "contact eve@example.com about this.\n", encoding="utf-8"
         )
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
 
         assert len(findings) == 1
         assert findings[0].emails == ["eve@example.com"]
@@ -111,11 +118,11 @@ class TestScanCorpusPii:
         )
         # Durable identifiers (LinkedIn URL, uid, issue/year numbers) must not
         # false-positive as email/phone.
-        assert scan_corpus_pii(root / "wiki") == []
+        assert scan_corpus_pii(_store(root)) == []
 
     def test_missing_wiki_root_is_empty(self, tmp_path: Path) -> None:
-        assert scan_corpus_pii(tmp_path / "nope") == []
-        assert iter_corpus_files(tmp_path / "nope") == []
+        assert scan_corpus_pii(_store(tmp_path)) == []
+        assert iter_corpus_files(_store(tmp_path)) == []
 
     def test_skips_unreadable_binary_files(self, tmp_path: Path) -> None:
         root = _wiki(tmp_path)
@@ -124,7 +131,7 @@ class TestScanCorpusPii:
             "frank@example.com\n", encoding="utf-8"
         )
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
 
         # Binary asset skipped; the text file still flagged.
         assert [f.path.name for f in findings] == ["_queue.md"]
@@ -489,9 +496,9 @@ class TestSelfScanExclusion:
             "- value: noreply@example.com\n  reason: service account\n",
         )
 
-        assert scan_corpus_pii(root / "wiki") != []  # scanned like any file...
-        assert scan_corpus_pii(root / "wiki", exclude=[path]) == []  # ...unless excluded
-        assert path not in iter_corpus_files(root / "wiki", exclude=[path])
+        assert scan_corpus_pii(_store(root)) != []  # scanned like any file...
+        assert scan_corpus_pii(_store(root), exclude=[path]) == []  # ...unless excluded
+        assert path not in iter_corpus_files(_store(root), exclude=[path])
 
     def test_exclusion_matches_an_unresolved_spelling(self, tmp_path: Path) -> None:
         # Same file named via a `..` hop must still be excluded.
@@ -500,7 +507,7 @@ class TestSelfScanExclusion:
         spelled = root / "wiki" / "_x" / ".." / PII_ALLOWLIST_FILENAME
         (root / "wiki" / "_x").mkdir()
 
-        assert scan_corpus_pii(root / "wiki", exclude=[spelled]) == []
+        assert scan_corpus_pii(_store(root), exclude=[spelled]) == []
 
 
 class TestAdjudication:
@@ -509,7 +516,7 @@ class TestAdjudication:
         (root / "wiki" / "_queue.md").write_text(
             "ping noreply@example.com or 555-010-9988\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(value="noreply@example.com", reason="service account"),
             PiiAllowlistEntry(value="555-010-9988", reason="ticket id, not a phone"),
@@ -528,7 +535,7 @@ class TestAdjudication:
         (root / "wiki" / "_queue.md").write_text(
             "noreply@example.com and real.person@example.com\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(value="noreply@example.com", reason="service account")
         ]
@@ -548,7 +555,7 @@ class TestAdjudication:
         (root / "wiki" / "_queue.md").write_text(
             "noreply@example.com\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(value="noreply@example.com", reason="service account"),
             PiiAllowlistEntry(value="gone@example.com", reason="migrated off-corpus"),
@@ -564,7 +571,7 @@ class TestAdjudication:
         (root / "wiki" / "_queue.md").write_text(
             "grace@example.com\n", encoding="utf-8"
         )
-        result = adjudicate_corpus_pii(scan_corpus_pii(root / "wiki"), [])
+        result = adjudicate_corpus_pii(scan_corpus_pii(_store(root)), [])
         assert not result.is_clean
         assert result.unexplained_count == 1
         assert result.adjudicated_count == 0
@@ -584,7 +591,7 @@ class TestAdjudicationPatterns:
         (root / "wiki" / "_queue.md").write_text(
             "alpha@example.invalid and beta@example.invalid\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(
                 pattern=r"[^@]+@example\.invalid",
@@ -606,7 +613,7 @@ class TestAdjudicationPatterns:
         (root / "wiki" / "_queue.md").write_text(
             "alpha@notexample.invalid.example.com\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(
                 pattern=r"[^@]+@example\.invalid",
@@ -624,7 +631,7 @@ class TestAdjudicationPatterns:
         (root / "wiki" / "_queue.md").write_text(
             "real.person@corp.example\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(
                 pattern=r"[^@]+@example\.invalid",
@@ -643,7 +650,7 @@ class TestAdjudicationPatterns:
         (root / "wiki" / "_queue.md").write_text(
             "noreply@example.com and tagged@example.invalid\n", encoding="utf-8"
         )
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_store(root))
         entries = [
             PiiAllowlistEntry(value="noreply@example.com", reason="service account"),
             PiiAllowlistEntry(
@@ -831,6 +838,9 @@ class TestLintPiiAllowlistCLI:
         assert rc == EXIT_PII_FOUND
         assert synthetic_alias in capsys.readouterr().out
 
+        # Left on the path form (athenaeum#3919): a store opened over the root for this
+        # one write is still live when the second lint run below resolves its raw/
+        # directory, and the CLI then refuses that path.
         with RunLock(root) as lock:
             record_not_pii(
                 wiki_root,

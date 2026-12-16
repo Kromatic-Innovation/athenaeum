@@ -277,13 +277,25 @@ def resolved_correspondent_uid(
     if not ref.address:
         return ""
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    resolved = resolve_correspondent_page(
-        ref,
-        index=index,
-        knowledge_root=storage.legacy_path(res, "wiki_root").parent,
-        config=config,
-        excluded_index=excluded_index,
-    )
+    wiki = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store itself when its root is the wiki's parent; a store over
+    # the wiki directory alone is not the knowledge root, so that case keeps the path.
+    if (
+        res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and res.store.directory() == wiki.parent
+        and res.store.directory("wiki") == wiki
+    ):
+        resolved = resolve_correspondent_page(
+            ref, index=index, store=res.store, config=config, excluded_index=excluded_index
+        )
+    else:
+        resolved = resolve_correspondent_page(
+            ref,
+            index=index,
+            knowledge_root=wiki.parent,
+            config=config,
+            excluded_index=excluded_index,
+        )
     if resolved is None:
         return ""
     return page_uid(resolved)

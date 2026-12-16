@@ -23,6 +23,7 @@ import pytest
 
 import athenaeum.librarian as lib
 from athenaeum.init import init_knowledge_dir
+from athenaeum.storage import facade_for
 
 NOTE = "The launch code for Project Zephyr is ZX-9942."
 
@@ -35,7 +36,7 @@ _DRIVER = textwrap.dedent(
 
     sys.modules["chromadb"] = None
     from athenaeum.config import resolve_cache_dir, resolve_search_backend
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
     from athenaeum.mcp_server import create_server
     from athenaeum.request_context import RequestContext, acting_as
 
@@ -55,8 +56,7 @@ _DRIVER = textwrap.dedent(
         knowledge = Path(sys.argv[2])
         cfg = load_config(knowledge)
         server = create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            store=facade_for(knowledge, cfg),
             search_backend=resolve_search_backend(cfg),
             cache_dir=resolve_cache_dir(None),
             config=cfg,
@@ -100,7 +100,7 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         init_knowledge_dir(knowledge)
         # Written after init, with no index refresh: raw intake the index has
         # never seen.
-        remember_write(knowledge / "raw", NOTE, sources="user-stated:test")
+        remember_write(facade_for(knowledge), NOTE, sources="user-stated:test")
         return knowledge, tmp_path / "cache"
 
     def test_failed_compile_still_reindexes_and_keeps_exit_code(
@@ -110,12 +110,13 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         from athenaeum.mcp_server import recall_search
 
         knowledge, cache = self._seed(tmp_path)
+        store = facade_for(knowledge)
         monkeypatch.setattr(lib, "run", lambda *a, **k: 1)  # compile fails
 
         result = lib.session_end(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
-            knowledge_root=knowledge,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             cache_dir=cache,
             backend="fts5",
         )
@@ -123,7 +124,7 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         assert result.exit_code == 1
         assert result.reindexed is True
         out = recall_search(
-            knowledge / "wiki",
+            store,
             "Zephyr launch code",
             top_k=5,
             search_backend="fts5",
@@ -139,19 +140,19 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
         """After a failed compile the index manifest agrees with raw intake:
         nothing is left pending for a reindex."""
         knowledge, cache = self._seed(tmp_path)
-        wiki = knowledge / "wiki"
+        store = facade_for(knowledge)
 
         def pending() -> int | None:
             return lib._reindex_would_change(
-                knowledge, wiki, cache_dir=cache, config=lib.load_config(knowledge), backend="fts5"
+                store, store, cache_dir=cache, config=lib.load_config(knowledge), backend="fts5"
             )
 
         assert pending()  # the raw note is not indexed yet
         monkeypatch.setattr(lib, "run", lambda *a, **k: 1)
         result = lib.session_end(
-            raw_root=knowledge / "raw",
-            wiki_root=wiki,
-            knowledge_root=knowledge,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             cache_dir=cache,
             backend="fts5",
         )

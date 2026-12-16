@@ -43,25 +43,26 @@ def cmd_schema(args: argparse.Namespace) -> int:
         getattr(args, "dry_run", False)
     )
 
-    report = build_migrate_report(wiki_root)
-
     # Writing path only (issue athenaeum#2453): acquire the single-machine
     # run lock before any write, same helper every other writing _cmd_*
-    # module uses. A dry-run never reaches this branch.
+    # module uses. A dry-run never reaches this branch, and opens no store.
     lock: Any = None  # a ``RunLock`` once acquired
+    store: Any = wiki_root  # a dry run scans the wiki path, as before
     if should_write:
         from athenaeum.storage import facade_for, load_config
 
         config = load_config(knowledge_root)
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        # Open the store of the knowledge root so the page writes below are gated by it
+        # (athenaeum#3853), and hand it to the lock, the scan and the writer (athenaeum#3919).
+        store = facade_for(knowledge_root, config)
+        lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
-        # Open the store of the knowledge root so the page writes below are gated by it
-        # (athenaeum#3853).
-        facade_for(knowledge_root, config)
+
+    report = build_migrate_report(store)
 
     try:
-        changed = apply_migrations(report, knowledge_root) if should_write else 0
+        changed = apply_migrations(report, store) if should_write else 0
 
         if args.json:
             payload = report.to_dict()

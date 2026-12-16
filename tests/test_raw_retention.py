@@ -139,10 +139,10 @@ def _write(path: Path, size: int) -> None:
 
 
 class TestCheckRawRetention:
-    def test_both_thresholds_unset_reports_nothing(self, tmp_path: Path) -> None:
+    def test_both_thresholds_unset_reports_nothing(self, tmp_path: Path, store) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "mural" / "a.json", 1000)
-        summary = check_raw_retention(raw_root, config=None)
+        summary = check_raw_retention(store, config=None)
         assert summary == {
             "raw-oversize-file": 0,
             "raw-oversize-source": 0,
@@ -151,7 +151,7 @@ class TestCheckRawRetention:
         }
 
     def test_both_thresholds_unset_skips_walk_entirely(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A fresh install (no config) pays no filesystem-walk cost."""
         raw_root = tmp_path / "raw"
@@ -161,28 +161,27 @@ class TestCheckRawRetention:
             raise AssertionError("os.walk must not be called with both thresholds unset")
 
         monkeypatch.setattr(os, "walk", _boom)
-        summary = check_raw_retention(raw_root, config=None)
+        summary = check_raw_retention(store, config=None)
         assert summary["raw-oversize-file"] == 0
         assert summary["raw-oversize-source"] == 0
 
-    def test_nonexistent_raw_root_reports_nothing(self, tmp_path: Path) -> None:
-        raw_root = tmp_path / "does-not-exist"
+    def test_nonexistent_raw_root_reports_nothing(self, tmp_path: Path, store) -> None:
         cfg = {
             "librarian": {
                 "raw_retention": {"max_file_bytes": 100, "max_source_bytes": 100}
             }
         }
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
         assert summary["raw-oversize-file"] == 0
         assert summary["raw-oversize-source"] == 0
 
-    def test_per_file_dimension_flags_one_large_file(self, tmp_path: Path) -> None:
+    def test_per_file_dimension_flags_one_large_file(self, tmp_path: Path, store) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "sessions" / "small.md", 100)
         _write(raw_root / "sessions" / "huge.jsonl", 5000)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 1000}}}
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["oversize_files"] == [
@@ -192,16 +191,16 @@ class TestCheckRawRetention:
         assert summary["raw-oversize-source"] == 0
         assert summary["oversize_sources"] == []
 
-    def test_per_file_threshold_is_reaches_or_exceeds(self, tmp_path: Path) -> None:
+    def test_per_file_threshold_is_reaches_or_exceeds(self, tmp_path: Path, store) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "sessions" / "exact.md", 1000)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 1000}}}
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
 
-    def test_many_small_files_aggregate_past_source_limit(self, tmp_path: Path) -> None:
+    def test_many_small_files_aggregate_past_source_limit(self, tmp_path: Path, store) -> None:
         """The motivating case (issue athenaeum#1269): 2,247 ~420 KB files summing
         to 943 MB -- no single file trips any sane per-file threshold, only
         the aggregate. Modelled here at a tiny scale: 50 files x 10 KB
@@ -222,7 +221,7 @@ class TestCheckRawRetention:
             }
         }
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         # A per-file-only implementation would report NOTHING here -- this
         # is the exact failure mode the issue was filed to prevent.
@@ -233,7 +232,7 @@ class TestCheckRawRetention:
             {"source": "mural", "bytes": per_file * file_count}
         ]
 
-    def test_json_extension_is_counted(self, tmp_path: Path) -> None:
+    def test_json_extension_is_counted(self, tmp_path: Path, store) -> None:
         """The real corpus is `.json`, which `discover_raw_files` never globs
         at all (only `.md`/`.jsonl`) -- a check built on top of that
         discovery path would silently never see it. Proves this check does
@@ -243,13 +242,13 @@ class TestCheckRawRetention:
         _write(raw_root / "mural" / "export.json", 5000)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 1000}}}
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["oversize_files"][0]["path"] == "mural/export.json"
 
     def test_both_dimensions_can_fire_independently_in_one_run(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         raw_root = tmp_path / "raw"
         # source A: one individually-oversized file, small aggregate.
@@ -266,7 +265,7 @@ class TestCheckRawRetention:
             }
         }
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["oversize_files"] == [{"path": "big-single/one.md", "bytes": 5000}]
@@ -275,7 +274,7 @@ class TestCheckRawRetention:
             {"source": "many-small", "bytes": 10000}
         ]
 
-    def test_never_blocks_moves_or_exempts(self, tmp_path: Path) -> None:
+    def test_never_blocks_moves_or_exempts(self, tmp_path: Path, store) -> None:
         """AC (issue athenaeum#1269): crossing a threshold NEVER blocks intake,
         moves a file, or writes an exempt row. Explicit negative assertion:
         the file stays exactly where it was, with the same bytes, and no
@@ -292,7 +291,7 @@ class TestCheckRawRetention:
             }
         }
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["raw-oversize-source"] == 1
@@ -303,7 +302,7 @@ class TestCheckRawRetention:
         assert not (knowledge_root / "_compiled_exempt.jsonl").exists()
         assert list((raw_root / "mural").iterdir()) == [fpath]
 
-    def test_subdirectories_within_a_source_are_included(self, tmp_path: Path) -> None:
+    def test_subdirectories_within_a_source_are_included(self, tmp_path: Path, store) -> None:
         """Aggregation is over the WHOLE `raw/<source>/` tree, not just its
         top-level files -- a nested subdirectory's bytes count too.
         """
@@ -312,13 +311,13 @@ class TestCheckRawRetention:
         _write(raw_root / "hestia" / "lane-1" / "nested.md", 3000)
         cfg = {"librarian": {"raw_retention": {"max_source_bytes": 5000}}}
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-source"] == 1
         assert summary["oversize_sources"] == [{"source": "hestia", "bytes": 6000}]
 
     def test_stray_file_directly_under_raw_root_is_skipped(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Only directories directly under `raw_root` are treated as source
         trees -- a stray file at that level (never valid layout, but must
@@ -330,13 +329,13 @@ class TestCheckRawRetention:
         _write(raw_root / "mural" / "a.json", 5000)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 100}}}
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["oversize_files"] == [{"path": "mural/a.json", "bytes": 5000}]
 
     def test_vanishing_file_mid_walk_is_tolerated(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A file removed between the directory read and the stat call (a
         race with a concurrent compile/retire pass) is skipped rather than
@@ -356,7 +355,7 @@ class TestCheckRawRetention:
 
         monkeypatch.setattr(Path, "stat", _flaky_stat)
 
-        summary = check_raw_retention(raw_root, config=cfg)
+        summary = check_raw_retention(store, config=cfg)
 
         assert summary["raw-oversize-file"] == 1
         assert summary["oversize_files"] == [

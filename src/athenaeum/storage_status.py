@@ -224,15 +224,15 @@ def build_status(
         warnings.append(UNCOVERED_WARNING.format(count=len(undeclared["uncovered_fields"])))
 
     history = resolve_storage_history(config)
-    unscreened = unscreened_raw_files(root_path, config)
-    in_tree = raw_in_git_tree(root_path)
-    messages = hold_messages(config, root_path)
+    unscreened = unscreened_raw_files(res.store, config)
+    in_tree = raw_in_git_tree(res.store)
+    messages = hold_messages(config, res.store)
     notices = [m.text for m in messages if m.kind == "notice"]
     warnings.extend(m.text for m in messages if m.kind == "warning" and m.text != REACH_TEXT)
     held = len(unscreened) if hold_active(config) else 0
     raw_intake = {
         "inside_git_working_tree": in_tree,
-        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(root_path),
+        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(res.store),
         "hold_on": hold_active(config),
         "unscreened": len(unscreened),
         "held": held,

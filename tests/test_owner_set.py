@@ -12,7 +12,7 @@ from athenaeum.cli import main
 from athenaeum.config import resolve_owner
 from athenaeum.models import parse_frontmatter
 from athenaeum.owner_page import set_owner
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +31,11 @@ def kb(tmp_path: Path) -> Path:
     root = tmp_path / "kb"
     assert main(["init", "--path", str(root)]) == 0
     return root
+
+
+def _store(root: Path):
+    """The store over the knowledge root *root* (athenaeum#3919)."""
+    return facade_for(root)
 
 
 def _pages(root: Path) -> list[Path]:
@@ -57,7 +62,7 @@ def test_owner_set_creates_page_and_config(kb: Path) -> None:
 
 
 def test_owner_page_is_personal_and_has_no_contact_data(kb: Path) -> None:
-    set_owner(kb, "Ada Example")
+    set_owner(_store(kb), "Ada Example")
     (page,) = _pages(kb)
     meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
     assert meta["access"] == "personal"
@@ -67,19 +72,19 @@ def test_owner_page_is_personal_and_has_no_contact_data(kb: Path) -> None:
 
 
 def test_second_run_changes_nothing(kb: Path) -> None:
-    set_owner(kb, "Ada Example", ["A. Example"])
+    set_owner(_store(kb), "Ada Example", ["A. Example"])
     before = _snapshot(kb)
-    result = set_owner(kb, "Ada Example", ["A. Example"])
+    result = set_owner(_store(kb), "Ada Example", ["A. Example"])
     assert not result.changed
     assert _snapshot(kb) == before
     assert len(_pages(kb)) == 1
 
 
 def test_new_alias_adds_only_the_alias(kb: Path) -> None:
-    set_owner(kb, "Ada Example")
+    set_owner(_store(kb), "Ada Example")
     first_uid = resolve_owner(load_config(kb))["uid"]  # type: ignore[index]
     (page,) = _pages(kb)
-    set_owner(kb, "Ada Example", ["Ada B. Example"])
+    set_owner(_store(kb), "Ada Example", ["Ada B. Example"])
     assert _pages(kb) == [page]
     owner = resolve_owner(load_config(kb))
     assert owner is not None
@@ -94,7 +99,7 @@ def test_comments_and_other_keys_preserved(kb: Path) -> None:
     cfg = kb / "athenaeum.yaml"
     before = cfg.read_text(encoding="utf-8")
     assert "# owner:" in before  # the shipped commented example
-    set_owner(kb, "Ada Example")
+    set_owner(_store(kb), "Ada Example")
     after = cfg.read_text(encoding="utf-8")
     assert after.startswith(before.rstrip("\n"))
     assert "# owner:" in after
@@ -106,7 +111,7 @@ def test_comments_and_other_keys_preserved(kb: Path) -> None:
         "\n# trailing comment\nother: 1\n",
         encoding="utf-8",
     )
-    set_owner(kb, "Ada Example", ["Countess Example"])
+    set_owner(_store(kb), "Ada Example", ["Countess Example"])
     text = cfg.read_text(encoding="utf-8")
     assert "# top comment" in text and "# trailing comment" in text
     parsed = yaml.safe_load(text)
@@ -118,7 +123,7 @@ def test_comments_and_other_keys_preserved(kb: Path) -> None:
 
 def test_existing_uid_is_reused(kb: Path) -> None:
     (kb / "athenaeum.yaml").write_text("owner:\n  uid: abcd1234\n", encoding="utf-8")
-    set_owner(kb, "Ada Example")
+    set_owner(_store(kb), "Ada Example")
     assert [p.name for p in _pages(kb)] == ["abcd1234-ada-example.md"]
     assert resolve_owner(load_config(kb))["uid"] == "abcd1234"  # type: ignore[index]
 
@@ -171,6 +176,6 @@ def test_malformed_config_refuses_before_writing_anything(kb: Path) -> None:
     (kb / "athenaeum.yaml").write_text("owner: [unclosed\n", encoding="utf-8")
     before = _snapshot(kb)
     with pytest.raises(ValueError, match="not valid YAML"):
-        set_owner(kb, "Ada Example")
+        set_owner(_store(kb), "Ada Example")
     assert _snapshot(kb) == before
     assert _pages(kb) == []

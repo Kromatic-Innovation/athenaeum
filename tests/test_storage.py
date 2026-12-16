@@ -439,7 +439,7 @@ def _write_page(wiki_root: Path, filename: str, *, page_type: str, body: str) ->
 
 class TestMergeGateIntegration:
     def test_excluded_class_dropped_from_merge_candidates(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
@@ -452,12 +452,12 @@ class TestMergeGateIntegration:
         names = {
             c.path.name
             for c in discover_wiki_dedupe_candidates(
-                wiki_root, config=config, reader=content_reader
+                store, config=config, reader=content_reader
             )
         }
         assert names == {"a.md"}  # b.md dropped by policy
 
-    def test_no_config_is_byte_identical(self, tmp_path: Path, content_reader) -> None:
+    def test_no_config_is_byte_identical(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -466,11 +466,11 @@ class TestMergeGateIntegration:
 
         # config=None => no policy consult => both remain candidates.
         names = {
-            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+            c.path.name for c in discover_wiki_dedupe_candidates(store, reader=content_reader)
         }
         assert names == {"a.md", "b.md"}
 
-    def test_wiki_mapped_class_unaffected(self, tmp_path: Path, content_reader) -> None:
+    def test_wiki_mapped_class_unaffected(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -482,7 +482,7 @@ class TestMergeGateIntegration:
         names = {
             c.path.name
             for c in discover_wiki_dedupe_candidates(
-                wiki_root, config=config, reader=content_reader
+                store, config=config, reader=content_reader
             )
         }
         assert names == {"a.md", "b.md"}
@@ -512,7 +512,8 @@ class TestByConstructionExclusion:
         )
 
         indexed_roots = resolve_extra_intake_roots(knowledge_root, config=config)
-        scanned = {name for name, *_ in _scan_indexed_records(wiki_root, indexed_roots)}
+        store = storage.facade_for(knowledge_root, config)
+        scanned = {name for name, *_ in _scan_indexed_records(store, indexed_roots)}
 
         assert "public.md" in scanned
         assert not any("alice-phone" in n for n in scanned)

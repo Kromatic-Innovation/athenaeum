@@ -215,8 +215,10 @@ def build_migrate_report(
     """
     root = _wiki_path(store, wiki_root)
     report = MigrateReport(wiki_root=root)
-    for path in discover_wiki_pages(root):
-        text = _read(path, root)
+    # athenaeum#3919: forward the store the caller passed; a path caller keeps its path.
+    wiki: storage.StoreArg = store if isinstance(store, storage.StorageFacade) else root
+    for path in discover_wiki_pages(wiki):
+        text = _read(path, wiki)
         if text is None:
             continue
         report.scanned += 1
@@ -297,10 +299,15 @@ def apply_migrations(
             [o.path for o in report.migrations], root, op="schema migration"
         )
 
+    # athenaeum#3919: read pages through the store when it is the one whose wiki the report
+    # scanned; any other shape keeps the report's wiki path.
+    pages: storage.StoreArg = report.wiki_root
+    if isinstance(store, storage.StorageFacade) and store.directory("wiki") == report.wiki_root:
+        pages = store
     changed = 0
     for outcome in report.migrations:
         assert outcome.to_version is not None  # report.migrations already filters this
-        text = _read(outcome.path, report.wiki_root)
+        text = _read(outcome.path, pages)
         if text is None:
             continue
         meta, _body = parse_frontmatter(text)
@@ -309,7 +316,7 @@ def apply_migrations(
         updated = insert_schema_fields(text, outcome.to_version, outcome.fields)
         if updated is None or updated == text:
             continue
-        view, name = _page(outcome.path, report.wiki_root)
+        view, name = _page(outcome.path, pages)
         view.pages.put(name, updated.encode("utf-8"))
         changed += 1
     return changed

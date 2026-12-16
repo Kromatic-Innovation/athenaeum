@@ -15,7 +15,7 @@ from athenaeum import doctor
 from athenaeum.config import StorageConfigError, resolve_storage_history
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import StorageConfigError as StorageReexport
-from athenaeum.storage import load_config, open_store
+from athenaeum.storage import facade_for, load_config, open_store
 
 
 def _fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -159,12 +159,15 @@ def test_per_location_override_validated(tmp_path: Path) -> None:
 def test_doctor_reports_history(tmp_path: Path) -> None:
     root = tmp_path / "kb"
     root.mkdir()
-    r = doctor.check_storage_history({}, root)
+    r = doctor.check_storage_history({}, facade_for(root, {}))
     assert r.status == "warn" and "destructive operations will be refused" in r.detail
-    r = doctor.check_storage_history({"storage": {"history": "none"}}, root)
+    none_cfg = {"storage": {"history": "none"}}
+    r = doctor.check_storage_history(none_cfg, facade_for(root, none_cfg))
     assert r.status == "ok" and "history: none" in r.detail
     (root / ".git").mkdir()
-    r = doctor.check_storage_history({}, root)
+    r = doctor.check_storage_history({}, facade_for(root, {}))
     assert r.status == "ok" and "history: git" in r.detail
-    r = doctor.check_storage_history({"storage": {"history": "x"}}, root)
+    bad_cfg = {"storage": {"history": "x"}}
+    # The store opens with a valid config; the doctor judges the invalid one it is given.
+    r = doctor.check_storage_history(bad_cfg, facade_for(root, {}))
     assert r.status == "fail" and r.fix
