@@ -172,7 +172,9 @@ def _entity(etype: str, uid: str) -> WikiEntity:
     )
 
 
-def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None, content_reader) -> set[str]:
+def _sync_paths(
+    tmp_path: Path, cfg: dict[str, Any] | None, content_reader, store_at
+) -> set[str]:
     root = tmp_path / "sync"
     wiki = root / "wiki"
     wiki.mkdir(parents=True)
@@ -186,7 +188,7 @@ def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None, content_reader) -> s
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        wiki_root=wiki,
+        store=store_at(root),
         index=load_entity_index(wiki, reader=content_reader),
         config=cfg,
         raw=_raw(root, content_reader=content_reader),
@@ -208,9 +210,10 @@ class TestBothTransports:
             assert "page_write_root_for_class(" not in src, mod.__name__
 
     def test_sync_transport_pages_land_where_the_mapping_says(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
-        paths = _sync_paths(tmp_path, CFG, content_reader=content_reader)
+        paths = _sync_paths(tmp_path, CFG, content_reader=content_reader, store_at=store_at)
         assert any(p.startswith("recipes/") for p in paths)
         assert any(p.startswith("notes/") for p in paths)
         assert any(p.startswith("wiki/") for p in paths)
