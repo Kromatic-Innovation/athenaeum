@@ -25,6 +25,13 @@ from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
 STORE = DEFAULT_ADAPTER_NAME
 
 
+def _ks(root: Path) -> Any:
+    """The open store over the knowledge root, for ``status`` (it reads its own config)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
 @pytest.fixture(autouse=True)
 def _fresh_locations() -> Any:
     local._reset_store_locations()
@@ -591,8 +598,8 @@ def test_writers_list_shows_the_full_fingerprint_and_unverified_and_accept_clear
     knowledge: Path, install: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cache = tmp_path / "cache"
-    assert "New writer" not in format_status(status(knowledge))
-    assert status(knowledge)["new_writers"] == []
+    assert "New writer" not in format_status(status(_ks(knowledge)))
+    assert status(_ks(knowledge))["new_writers"] == []
     assert not cache.exists() or not list(cache.rglob("writers-*")), "status writes nothing"
     _, fp = install("c")
     writers.note_writer(
@@ -603,7 +610,7 @@ def test_writers_list_shows_the_full_fingerprint_and_unverified_and_accept_clear
         cache_dir=cache,
         at="2026-12-01T10:00:00Z",
     )
-    text = format_status(status(knowledge))
+    text = format_status(status(_ks(knowledge)))
     assert f"New writer in store {STORE}" in text
     assert fp in text and "2026-12-01" in text and "carol-laptop (unverified)" in text
     assert "introduced by dan" in text
@@ -614,7 +621,7 @@ def test_writers_list_shows_the_full_fingerprint_and_unverified_and_accept_clear
     capsys.readouterr()
     assert cli.main(["writers", "list", "--path", str(knowledge)]) == 0
     assert "accepted as carol" in capsys.readouterr().out
-    assert "New writer" not in format_status(status(knowledge))
+    assert "New writer" not in format_status(status(_ks(knowledge)))
     assert cli.main(["writers", "remove", fp, "--path", str(knowledge)]) == 0
 
 
@@ -623,7 +630,7 @@ def test_status_shows_a_clone_flag(knowledge: Path, install: Any, tmp_path: Path
     cache = tmp_path / "cache"
     writers.observe(STORE, fp, 1, "one", cache_dir=cache)
     writers.observe(STORE, fp, 1, "two", cache_dir=cache)
-    text = format_status(status(knowledge))
+    text = format_status(status(_ks(knowledge)))
     assert "Key in use in two places" in text and fp in text
 
 
@@ -1149,7 +1156,7 @@ def test_the_status_notice_names_the_store_in_the_accept_command(
     writers.note_writer(
         "other-store", fp, label="c", introducer="dan", cache_dir=cache, at="2026-12-01T10:00:00Z"
     )
-    text = format_status(status(knowledge))
+    text = format_status(status(_ks(knowledge)))
     assert f"`athenaeum writers accept {fp} --store other-store --as <person>`" in text
 
 
@@ -1193,7 +1200,7 @@ def test_status_shows_the_shallow_refusal_and_does_not_invite_acceptance(
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     writers.note_writer(STORE, fp_x, label="x", introducer="dan", cache_dir=cache)
-    text = format_status(status(knowledge))
+    text = format_status(status(_ks(knowledge)))
     assert "shallow" in text and STORE in text
     assert "New writer" not in text
 

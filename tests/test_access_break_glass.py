@@ -34,6 +34,13 @@ T0 = datetime(2027, 1, 5, 9, 0, 0, tzinfo=UTC)
 IDP = "https://idp.example"
 
 
+def _ks(root: Path) -> Any:
+    """The open store over the knowledge root, for ``status`` (it reads its own config)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
 def _config() -> dict[str, Any]:
     return {
         "storage": {
@@ -414,15 +421,15 @@ def test_the_owner_sees_the_grant_in_status(
         cache_dir=tmp_path / "cache",
         clock=lambda: now,
     )
-    info = status(root)
+    info = status(_ks(root))
     assert [g["id"] for g in info["break_glass_grants"]] == [record.id]
     text = format_status(info)
     assert "Break-glass grants in force:" in text
     assert record.id in text and "person:bob" in text and "team" in text
     assert SECRET not in text and SECRET not in json.dumps(info, default=str)
     admin.revoke(authz, access.context.cli(), record.id, cache_dir=tmp_path / "cache")
-    assert status(root)["break_glass_grants"] == []
-    assert "Break-glass" not in format_status(status(root))
+    assert status(_ks(root))["break_glass_grants"] == []
+    assert "Break-glass" not in format_status(status(_ks(root)))
 
 
 # -- the command line -----------------------------------------------------------------
