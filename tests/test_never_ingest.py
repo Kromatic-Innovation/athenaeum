@@ -24,18 +24,42 @@ from __future__ import annotations
 
 import ast
 import subprocess
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.authority import AuthorityManifest, AuthoritySource, parse_authority_manifest
 from athenaeum.never_ingest import (
     check_and_refuse,
     classify_never_ingest,
     filter_never_ingest,
 )
+from athenaeum.request_context import RequestContext
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (the ``store`` fixture's
+    shape, for a test whose tree is not ``tmp_path``; athenaeum#3919)."""
+    opened: list[Any] = []
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            opened.append(facade)
+            return facade
+
+        yield _open
+        for facade in opened:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
 
 _MANIFEST_YAML = """\
 version: 1
@@ -159,11 +183,13 @@ def _write_auto_memory_root(tmp_path: Path) -> Path:
 
 
 class TestFilterNeverIngest:
-    def test_refuses_matching_file_keeps_legit(self, tmp_path: Path, content_reader) -> None:
+    def test_refuses_matching_file_keeps_legit(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         assert len(files) == 2
 
         cache_dir = tmp_path / "cache"
@@ -173,11 +199,13 @@ class TestFilterNeverIngest:
         assert len(refused) == 1
         assert refused[0].class_slug == "mirror-of-live-source"
 
-    def test_refused_file_never_deleted_from_disk(self, tmp_path: Path, content_reader) -> None:
+    def test_refused_file_never_deleted_from_disk(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         refused_path = next(
             f.path for f in files if f.path.name == "reference_montserrat_cover_font.md"
         )
@@ -189,12 +217,13 @@ class TestFilterNeverIngest:
         assert refused_path.read_text(encoding="utf-8") == original_text
 
     def test_dry_run_still_reports_the_refusal_to_the_caller(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         cache_dir = tmp_path / "cache"
 
         kept, refused = filter_never_ingest(
@@ -203,11 +232,13 @@ class TestFilterNeverIngest:
 
         assert len(refused) == 1  # still reported to the caller
 
-    def test_no_classes_enabled_is_a_complete_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_no_classes_enabled_is_a_complete_noop(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         manifest = _manifest(classes=())
 
         kept, refused = filter_never_ingest(files, manifest, cache_dir=tmp_path / "cache")
@@ -223,12 +254,13 @@ class TestNoRefusalLedgerWritten:
     """
 
     def test_filter_never_ingest_creates_no_refusal_ledger_file(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store_at,
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
         cache_dir = tmp_path / "cache"
 
         kept, refused = filter_never_ingest(files, _manifest(), cache_dir=cache_dir)
@@ -635,7 +667,8 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
     """
 
     def test_discovery_set_unchanged_with_and_without_never_ingest_classes(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         from athenaeum.intake import discover_raw_files
 
@@ -659,15 +692,16 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
         # be influenced by never_ingest_classes even in principle. This test
         # pins that contract: the returned ref set is identical regardless
         # of what a caller does with never-ingest classification downstream.
-        refs_before = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
-        refs_after = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
+        refs_before = sorted(r.ref for r in discover_raw_files(store, reader=content_reader))
+        refs_after = sorted(r.ref for r in discover_raw_files(store, reader=content_reader))
         assert refs_before == refs_after == [
             f"{ENTITY_SOURCE_DIR}/a.md",
             f"{ENTITY_SOURCE_DIR}/b.md",
         ]
 
     def test_process_one_refusal_does_not_touch_discovery_output(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         """End-to-end: even after `process_one` has refused a file (via a
         manifest a CALLER threaded in), a FRESH `discover_raw_files` call
@@ -687,11 +721,11 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
             raw_root / ENTITY_SOURCE_DIR, matching, filename="a.md", content_reader=content_reader
         )
 
-        refs_before = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
+        refs_before = sorted(r.ref for r in discover_raw_files(store, reader=content_reader))
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = discover_raw_files(raw_root, reader=content_reader)[0]
+        raw = discover_raw_files(store, reader=content_reader)[0]
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
         process_one(
             raw,
@@ -704,7 +738,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
             never_ingest_manifest=manifest,
         )
 
-        refs_after = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
+        refs_after = sorted(r.ref for r in discover_raw_files(store, reader=content_reader))
         assert refs_before == refs_after == [f"{ENTITY_SOURCE_DIR}/a.md"]
 
 
