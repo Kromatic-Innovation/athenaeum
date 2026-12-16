@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,6 +27,33 @@ from athenaeum.reconcile import (
     plan_reconcile,
     run_reconcile,
 )
+
+_OPEN: dict[Path, Any] = {}
+
+
+@pytest.fixture(autouse=True)
+def _close_stores():
+    yield
+    while _OPEN:
+        _, facade = _OPEN.popitem()
+        close = getattr(facade, "close", None)
+        if callable(close):
+            close()
+
+
+def _open(root: Path) -> Any:
+    """The store over *root*, a knowledge root other than ``tmp_path`` itself (athenaeum#3919).
+
+    History is declared ``none``: every test here reads or removes through the root's own
+    git repository (or the lack of one), never through the store's history setting.
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    if root not in _OPEN:
+        with storage.acting_as(RequestContext.system("cli")):
+            _OPEN[root] = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+    return _OPEN[root]
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -102,7 +130,7 @@ class TestByteIdenticalAtImportIsRemoved:
         _write(wiki_path, text)
         import_commit = _commit_all(kr, "streak-to-wiki: dual write")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == ["drive/aaaa0001-jane-d.md"]
         assert report.retained == []
@@ -116,7 +144,9 @@ class TestByteIdenticalAtImportIsRemoved:
         _write(wiki_path, text)
         import_commit = _commit_all(kr, "streak-to-wiki: dual write")
 
-        report = run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+        report = run_reconcile(
+            _open(kr), source="drive", import_commit=import_commit, dry_run=False
+        )
 
         assert report.removed == ["drive/aaaa0002-joe-b.md"]
         assert report.committed is True
@@ -134,10 +164,14 @@ class TestByteIdenticalAtImportIsRemoved:
         _write(wiki_path, text)
         import_commit = _commit_all(kr, "streak-to-wiki: dual write")
 
-        first = run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+        first = run_reconcile(
+            _open(kr), source="drive", import_commit=import_commit, dry_run=False
+        )
         assert first.removed == ["drive/aaaa0003-amy-c.md"]
 
-        second = run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+        second = run_reconcile(
+            _open(kr), source="drive", import_commit=import_commit, dry_run=False
+        )
         assert second.removed == []
         assert second.committed is False
 
@@ -165,7 +199,7 @@ class TestTemplateRemovalCaseIsStillRemoved:
         _write(wiki_path, cleaned)
         _commit_all(kr, "athenaeum#279 stand-in: drop duplicated template")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == ["drive/aaaa0004-dawn-b.md"]
 
@@ -177,7 +211,7 @@ class TestGenuinelyNewIsPreserved:
         _write(raw_path, text)
         _commit_all(kr, "streak-to-wiki: raw only, no wiki page")
 
-        report = plan_reconcile(kr, source="drive", import_commit="HEAD")
+        report = plan_reconcile(_open(kr), source="drive", import_commit="HEAD")
 
         assert report.removed == []
         assert report.genuinely_new == ["drive/bbbb0001-no-page.md"]
@@ -197,7 +231,7 @@ class TestGenuinelyNewIsPreserved:
         _write(wiki_path, shared_text)
         import_commit = _commit_all(kr, "streak-to-wiki: dual write, name-keyed")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == ["drive/bbbb0002-name-only.md"]
 
@@ -215,7 +249,7 @@ class TestModifiedSinceImportIsRetained:
         _write(raw_path, text + "\nExtra hand-added line.\n")
         _commit_all(kr, "manual edit after import")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == []
         disp = next(d for d in report.dispositions if d.ref == "drive/aaaa0005-ed-f.md")
@@ -238,7 +272,7 @@ class TestDivergedAtImportIsRetained:
         )
         import_commit = _commit_all(kr, "streak-to-wiki: not actually identical")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == []
         disp = next(d for d in report.dispositions if d.ref == "drive/aaaa0006-gi-h.md")
@@ -260,7 +294,7 @@ class TestNotInImportCommitIsRetained:
         _write(wiki_path, text)
         _commit_all(kr, "added later, not part of the named import commit")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == []
         disp = next(d for d in report.dispositions if d.ref == "drive/aaaa0007-ka-l.md")
@@ -278,7 +312,7 @@ class TestWikiAbsentAtImportIsRetained:
         _write(wiki_path, text)
         _commit_all(kr, "wiki page created later, separately")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == []
         disp = next(d for d in report.dispositions if d.ref == "drive/aaaa0008-mo-n.md")
@@ -305,7 +339,7 @@ class TestDuplicateUidHandledPerFile:
         _write(raw_b, text + "\nPipeline-b-only note.\n")
         _commit_all(kr, "pipeline-b copy hand-edited after import")
 
-        report = plan_reconcile(kr, source="drive", import_commit=import_commit)
+        report = plan_reconcile(_open(kr), source="drive", import_commit=import_commit)
 
         assert report.removed == [f"drive/{uid}-pat-q-pipeline-a.md"]
         disp_b = next(d for d in report.dispositions if d.ref == f"drive/{uid}-pat-q-pipeline-b.md")
@@ -321,7 +355,7 @@ class TestNotVersionedRefusesRemoval:
         _write(root / "raw" / "drive" / "dddd0001-no-git.md", text)
         _write(root / "wiki" / "dddd0001-no-git.md", text)
 
-        report = run_reconcile(root, source="drive", import_commit="HEAD", dry_run=False)
+        report = run_reconcile(_open(root), source="drive", import_commit="HEAD", dry_run=False)
 
         assert report.removed == []
         assert report.committed is False
@@ -340,7 +374,7 @@ class TestDryRunDefault:
         import_commit = _commit_all(kr, "streak-to-wiki: dual write")
 
         report = run_reconcile(
-            kr, source="drive", import_commit=import_commit
+            _open(kr), source="drive", import_commit=import_commit
         )  # dry_run default True
 
         assert report.dry_run is True
@@ -368,7 +402,9 @@ class TestApplySafetyRules:
         raw, import_commit = self._pair(root, "eeee0001")
         head = _git(tmp_path, "rev-parse", "HEAD").stdout
 
-        report = run_reconcile(root, source="drive", import_commit=import_commit, dry_run=False)
+        report = run_reconcile(
+            _open(root), source="drive", import_commit=import_commit, dry_run=False
+        )
 
         assert report.removed == []
         assert report.committed is False
@@ -381,7 +417,9 @@ class TestApplySafetyRules:
         _write(kr / "unrelated.txt", "staged for someone else\n")
         _git(kr, "add", "unrelated.txt")
 
-        report = run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+        report = run_reconcile(
+            _open(kr), source="drive", import_commit=import_commit, dry_run=False
+        )
 
         assert report.committed is True
         assert not raw.exists()
@@ -398,7 +436,7 @@ class TestApplySafetyRules:
         set_raw_hold(kr, lambda _repo, paths: [p for p in paths if p.startswith("raw/")])
         try:
             with pytest.raises(HistoryError, match="held raw"):
-                run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+                run_reconcile(_open(kr), source="drive", import_commit=import_commit, dry_run=False)
         finally:
             set_raw_hold(kr, None)
 
@@ -430,7 +468,7 @@ class TestParkedRecoveryRestore:
         _commit_all(kr, "consume lost")
         state = tmp_path / "state.json"
 
-        counts = restore_raw_files(kr, [self._row(commit)], state, apply=True)  # type: ignore[list-item]
+        counts = restore_raw_files(_open(kr), [self._row(commit)], state, apply=True)  # type: ignore[list-item]
 
         assert counts["restored"] == 1
         assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "parked text\n"
@@ -455,7 +493,7 @@ class TestParkedRecoveryRestore:
 
         monkeypatch.setattr(parked_recovery, "_git_show", racing)
         counts = parked_recovery.restore_raw_files(
-            kr,
+            _open(kr),
             [self._row(commit)],  # type: ignore[list-item]
             tmp_path / "state.json",
             apply=True,
@@ -472,7 +510,7 @@ class TestParkedRecoveryRestore:
         (root / "raw" / "drive").mkdir(parents=True)
 
         counts = restore_raw_files(
-            root,
+            _open(root),
             [self._row("abc123")],  # type: ignore[list-item]
             tmp_path / "state.json",
             apply=True,

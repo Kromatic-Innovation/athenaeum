@@ -202,6 +202,15 @@ def _iter_table_rows(text: str) -> list[list[str]]:
     return rows
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def load_field_constraints(
     store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> tuple[FieldConstraint, ...]:
@@ -428,7 +437,7 @@ def guard_entity_field_constraints(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    constraints = load_field_constraints(wiki_path)
+    constraints = load_field_constraints(_wiki_arg(res, wiki_path))
     if not constraints:
         return True, ()
     # Re-parse *rendered* for its body rather than trusting a caller-supplied

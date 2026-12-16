@@ -83,20 +83,21 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
     state = (args.state or manifest.parent / "recovery-state.json").expanduser()
 
     lock: RunLock | None = None
+    config = load_config(knowledge_root)
+    # athenaeum#3850: the writes run under the store; athenaeum#3919: and are handed it.
+    store = facade_for(knowledge_root, config)
     if args.apply:
-        config = load_config(knowledge_root)
-        facade_for(knowledge_root, config)  # athenaeum#3850: the writes run under the store
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        acquired = _acquire_or_exit(store, args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired
     try:
         rows = load_manifest(manifest)
         if args.phase == "restore":
-            counts = restore_raw_files(knowledge_root, rows, state, apply=args.apply)
+            counts = restore_raw_files(store, rows, state, apply=args.apply)
         else:
             counts = resolve_recovered(
-                knowledge_root,
+                store,
                 knowledge_root / "wiki" / "_pending_questions.md",
                 rows,
                 state,

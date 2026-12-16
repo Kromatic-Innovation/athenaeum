@@ -14,14 +14,15 @@ _DETAIL = (
 
 
 def _write(root: Path, files: dict[str, dict]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
     (root / STUCK_MANIFEST_NAME).write_text(
         json.dumps({"files": files}), encoding="utf-8"
     )
 
 
-def test_thinking_only_value_error_entry_is_dropped_at_load(tmp_path: Path) -> None:
+def test_thinking_only_value_error_entry_is_dropped_at_load(store, tmp_path: Path) -> None:
     _write(
-        tmp_path,
+        tmp_path / "wiki",
         {
             "s/a.md": {
                 "failures": 2,
@@ -49,7 +50,7 @@ def test_thinking_only_value_error_entry_is_dropped_at_load(tmp_path: Path) -> N
             "s/c.md": {"failures": 1, "last_error": "ValueError"},
         },
     )
-    assert set(load_stuck_ledger(tmp_path)) == {
+    assert set(load_stuck_ledger(store)) == {
         "s/b.md",
         "s/c.md",
         "s/d.md",  # right detail, wrong class

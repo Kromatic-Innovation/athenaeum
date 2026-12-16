@@ -156,21 +156,31 @@ def default_rule_proposals_ledger_path(
     return storage.legacy_path(res, "wiki_root") / RULE_PROPOSALS_LEDGER_FILENAME
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _wiki_and_raw(
     store: storage.StoreArg | None,
     wiki_root: storage.LegacyWikiRoot,
     raw_root: storage.LegacyRawRoot,
-) -> tuple[Path, Path]:
-    """The wiki and raw directories of one store, or of the two legacy roots passed.
+) -> tuple[Any, Any]:
+    """What to hand a store-taking function for the wiki and for the raw directory.
 
-    With a *store* both come from it. With the legacy keywords each is resolved on its
-    own, so a wiki and a raw directory that are not siblings still work as before.
+    With a *store* it is the store, for both (athenaeum#3919). With the legacy keywords
+    each is resolved on its own, so a wiki and a raw directory that are not siblings still
+    work as before, and the directories are what is handed on.
     """
     if store is not None:
         if wiki_root is not None or raw_root is not None:
             raise TypeError("pass the store or wiki_root=/raw_root=, not both (athenaeum#3940)")
         res = storage.merge_legacy(store, kind="knowledge_root")
-        return storage.legacy_path(res, "wiki_root"), storage.legacy_path(res, "raw_root")
+        return res.store, res.store
     wiki = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
     raw = storage.merge_legacy(None, kind="raw_root", raw_root=raw_root)
     return storage.legacy_path(wiki, "wiki_root"), storage.legacy_path(raw, "raw_root")
@@ -967,9 +977,9 @@ def approve_rule_proposal(
     if wiki_store is not None or wiki_root is not None:
         # The wiki the caller named, which need not sit under the knowledge root.
         wres = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(wres, "wiki_root")
+        wiki_path = _wiki_arg(wres, storage.legacy_path(wres, "wiki_root"))
     else:
-        wiki_path = storage.legacy_path(kres, "wiki_root")
+        wiki_path = kres.store
     records = read_rule_proposals_ledger(wiki_path, ledger_path=ledger_path)
     proposal = next(
         (
@@ -1062,7 +1072,7 @@ def reject_rule_proposal(
     Raises `ValueError` for an unknown or already-resolved *proposal_id*.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
     records = read_rule_proposals_ledger(wiki_path, ledger_path=ledger_path)
     proposal = next(
         (

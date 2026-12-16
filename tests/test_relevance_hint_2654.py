@@ -24,7 +24,14 @@ from athenaeum.tiers import (
     parse_tier2_entities,
 )
 from tests import test_batch_mode as tb
-from tests.test_relevance_classify import TRANSPORTS, _raw, _reasons, _run
+from tests.test_relevance_classify import (  # noqa: F401  (_close_stores is an autouse fixture)
+    TRANSPORTS,
+    _close_stores,
+    _raw,
+    _reasons,
+    _run,
+    _store_at,
+)
 from tests.test_relevance_gate import _seed
 
 OWNER_UID = "own00001"
@@ -186,10 +193,10 @@ def test_hint_prompt_block_only_under_a_tag_keyed_never_rule(tmp_path):
         "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| always | | personal | |\n",
     )
     assert _render_person_candidates_section(
-        cands, load_relevance_policy(always_only / "wiki")
+        cands, load_relevance_policy(_store_at(always_only))
     ) == plain
     assert RELEVANCE_CATEGORY_HINT_PROMPT not in plain
-    policy = load_relevance_policy(_seed(tmp_path / "b") / "wiki")
+    policy = load_relevance_policy(_store_at(_seed(tmp_path / "b")))
     with_policy = _render_person_candidates_section(cands, policy)
     assert RELEVANCE_CATEGORY_HINT_PROMPT in with_policy
     assert "candidate_uid" in with_policy and '"category"' in with_policy

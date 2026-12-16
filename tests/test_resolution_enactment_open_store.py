@@ -14,6 +14,7 @@ and asserts no write site of the group's modules took the unbound branch.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 from pathlib import Path
@@ -46,6 +47,22 @@ def _assert_bound(writes: Any) -> None:
     assert not writes.from_modules(*_GROUP), writes.describe()
 
 
+@contextlib.contextmanager
+def _store_over(root: Path):
+    """A short-lived store over *root* for set-up and read-back (athenaeum#3919)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 def _settle(root: Path) -> None:
     """Drop the stores that set-up code opened, and prove none is left on *root*.
 
@@ -63,7 +80,8 @@ def _settle(root: Path) -> None:
 def _shown(wiki: Path, decision_type: str, decision_id: str) -> str:
     from athenaeum.decision_answers import current_fingerprints
 
-    return min(current_fingerprints(wiki, decision_type, decision_id), default="")
+    with _store_over(wiki.parent) as kstore:  # closed again: set-up leaves no store behind
+        return min(current_fingerprints(kstore, decision_type, decision_id), default="")
 
 
 # --- ingest-answers: resolutions.enact_resolution -------------------------------------
@@ -178,7 +196,8 @@ def _seed_relevance_edit(kb: Path) -> str:
     """File a pending relevance-policy edit without a server, so no store outlives set-up."""
     from athenaeum.relevance_policy_edit import file_rule_edit_proposal
 
-    record, _created = file_rule_edit_proposal(kb / "wiki", "always", tag="personal/travel")
+    with _store_over(kb) as kstore:  # closed before `_settle` proves none is left
+        record, _created = file_rule_edit_proposal(kstore, "always", tag="personal/travel")
     return str(record["id"])
 
 
@@ -186,8 +205,9 @@ def _assert_edit_applied(kb: Path) -> None:
     from athenaeum.relevance_policy import load_relevance_policy
     from athenaeum.relevance_policy_edit import read_audit
 
-    assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
-    assert len(read_audit(kb / "wiki")) == 1  # _append_record: append
+    with _store_over(kb) as kstore:
+        assert load_relevance_policy(kstore).resolve(tags=["personal/travel"]) == "always"
+        assert len(read_audit(kstore)) == 1  # _append_record: append
 
 
 def test_ingest_answers_approves_a_relevance_edit_bound(tmp_path: Path) -> None:

@@ -175,6 +175,15 @@ _LOADED: dict[tuple[str, str], str | None] = {}
 _LOADED_LOCK = threading.Lock()
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _loaded_key(
     store: storage.StoreArg,
     name: str,
@@ -201,15 +210,13 @@ def _read_manifest(
     The version read is remembered for the write that follows (see :data:`_LOADED`).
     """
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-            "wiki_root",
-        )
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     except TypeError:  # a path the store seam refuses reads as a refused path: no manifest
         return None
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
-    key = _loaded_key(wiki_dir, name)
+    key = _loaded_key(_wiki_arg(res, wiki_dir), name)
     try:
         found = dir_view(wiki_dir).files.read_versioned(name)
     except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError):
@@ -240,14 +247,12 @@ def _write_manifest(
     advisory state (a missed update costs a stuck file one more retry), never worth
     discarding someone else's write for.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     from athenaeum.clock import now_iso
     from athenaeum.storage import ANY, ConflictError, dir_view
 
-    key = _loaded_key(wiki_dir, name)
+    key = _loaded_key(_wiki_arg(res, wiki_dir), name)
     with _LOADED_LOCK:
         expect: Any = _LOADED.get(key, ANY)
     files = dir_view(wiki_dir).files
@@ -294,13 +299,11 @@ def load_stuck_ledger(
     script, is the right mechanism.
     """
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-            "wiki_root",
-        )
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     except TypeError:  # fail open, as for any other unreadable ledger
         return {}
-    data = _read_manifest(wiki_dir, STUCK_MANIFEST_NAME)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    data = _read_manifest(_wiki_arg(res, wiki_dir), STUCK_MANIFEST_NAME)
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
@@ -327,11 +330,10 @@ def write_stuck_ledger(
     git snapshot (it is durable cross-run state, exactly like the deferred
     manifest). An empty ledger removes the file so a corpus that has recovered
     leaves no stale stuck record behind."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    _write_manifest(
+        _wiki_arg(res, storage.legacy_path(res, "wiki_root")), STUCK_MANIFEST_NAME, ledger
     )
-    _write_manifest(wiki_dir, STUCK_MANIFEST_NAME, ledger)
 
 
 def reap_orphaned_entries(
@@ -521,13 +523,11 @@ def load_never_ingest_holdouts(
     wedging the caller -- never a crash, and never treated as stuck.
     """
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-            "wiki_root",
-        )
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     except TypeError:  # fail open, as for any other unreadable ledger
         return {}
-    data = _read_manifest(wiki_dir, NEVER_INGEST_HOLDOUT_MANIFEST_NAME)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    data = _read_manifest(_wiki_arg(res, wiki_dir), NEVER_INGEST_HOLDOUT_MANIFEST_NAME)
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
@@ -551,11 +551,12 @@ def write_never_ingest_holdouts(
     cross-run sidecar here, removed when empty so a corpus with no
     never-ingest matches left leaves no stale file behind.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    _write_manifest(
+        _wiki_arg(res, storage.legacy_path(res, "wiki_root")),
+        NEVER_INGEST_HOLDOUT_MANIFEST_NAME,
+        ledger,
     )
-    _write_manifest(wiki_dir, NEVER_INGEST_HOLDOUT_MANIFEST_NAME, ledger)
 
 
 def record_never_ingest_holdout(

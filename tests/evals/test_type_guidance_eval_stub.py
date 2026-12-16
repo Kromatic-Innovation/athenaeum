@@ -9,9 +9,27 @@ imports. It pins the harness invariants a live run depends on.
 
 from __future__ import annotations
 
+import contextlib
+
 from athenaeum import tiers, type_guidance
 from tests.conftest import FakeLLMClient
 from tests.evals import type_guidance_eval as T
+
+
+@contextlib.contextmanager
+def _store_over(root):
+    """A store over *root*, a knowledge root other than ``tmp_path`` (athenaeum#3919)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def test_planted_phrases_are_verbatim_in_the_page() -> None:
@@ -22,10 +40,11 @@ def test_planted_phrases_are_verbatim_in_the_page() -> None:
 def test_guidance_reaches_the_prompt_only_when_the_fragment_exists(tmp_path) -> None:
     action = T._action("page", "obs")
     for arm, expect in (("off", False), ("benign", True)):
-        root = T.make_wiki(tmp_path / arm, T.ARMS[arm]["guidance"])
-        params = tiers.tier3_merge_params(
-            action, T.PAGE_BODY, "s.md", wiki_root=root, target_type=T.ENTITY_TYPE
-        )
+        T.make_wiki(tmp_path / arm, T.ARMS[arm]["guidance"])
+        with _store_over(tmp_path / arm) as arm_store:
+            params = tiers.tier3_merge_params(
+                action, T.PAGE_BODY, "s.md", store=arm_store, target_type=T.ENTITY_TYPE
+            )
         assert ("Guidance for `preference` pages" in params["messages"][0]["content"]) is expect
 
 
