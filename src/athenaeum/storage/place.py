@@ -65,11 +65,6 @@ __all__ = [
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
 _ISSUER = object()
 
-#: The module that resolves a uid to its page. It imports this package, and the import
-#: graph is pinned acyclic (tests/test_import_graph_acyclic.py), so it is resolved by
-#: name at call time, as :mod:`athenaeum.storage.routing` resolves its field policy.
-_ENTITY_MODULE = "athenaeum.pii"
-
 
 class DiscardedPlacement(StorageConfigError):
     """A rule stores what was asked about nowhere (``to: []``), so there is no destination."""
@@ -219,7 +214,9 @@ def value_class_destination(
 
 def _page_type_of(store: StoreArg | None, config: dict[str, Any] | None, uid: str) -> str | None:
     """The ``type:`` of *uid*'s page, ``None`` when there is no page (or no type)."""
-    entity = importlib.import_module(_ENTITY_MODULE)
+    # The module that resolves a uid to its page imports this package, so it is reached
+    # through the resolver in routing that already names it (the import graph is acyclic).
+    entity = importlib.import_module("athenaeum.storage.routing")._field_policy()
     return entity.entity_page_type(store, config, uid) or None
 
 

@@ -1596,10 +1596,7 @@ def _field_policy() -> Any:
     # (tests/test_import_graph_acyclic.py), so it is resolved by name at call time
     # instead of by import statement. Moving those tables into the storage layer
     # would remove the indirection.
-    return importlib.import_module(_FIELD_POLICY_MODULE)
-
-
-_FIELD_POLICY_MODULE = "athenaeum.pii"
+    return importlib.import_module("athenaeum.pii")
 
 
 def _excluded_field_names(
