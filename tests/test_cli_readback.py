@@ -163,17 +163,6 @@ class TestRecallJson:
         assert rc == 0
         assert json.loads(out) == []
 
-    def test_restricted_audience_json_omits_unreadable_pages_and_stdout_stays_json(
-        self, knowledge: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        _, open_out, _ = _run(knowledge, "vortex", capsys, json=True)
-        assert [h["uid"] for h in json.loads(open_out)] == ["sam"]
-        _, out, err = _run(knowledge, "vortex", capsys, json=True, audience="outsider")
-        assert json.loads(out) == []
-        assert "sam" not in out
-        assert err.startswith("No results")
-
-
 class TestHandlePathKeysArePinned:
     def test_resolved_handle_keys_a_producer_relies_on(
         self, knowledge: Path, capsys: pytest.CaptureFixture[str]
@@ -201,13 +190,3 @@ class TestHandlePathKeysArePinned:
         assert doc["resolved"] is False
         assert doc["reason"] == "ambiguous"
         assert doc["candidate_uids"] == ["sam", "sam-two"]
-
-    def test_audience_that_cannot_read_the_page_gets_no_match(
-        self, knowledge: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        _, out, _ = _run(knowledge, _PRIVATE_EMAIL, capsys, audience="outsider")
-        doc = json.loads(out)
-        assert doc["resolved"] is False
-        assert doc["reason"] == "no-match"
-        assert doc["uid"] is None
-        assert doc["candidate_uids"] == []

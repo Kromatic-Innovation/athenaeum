@@ -19,19 +19,8 @@ renders the SAME line from the SAME template as the MCP surface, rather than
 becoming a second Python implementation that can drift the same way the awk
 one did.
 
-Issue athenaeum#1967 (AC2) added a SECOND, distinct breadcrumb —
-:func:`render_access_withheld_line` — for a different removal reason: a
-filter drop that is not the relevance cap. Since the per-page audience read
-filter was removed, no recall surface calls it; the template and renderer
-stay so a future access-withheld count can reuse them. The two are kept as separate
-functions/templates rather than folded into one: the cap's "why" is a type
-breakdown (safe to disclose — entity types are not sensitive), while an
-access-withheld "why" is deliberately a single opaque reason with no type or
-page-name breakdown, so the count itself cannot be used to infer which
-access level or how many pages of a given type exist behind the caller's
-scope. Both share this module's "single-sourced across every caller" shape so
-the CLI (``athenaeum recall``) and the MCP ``recall`` tool render identical
-wording for each from the exact same template.
+The access-withheld breadcrumb that issue athenaeum#1967 added beside it was
+deleted with the per-page audience read filter it reported on (athenaeum#3305).
 
 Issue athenaeum#3033 added a THIRD line, :func:`render_unmatched_names_line`,
 for a case where nothing was withheld at all: the query names something
@@ -64,11 +53,6 @@ from athenaeum.storage import local
 #: (``policies/prompt-text-is-content.md``: wording is content, not code, so
 #: it lives in a ``.md`` file next to the caller, not a string literal here).
 OVERFLOW_TEMPLATE_NAME = "recall_overflow_breadcrumb.md"
-
-#: Issue athenaeum#1967 (AC2): the access-withheld breadcrumb's packaged
-#: template name, sibling to :data:`OVERFLOW_TEMPLATE_NAME` above but for a
-#: different removal reason — see :func:`render_access_withheld_line`.
-ACCESS_WITHHELD_TEMPLATE_NAME = "recall_access_withheld_breadcrumb.md"
 
 #: Issue athenaeum#3033: the unmatched-names breadcrumb's packaged template --
 #: see :func:`render_unmatched_names_line`.
@@ -134,42 +118,6 @@ def render_overflow_line(withheld_by_type: Mapping[str, int], *, at_least: bool)
     types_str = ", ".join(f"{n} {t}" for t, n in sorted(withheld_by_type.items()))
     template = load_overflow_template().strip("\n")
     return template.format(count=count_str, types=types_str)
-
-
-def load_access_withheld_template() -> str:
-    """Read the access-withheld breadcrumb template (issue athenaeum#1967, AC2).
-
-    Carries one placeholder, ``{count}`` — see :func:`render_access_withheld_line`.
-    Sibling to :func:`load_overflow_template`; same "load fresh, tiny file,
-    never a hot loop" rationale.
-    """
-    return local.resource("athenaeum.prompts", ACCESS_WITHHELD_TEMPLATE_NAME).decode("utf-8")
-
-
-def render_access_withheld_line(count: int) -> str:
-    """Render the access-withheld breadcrumb line, or ``""`` when *count* is 0.
-
-    Issue athenaeum#1967 (AC2) — the operator ruling: "When any filter removes
-    results after ranking, the output states how many were withheld and
-    why." This is the "why" for an access-based drop — never the
-    relevance-cap breadcrumb :func:`render_overflow_line` already covers.
-    No recall surface calls it at present: the per-page audience filter it
-    reported on was removed.
-
-    Deliberately reports ONLY a count, never a type/page/access-level
-    breakdown (contrast :func:`render_overflow_line`'s ``types`` field,
-    which IS safe to disclose) — see this module's docstring for why a
-    caller must not be able to infer anything about what, or how
-    much, sits behind its own scope beyond "something was here".
-
-    *count* <= 0 returns ``""`` (AC2's honesty requirement: a count of 0
-    must never be printed as noise) — the caller is responsible for passing
-    an ACTUAL pre/post-filter delta, never a second guess at the filter.
-    """
-    if count <= 0:
-        return ""
-    template = load_access_withheld_template().strip("\n")
-    return template.format(count=count)
 
 
 def unmatched_name_terms(query: str, shown_text: str) -> list[str]:

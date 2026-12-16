@@ -6535,7 +6535,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ATTRIBUTION_MAX_TOKENS` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_MODEL` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_THINKING` | `src/athenaeum/pii_attribution.py` |
-| `ATHENAEUM_AUDIENCE` | `src/athenaeum/access/migrate.py` |
+| `ATHENAEUM_AUDIENCE` | `src/athenaeum/access/migrate.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_BIN` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |

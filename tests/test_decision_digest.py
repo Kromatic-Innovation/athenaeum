@@ -233,8 +233,6 @@ def test_page_recompile_in_by_type_and_backlog_slot(
     d = queue_digest(store, now=NOW)
     assert d["by_type"] == {"page-recompile": 1}
     assert d["backlog"] == {"page_recompile": 1}
-    # a restricted audience gets no page counts
-    assert queue_digest(store, {"team"}, now=NOW)["backlog"] == {}
 
 
 def test_headline_names_types(wiki: Path, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:

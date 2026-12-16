@@ -119,10 +119,24 @@ _SANCTIONED_EDITS_3795 = (
 )
 
 
+#: athenaeum#3305: the audience read filter is gone, so the Links/Sub-pages sentence
+#: of the ``recall`` description names only the policy filter. Applied after the
+#: edits above, byte-exact, so any other drift still fails.
+_SANCTIONED_EDITS_3305 = (
+    (
+        "audience and policy filter as the hit itself — a sub-page you are\n"
+        "not authorized to see is named on neither line and never counted in\n"
+        "the remainder. A uid ",
+        "policy filter as the hit itself — a sub-page that filter withholds is\n"
+        "named on neither line and never counted in the remainder. A uid\n",
+    ),
+)
+
+
 def _sanctioned(text: str) -> str:
     """*text* (a golden field) with every sanctioned scrub edit applied."""
     text = text.replace(_SANCTIONED_DELETION_2438, "")
-    for old, new in _SANCTIONED_EDITS_3393 + _SANCTIONED_EDITS_3795:
+    for old, new in _SANCTIONED_EDITS_3393 + _SANCTIONED_EDITS_3795 + _SANCTIONED_EDITS_3305:
         text = text.replace(old, new)
     return text
 
