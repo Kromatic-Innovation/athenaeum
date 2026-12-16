@@ -71,6 +71,14 @@ def _write_page(wiki_root: Path, *, uid: str, name: str) -> Path:
     return path
 
 
+def _store_over(root: Path) -> Any:
+    """The open store over the knowledge root *root* (athenaeum#3919): the live one when a
+    test holds one, else one opened with this file's config and kept by ``facade_for``."""
+    from athenaeum import storage
+
+    return storage.facade_for(root, _CONFIG)
+
+
 @pytest.fixture
 def knowledge(tmp_path: Path) -> Path:
     """A knowledge root with two pages, an excluded surface and one suspect."""
@@ -83,7 +91,7 @@ def knowledge(tmp_path: Path) -> Path:
     # Seeding writes the key and the parked suspect: store content, so under the store.
     with open_store_scope(root, _CONFIG):
         context = pii_attribution.build_attribution_context(
-            root, _CONFIG
+            _store_over(root), _CONFIG
         )
         verdict = pii_attribution.AttributionVerdict(
             disposition=pii_attribution.DISPOSITION_SUSPECT,
@@ -134,7 +142,7 @@ def contested(knowledge: Path) -> Path:
 
 def _suspect_id(knowledge_root: Path) -> str:
     context = pii_attribution.build_attribution_context(
-        knowledge_root, _CONFIG
+            _store_over(knowledge_root), _CONFIG
     )
     return pii_attribution.suspect_id_for(
         pii_attribution.value_key_for(context, _VALUE), _TARGET_UID
@@ -142,9 +150,7 @@ def _suspect_id(knowledge_root: Path) -> str:
 
 
 def _contacts_root(knowledge_root: Path) -> Path:
-    return pii.contacts_surface_root(
-        knowledge_root, _CONFIG
-    )
+    return pii.contacts_surface_root(_store_over(knowledge_root), _CONFIG)
 
 
 def _record_for(knowledge_root: Path, uid: str) -> dict[str, Any]:
@@ -285,7 +291,7 @@ class TestPlaceAsOwn:
         rather than silently.
         """
         context = pii_attribution.build_attribution_context(
-            knowledge, _CONFIG
+            _store_over(knowledge), _CONFIG
         )
         relay = "noreply@example.org"
         verdict = pii_attribution.AttributionVerdict(
@@ -324,7 +330,7 @@ class TestPlaceAsOwn:
         rollback (design §9.4) regardless of WHY it was withheld.
         """
         context = pii_attribution.build_attribution_context(
-            knowledge, _CONFIG
+            _store_over(knowledge), _CONFIG
         )
         role_value = "info@vendor.example.org"
         verdict = pii_attribution.AttributionVerdict(
@@ -509,7 +515,7 @@ class TestSuspectReCheck:
 
     def _verdict(self, knowledge_root: Path, uid: str, content_reader) -> Any:
         context = pii_attribution.build_attribution_context(
-            knowledge_root,
+            _store_over(knowledge_root),
             _CONFIG,
             entity_index=load_entity_index(knowledge_root / "wiki", reader=content_reader),
         )
