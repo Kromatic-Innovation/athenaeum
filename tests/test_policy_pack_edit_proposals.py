@@ -36,9 +36,9 @@ def _write_proposal(wiki_root: Path) -> None:
         "proposed_diff": _diff(),
         "rationale": "tighten gate",
     }
-    default_policy_pack_edit_proposals_ledger_path(wiki_root).write_text(
-        json.dumps(record) + "\n", encoding="utf-8"
-    )
+    ledger_path = default_policy_pack_edit_proposals_ledger_path(wiki_root)
+    ledger_path.parent.mkdir(exist_ok=True)
+    ledger_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
 
 
 class TestMisrouteGuard:
@@ -63,14 +63,13 @@ class TestMisrouteGuard:
 
 
 class TestLedgerTolerance:
-    def test_read_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        ledger_path = default_policy_pack_edit_proposals_ledger_path(wiki_root)
+    def test_read_tolerates_torn_trailing_line(self, store) -> None:
+        ledger_path = default_policy_pack_edit_proposals_ledger_path(store)
+        ledger_path.parent.mkdir(exist_ok=True)
         ledger_path.write_text(
             '{"v": 1, "kind": "proposal", "id": "a"}\n{"v": 1, "kind": "pro', encoding="utf-8"
         )
-        records = read_policy_pack_edit_proposals_ledger(wiki_root)
+        records = read_policy_pack_edit_proposals_ledger(store)
         assert len(records) == 1
         assert records[0]["id"] == "a"
 
@@ -92,24 +91,20 @@ class TestQueueVisibility:
         assert "us-default" in item["summary"]
         assert item["payload"]["pack_name"] == "us-default"
 
-    def test_proposal_reaches_list_pending_decisions(self, tmp_path: Path) -> None:
+    def test_proposal_reaches_list_pending_decisions(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        _write_proposal(wiki_root)
+        _write_proposal(store)
 
-        items = list_pending_decisions(wiki_root)
+        items = list_pending_decisions(store)
         pp_items = [i for i in items if i["type"] == "policy-pack-edit"]
         assert len(pp_items) == 1
         assert pp_items[0]["payload"]["pack_name"] == "us-default"
 
-    def test_restricted_caller_never_sees_policy_pack_edit_items(self, tmp_path: Path) -> None:
+    def test_restricted_caller_never_sees_policy_pack_edit_items(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        _write_proposal(wiki_root)
+        _write_proposal(store)
 
-        items = list_pending_decisions(wiki_root, caller_audience=set())
+        items = list_pending_decisions(store, caller_audience=set())
         assert not [i for i in items if i["type"] == "policy-pack-edit"]

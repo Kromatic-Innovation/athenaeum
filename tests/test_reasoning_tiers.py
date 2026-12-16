@@ -201,9 +201,7 @@ class TestApprovalUnrepresentable:
 
 
 class TestDecisionLog:
-    def test_round_trip_through_log(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_round_trip_through_log(self, store) -> None:
         decision = ReasoningTierDecision(
             tier="T1",
             verdict="reject",
@@ -212,10 +210,10 @@ class TestDecisionLog:
             model="claude-haiku-4-5-20251001",
             proposal_id="abc123",
         )
-        ok = record_reasoning_tier_decision(wiki_root, decision)
+        ok = record_reasoning_tier_decision(store, decision)
         assert ok is True
 
-        records = read_reasoning_tier_decisions(wiki_root)
+        records = read_reasoning_tier_decisions(store)
         assert len(records) == 1
         rec = records[0]
         assert rec["tier"] == "T1"
@@ -224,59 +222,49 @@ class TestDecisionLog:
         assert rec["model"] == "claude-haiku-4-5-20251001"
         assert rec["proposal_id"] == "abc123"
 
-    def test_log_is_queryable_by_proposal_id_and_tier(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_log_is_queryable_by_proposal_id_and_tier(self, store) -> None:
         d1 = ReasoningTierDecision(
             tier="T1", verdict="reject", reason="r1", model=None, proposal_id="p1"
         )
         d2 = ReasoningTierDecision(
             tier="T1", verdict="pass_up", reason="r2", model=None, proposal_id="p2"
         )
-        record_reasoning_tier_decision(wiki_root, d1)
-        record_reasoning_tier_decision(wiki_root, d2)
+        record_reasoning_tier_decision(store, d1)
+        record_reasoning_tier_decision(store, d2)
 
-        only_p1 = read_reasoning_tier_decisions(wiki_root, proposal_id="p1")
+        only_p1 = read_reasoning_tier_decisions(store, proposal_id="p1")
         assert len(only_p1) == 1
         assert only_p1[0]["proposal_id"] == "p1"
 
-        only_t1 = read_reasoning_tier_decisions(wiki_root, tier="T1")
+        only_t1 = read_reasoning_tier_decisions(store, tier="T1")
         assert len(only_t1) == 2
 
-    def test_log_file_is_jsonl_at_default_path(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_log_file_is_jsonl_at_default_path(self, store) -> None:
         decision = ReasoningTierDecision(
             tier="T1", verdict="reject", reason="x", model=None, proposal_id="p1"
         )
-        record_reasoning_tier_decision(wiki_root, decision)
-        log_path = default_reasoning_tier_log_path(wiki_root)
+        record_reasoning_tier_decision(store, decision)
+        log_path = default_reasoning_tier_log_path(store)
         assert log_path.exists()
         line = log_path.read_text(encoding="utf-8").strip().splitlines()[0]
         parsed = json.loads(line)  # must be valid JSON per line
         assert parsed["proposal_id"] == "p1"
 
-    def test_reads_empty_list_when_log_missing(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        assert read_reasoning_tier_decisions(wiki_root) == []
+    def test_reads_empty_list_when_log_missing(self, store) -> None:
+        assert read_reasoning_tier_decisions(store) == []
 
-    def test_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_tolerates_torn_trailing_line(self, store) -> None:
         decision = ReasoningTierDecision(
             tier="T1", verdict="reject", reason="ok", model=None, proposal_id="p1"
         )
-        record_reasoning_tier_decision(wiki_root, decision)
-        log_path = default_reasoning_tier_log_path(wiki_root)
+        record_reasoning_tier_decision(store, decision)
+        log_path = default_reasoning_tier_log_path(store)
         with log_path.open("a", encoding="utf-8") as f:
             f.write('{"v": 1, "ts": "broken')  # torn, no trailing newline/close
-        records = read_reasoning_tier_decisions(wiki_root)
+        records = read_reasoning_tier_decisions(store)
         assert len(records) == 1  # torn line skipped, not fatal
 
-    def test_pipeline_records_every_tier_decision(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_pipeline_records_every_tier_decision(self, tmp_path: Path, store) -> None:
         src_a = _write_source(tmp_path, "a.md", name="Entity A")
         src_b = _write_source(tmp_path, "b.md", name="Entity B")
         proposal = ReasoningProposal(
@@ -290,10 +278,10 @@ class TestDecisionLog:
             )
 
         result = run_reasoning_pipeline(
-            proposal, tier_chain=(rejecting_handler,), wiki_root=wiki_root
+            proposal, tier_chain=(rejecting_handler,), store=store
         )
         assert result.rejected is True
-        records = read_reasoning_tier_decisions(wiki_root, proposal_id="p1")
+        records = read_reasoning_tier_decisions(store, proposal_id="p1")
         assert len(records) == 1
         assert records[0]["decision"] == "reject"
 
@@ -314,7 +302,7 @@ class TestSkeletonToleratesAbsentT2:
         assert result.decisions == ()
 
     def test_t1_only_chain_passup_flows_to_existing_human_queue_unchanged(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         # Simulates the full path: T1 (only tier configured; T2 absent per
         # athenaeum#432 not yet landing) passes a proposal up, and the proposal is
@@ -322,7 +310,7 @@ class TestSkeletonToleratesAbsentT2:
         # reasoning pipeline in front of it at all -- list_pending_decisions
         # sees it unchanged.
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         src_a = _write_source(tmp_path, "a.md", name="Entity A")
         src_b = _write_source(tmp_path, "b.md", name="Entity B")
         proposal = ReasoningProposal(
@@ -338,7 +326,7 @@ class TestSkeletonToleratesAbsentT2:
             )
 
         result = run_reasoning_pipeline(
-            proposal, tier_chain=(passing_t1,), wiki_root=wiki_root
+            proposal, tier_chain=(passing_t1,), store=store
         )
         assert result.passed_up is True
 
@@ -353,16 +341,16 @@ class TestSkeletonToleratesAbsentT2:
             confidence=0.8,
         )
 
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         assert decisions[0]["type"] == "merge"
         assert decisions[0]["payload"]["merge_target_name"] == "merged-topic"
 
     def test_rejected_proposal_does_not_reach_pending_merges(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         proposal = ReasoningProposal(
             proposal_id="p1", merge_target_name="m", sources=()
         )
@@ -375,14 +363,14 @@ class TestSkeletonToleratesAbsentT2:
             )
 
         result = run_reasoning_pipeline(
-            proposal, tier_chain=(rejecting_handler,), wiki_root=wiki_root
+            proposal, tier_chain=(rejecting_handler,), store=store
         )
         assert result.rejected is True
         # Caller contract: a rejected result must never be written to
         # _pending_merges.md. We assert the file was never created (the
         # caller in this test never calls write_pending_merge on reject).
         assert not (wiki_root / "_pending_merges.md").exists()
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert decisions == []
 
     def test_chain_is_extensible_for_a_future_t2_handler(self, tmp_path: Path) -> None:

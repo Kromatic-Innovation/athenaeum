@@ -299,9 +299,7 @@ class TestNoSelfApproveRewrite:
 
 
 class TestT2DecisionLogging:
-    def test_t2_decision_logs_in_same_shape_tagged_t2(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_t2_decision_logs_in_same_shape_tagged_t2(self, store) -> None:
         decision = ReasoningTierT2Decision(
             tier="T2",
             verdict="escalate",
@@ -309,10 +307,10 @@ class TestT2DecisionLogging:
             model="claude-opus-4-8",
             proposal_id="p1",
         )
-        ok = record_reasoning_tier_t2_decision(wiki_root, decision)
+        ok = record_reasoning_tier_t2_decision(store, decision)
         assert ok is True
 
-        records = read_reasoning_tier_decisions(wiki_root)
+        records = read_reasoning_tier_decisions(store)
         assert len(records) == 1
         rec = records[0]
         # Same field shape T1 writes: v, ts, tier, decision, reason,
@@ -327,12 +325,10 @@ class TestT2DecisionLogging:
         assert rec["proposal_id"] == "p1"
 
     def test_t1_and_t2_decisions_share_one_log_queryable_by_tier(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         from athenaeum.reasoning_tiers import ReasoningTierDecision, record_reasoning_tier_decision
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         t1_decision = ReasoningTierDecision(
             tier="T1", verdict="pass_up", reason="t1 unsure", model=None,
             proposal_id="p1",
@@ -341,21 +337,19 @@ class TestT2DecisionLogging:
             tier="T2", verdict="approve", reason="safe class", model="opus",
             proposal_id="p1",
         )
-        record_reasoning_tier_decision(wiki_root, t1_decision)
-        record_reasoning_tier_t2_decision(wiki_root, t2_decision)
+        record_reasoning_tier_decision(store, t1_decision)
+        record_reasoning_tier_t2_decision(store, t2_decision)
 
-        all_records = read_reasoning_tier_decisions(wiki_root, proposal_id="p1")
+        all_records = read_reasoning_tier_decisions(store, proposal_id="p1")
         assert len(all_records) == 2
         tiers = {r["tier"] for r in all_records}
         assert tiers == {"T1", "T2"}
 
-        only_t2 = read_reasoning_tier_decisions(wiki_root, tier="T2")
+        only_t2 = read_reasoning_tier_decisions(store, tier="T2")
         assert len(only_t2) == 1
         assert only_t2[0]["decision"] == "approve"
 
-    def test_every_t2_verdict_kind_is_loggable(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_every_t2_verdict_kind_is_loggable(self, store) -> None:
         for i, verdict in enumerate(["approve", "amend", "draft", "escalate"]):
             kwargs = {}
             if verdict == "amend":
@@ -366,19 +360,19 @@ class TestT2DecisionLogging:
                 tier="T2", verdict=verdict, reason=f"reason {i}", model="opus",
                 proposal_id=f"p{i}", **kwargs,
             )
-            assert record_reasoning_tier_t2_decision(wiki_root, decision) is True
-        records = read_reasoning_tier_decisions(wiki_root, tier="T2")
+            assert record_reasoning_tier_t2_decision(store, decision) is True
+        records = read_reasoning_tier_decisions(store, tier="T2")
         assert {r["decision"] for r in records} == {
             "approve", "amend", "draft", "escalate",
         }
 
-    def test_escalate_decision_joins_existing_human_queue(self, tmp_path: Path) -> None:
+    def test_escalate_decision_joins_existing_human_queue(self, tmp_path: Path, store) -> None:
         # T2 does not maintain a second queue: an escalate/draft decision's
         # caller-side contract is to write the SAME pending-merge block the
         # pre-athenaeum#432 (T1-only) path already writes, so list_pending_decisions
         # sees it unchanged.
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         src_a = _write_source(tmp_path, "a.md", name="A", memory_class="fact")
         src_b = _write_source(tmp_path, "b.md", name="B", memory_class="guideline")
         proposal = ReasoningProposal(
@@ -389,7 +383,7 @@ class TestT2DecisionLogging:
         client = _approve_client()  # model tries to approve; safe class blocks it
         decision = run_t2_tier(proposal, client=client)
         assert decision.verdict == "escalate"
-        record_reasoning_tier_t2_decision(wiki_root, decision)
+        record_reasoning_tier_t2_decision(store, decision)
 
         # Caller behavior on escalate: write to the human queue exactly as
         # the T1-pass-up-with-no-T2 path already does.
@@ -401,7 +395,7 @@ class TestT2DecisionLogging:
             draft_merged_body="merged body",
             confidence=0.5,
         )
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert len(decisions) == 1
         assert decisions[0]["type"] == "merge"
         assert decisions[0]["payload"]["merge_target_name"] == "merged-topic"
