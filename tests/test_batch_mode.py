@@ -328,7 +328,7 @@ def _open_stores() -> Any:
             for key in list(opened):
                 try:
                     _release_store_over(key, opened)
-                except Exception as exc:  # one store's close() must not skip the rest
+                except Exception as exc:  # noqa: BLE001 - one store's close() must not skip the rest; re-raised below
                     errors.append(exc)
             if errors:
                 raise errors[0]
