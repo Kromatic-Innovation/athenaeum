@@ -580,6 +580,83 @@ def test_a_use_in_the_defining_module_is_outside_the_scan() -> None:
     assert system_caller_builds("request_context.py", snippet, {"request_context": 0}) == []
 
 
+#: The one sanctioned way a module below tier 7 runs as the owner: the tier-0
+#: ``request_context.internal_listing()`` block (the athenaeum#3486 disposition: an
+#: internal existence or redaction listing, never a value read). The scan above
+#: cannot see the ``RequestContext.system`` call inside the defining module, so these
+#: two tests close that gap instead: the defining module builds a system caller in
+#: ``internal_listing`` and nowhere else, and only the modules named here call it. A
+#: new caller is an authorization decision outside the access package and must be
+#: argued for in review, not added silently.
+INTERNAL_LISTING_CALLERS = frozenset({"pii", "identity_resolution", "decisions"})
+
+
+def _system_calls_by_function(text: str) -> list[tuple[str, int]]:
+    """``(enclosing function, line)`` for each ``<x>.system(...)`` call in *text*."""
+    tree = ast.parse(text)
+    enclosing = _enclosing_functions(tree)
+    return [
+        (enclosing.get(id(node), "<module>"), node.lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "system"
+    ]
+
+
+def internal_listing_uses(relpath: str, text: str) -> list[Hit]:
+    """Each reference to ``internal_listing`` in *relpath*, outside its defining module."""
+    if module_name(relpath) == "request_context":
+        return []
+    tree = ast.parse(text)
+    hits: list[Hit] = []
+    for node in ast.walk(tree):
+        named = (
+            (isinstance(node, ast.Name) and node.id == "internal_listing")
+            or (isinstance(node, ast.Attribute) and node.attr == "internal_listing")
+            or (
+                isinstance(node, ast.ImportFrom)
+                and any(a.name == "internal_listing" for a in node.names)
+            )
+        )
+        if named:
+            hits.append((relpath, node.lineno, "internal_listing"))
+    return hits
+
+
+def test_the_defining_module_builds_a_system_caller_only_in_internal_listing() -> None:
+    text = (SRC / "request_context.py").read_text(encoding="utf-8")
+    calls = _system_calls_by_function(text)
+    assert calls, "request_context.internal_listing no longer builds a system caller"
+    stray = [(fn, line) for fn, line in calls if fn != "internal_listing"]
+    assert not stray, (
+        "request_context.py builds a system caller outside internal_listing: " + repr(stray)
+    )
+
+
+def test_internal_listing_is_called_only_from_the_named_modules() -> None:
+    hits = [hit for rel, text in files() for hit in internal_listing_uses(rel, text)]
+    callers = {module_name(rel) for rel, _line, _what in hits}
+    stray = [hit for hit in hits if module_name(hit[0]) not in INTERNAL_LISTING_CALLERS]
+    assert not stray, (
+        "request_context.internal_listing runs work as the owner; a new caller is an "
+        "authorization decision outside the access package:\n" + fmt(stray)
+    )
+    assert callers == INTERNAL_LISTING_CALLERS, (
+        f"named callers that no longer call internal_listing: "
+        f"{sorted(INTERNAL_LISTING_CALLERS - callers)}; shrink the list"
+    )
+
+
+def test_the_internal_listing_scan_catches_a_new_caller() -> None:
+    snippet = (
+        "from athenaeum.request_context import internal_listing\n"
+        "with internal_listing():\n    pass\n"
+    )
+    assert len(internal_listing_uses("search.py", snippet)) == 2
+    assert internal_listing_uses("request_context.py", snippet) == []
+
+
 def test_the_system_caller_scan_ignores_other_calls() -> None:
     snippet = (
         "import platform\nplatform.system()\nx.system('y')\n"
