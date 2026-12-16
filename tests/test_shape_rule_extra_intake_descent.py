@@ -81,31 +81,34 @@ class TestExtraIntakeCandidateDiscovery:
     file and tags it with the top-level source directory name."""
 
     def test_finds_file_one_level_below_extra_intake_root(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         raw_root = tmp_path / "raw"
         nested = raw_root / "auto-memory" / "hestia-lanes" / "20260821T000000Z-aaaaaaaa.md"
         nested.parent.mkdir(parents=True)
         nested.write_text("---\nname: x\ntype: auto-memory\n---\nbody\n", encoding="utf-8")
 
-        found = discover_shape_rule_extra_intake_files(raw_root, reader=content_reader)
+        found = discover_shape_rule_extra_intake_files(store, reader=content_reader)
         assert [f.path for f in found] == [nested]
 
     def test_source_is_the_top_level_extra_intake_root_name(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         raw_root = tmp_path / "raw"
         nested = raw_root / "auto-memory" / "hestia-lanes" / "20260821T000000Z-aaaaaaaa.md"
         nested.parent.mkdir(parents=True)
         nested.write_text("body\n", encoding="utf-8")
 
-        found = discover_shape_rule_extra_intake_files(raw_root, reader=content_reader)
+        found = discover_shape_rule_extra_intake_files(store, reader=content_reader)
         assert len(found) == 1
         assert found[0].source == "auto-memory"
         assert found[0].ref == "auto-memory/20260821T000000Z-aaaaaaaa.md"
 
     def test_top_level_of_extra_intake_root_itself_is_not_rescanned(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         # A file directly at raw/auto-memory/ (no scope subdir) is not this
         # function's concern -- `discover_raw_files` already scans that
@@ -115,9 +118,12 @@ class TestExtraIntakeCandidateDiscovery:
         top.parent.mkdir(parents=True)
         top.write_text("body\n", encoding="utf-8")
 
-        assert discover_shape_rule_extra_intake_files(raw_root, reader=content_reader) == []
+        assert discover_shape_rule_extra_intake_files(store, reader=content_reader) == []
 
-    def test_non_extra_intake_source_is_not_visited(self, tmp_path: Path, content_reader) -> None:
+
+    def test_non_extra_intake_source_is_not_visited(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         # An ordinary nested source (e.g. raw/hestia/lane-a/...) is already
         # reachable via `discover_raw_files` -- this function must not
         # duplicate it.
@@ -126,9 +132,9 @@ class TestExtraIntakeCandidateDiscovery:
         nested.parent.mkdir(parents=True)
         nested.write_text("body\n", encoding="utf-8")
 
-        assert discover_shape_rule_extra_intake_files(raw_root, reader=content_reader) == []
+        assert discover_shape_rule_extra_intake_files(store, reader=content_reader) == []
 
-    def test_recursion_bounded_to_one_level(self, tmp_path: Path, content_reader) -> None:
+    def test_recursion_bounded_to_one_level(self, tmp_path: Path, content_reader, store) -> None:
         raw_root = tmp_path / "raw"
         too_deep = (
             raw_root
@@ -140,7 +146,7 @@ class TestExtraIntakeCandidateDiscovery:
         too_deep.parent.mkdir(parents=True)
         too_deep.write_text("body\n", encoding="utf-8")
 
-        assert discover_shape_rule_extra_intake_files(raw_root, reader=content_reader) == []
+        assert discover_shape_rule_extra_intake_files(store, reader=content_reader) == []
 
 
 class TestIntakeDiscoveryUnchanged:
@@ -149,7 +155,8 @@ class TestIntakeDiscoveryUnchanged:
     source for shape rules, it does not touch intake discovery itself."""
 
     def test_discover_raw_files_still_finds_nothing_under_extra_intake_root(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         raw_root = tmp_path / "raw"
         nested = raw_root / "auto-memory" / "hestia-lanes" / "20260821T000000Z-aaaaaaaa.md"
@@ -157,7 +164,7 @@ class TestIntakeDiscoveryUnchanged:
         nested.write_text("---\nname: x\ntype: auto-memory\n---\nbody\n", encoding="utf-8")
 
         config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
-        assert discover_raw_files(raw_root, config, reader=content_reader) == []
+        assert discover_raw_files(store, config, reader=content_reader) == []
 
 
 class TestShapeRulePhaseReachesAutoMemory:
@@ -184,7 +191,8 @@ class TestShapeRulePhaseReachesAutoMemory:
         assert raw_path.exists()
 
     def test_without_this_issues_fix_it_would_have_been_no_match(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         # Documents the bug this issue fixes: a rule targeting the
         # auto-memory tree, run against ONLY `discover_raw_files`'
@@ -197,4 +205,4 @@ class TestShapeRulePhaseReachesAutoMemory:
             "20260821T000000Z-aaaaaaaa.jsonl",
             {"lane": "1096"},
         )
-        assert discover_raw_files(raw_root, reader=content_reader) == []
+        assert discover_raw_files(store, reader=content_reader) == []

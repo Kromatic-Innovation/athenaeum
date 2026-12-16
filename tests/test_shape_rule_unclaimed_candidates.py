@@ -29,17 +29,41 @@ wires them:
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 
+from athenaeum import storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_audit import (
     discover_unclaimed_shape_rule_candidates,
     find_unclaimed_raw_files,
     run_intake_audit,
 )
+from athenaeum.request_context import RequestContext
 from athenaeum.rules import run_shape_rule_phase
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (the ``store`` fixture's
+    shape, for a test that builds more than one tree; athenaeum#3919)."""
+    opened: list[Any] = []
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            opened.append(facade)
+            return facade
+
+        yield _open
+        for facade in opened:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -71,11 +95,11 @@ def _write_rule(rules_dir: Path, filename: str, rule: dict) -> Path:
     return path
 
 
-def _run_shape_rules(tmp_path: Path, content_reader, **kwargs):
+def _run_shape_rules(tmp_path: Path, content_reader, store, **kwargs):
     """Mirrors `librarian._run_shape_rule_phase`'s wiring: resolve
     unclaimed candidates and pass them into `run_shape_rule_phase`."""
     candidates = discover_unclaimed_shape_rule_candidates(
-        tmp_path / "raw", tmp_path, kwargs.get("config"), reader=content_reader
+        tmp_path / "raw", tmp_path, kwargs.get("config"), reader=content_reader, store=store
     )
     return run_shape_rule_phase(
         raw_root=tmp_path / "raw",
@@ -99,14 +123,18 @@ class TestDefaultBehaviourByteForByte:
         _write(tmp_path / "raw", "README.md", "not intake\n")
 
     def test_pending_questions_byte_identical_with_and_without_wiring(
-        self, tmp_path_factory, content_reader
+        self, tmp_path_factory, content_reader, store_at
     ) -> None:
         # Run A: today's behaviour -- intake audit only, no shape-rule
         # phase involved at all.
         root_a = tmp_path_factory.mktemp("no-wiring")
+        store_a = store_at(root_a)
         self._seed_backlog(root_a)
         run_intake_audit(
-            raw_root=root_a / "raw", wiki_root=root_a / "wiki", knowledge_root=root_a
+            raw_root=root_a / "raw",
+            wiki_root=root_a / "wiki",
+            knowledge_root=root_a,
+            store=store_a,
         )
         pending_a = (root_a / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
 
@@ -114,29 +142,35 @@ class TestDefaultBehaviourByteForByte:
         # zero rules loaded, `run_shape_rule_phase` returns before touching
         # any candidate, so the shape-rule phase must be a complete no-op.
         root_b = tmp_path_factory.mktemp("empty-rules-wired")
+        store_b = store_at(root_b)
         self._seed_backlog(root_b)
         (root_b / "rules").mkdir()
-        shape_summary = _run_shape_rules(root_b, content_reader=content_reader)
+        shape_summary = _run_shape_rules(root_b, content_reader=content_reader, store=store_b)
         assert shape_summary["files_evaluated"] == 0  # no rules -> early return
         run_intake_audit(
-            raw_root=root_b / "raw", wiki_root=root_b / "wiki", knowledge_root=root_b
+            raw_root=root_b / "raw",
+            wiki_root=root_b / "wiki",
+            knowledge_root=root_b,
+            store=store_b,
         )
         pending_b = (root_b / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
 
         assert pending_a == pending_b
 
     def test_find_unclaimed_raw_files_output_byte_identical(
-        self, tmp_path_factory, content_reader
+        self, tmp_path_factory, content_reader, store_at
     ) -> None:
         root_a = tmp_path_factory.mktemp("no-wiring")
+        store_a = store_at(root_a)
         self._seed_backlog(root_a)
-        before = find_unclaimed_raw_files(root_a / "raw", root_a)
+        before = find_unclaimed_raw_files(root_a / "raw", root_a, store=store_a)
 
         root_b = tmp_path_factory.mktemp("wired")
+        store_b = store_at(root_b)
         self._seed_backlog(root_b)
         (root_b / "rules").mkdir()
-        _run_shape_rules(root_b, content_reader=content_reader)
-        after = find_unclaimed_raw_files(root_b / "raw", root_b)
+        _run_shape_rules(root_b, content_reader=content_reader, store=store_b)
+        after = find_unclaimed_raw_files(root_b / "raw", root_b, store=store_b)
 
         # Same reasons, same group keys, same relative paths -- not moved,
         # not dropped, not exempted by the shape-rule phase running first.
@@ -150,7 +184,8 @@ class TestDefaultBehaviourByteForByte:
         assert before_tuples == after_tuples
 
     def test_no_side_effects_when_a_rule_exists_but_does_not_match(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         # A loaded rule that targets a DIFFERENT source must leave an
         # unclaimed candidate exactly where discovery found it.
@@ -166,10 +201,10 @@ class TestDefaultBehaviourByteForByte:
                 "disposition": "drop",
             },
         )
-        before = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path)}
-        summary = _run_shape_rules(tmp_path, content_reader=content_reader)
+        before = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path, store=store)}
+        summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert summary["files_matched"] == 0
-        after = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path)}
+        after = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path, store=store)}
         assert before == after
 
 
@@ -180,7 +215,8 @@ class TestDefaultBehaviourByteForByte:
 
 class TestPartitionAtPhaseLevel:
     def test_empty_match_block_unclaimed_true_never_matches_ordinary_candidate(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         # An ordinary (claimed) candidate alongside an unclaimed one -- the
         # bare `{unclaimed: true}` rule (every OTHER match key optional)
@@ -198,12 +234,13 @@ class TestPartitionAtPhaseLevel:
                 "disposition": "fallthrough",
             },
         )
-        summary = _run_shape_rules(tmp_path, content_reader=content_reader)
+        summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert summary["files_evaluated"] == 2
         assert summary["files_matched"] == 1  # only the unclaimed .bak
 
     def test_empty_match_block_unclaimed_false_never_matches_unclaimed_candidate(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         _write(tmp_path / "raw", "sessions/20260810T120000Z-abcdef01.jsonl", '{"a": 1}\n')
         _write(tmp_path / "raw", "daily-activity/only.bak", "{}\n")
@@ -218,7 +255,7 @@ class TestPartitionAtPhaseLevel:
                 "disposition": "fallthrough",
             },
         )
-        summary = _run_shape_rules(tmp_path, content_reader=content_reader)
+        summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert summary["files_evaluated"] == 2
         assert summary["files_matched"] == 1  # only the ordinary .jsonl
 
@@ -230,7 +267,8 @@ class TestPartitionAtPhaseLevel:
 
 class TestObserveModeUnclaimed:
     def test_observe_mode_drop_writes_zero_filesystem_changes(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         raw_path = _write(tmp_path / "raw", "daily-activity/only.bak", "{}\n")
         _write_rule(
@@ -244,7 +282,7 @@ class TestObserveModeUnclaimed:
                 "disposition": "drop",
             },
         )
-        summary = _run_shape_rules(tmp_path, content_reader=content_reader)
+        summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert summary["dispositions"] == {"observed-drop": 1}
         assert raw_path.exists()
 
@@ -257,7 +295,8 @@ class TestObserveModeUnclaimed:
 
 class TestDispositionedFileNotReRaised:
     def test_drop_this_run_means_no_pending_decision_this_run(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         _git_init(tmp_path)
         _write(tmp_path / "raw", "daily-activity/only.bak", "{}\n")
@@ -273,7 +312,7 @@ class TestDispositionedFileNotReRaised:
             },
         )
 
-        shape_summary = _run_shape_rules(tmp_path, content_reader=content_reader)
+        shape_summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert shape_summary["dispositions"] == {"drop": 1}
 
         # Mirrors `librarian.run`'s phase order: shape rules, THEN intake
@@ -282,13 +321,15 @@ class TestDispositionedFileNotReRaised:
             raw_root=tmp_path / "raw",
             wiki_root=tmp_path / "wiki",
             knowledge_root=tmp_path,
+            store=store,
         )
         assert audit_summary["unclaimed_files"] == 0
         assert audit_summary["raised_groups"] == 0
         assert not (tmp_path / "wiki" / "_pending_questions.md").exists()
 
     def test_without_a_matching_rule_the_file_is_still_raised_as_before(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         # Control: same setup, but the rule targets a different source, so
         # it never disposes of the file -- the ordinary pending-decision
@@ -306,11 +347,12 @@ class TestDispositionedFileNotReRaised:
             },
         )
 
-        _run_shape_rules(tmp_path, content_reader=content_reader)
+        _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         audit_summary = run_intake_audit(
             raw_root=tmp_path / "raw",
             wiki_root=tmp_path / "wiki",
             knowledge_root=tmp_path,
+            store=store,
         )
         assert audit_summary["unclaimed_files"] == 1
         assert audit_summary["raised_groups"] == 1
@@ -324,7 +366,8 @@ class TestDispositionedFileNotReRaised:
 
 class TestCandidateSetsAreDisjoint:
     def test_no_file_appears_in_both_ordinary_and_unclaimed_candidate_sets(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        store,
     ) -> None:
         _write(tmp_path / "raw", "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
         _write(tmp_path / "raw", "daily-activity/only.bak", "{}\n")
@@ -337,7 +380,7 @@ class TestCandidateSetsAreDisjoint:
         # bug, not a production one (both calls thread the SAME `ctx.config`
         # in `librarian.py`).
         ordinary = {
-            r.path for r in discover_raw_files(tmp_path / "raw", None, reader=content_reader)
+            r.path for r in discover_raw_files(store, None, reader=content_reader)
         }
         unclaimed = {
             r.path
