@@ -147,6 +147,16 @@ REJECT_KIND = "reject"
 _WIDENING_TIER = "T1"
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def default_auto_apply_proposals_ledger_path(
     store: storage.StoreArg | None = None,
     *,
@@ -309,15 +319,15 @@ def draft_auto_apply_threshold_proposal(
     step would not actually widen the floor (clamped to ``0.0`` and
     already at or below it) — see module docstring's "Never narrows".
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    rate = disagreement_rate(wiki_dir, tier=tier)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
+    rate = disagreement_rate(wiki, tier=tier)
     trigger = resolve_auto_apply_proposals_disagreement_trigger(config)
     if rate is None or rate < trigger:
         return None
 
-    current = resolve_auto_apply_threshold_for(config, action, wiki_root=Path(wiki_dir))
+    current = resolve_auto_apply_threshold_for(config, action, wiki_root=wiki)
     if current is None:
         return None
 
@@ -326,7 +336,7 @@ def draft_auto_apply_threshold_proposal(
     if proposed >= current:
         return None
 
-    bucket = calibration_summary(Path(wiki_dir)).get(tier, {})
+    bucket = calibration_summary(wiki).get(tier, {})
     item_id = proposal_item_id(action, current, proposed)
     return AutoApplyThresholdProposalDraft(
         id=item_id,
@@ -396,15 +406,15 @@ def run_auto_apply_proposal_detection(
     *dry_run* (default ``False``): when true, drafts are computed and
     returned in the summary but NOT appended to the ledger.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     summary = AutoApplyProposalRunSummary()
     summary.actions_seen = len(actions)
     if not actions:
         return summary
 
-    records = read_auto_apply_proposals_ledger(wiki_dir, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(wiki, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -416,12 +426,12 @@ def run_auto_apply_proposal_detection(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_dir)
+        else default_auto_apply_proposals_ledger_path(wiki)
     )
 
     for action in actions:
         draft = draft_auto_apply_threshold_proposal(
-            action, store=wiki_dir, config=config, tier=tier
+            action, store=wiki, config=config, tier=tier
         )
         if draft is None:
             summary.not_warranted += 1
@@ -583,15 +593,15 @@ def draft_attribution_threshold_proposal(
     second step knob; design §8.3 names only the rate/direction logic, not
     a distinct magnitude.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     if _attribution_threshold_is_pinned_by_config(question_class, config):
         return None
-    rate = attribution_overturn_rate(wiki_dir, question_class)
+    rate = attribution_overturn_rate(wiki, question_class)
     if rate is None:
         return None
-    current = threshold_for_class(question_class, config, wiki_root=Path(wiki_dir))
+    current = threshold_for_class(question_class, config, store=wiki)
     if current is None:
         return None
 
@@ -611,7 +621,7 @@ def draft_attribution_threshold_proposal(
         return None  # exactly at the target: no change warranted
 
     bucket = (
-        calibration_summary(Path(wiki_dir))
+        calibration_summary(wiki)
         .get(ATTRIBUTION_TIER_NAME, {})
         .get("by_class", {})
         .get(question_class, {})
@@ -663,15 +673,15 @@ def run_attribution_threshold_proposal_detection(
     distinct from ``not_warranted`` (which means "no signal yet", not
     "the signal is structurally unactionable").
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     summary = AutoApplyProposalRunSummary()
     summary.actions_seen = len(question_classes)
     if not question_classes:
         return summary
 
-    records = read_auto_apply_proposals_ledger(wiki_dir, ledger_path=ledger_path)
+    records = read_auto_apply_proposals_ledger(wiki, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -683,7 +693,7 @@ def run_attribution_threshold_proposal_detection(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_auto_apply_proposals_ledger_path(wiki_dir)
+        else default_auto_apply_proposals_ledger_path(wiki)
     )
 
     for question_class in question_classes:
@@ -692,7 +702,7 @@ def run_attribution_threshold_proposal_detection(
             continue
 
         draft = draft_attribution_threshold_proposal(
-            question_class, store=wiki_dir, config=config
+            question_class, store=wiki, config=config
         )
         if draft is None:
             summary.not_warranted += 1

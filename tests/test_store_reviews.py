@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
+from athenaeum import storage
 from athenaeum.store_access import StoreDeclaration, load_store_declaration
 from athenaeum.store_reviews import (
     BAD_INTERVAL,
@@ -65,13 +67,14 @@ def _readers(who: object) -> dict:
 
 
 @pytest.fixture
-def kr(tmp_path: Path) -> Path:
+def kr(tmp_path: Path) -> Any:
+    """The open store over the knowledge root."""
     root = tmp_path / "knowledge"
     root.mkdir()
-    return root
+    return storage.facade_for(root, {"storage": {"history": "none"}})
 
 
-def test_source_found_among_mounts_and_runnable(tmp_path: Path, kr: Path) -> None:
+def test_source_found_among_mounts_and_runnable(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers(ME))
     (status,) = evaluate_reviews(target, mounts, ME, kr, NOW)
@@ -79,7 +82,7 @@ def test_source_found_among_mounts_and_runnable(tmp_path: Path, kr: Path) -> Non
     assert status.review.name == "weekly"
 
 
-def test_unmounted_source_is_reported(tmp_path: Path, kr: Path) -> None:
+def test_unmounted_source_is_reported(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review(source=OTHER_SRC)])
     mounts = _source(tmp_path, _readers(ME))
     (status,) = evaluate_reviews(target, mounts, ME, kr, NOW)
@@ -87,7 +90,7 @@ def test_unmounted_source_is_reported(tmp_path: Path, kr: Path) -> None:
     assert not status.should_run
 
 
-def test_no_read_grant_skips_even_when_clone_is_on_disk(tmp_path: Path, kr: Path) -> None:
+def test_no_read_grant_skips_even_when_clone_is_on_disk(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers({"iss": ISS, "sub": "someone-else"}))
     assert mounts[SRC].is_dir()
@@ -97,7 +100,7 @@ def test_no_read_grant_skips_even_when_clone_is_on_disk(tmp_path: Path, kr: Path
     assert not status.should_run
 
 
-def test_invalid_source_declaration_grants_nothing(tmp_path: Path, kr: Path) -> None:
+def test_invalid_source_declaration_grants_nothing(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers(ME))
     (mounts[SRC] / "_store" / "access.yaml").write_text("version: 1\nstore_id: nope\n")
@@ -106,7 +109,7 @@ def test_invalid_source_declaration_grants_nothing(tmp_path: Path, kr: Path) -> 
 
 
 def test_counter_example_group_grant_for_a_different_group_never_advances_cursor(
-    tmp_path: Path, kr: Path
+    tmp_path: Path, kr: Any
 ) -> None:
     target = _target(tmp_path, [_review()])
     other = {"iss": ISS, "sub": "leader"}
@@ -123,20 +126,20 @@ def test_counter_example_group_grant_for_a_different_group_never_advances_cursor
     assert not state_path(kr, TARGET).exists()
 
 
-def test_group_grant_to_the_owners_group_runs(tmp_path: Path, kr: Path) -> None:
+def test_group_grant_to_the_owners_group_runs(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers("group:leadership"), groups={"leadership": [ME]})
     (status,) = evaluate_reviews(target, mounts, ME, kr, NOW)
     assert status.state == RUNNABLE
 
 
-def test_no_previous_run_is_due(tmp_path: Path, kr: Path) -> None:
+def test_no_previous_run_is_due(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     (status,) = evaluate_reviews(target, _source(tmp_path, _readers(ME)), ME, kr, NOW)
     assert status.due and status.should_run and status.cursor is None
 
 
-def test_due_follows_every_and_last_run(tmp_path: Path, kr: Path) -> None:
+def test_due_follows_every_and_last_run(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review(every="7d")])
     mounts = _source(tmp_path, _readers(ME))
     (first,) = evaluate_reviews(target, mounts, ME, kr, NOW)
@@ -148,7 +151,7 @@ def test_due_follows_every_and_last_run(tmp_path: Path, kr: Path) -> None:
     assert later.due and later.should_run
 
 
-def test_cursor_and_run_record_kept_without_source_text(tmp_path: Path, kr: Path) -> None:
+def test_cursor_and_run_record_kept_without_source_text(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers(ME))
     (status,) = evaluate_reviews(target, mounts, ME, kr, NOW)
@@ -162,7 +165,7 @@ def test_cursor_and_run_record_kept_without_source_text(tmp_path: Path, kr: Path
         record_review_run(kr, TARGET, after, "rev2", {"note": "some text"}, NOW)  # type: ignore[dict-item]
 
 
-def test_run_against_a_changed_source_does_not_count(tmp_path: Path, kr: Path) -> None:
+def test_run_against_a_changed_source_does_not_count(tmp_path: Path, kr: Any) -> None:
     mounts = _source(tmp_path, _readers(ME))
     t1 = _target(tmp_path, [_review()])
     (s1,) = evaluate_reviews(t1, mounts, ME, kr, NOW)
@@ -172,7 +175,7 @@ def test_run_against_a_changed_source_does_not_count(tmp_path: Path, kr: Path) -
     assert s2.last_run is None and s2.cursor is None
 
 
-def test_bad_interval_is_reported_and_never_runs(tmp_path: Path, kr: Path) -> None:
+def test_bad_interval_is_reported_and_never_runs(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review(every="weekly")])
     (status,) = evaluate_reviews(target, _source(tmp_path, _readers(ME)), ME, kr, NOW)
     assert status.state == BAD_INTERVAL and not status.should_run
@@ -187,7 +190,7 @@ def test_parse_every() -> None:
     assert parse_every("1.5d") is None
 
 
-def test_nothing_written_to_the_source(tmp_path: Path, kr: Path) -> None:
+def test_nothing_written_to_the_source(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     mounts = _source(tmp_path, _readers(ME))
     before = sorted(p.relative_to(mounts[SRC]).as_posix() for p in mounts[SRC].rglob("*"))
@@ -198,7 +201,7 @@ def test_nothing_written_to_the_source(tmp_path: Path, kr: Path) -> None:
     assert not str(state_path(kr, TARGET)).startswith(str(mounts[SRC]))
 
 
-def test_directory_fallback_is_no_grant_and_cursor_not_advanced(tmp_path: Path, kr: Path) -> None:
+def test_directory_fallback_is_no_grant_and_cursor_not_advanced(tmp_path: Path, kr: Any) -> None:
     """A group the declaration never defines resolves reader-only in resolve_rights;
     a review needs an explicit grant, so it must not run."""
     target = _target(tmp_path, [_review()])
@@ -210,7 +213,7 @@ def test_directory_fallback_is_no_grant_and_cursor_not_advanced(tmp_path: Path, 
     assert load_review_runs(kr, TARGET) == []
 
 
-def test_unregistered_directory_is_no_grant(tmp_path: Path, kr: Path) -> None:
+def test_unregistered_directory_is_no_grant(tmp_path: Path, kr: Any) -> None:
     target = _target(tmp_path, [_review()])
     root = tmp_path / "source"
     _declare(root, SRC, _readers("group:g"))

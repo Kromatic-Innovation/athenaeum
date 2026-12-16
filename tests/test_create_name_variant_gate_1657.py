@@ -44,19 +44,47 @@ client this file's tests reserve for the athenaeum#1657 fold/mint decision.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile, TokenUsage
 from athenaeum.name_structure import (
     collect_create_name_variant_candidates,
     is_create_name_variant_of_matched_page,
 )
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import load_entity_index
 from athenaeum.tiers import gate_create_name_classifications
+
+
+@pytest.fixture
+def open_over() -> Any:
+    """Opens (once per root) a files-backed store over a directory (athenaeum#3919).
+
+    Opened inside ``acting_as(RequestContext.system("cli"))``, as the ``store`` fixture is;
+    the stores close and the caller is left when the test ends.
+    """
+    opened: dict[str, Any] = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(storage.acting_as(RequestContext.system("cli")))
+
+        def _open(root: Path) -> Any:
+            key = str(Path(root).resolve())
+            if key not in opened:
+                facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+                close = getattr(facade, "close", None)
+                if callable(close):
+                    stack.callback(close)
+                opened[key] = facade
+            return opened[key]
+
+        yield _open
 
 VALID_TYPES = ["person", "company", "concept", "reference", "project"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -457,7 +485,7 @@ class TestMergedBodyThresholdHasAProductionCaller:
 
 class TestSyncTransportWiring:
     def test_variant_create_folds_into_matched_page_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_over
     ) -> None:
         from athenaeum.librarian import process_one
 
@@ -502,7 +530,7 @@ class TestSyncTransportWiring:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            open_over(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -529,7 +557,7 @@ class TestSyncTransportWiring:
 
 class TestBatchTransportWiring:
     def test_variant_create_folds_into_matched_page_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_over
     ) -> None:
         from athenaeum.batch import process_batch_run
 
@@ -574,7 +602,7 @@ class TestBatchTransportWiring:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            open_over(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],

@@ -33,7 +33,7 @@ from typing import Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import load_config
+from athenaeum.storage import StorageConfigError, facade_for, load_config
 
 
 def cmd_access(args: argparse.Namespace) -> int:
@@ -123,7 +123,15 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
             return 0 if plan.check.ok else 1
         # The lock comes first: the config is read, the pages are listed and the check is
         # run while it is held, so a page written before the lock cannot be missed.
-        lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        lock_config = load_config(knowledge_root)
+        lock_store: Any
+        try:
+            lock_store = facade_for(knowledge_root, lock_config)
+        except StorageConfigError:
+            # The lock never needed a store; a configuration that does not open is
+            # refused by the migration itself, as before (athenaeum#3919).
+            lock_store = knowledge_root
+        lock = _acquire_or_exit(lock_store, args, lock_config)
         if isinstance(lock, int):
             return lock
         try:
@@ -161,7 +169,9 @@ def _reindex_after_migrate(knowledge_root: Path) -> None:
     try:
         from athenaeum.librarian import reindex
 
-        backend_name, pages = reindex(knowledge_root, config=load_config(knowledge_root))
+        config = load_config(knowledge_root)
+        # The migration just rewrote the configuration: the store is opened over the new one.
+        backend_name, pages = reindex(facade_for(knowledge_root, config), config=config)
     except Exception as exc:  # noqa: BLE001 - the migration is done; only the index is stale
         print(
             f"warning: reindex failed ({exc}); recall will not see the new locations until "

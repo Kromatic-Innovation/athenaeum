@@ -202,11 +202,11 @@ def _refile_if_unfiled(ctx: MessageContext, msg: RaiseMessage) -> None:
     row = disposition_of(ctx.store, msg.message_id)
     if row is None or row.disposition != DISPOSITION_HELD:
         return
-    queue = load_queue(ctx.knowledge_root, ctx.store_id)
+    queue = load_queue(ctx.store, ctx.store_id)
     if any(_decision_names(r, msg.message_id) for r in queue):
         return
     file_decision(
-        ctx.knowledge_root,
+        ctx.store,
         store_id=ctx.store_id,
         question="A raised message could not be applied by rule (reason: not_filed).",
         kind=DECISION_KIND_HELD,
@@ -324,7 +324,7 @@ def _records_of(text: str) -> list[dict[str, Any]]:
 
 
 def _raise_nonconforming(
-    ctx_root: Path,
+    store: storage.StoreArg,
     store_id: str,
     rel: str,
     reason: str,
@@ -334,7 +334,7 @@ def _raise_nonconforming(
 ) -> None:
     where = f" (line {line})" if line is not None else ""
     file_decision(
-        ctx_root,
+        store,
         store_id=store_id,
         question=(
             f"A file in this store's raw intake does not conform to the message format: "
@@ -366,14 +366,14 @@ def dispatch_store_intake(
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     root_path = storage.legacy_path(res, "knowledge_root")
     raw_root = storage.legacy_path(res, "raw_root")
-    stores, invalid = discover_store_raw_dirs(raw_root)
+    stores, invalid = discover_store_raw_dirs(res.store)
     report.invalid_dirs = invalid
     for name in invalid:
         log.warning("store intake: %r under raw/_stores is not a store id; not read", name)
     if not stores:
         return report
 
-    mounts = resolve_mounts(root_path, config)
+    mounts = resolve_mounts(res.store, config)
     asserter = resolve_owner_asserter(config)
     max_bytes = resolve_raw_file_max_bytes(config)
     final, last = _load_state(cache_dir)
@@ -418,7 +418,7 @@ def dispatch_store_intake(
             if isinstance(parsed, Fallthrough):
                 try:
                     _raise_nonconforming(
-                        root_path, store_id, rel, parsed.reason, parsed.line,
+                        res.store, store_id, rel, parsed.reason, parsed.line,
                         mounts, asserter,
                     )
                 except StoreDecisionRefused as exc:

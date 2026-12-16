@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import json
 from collections.abc import Iterator
 from dataclasses import replace
@@ -18,7 +19,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import access, sync_integrate
+from athenaeum import access, storage, sync_integrate
 from athenaeum.access import arrival, install_key, source, writers
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import Ref
@@ -590,6 +591,22 @@ def test_a_store_without_the_held_flag_sees_no_change(tmp_path: Path) -> None:
     assert arrival.rows(STORE) == []
 
 
+def _plan_repo_syncs(
+    root: Path, config: dict[str, Any]
+) -> tuple[sync_integrate.RepoSyncPlan, ...]:
+    """The planner's plans for the knowledge root *root*, under an open store of it.
+
+    The store is opened for the planning alone and let go of after: a live store over a
+    repository the sync then commits to would gate those commits (athenaeum#3864).
+    """
+    facade = storage.open_facade({"storage": {"history": "none"}}, root)
+    try:
+        return tuple(sync_integrate.plan_repo_syncs(facade, config))
+    finally:
+        del facade
+        gc.collect()
+
+
 def test_plan_repo_syncs_wires_the_checker_only_for_a_held_surface(tmp_path: Path) -> None:
     (tmp_path / "h").mkdir()
     h = make_two_clone_harness(
@@ -599,9 +616,9 @@ def test_plan_repo_syncs_wires_the_checker_only_for_a_held_surface(tmp_path: Pat
     kr.mkdir()
     adapter = {"backing_store": "markdown", "surface_root": str(h.second.root)}
     config: dict[str, Any] = {"storage": {"adapters": {"raw": adapter}}}
-    (plan,) = sync_integrate.plan_repo_syncs(kr, {**config, **UNHELD})
+    (plan,) = _plan_repo_syncs(kr, {**config, **UNHELD})
     assert plan.settings.arrival is None
-    (plan,) = sync_integrate.plan_repo_syncs(kr, {**config, **POLICY})
+    (plan,) = _plan_repo_syncs(kr, {**config, **POLICY})
     assert plan.settings.arrival is not None
 
 
@@ -633,6 +650,9 @@ def test_end_to_end_a_raw_item_written_through_the_facade_is_checked_by_the_plan
     git(h.first.root, "commit", "-q", "-m", "facade write")
     h.first.commit("raw/people/unsigned.md", "- no label\n")
     assert h.first.push().ok
+    # The path form, kept: the knowledge root here is the clone the sync then integrates into,
+    # and a store opened over it for the planning leaves an untracked ``athenaeum.yaml`` in it
+    # (cause unestablished), which blocks the integrate (athenaeum#3919).
     (plan,) = sync_integrate.plan_repo_syncs(h.second.root, config)
     assert plan.settings.arrival is not None
     result = integrate_remote(h.second.root, h.second.branch, plan.settings)
@@ -683,7 +703,7 @@ class Wired:
         return self.h.second
 
     def plan(self) -> sync_integrate.RepoSyncPlan:
-        (plan,) = sync_integrate.plan_repo_syncs(self.kr, self.config)
+        (plan,) = _plan_repo_syncs(self.kr, self.config)
         return plan
 
     def rights(self) -> frozenset[str]:
@@ -759,9 +779,9 @@ def test_a_declaration_that_first_arrives_by_sync_is_no_declaration(tmp_path: Pa
     }
     h.first.commit("_store/access.yaml", _declaration(rights="read,answer,compile"))
     assert h.first.push().ok
-    (plan,) = sync_integrate.plan_repo_syncs(kr, config)
+    (plan,) = _plan_repo_syncs(kr, config)
     assert integrate_remote(h.second.root, h.second.branch, plan.settings).status == "fast-forward"
-    (plan,) = sync_integrate.plan_repo_syncs(kr, config)
+    (plan,) = _plan_repo_syncs(kr, config)
     assert plan.decision.mode == "fast_forward"  # resolves as no declaration
     assert sync_integrate._load_trusted_declaration(h.second.root) is None
 

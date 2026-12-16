@@ -96,6 +96,16 @@ PROPOSED_ACTION_ADVISORY_REVIEW = "advisory-review"
 _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refused"})
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def default_tier_movement_proposals_ledger_path(
     store: storage.StoreArg | None = None,
     *,
@@ -293,9 +303,9 @@ def run_tier_movement_proposal_drafting(
     *dry_run* (default ``False``): drafts are computed and returned in the
     summary but NOT appended to the ledger.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     from athenaeum.config import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
@@ -314,9 +324,9 @@ def run_tier_movement_proposal_drafting(
     if usages is None:
         reference_now = now or datetime.now(timezone.utc)
         since = reference_now - timedelta(days=window_days)
-        usages = compute_usage_report(cache_dir=cache_dir, since=since, wiki_root=wiki_dir)
+        usages = compute_usage_report(cache_dir=cache_dir, since=since, store=wiki)
 
-    records = read_tier_movement_proposals_ledger(wiki_dir, ledger_path=ledger_path)
+    records = read_tier_movement_proposals_ledger(wiki, ledger_path=ledger_path)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -328,7 +338,7 @@ def run_tier_movement_proposal_drafting(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_tier_movement_proposals_ledger_path(wiki_dir)
+        else default_tier_movement_proposals_ledger_path(wiki)
     )
 
     for usage in usages.values():

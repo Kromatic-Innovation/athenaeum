@@ -480,6 +480,13 @@ class TestRegistry:
         assert by_name["store-review-criteria"].persistence_class == "config"
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The open store whose default wiki is *wiki* (a ``wiki/`` directory of a knowledge root)."""
+    from athenaeum import storage
+
+    return storage.facade_for(wiki.parent, {"storage": {"history": "none"}})
+
+
 def _surface(tmp_path: Path) -> tuple[Path, Path]:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -505,14 +512,20 @@ class TestUnderscoreDirectoryExclusion:
     def test_index_build_skips_underscore_directory(self, tmp_path: Path) -> None:
         wiki, root = _surface(tmp_path)
         names = {
-            n for n, *_ in _scan_indexed_records(wiki, [IndexedSurface(prefix="pages", root=root)])
+            n
+            for n, *_ in _scan_indexed_records(
+                _wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)]
+            )
         }
         assert names == {"pages/ordinary.md", "pages/topics/sub.md"}
 
     def test_ordinary_subdirectory_still_indexed(self, tmp_path: Path) -> None:
         wiki, root = _surface(tmp_path)
         names = {
-            n for n, *_ in _scan_indexed_records(wiki, [IndexedSurface(prefix="pages", root=root)])
+            n
+            for n, *_ in _scan_indexed_records(
+                _wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)]
+            )
         }
         assert "pages/topics/sub.md" in names
 
@@ -521,7 +534,7 @@ class TestUnderscoreDirectoryExclusion:
         names = {
             n
             for n, *_ in _scan_indexed_records(
-                wiki, [IndexedSurface(prefix="pages", root=root, intake=True)]
+                _wiki_store(wiki), [IndexedSurface(prefix="pages", root=root, intake=True)]
             )
         }
         assert "pages/_store/reviews/weekly-field-notes.md" in names

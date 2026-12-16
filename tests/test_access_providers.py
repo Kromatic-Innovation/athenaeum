@@ -14,6 +14,7 @@ from athenaeum.access.providers import Authenticated, Evidence
 from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
 from athenaeum.access.providers.oidc import OidcProvider
 from athenaeum.access.vocab import IdentityProof
+from athenaeum.storage.facade import facade_for
 from tests.test_mcp_oauth_resource_server import (
     _no_ambient_serve_auth_env as _env_fixture,
 )
@@ -337,7 +338,7 @@ class TestCreateServerUsesLoadedConfig:
                 return Authenticated(("spy", "x"), IdentityProof.DECLARED)
 
         monkeypatch.setitem(reg._REGISTERED, "acme-config", _Spy())
-        server = create_server(raw_root=corpus / "raw", wiki_root=corpus / "wiki")
+        server = create_server(facade_for(corpus, {"storage": {"history": "none"}}))
         assert server.identity_provider_name == "acme-config"  # type: ignore[attr-defined]
         assert server.current_principal() == ("spy", "x")  # type: ignore[attr-defined]
         assert seen and seen[0]["access"]["identity"]["provider"] == "acme-config"
@@ -357,7 +358,7 @@ class TestCreateServerUsesLoadedConfig:
             encoding="utf-8",
         )
         monkeypatch.setattr(install_key, "installation_id_if_present", lambda cache_dir=None: None)
-        server = create_server(raw_root=corpus / "raw", wiki_root=corpus / "wiki")
+        server = create_server(facade_for(corpus, {"storage": {"history": "none"}}))
         assert server.identity_provider_name == "local"  # type: ignore[attr-defined]
         assert server.current_principal() == tuple(  # type: ignore[attr-defined]
             asserter_identity_key(asserter)

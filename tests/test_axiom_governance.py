@@ -48,68 +48,54 @@ from athenaeum.schemas import validate_wiki_meta
 
 
 class TestUnbackedAxiomFlagged:
-    def test_axiom_with_no_ledger_is_flagged(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_axiom_with_no_ledger_is_flagged(self, store) -> None:
         meta = {"uid": "abc123", "type": "concept", "name": "X", "memory_class": "axiom"}
         with pytest.warns(UserWarning, match="no active promotion record"):
-            flagged = warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")
+            flagged = warn_if_unbacked_axiom(meta, store, slug="abc123")
         assert flagged is True
 
-    def test_axiom_with_promotion_record_is_not_flagged(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="abc123", reason="bedrock fact", by="tristan")
+    def test_axiom_with_promotion_record_is_not_flagged(self, store) -> None:
+        record_promotion(store, slug="abc123", reason="bedrock fact", by="tristan")
         meta = {"uid": "abc123", "type": "concept", "name": "X", "memory_class": "axiom"}
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
-            flagged = warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")
+            flagged = warn_if_unbacked_axiom(meta, store, slug="abc123")
         assert flagged is False
 
-    def test_non_axiom_memory_class_never_flagged(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_non_axiom_memory_class_never_flagged(self, store) -> None:
         meta = {"uid": "abc123", "type": "concept", "name": "X", "memory_class": "fact"}
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
-            flagged = warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")
+            flagged = warn_if_unbacked_axiom(meta, store, slug="abc123")
         assert flagged is False
 
-    def test_absent_memory_class_never_flagged(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_absent_memory_class_never_flagged(self, store) -> None:
         meta = {"uid": "abc123", "type": "concept", "name": "X"}
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
-            flagged = warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")
+            flagged = warn_if_unbacked_axiom(meta, store, slug="abc123")
         assert flagged is False
 
-    def test_does_not_raise_even_when_flagged(self, tmp_path: Path) -> None:
+    def test_does_not_raise_even_when_flagged(self, store) -> None:
         """A recoverable warning, never a hard crash — legacy pages must still load."""
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         meta = {"uid": "abc123", "type": "concept", "name": "X", "memory_class": "axiom"}
         with pytest.warns(UserWarning):
-            warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")  # must not raise
+            warn_if_unbacked_axiom(meta, store, slug="abc123")  # must not raise
 
-    def test_demoted_axiom_is_flagged_again(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="abc123", reason="bedrock", by="tristan")
-        record_demotion(wiki_root, slug="abc123", reason="turned out wrong", by="tristan")
+    def test_demoted_axiom_is_flagged_again(self, store) -> None:
+        record_promotion(store, slug="abc123", reason="bedrock", by="tristan")
+        record_demotion(store, slug="abc123", reason="turned out wrong", by="tristan")
         meta = {"uid": "abc123", "type": "concept", "name": "X", "memory_class": "axiom"}
         with pytest.warns(UserWarning, match="no active promotion record"):
-            flagged = warn_if_unbacked_axiom(meta, wiki_root, slug="abc123")
+            flagged = warn_if_unbacked_axiom(meta, store, slug="abc123")
         assert flagged is True
 
-    def test_slug_falls_back_to_uid(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-uid", reason="bedrock", by="tristan")
+    def test_slug_falls_back_to_uid(self, store) -> None:
+        record_promotion(store, slug="my-uid", reason="bedrock", by="tristan")
         meta = {"uid": "my-uid", "type": "concept", "name": "X", "memory_class": "axiom"}
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
-            flagged = warn_if_unbacked_axiom(meta, wiki_root)  # no explicit slug
+            flagged = warn_if_unbacked_axiom(meta, store)  # no explicit slug
         assert flagged is False
 
     def test_validate_wiki_meta_itself_is_unchanged_by_434(self) -> None:
@@ -163,11 +149,9 @@ class TestPromotionDemotionRoundTrip:
         with pytest.raises(ValueError, match="slug"):
             build_axiom_record(slug="", action=ACTION_PROMOTE, reason="r", by="b")
 
-    def test_record_promotion_appends_to_ledger(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        ledger_path = default_axiom_ledger_path(wiki_root)
+    def test_record_promotion_appends_to_ledger(self, store) -> None:
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        ledger_path = default_axiom_ledger_path(store)
         assert ledger_path.exists()
         lines = ledger_path.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 1
@@ -175,83 +159,73 @@ class TestPromotionDemotionRoundTrip:
         assert record["slug"] == "my-page"
         assert record["action"] == "promote"
 
-    def test_record_demotion_appends_to_ledger(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        record_demotion(wiki_root, slug="my-page", reason="reconsidered", by="tristan")
-        records = read_axiom_ledger(wiki_root, slug="my-page")
+    def test_record_demotion_appends_to_ledger(self, store) -> None:
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        record_demotion(store, slug="my-page", reason="reconsidered", by="tristan")
+        records = read_axiom_ledger(store, slug="my-page")
         assert len(records) == 2
         assert records[0]["action"] == "promote"
         assert records[1]["action"] == "demote"
         assert records[1]["reason"] == "reconsidered"
 
-    def test_is_axiom_promoted_true_after_promote(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        assert is_axiom_promoted(wiki_root, "my-page") is True
+    def test_is_axiom_promoted_true_after_promote(self, store) -> None:
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        assert is_axiom_promoted(store, "my-page") is True
 
-    def test_is_axiom_promoted_false_after_demote(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        record_demotion(wiki_root, slug="my-page", reason="reconsidered", by="tristan")
-        assert is_axiom_promoted(wiki_root, "my-page") is False
+    def test_is_axiom_promoted_false_after_demote(self, store) -> None:
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        record_demotion(store, slug="my-page", reason="reconsidered", by="tristan")
+        assert is_axiom_promoted(store, "my-page") is False
 
-    def test_is_axiom_promoted_true_after_re_promote(self, tmp_path: Path) -> None:
+    def test_is_axiom_promoted_true_after_re_promote(self, store) -> None:
         """Full history, not a single flag: promote -> demote -> re-promote is active."""
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        record_demotion(wiki_root, slug="my-page", reason="reconsidered", by="tristan")
-        record_promotion(wiki_root, slug="my-page", reason="actually still true", by="tristan")
-        assert is_axiom_promoted(wiki_root, "my-page") is True
-        records = read_axiom_ledger(wiki_root, slug="my-page")
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        record_demotion(store, slug="my-page", reason="reconsidered", by="tristan")
+        record_promotion(store, slug="my-page", reason="actually still true", by="tristan")
+        assert is_axiom_promoted(store, "my-page") is True
+        records = read_axiom_ledger(store, slug="my-page")
         assert len(records) == 3
 
-    def test_is_axiom_promoted_false_when_never_recorded(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        assert is_axiom_promoted(wiki_root, "never-seen") is False
+    def test_is_axiom_promoted_false_when_never_recorded(self, store) -> None:
+        assert is_axiom_promoted(store, "never-seen") is False
 
-    def test_read_axiom_ledger_empty_when_missing(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        assert read_axiom_ledger(wiki_root) == []
+    def test_read_axiom_ledger_empty_when_missing(self, store) -> None:
+        assert read_axiom_ledger(store) == []
 
-    def test_read_axiom_ledger_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="my-page", reason="bedrock", by="tristan")
-        ledger_path = default_axiom_ledger_path(wiki_root)
+    def test_read_axiom_ledger_tolerates_torn_trailing_line(self, store) -> None:
+        record_promotion(store, slug="my-page", reason="bedrock", by="tristan")
+        ledger_path = default_axiom_ledger_path(store)
         with open(ledger_path, "a", encoding="utf-8") as f:
             f.write('{"slug": "torn", "action": "promo')  # no trailing newline, truncated
-        records = read_axiom_ledger(wiki_root)
+        records = read_axiom_ledger(store)
         assert len(records) == 1
         assert records[0]["slug"] == "my-page"
 
     def test_ledger_records_are_isolated_per_wiki_root(self, tmp_path: Path) -> None:
-        wiki_a = tmp_path / "wiki_a"
-        wiki_b = tmp_path / "wiki_b"
-        wiki_a.mkdir()
-        wiki_b.mkdir()
-        record_promotion(wiki_a, slug="page", reason="r", by="b")
-        assert is_axiom_promoted(wiki_a, "page") is True
-        assert is_axiom_promoted(wiki_b, "page") is False
+        from athenaeum import storage
+        from athenaeum.request_context import RequestContext
 
-    def test_scope_recorded_on_promotion(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        with storage.acting_as(RequestContext.system("cli")):
+            store_a = storage.open_facade(
+                {"storage": {"history": "none"}}, tmp_path / "a", create=True
+            )
+            store_b = storage.open_facade(
+                {"storage": {"history": "none"}}, tmp_path / "b", create=True
+            )
+            record_promotion(store_a, slug="page", reason="r", by="b")
+            assert is_axiom_promoted(store_a, "page") is True
+            assert is_axiom_promoted(store_b, "page") is False
+
+    def test_scope_recorded_on_promotion(self, store) -> None:
         record = record_promotion(
-            wiki_root,
+            store,
             slug="resume-style",
             reason="applies while drafting resumes",
             by="tristan",
             scope="applies to resume work",
         )
         assert record["scope"] == "applies to resume work"
-        stored = read_axiom_ledger(wiki_root, slug="resume-style")
+        stored = read_axiom_ledger(store, slug="resume-style")
         assert stored[0]["scope"] == "applies to resume work"
 
     def test_demotion_never_carries_scope(self, tmp_path: Path) -> None:
@@ -260,10 +234,8 @@ class TestPromotionDemotionRoundTrip:
         )
         assert "scope" not in record
 
-    def test_record_promotion_without_scope_omits_key(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record = record_promotion(wiki_root, slug="page", reason="r", by="b")
+    def test_record_promotion_without_scope_omits_key(self, store) -> None:
+        record = record_promotion(store, slug="page", reason="r", by="b")
         assert "scope" not in record
 
 
@@ -273,16 +245,12 @@ class TestPromotionDemotionRoundTrip:
 
 
 class TestAuditListing:
-    def test_list_axiom_audit_empty_when_no_ledger(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        assert list_axiom_audit(wiki_root) == []
+    def test_list_axiom_audit_empty_when_no_ledger(self, store) -> None:
+        assert list_axiom_audit(store) == []
 
-    def test_list_axiom_audit_shows_active_promotion(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="page-a", reason="bedrock", by="tristan")
-        audit = list_axiom_audit(wiki_root)
+    def test_list_axiom_audit_shows_active_promotion(self, store) -> None:
+        record_promotion(store, slug="page-a", reason="bedrock", by="tristan")
+        audit = list_axiom_audit(store)
         assert len(audit) == 1
         assert audit[0]["slug"] == "page-a"
         assert audit[0]["active"] is True
@@ -290,30 +258,24 @@ class TestAuditListing:
         assert audit[0]["history"][0]["reason"] == "bedrock"
         assert audit[0]["history"][0]["by"] == "tristan"
 
-    def test_list_axiom_audit_shows_inactive_after_demotion(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="page-a", reason="bedrock", by="tristan")
-        record_demotion(wiki_root, slug="page-a", reason="reconsidered", by="tristan")
-        audit = list_axiom_audit(wiki_root)
+    def test_list_axiom_audit_shows_inactive_after_demotion(self, store) -> None:
+        record_promotion(store, slug="page-a", reason="bedrock", by="tristan")
+        record_demotion(store, slug="page-a", reason="reconsidered", by="tristan")
+        audit = list_axiom_audit(store)
         assert audit[0]["active"] is False
         assert len(audit[0]["history"]) == 2
 
-    def test_list_axiom_audit_multiple_slugs(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="page-a", reason="r1", by="b1")
-        record_promotion(wiki_root, slug="page-b", reason="r2", by="b2")
-        audit = list_axiom_audit(wiki_root)
+    def test_list_axiom_audit_multiple_slugs(self, store) -> None:
+        record_promotion(store, slug="page-a", reason="r1", by="b1")
+        record_promotion(store, slug="page-b", reason="r2", by="b2")
+        audit = list_axiom_audit(store)
         slugs = {entry["slug"] for entry in audit}
         assert slugs == {"page-a", "page-b"}
 
-    def test_cli_axiom_list_json(self, tmp_path: Path) -> None:
+    def test_cli_axiom_list_json(self, tmp_path: Path, store) -> None:
         from athenaeum._cmd_axiom import cmd_axiom
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="page-a", reason="bedrock", by="tristan")
+        record_promotion(store, slug="page-a", reason="bedrock", by="tristan")
 
         import argparse
 
@@ -323,7 +285,7 @@ class TestAuditListing:
         rc = cmd_axiom(args)
         assert rc == 0
 
-    def test_cli_axiom_promote_writes_ledger(self, tmp_path: Path) -> None:
+    def test_cli_axiom_promote_writes_ledger(self, tmp_path: Path, store) -> None:
         import argparse
 
         from athenaeum._cmd_axiom import cmd_axiom
@@ -339,17 +301,14 @@ class TestAuditListing:
         )
         rc = cmd_axiom(args)
         assert rc == 0
-        wiki_root = tmp_path / "wiki"
-        assert is_axiom_promoted(wiki_root, "page-a") is True
+        assert is_axiom_promoted(store, "page-a") is True
 
-    def test_cli_axiom_demote_writes_ledger(self, tmp_path: Path) -> None:
+    def test_cli_axiom_demote_writes_ledger(self, tmp_path: Path, store) -> None:
         import argparse
 
         from athenaeum._cmd_axiom import cmd_axiom
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        record_promotion(wiki_root, slug="page-a", reason="bedrock", by="tristan")
+        record_promotion(store, slug="page-a", reason="bedrock", by="tristan")
 
         args = argparse.Namespace(
             axiom_target="demote",
@@ -361,21 +320,17 @@ class TestAuditListing:
         )
         rc = cmd_axiom(args)
         assert rc == 0
-        assert is_axiom_promoted(wiki_root, "page-a") is False
+        assert is_axiom_promoted(store, "page-a") is False
 
-    def test_mcp_list_axiom_audit_tool(self, tmp_path: Path) -> None:
+    def test_mcp_list_axiom_audit_tool(self, store) -> None:
         pytest.importorskip("fastmcp")
         import asyncio
 
         from athenaeum.mcp_server import create_server
 
-        raw = tmp_path / "raw"
-        wiki = tmp_path / "wiki"
-        raw.mkdir()
-        wiki.mkdir()
-        record_promotion(wiki, slug="page-a", reason="bedrock", by="tristan")
+        record_promotion(store, slug="page-a", reason="bedrock", by="tristan")
 
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store)
 
         async def _run() -> list[dict]:
             tool = await server.get_tool("list_axiom_audit")
@@ -476,21 +431,19 @@ class TestScopeRoundTrip:
         assert "scope" not in dumped
 
     def test_scope_stored_on_promotion_record_is_distinct_from_frontmatter_scope(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         """The promotion record's scope is the human-approved scope AT THAT
         TIME; the frontmatter scope is the page's own current declaration.
         Both round-trip independently."""
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         record_promotion(
-            wiki_root,
+            store,
             slug="resume-style",
             reason="applies while drafting resumes",
             by="tristan",
             scope="applies to resume work",
         )
-        ledger_records = read_axiom_ledger(wiki_root, slug="resume-style")
+        ledger_records = read_axiom_ledger(store, slug="resume-style")
         assert ledger_records[0]["scope"] == "applies to resume work"
 
         meta = {

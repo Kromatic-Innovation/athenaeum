@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.access import xqueue
 from athenaeum.access.decision import AccessContext
 from athenaeum.access.policy import Policy, compile_policy
@@ -358,7 +359,7 @@ def _run_dedupe(kroot: Path, cfg: dict[str, Any], cache: Path, **kw: Any) -> lis
         lock = RunLock(kroot)
         with lock:
             return propose_wiki_page_merges(
-                kroot,
+                storage.facade_for(kroot, {"storage": {"history": "none"}}),
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_embed,
@@ -477,6 +478,8 @@ def test_surface_ref_is_relative_to_the_pages_own_surface(tmp_path: Path) -> Non
     (kroot / "recipes").mkdir(exist_ok=True)
     page = kroot / "recipes" / "soup.md"
     page.write_text("---\nname: soup\ntype: concept\n---\nbody\n", encoding="utf-8")
-    locator = locator_for(kroot / "wiki", _surface_config(None))
+    locator = locator_for(
+        storage.facade_for(kroot, {"storage": {"history": "none"}}), _surface_config(None)
+    )
     assert _surface_ref(locator, page) == ("recipes", "soup.md")
     assert _surface_ref(locator, kroot / "wiki" / "venture-a.md") == ("wiki", "venture-a.md")

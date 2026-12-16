@@ -1420,9 +1420,8 @@ def make_held_filer(
     A refusal or a write error is logged and returns ``None``; it never stops a sync.
     """
     page_roots = {r.rel.strip("/") for r in roots}
-    root_path = storage.legacy_path(
-        storage.merge_legacy(store, knowledge_root=knowledge_root), "knowledge_root"
-    )
+    # The queue helpers take the store: the one received, whichever name it came under.
+    queue_store = storage.merge_legacy(store, knowledge_root=knowledge_root).store
 
     def relative_to_root(path: str) -> str:
         parent = _page_dir(path)
@@ -1432,7 +1431,7 @@ def make_held_filer(
 
     def file(item: HeldItem, title: str, gist: str) -> str | None:
         try:
-            for rec in load_queue(root_path, store_id):
+            for rec in load_queue(queue_store, store_id):
                 d = rec.get("detail") or {}
                 if (
                     rec.get("kind") == DECISION_KIND_HELD_PAGE
@@ -1444,13 +1443,13 @@ def make_held_filer(
                     return str(rec["id"])
             stale = [
                 str(rec["id"])
-                for rec in load_queue(root_path, store_id)
+                for rec in load_queue(queue_store, store_id)
                 if rec.get("kind") == DECISION_KIND_HELD_PAGE
                 and rec.get("disposition") == "pending"
                 and (rec.get("detail") or {}).get("uid") == item.uid
             ]
             record = file_decision(
-                root_path,
+                queue_store,
                 store_id=store_id,
                 question=(
                     f"Two installs changed the page {item.uid} and the librarian could not "
@@ -1478,7 +1477,7 @@ def make_held_filer(
             # the new one replaces it.
             for old in stale:
                 resolve_decision(
-                    root_path, store_id=store_id, decision_id=old, disposition="superseded"
+                    queue_store, store_id=store_id, decision_id=old, disposition="superseded"
                 )
             return str(record["id"])
         except (StoreDecisionRefused, OSError, KeyError, storage_local.LocalRefusal) as exc:
@@ -1545,8 +1544,7 @@ def _answer_held_decision(
     asserter: Mapping[str, object] | None = None,
 ) -> str:
     """The body of :func:`answer_held_decision`, run under the open store."""
-    root_path = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
-    rec = next((r for r in load_queue(root_path, store_id) if r.get("id") == decision_id), None)
+    rec = next((r for r in load_queue(store, store_id) if r.get("id") == decision_id), None)
     if rec is None:
         raise HeldDecisionRefused("no_decision", f"no decision {decision_id} in {store_id}'s queue")
     if rec.get("kind") != DECISION_KIND_HELD_PAGE or rec.get("disposition") != "pending":
@@ -1599,7 +1597,7 @@ def _answer_held_decision(
             # already holds the answered text, so only the closing is left.
             try:
                 resolve_decision(
-                    root_path,
+                    store,
                     store_id=store_id,
                     decision_id=decision_id,
                     disposition=f"answered-{answer}",
@@ -1631,7 +1629,7 @@ def _answer_held_decision(
         pages.put(rel, before)
         raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
     resolve_decision(
-        root_path, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
+        store, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
     )
     return commit
 

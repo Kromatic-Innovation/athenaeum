@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import librarian, sync_integrate
+from athenaeum import librarian, storage, sync_integrate
 from athenaeum.models import render_frontmatter
 from athenaeum.storage import (
     PushFailureReason,
@@ -423,7 +423,8 @@ def test_merge_commit_carries_sync_marker_and_one_line_per_page_changed_on_both_
 
 def _wired(
     tmp_path: Path, decl: str | None, local: str | None
-) -> tuple[TwoCloneHarness, Path, dict]:
+) -> tuple[TwoCloneHarness, Any, dict]:
+    """The harness, the open store over the knowledge root, and the configuration."""
     seed = {"jordan.md": BASE}
     if decl is not None:
         seed["_store/access.yaml"] = decl
@@ -432,12 +433,13 @@ def _wired(
     adapter: dict[str, Any] = {"backing_store": "markdown", "surface_root": str(h.second.root)}
     if local is not None:
         adapter["sync_mode"] = local
-    kr = tmp_path / "kr"
-    kr.mkdir()
+    root = tmp_path / "kr"
+    root.mkdir()
+    kr = storage.facade_for(root, {"storage": {"history": "none"}})
     return h, kr, {"storage": {"adapters": {"pages": adapter}}}
 
 
-def _run_second(kr: Path, cfg: dict) -> librarian.SurfaceSyncState:
+def _run_second(kr: Any, cfg: dict) -> librarian.SurfaceSyncState:
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
         kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state

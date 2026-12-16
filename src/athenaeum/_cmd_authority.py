@@ -30,7 +30,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_knowledge_root
@@ -41,12 +43,32 @@ from athenaeum.authority import (
     load_authority_manifest,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
-from athenaeum.storage import ConflictError, dir_view, facade_for, load_config
+from athenaeum.storage import (
+    ConflictError,
+    StorageConfigError,
+    dir_view,
+    facade_for,
+    load_config,
+)
 from athenaeum.storage import local as _local_storage
 
 #: Attempts the convert write makes (each re-reads and re-converts the page) before
 #: a conflicting writer is reported.
 _CONVERT_ATTEMPTS = 5
+
+
+def _read_store(open_store: Callable[[], Any], fallback: Any) -> Any:
+    """The store a read-only command hands its readers (athenaeum#3919).
+
+    *open_store* opens the knowledge root's store, ``lambda: facade_for(root)``. When its
+    storage configuration is invalid (``StorageConfigError``) *fallback* comes back: the
+    path the command handed its readers before, which they resolve as before. A read-only
+    command never opened a store, so an invalid configuration did not stop it.
+    """
+    try:
+        return open_store()
+    except StorageConfigError:
+        return fallback
 
 
 def _load_manifest_or_exit(
@@ -89,14 +111,17 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
     """
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    manifest = _load_manifest_or_exit(knowledge_root)
+    store = _read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    manifest = _load_manifest_or_exit(store)
     if manifest is None:
         return 1
     if not _local_storage.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
-    matches = find_duplicates_in_wiki(wiki_root, manifest)
+    matches = find_duplicates_in_wiki(
+        wiki_root if store is knowledge_root else store, manifest
+    )
 
     if args.json:
         payload = [
@@ -133,7 +158,9 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
     live corpus is operator task athenaeum#437, out of scope here).
     """
     knowledge_root = _resolve_knowledge_root(args)
-    manifest = _load_manifest_or_exit(knowledge_root)
+    manifest = _load_manifest_or_exit(
+        _read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    )
     if manifest is None:
         return 1
 

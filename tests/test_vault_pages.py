@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,22 @@ def _entity(etype: str = "reference", name: str = "Locker Combination", uid: str
     )
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, Any] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store: Any, tmp_path: Path) -> Iterator[None]:
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path) -> Any:
+    return _STORES[tmp_path]
+
+
 def _compile(
     tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None, content_reader
 ):
@@ -96,7 +113,7 @@ def _compile(
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        wiki_root=wiki,
+        store=_store(tmp_path),
         index=index,
         config=cfg,
         raw=_raw(tmp_path, content_reader=content_reader),
@@ -154,9 +171,9 @@ class TestWriteGuard:
         assert page_write_root_for_class("reference", cfg, tmp_path) == tmp_path / "wiki"
 
     def test_destination_names_the_vault(self, tmp_path: Path) -> None:
-        dest = destination_for_entity("reference", _cfg(), tmp_path)
+        dest = destination_for_entity("reference", _cfg(), _store(tmp_path))
         assert dest.vault == "vault" and dest.root == tmp_path / "vault"
-        assert destination_for_entity("concept", _cfg(), tmp_path).vault is None
+        assert destination_for_entity("concept", _cfg(), _store(tmp_path)).vault is None
 
 
 class TestCompileWrite:
@@ -197,7 +214,7 @@ class TestCompileWrite:
             _cfg(),
             content_reader=content_reader,
         )
-        dest = destination_for_entity("reference", _cfg(), tmp_path)
+        dest = destination_for_entity("reference", _cfg(), _store(tmp_path))
         assert (
             vault_page_exists(dest, "Shared Name", reader=content_reader) is False
         )  # main page, not the vault's
@@ -206,7 +223,7 @@ class TestCompileWrite:
         assert (
             load_entity_index(tmp_path / "wiki", reader=content_reader).lookup("Vault Only") is None
         )
-        plain = destination_for_entity("concept", _cfg(), tmp_path)
+        plain = destination_for_entity("concept", _cfg(), _store(tmp_path))
         assert vault_page_exists(plain, "Vault Only", reader=content_reader) is False
 
     def test_counts_hold_no_page_text(
@@ -271,7 +288,7 @@ class TestNotInAnyIndex:
             is None
         )
         found = discover_wiki_dedupe_candidates(
-            tmp_path / "wiki", config=cfg, reader=content_reader
+            _store(tmp_path), config=cfg, reader=content_reader
         )
         assert all(MARKER not in c.path.read_text() for c in found)
 
@@ -284,7 +301,9 @@ class TestNotInAnyIndex:
         (wiki / "p.md").write_text(
             f"---\nname: P\ntype: project\n---\n\n{MARKER}\n", encoding="utf-8"
         )
-        assert discover_wiki_dedupe_candidates(wiki, config=cfg, reader=content_reader) == []
+        assert discover_wiki_dedupe_candidates(
+            _store(tmp_path), config=cfg, reader=content_reader
+        ) == []
 
 
 class TestReadByUid:
@@ -392,10 +411,10 @@ class TestLinkRule:
         text = (
             "---\nname: Main\ntype: concept\nuid: m-1\nrelated:\n- uid: ref-0001\n---\n\nBody\n"
         )
-        assert admit_page_write(wiki, page, text, config=cfg, source="test") is False
+        assert admit_page_write(_store(tmp_path), page, text, config=cfg, source="test") is False
         assert not page.exists()
         by_name = "---\nname: Main\ntype: concept\nuid: m-1\n---\n\nSee [[Locker Combination]].\n"
-        assert admit_page_write(wiki, page, by_name, config=cfg, source="test") is False
+        assert admit_page_write(_store(tmp_path), page, by_name, config=cfg, source="test") is False
 
     def test_unrelated_links_and_vault_to_vault_links_are_admitted(
         self, tmp_path: Path, content_reader
@@ -404,16 +423,24 @@ class TestLinkRule:
         _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         wiki = tmp_path / "wiki"
         ok = "---\nname: Main\ntype: concept\nuid: m-1\n---\n\nSee [[Somewhere Else]].\n"
-        assert admit_page_write(wiki, wiki / "m.md", ok, config=cfg, source="test") is True
+        assert (
+            admit_page_write(_store(tmp_path), wiki / "m.md", ok, config=cfg, source="test") is True
+        )
         vault_page = tmp_path / "vault" / "other.md"
         inside = "---\nname: Other\nuid: v-2\nrelated:\n- uid: ref-0001\n---\n\nx\n"
-        assert admit_page_write(wiki, vault_page, inside, config=cfg, source="test") is True
+        assert (
+            admit_page_write(_store(tmp_path), vault_page, inside, config=cfg, source="test")
+            is True
+        )
 
     def test_no_vault_configured_changes_nothing(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         text = "---\nname: Main\nuid: m-1\nrelated:\n- uid: x\n---\n\nBody\n"
-        assert admit_page_write(wiki, wiki / "m.md", text, config={}, source="test") is True
+        assert (
+            admit_page_write(_store(tmp_path), wiki / "m.md", text, config={}, source="test")
+            is True
+        )
 
 
 def test_record_placement_places_a_record_about_a_vault_page_in_its_vault(

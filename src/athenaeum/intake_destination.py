@@ -162,13 +162,10 @@ def destination_for_entity(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """The compile write path's one call: *decision* when handed, else decided here."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if decision is None:
         decision = decide_destination(entity_type, tags, config)
-    return resolve_destination(decision, entity_type, config, knowledge_dir)
+    return resolve_destination(decision, entity_type, config, res.store)
 
 
 def destination_for_new_entity(
@@ -189,14 +186,11 @@ def destination_for_new_entity(
     ``entity.type`` when the caller routes by a different type. Raises exactly
     what :func:`destination_for_entity` raises, before touching *entity*.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     dest = destination_for_entity(
         entity_type if entity_type is not None else entity.type,
         config,
-        knowledge_dir,
+        res.store,
         decision,
         tags=tuple(entity.tags),
     )

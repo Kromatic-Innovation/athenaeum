@@ -38,6 +38,7 @@ from tests.test_sync_filing_checks import (
     STORE,
     contact,
     declaration_text,
+    kr_store,
     page,
 )
 from tests.test_sync_held_decision import Env as HeldEnv
@@ -63,8 +64,7 @@ def test_the_push_files_its_filing_check_decision_under_an_open_store(tmp_path: 
     (tmp_path / "h").mkdir()
     seed = {"jordan.md": JORDAN, "priya.md": PRIYA, "_store/access.yaml": declaration_text()}
     hh = make_two_clone_harness(tmp_path / "h", seed=seed)
-    kr = tmp_path / "kr"
-    kr.mkdir()
+    kr = kr_store(tmp_path / "kr")
     cfg = _config(hh.second.root)
     hh.first.commit("acme.md", ACME)
     assert hh.first.push().ok
@@ -96,7 +96,7 @@ def test_the_pull_files_a_held_page_decision_under_an_open_store(tmp_path: Path)
     state = librarian.SurfaceSyncState()
     with record_unbound_writes() as writes:
         librarian._maybe_pull_before_run(
-            env.kr, config=env.config, pull_before_run=True, dry_run=False, surface_sync=state
+            env.store, config=env.config, pull_before_run=True, dry_run=False, surface_sync=state
         )
     (rec,) = env.queue()  # the write happened
     assert rec["kind"] == "held-page"
@@ -122,7 +122,7 @@ def test_the_store_intake_phase_files_a_decision_under_an_open_store(
     kb.drop(TARGET, "junk.jsonl", "this is not a batch\n")
     with record_unbound_writes() as writes:
         librarian._run_store_intake_phase(_intake_ctx(kb))
-    assert [d["kind"] for d in load_queue(kb.kr, TARGET)] == ["intake_nonconforming"]
+    assert [d["kind"] for d in load_queue(kb.store, TARGET)] == ["intake_nonconforming"]
     assert not writes.from_modules(*SYNC_MODULES, "decay_sweep.py"), writes.describe()
 
 
@@ -148,7 +148,7 @@ def test_the_store_intake_phase_resolves_a_decision_under_an_open_store(
     kb.drop(TARGET, "r.jsonl", kb.batch(retract))
     with record_unbound_writes() as writes:
         librarian._run_store_intake_phase(_intake_ctx(kb))
-    assert [d["disposition"] for d in load_queue(kb.kr, TARGET)] == ["withdrawn"]
+    assert [d["disposition"] for d in load_queue(kb.store, TARGET)] == ["withdrawn"]
     assert not writes.from_modules(*SYNC_MODULES), writes.describe()
 
 
@@ -247,11 +247,11 @@ def test_a_held_page_answer_writes_under_an_open_store(tmp_path: Path) -> None:
     with record_unbound_writes() as writes:
         answer_held_decision(
             env.h.second.root,
-            env.kr,
+            env.store,
             store_id=STORE,
             decision_id=rec["id"],
             answer="take-local",
-            mounts=resolve_mounts(env.kr, env.config),
+            mounts=resolve_mounts(env.store, env.config),
             asserter=ME,
         )
     assert env.queue()[0]["disposition"] == "answered-take-local"  # both writes happened
@@ -264,9 +264,10 @@ def test_a_recorded_review_run_is_appended_under_an_open_store(tmp_path: Path) -
     from athenaeum.store_access import Review
     from athenaeum.store_reviews import RUNNABLE, ReviewStatus, load_review_runs, record_review_run
 
+    store = kr_store(tmp_path)
     review = Review(name="weekly", source=STORE, every="7d", criteria="invented")
     status = ReviewStatus(review=review, state=RUNNABLE, due=True, last_run=None)
     with record_unbound_writes() as writes:
-        record_review_run(tmp_path, STORE, status, "rev-1", {"checked": 3})
-    assert [r.revision for r in load_review_runs(tmp_path, STORE)] == ["rev-1"]
+        record_review_run(store, STORE, status, "rev-1", {"checked": 3})
+    assert [r.revision for r in load_review_runs(store, STORE)] == ["rev-1"]
     assert not writes.from_modules("store_reviews.py"), writes.describe()

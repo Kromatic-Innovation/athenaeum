@@ -30,12 +30,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL
+from athenaeum.request_context import RequestContext
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.evals.corpus import Observation, ObservationStream
 from tests.evals.harness import EvalSession
@@ -48,6 +51,28 @@ from tests.evals.write_path import (
     compile_native_memory_files,
     compile_observation_stream,
 )
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (the ``store`` fixture's
+    shape, for a test whose tree is not ``tmp_path``; athenaeum#3919)."""
+    opened: dict[Path, Any] = {}
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            if root not in opened:
+                opened[root] = storage.open_facade(
+                    {"storage": {"history": "none"}}, root, create=True
+                )
+            return opened[root]
+
+        yield _open
+        for facade in opened.values():
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
 
 # Two synthetic pages, one observation each, each carrying its own planted
 # token — small enough to be a "small fixture ObservationStream" (issue
@@ -509,6 +534,7 @@ def test_auto_memory_filename_is_stable_and_collision_resistant() -> None:
 def test_compile_native_memory_files_materializes_under_auto_memory_and_skips_memory_md(
     tmp_path: Path,
     content_reader,
+    store_at,
 ) -> None:
     """The discoverability proof issue athenaeum#1830 turns on: a file
     materialised by this function must actually be found by
@@ -549,7 +575,7 @@ def test_compile_native_memory_files_materializes_under_auto_memory_and_skips_me
     assert not (auto_memory_dir / "MEMORY.md").exists()
     assert (auto_memory_dir / "reference_policy-notes.md").exists()
 
-    discovered = discover_auto_memory_files(knowledge_root, reader=content_reader)
+    discovered = discover_auto_memory_files(store_at(knowledge_root), reader=content_reader)
     discovered_paths = {f.path.name for f in discovered}
     assert "reference_policy-notes.md" in discovered_paths, (
         f"discover_auto_memory_files did not find the materialised file -- "

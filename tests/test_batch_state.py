@@ -13,6 +13,7 @@ names the one it covers.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import json
 import logging
@@ -21,13 +22,39 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from athenaeum import batch_state, config, librarian
+from athenaeum import batch_state, config, librarian, storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import RawFile
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
+
+
+@pytest.fixture
+def open_over() -> Any:
+    """Opens (once per root) a files-backed store over a directory (athenaeum#3919).
+
+    Opened inside ``acting_as(RequestContext.system("cli"))``, as the ``store`` fixture is;
+    the stores close and the caller is left when the test ends.
+    """
+    opened: dict[str, Any] = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(storage.acting_as(RequestContext.system("cli")))
+
+        def _open(root: Path) -> Any:
+            key = str(Path(root).resolve())
+            if key not in opened:
+                facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+                close = getattr(facade, "close", None)
+                if callable(close):
+                    stack.callback(close)
+                opened[key] = facade
+            return opened[key]
+
+        yield _open
 
 NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -544,17 +571,19 @@ class TestClaimLoopFiltering:
         assert [r.ref for r in ctx.raw_files] == [free.ref]
 
     def test_discover_raw_files_still_returns_leased_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, store: Any
     ) -> None:
         """Discovery stays pure filesystem enumeration — the filter is the
         claim loop's job, never ``discover_raw_files``'s."""
-        cache_dir = tmp_path / "cache"
+        # Beside the store's root, not inside it (a machine-local kind may not share a
+        # directory with store content).
+        cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
         leased = _raw(
             tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
         )
         _record(cache_dir, {"c1": leased})
-        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
+        discovered = discover_raw_files(store, reader=content_reader)
         assert [r.ref for r in discovered] == [leased.ref]
 
     def test_claim_loop_is_wired_immediately_after_discovery(self) -> None:
@@ -792,22 +821,28 @@ class TestDryRun:
 class TestReconcileLedgerPathMigration:
     @staticmethod
     def _roots(tmp_path: Path) -> tuple[Path, Path]:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        # The store opens over ``wiki_root.parent``; the cache dir stays outside it (a
+        # machine-local kind may not share a directory with store content).
+        wiki_root = tmp_path / "kr" / "wiki"
+        wiki_root.mkdir(parents=True)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         return wiki_root, cache_dir
 
-    def test_a_fresh_install_writes_only_to_the_cache_dir(self, tmp_path: Path) -> None:
+    def test_a_fresh_install_writes_only_to_the_cache_dir(
+        self, tmp_path: Path, open_over: Any
+    ) -> None:
         wiki_root, cache_dir = self._roots(tmp_path)
 
-        resolved = batch_state.reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = batch_state.reconcile_ledger_path(
+            open_over(wiki_root.parent), cache_dir=cache_dir
+        )
 
         assert resolved == cache_dir / batch_state.RECONCILE_LEDGER_FILENAME
         assert not (wiki_root / batch_state.RECONCILE_LEDGER_FILENAME).exists()
 
     def test_b_a_legacy_ledger_is_migrated_with_every_record_preserved(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """Fails on today's code: before issue athenaeum#2469,
         ``reconcile_ledger_path`` resolved into ``wiki_root`` by default and
@@ -821,7 +856,9 @@ class TestReconcileLedgerPathMigration:
             encoding="utf-8",
         )
 
-        resolved = batch_state.reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = batch_state.reconcile_ledger_path(
+            open_over(wiki_root.parent), cache_dir=cache_dir
+        )
 
         assert resolved == cache_dir / batch_state.RECONCILE_LEDGER_FILENAME
         assert not legacy.exists()
@@ -830,22 +867,24 @@ class TestReconcileLedgerPathMigration:
             '{"v":1,"batch_id":"b"}',
         ]
 
-    def test_c_running_the_migration_twice_changes_nothing(self, tmp_path: Path) -> None:
+    def test_c_running_the_migration_twice_changes_nothing(
+        self, tmp_path: Path, open_over: Any
+    ) -> None:
         wiki_root, cache_dir = self._roots(tmp_path)
         legacy = wiki_root / batch_state.RECONCILE_LEDGER_FILENAME
         legacy.write_text('{"v":1,"batch_id":"a"}\n', encoding="utf-8")
 
-        first = batch_state.reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
+        first = batch_state.reconcile_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
         first_content = first.read_text(encoding="utf-8")
 
-        second = batch_state.reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
+        second = batch_state.reconcile_ledger_path(open_over(wiki_root.parent), cache_dir=cache_dir)
 
         assert second == first
         assert second.read_text(encoding="utf-8") == first_content
         assert not legacy.exists()
 
     def test_d_a_legacy_file_with_only_a_header_line_does_not_raise(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_over: Any
     ) -> None:
         """A legacy file that carries bytes but no parseable record (a
         header/garbage line, or an entirely empty file) must not make the
@@ -854,7 +893,9 @@ class TestReconcileLedgerPathMigration:
         legacy = wiki_root / batch_state.RECONCILE_LEDGER_FILENAME
         legacy.write_text("# batch reconcile ledger\n", encoding="utf-8")
 
-        resolved = batch_state.reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
+        resolved = batch_state.reconcile_ledger_path(
+            open_over(wiki_root.parent), cache_dir=cache_dir
+        )
 
         assert resolved == cache_dir / batch_state.RECONCILE_LEDGER_FILENAME
         assert not legacy.exists()
@@ -868,7 +909,9 @@ class TestReconcileLedgerPathMigration:
         empty_legacy = wiki_root2 / batch_state.RECONCILE_LEDGER_FILENAME
         empty_legacy.write_text("", encoding="utf-8")
 
-        resolved2 = batch_state.reconcile_ledger_path(wiki_root2, cache_dir=cache_dir2)
+        resolved2 = batch_state.reconcile_ledger_path(
+            open_over(wiki_root2.parent), cache_dir=cache_dir2
+        )
 
         assert resolved2 == cache_dir2 / batch_state.RECONCILE_LEDGER_FILENAME
         assert empty_legacy.exists()

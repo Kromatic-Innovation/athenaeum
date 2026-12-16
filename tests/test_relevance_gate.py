@@ -20,6 +20,7 @@ from athenaeum.relevance_policy import (
 )
 from athenaeum.storage import facade_for
 from tests.reader_support import reader_over
+from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse: the batch helpers open stores under it)
 
 POLICY = (
     "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"

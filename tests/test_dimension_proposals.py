@@ -199,14 +199,14 @@ class TestStaleProposalsExcludedFromPendingListing:
     still reach a human for ratification on provenance that is no longer
     live."""
 
-    def test_revoke_then_stale_mark_removes_it_from_pending(self, tmp_path: Path) -> None:
+    def test_revoke_then_stale_mark_removes_it_from_pending(self, tmp_path: Path, store) -> None:
         from athenaeum.resolution_claims import ingest_resolution_claim, revoke_resolution_claim
         from athenaeum.storage.runlock import RunLock
 
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dec-coord-3",
             decision_type="coordinate",
             verdict='{"answers": []}',
@@ -214,10 +214,10 @@ class TestStaleProposalsExcludedFromPendingListing:
         shape = _shape(missing=("jurisdiction",), count=10, threshold=5)
         run_dimension_proposal_drafting(
             [shape],
-            wiki_root=wiki_root,
+            store=store,
             coord_origins_by_pair={"alpha+beta": {"jurisdiction": "dec-coord-3"}},
         )
-        pending_before = list_pending_dimension_proposals(wiki_root)
+        pending_before = list_pending_dimension_proposals(store)
         assert len(pending_before) == 1
         proposal_id = pending_before[0]["id"]
 
@@ -226,30 +226,28 @@ class TestStaleProposalsExcludedFromPendingListing:
                 wiki_root, "dec-coord-3", reason="answer reversed", lock=lock
             )
         marked = mark_proposals_stale_for_decision(
-            wiki_root, "dec-coord-3", reason="resolution claim revoked"
+            store, "dec-coord-3", reason="resolution claim revoked"
         )
         assert marked == [proposal_id]
 
-        pending_after = list_pending_dimension_proposals(wiki_root)
+        pending_after = list_pending_dimension_proposals(store)
         assert pending_after == []
 
         # Never deleted -- still present in the raw ledger, just excluded
         # from the pending view.
-        all_records = read_dimension_proposals_ledger(wiki_root)
+        all_records = read_dimension_proposals_ledger(store)
         assert any(r["kind"] == PROPOSAL_KIND and r["id"] == proposal_id for r in all_records)
 
-    def test_list_pending_decisions_inherits_the_exclusion(self, tmp_path: Path) -> None:
+    def test_list_pending_decisions_inherits_the_exclusion(self, store) -> None:
         """The decision-queue surface (`athenaeum.decisions.list_pending_decisions`,
         which calls `dimension_proposal_to_decision` over
         `list_pending_dimension_proposals`'s own output) needs no change of
         its own -- it inherits the stale exclusion for free."""
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         shape = _shape(missing=("jurisdiction",), count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
-        proposal_id = list_pending_dimension_proposals(wiki_root)[0]["id"]
+        run_dimension_proposal_drafting([shape], store=store)
+        proposal_id = list_pending_dimension_proposals(store)[0]["id"]
 
         # Directly append a stale-mark event (isolating the read-side fix
         # from the coord_origins-matching path, which the previous test
@@ -274,12 +272,12 @@ class TestStaleProposalsExcludedFromPendingListing:
             "created_at": now_iso(),
         }
         append_line_durable(
-            default_dimension_proposals_ledger_path(wiki_root),
+            default_dimension_proposals_ledger_path(store),
             (json.dumps(event, sort_keys=True) + "\n").encode("utf-8"),
         )
 
         dp_items = [
-            i for i in list_pending_decisions(wiki_root) if i["type"] == "dimension-proposal"
+            i for i in list_pending_decisions(store) if i["type"] == "dimension-proposal"
         ]
         assert dp_items == []
 
@@ -290,74 +288,76 @@ class TestStaleProposalsExcludedFromPendingListing:
 
 
 class TestRunDimensionProposalDrafting:
-    def test_untriggered_shape_is_never_drafted(self, tmp_path: Path) -> None:
+    def test_untriggered_shape_is_never_drafted(self, store) -> None:
         shape = _shape(count=1, threshold=5)
-        summary = run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
         assert summary.shapes_seen == 0
 
-    def test_triggered_shape_is_drafted_and_ledgered(self, tmp_path: Path) -> None:
+    def test_triggered_shape_is_drafted_and_ledgered(self, store) -> None:
         shape = _shape(count=10, threshold=5)
-        summary = run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 1
         assert summary.shapes_seen == 1
-        ledger = read_dimension_proposals_ledger(tmp_path)
+        ledger = read_dimension_proposals_ledger(store)
         assert len(ledger) == 1
         assert ledger[0]["name"] == "jurisdiction"
         assert ledger[0]["kind"] == "proposal"
 
-    def test_one_proposal_per_missing_dimension(self, tmp_path: Path) -> None:
+    def test_one_proposal_per_missing_dimension(self, store) -> None:
         shape = _shape(missing=("jurisdiction", "severity"), count=10, threshold=5)
-        summary = run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 2
-        names = {rec["name"] for rec in read_dimension_proposals_ledger(tmp_path)}
+        names = {rec["name"] for rec in read_dimension_proposals_ledger(store)}
         assert names == {"jurisdiction", "severity"}
 
-    def test_dry_run_computes_drafts_but_writes_nothing(self, tmp_path: Path) -> None:
+    def test_dry_run_computes_drafts_but_writes_nothing(self, store) -> None:
         shape = _shape(count=10, threshold=5)
-        summary = run_dimension_proposal_drafting([shape], wiki_root=tmp_path, dry_run=True)
+        summary = run_dimension_proposal_drafting([shape], store=store, dry_run=True)
         assert summary.proposed == 0
         assert len(summary.drafts) == 1
-        assert read_dimension_proposals_ledger(tmp_path) == []
+        assert read_dimension_proposals_ledger(store) == []
 
-    def test_a_second_run_does_not_redraft_the_same_shape(self, tmp_path: Path) -> None:
+    def test_a_second_run_does_not_redraft_the_same_shape(self, store) -> None:
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
-        summary2 = run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        run_dimension_proposal_drafting([shape], store=store)
+        summary2 = run_dimension_proposal_drafting([shape], store=store)
         assert summary2.proposed == 0
         assert summary2.skipped_pending == 1
-        assert len(read_dimension_proposals_ledger(tmp_path)) == 1
+        assert len(read_dimension_proposals_ledger(store)) == 1
 
-    def test_a_rejected_shape_is_permanently_suppressed(self, tmp_path: Path) -> None:
+    def test_a_rejected_shape_is_permanently_suppressed(self, store) -> None:
         import json
 
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        run_dimension_proposal_drafting([shape], store=store)
         item_id = proposal_item_id("jurisdiction", shape.key)
-        ledger_path = default_dimension_proposals_ledger_path(tmp_path)
+        ledger_path = default_dimension_proposals_ledger_path(store)
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"v": 1, "kind": "reject", "id": item_id}) + "\n")
 
-        summary = run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
         assert summary.skipped_suppressed == 1
-        assert list_pending_dimension_proposals(tmp_path) == []
+        assert list_pending_dimension_proposals(store) == []
 
-    def test_provenance_threaded_from_example_pairs_enables_auto(self, tmp_path: Path) -> None:
+    def test_provenance_threaded_from_example_pairs_enables_auto(self, store) -> None:
         shape = _shape(missing=("jurisdiction",), count=10, threshold=5)
         summary = run_dimension_proposal_drafting(
             [shape],
-            wiki_root=tmp_path,
+            store=store,
             coord_origins_by_pair={"alpha+beta": {"jurisdiction": "answer:q_9"}},
         )
         assert summary.proposed == 1
-        rec = read_dimension_proposals_ledger(tmp_path)[0]
+        rec = read_dimension_proposals_ledger(store)[0]
         assert rec["backfill_plan"]["jurisdiction"] == "auto"
 
-    def test_ledger_filename_matches_constant(self, tmp_path: Path) -> None:
+    def test_ledger_filename_matches_constant(self, tmp_path: Path, store) -> None:
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=tmp_path)
-        assert (tmp_path / DIMENSION_PROPOSALS_LEDGER_FILENAME).exists()
+        run_dimension_proposal_drafting([shape], store=store)
+        ledger_path = default_dimension_proposals_ledger_path(store)
+        assert ledger_path.name == DIMENSION_PROPOSALS_LEDGER_FILENAME
+        assert ledger_path.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -385,28 +385,24 @@ class TestQueueVisibility:
         assert "jurisdiction" in item["summary"]
         assert item["payload"]["name"] == "jurisdiction"
 
-    def test_proposal_reaches_list_pending_decisions(self, tmp_path: Path) -> None:
+    def test_proposal_reaches_list_pending_decisions(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
+        run_dimension_proposal_drafting([shape], store=store)
 
-        items = list_pending_decisions(wiki_root)
+        items = list_pending_decisions(store)
         dp_items = [i for i in items if i["type"] == "dimension-proposal"]
         assert len(dp_items) == 1
         assert dp_items[0]["payload"]["name"] == "jurisdiction"
 
-    def test_restricted_caller_never_sees_dimension_proposal_items(self, tmp_path: Path) -> None:
+    def test_restricted_caller_never_sees_dimension_proposal_items(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
+        run_dimension_proposal_drafting([shape], store=store)
 
-        items = list_pending_decisions(wiki_root, caller_audience=set())
+        items = list_pending_decisions(store, caller_audience=set())
         assert not [i for i in items if i["type"] == "dimension-proposal"]
 
 
@@ -437,14 +433,14 @@ class TestMisrouteGuard:
 
         assert answerable_as("dimension-proposal") == "dimension-proposal"
 
-    def test_cli_answer_succeeds_for_a_pending_proposal(self, tmp_path: Path) -> None:
+    def test_cli_answer_succeeds_for_a_pending_proposal(self, tmp_path: Path, store) -> None:
         from athenaeum.cli import main as cli_main
 
-        (tmp_path / "wiki").mkdir()
-        (tmp_path / "raw").mkdir()
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        (tmp_path / "raw").mkdir(exist_ok=True)
         shape = _shape(count=10, threshold=5)
-        run_dimension_proposal_drafting([shape], wiki_root=tmp_path / "wiki")
-        pending = list_pending_dimension_proposals(tmp_path / "wiki")
+        run_dimension_proposal_drafting([shape], store=store)
+        pending = list_pending_dimension_proposals(store)
         decision_id = pending[0]["id"]
 
         rc = cli_main(
@@ -460,7 +456,7 @@ class TestMisrouteGuard:
                 "--answer",
                 '{"verdict": "approve"}',
                 "--shown-fingerprint",
-                _shown(tmp_path / "wiki", "dimension-proposal", decision_id),
+                _shown(store, "dimension-proposal", decision_id),
             ]
         )
         assert rc == 0
@@ -517,7 +513,7 @@ class TestMisrouteGuard:
 
 
 def _drafted_knowledge_root(
-    tmp_path: Path, *, shape: MinedShape | None = None
+    tmp_path: Path, store, *, shape: MinedShape | None = None
 ) -> tuple[Path, Path, Path, str]:
     """A knowledge root with one drafted, pending dimension proposal.
 
@@ -525,9 +521,9 @@ def _drafted_knowledge_root(
     """
     knowledge_root = tmp_path
     wiki_root = knowledge_root / "wiki"
-    wiki_root.mkdir()
+    wiki_root.mkdir(exist_ok=True)
     raw_root = knowledge_root / "raw"
-    raw_root.mkdir()
+    raw_root.mkdir(exist_ok=True)
     (knowledge_root / "athenaeum.yaml").write_text("auto_recall: true\n", encoding="utf-8")
 
     shape = shape or _shape(count=10, threshold=5)
@@ -536,27 +532,27 @@ def _drafted_knowledge_root(
     # The proposal ledger is store content: drafted under the store, as the librarian
     # phase does (athenaeum#3646).
     with open_store_scope(knowledge_root):
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
-    pending = list_pending_dimension_proposals(wiki_root)
+        run_dimension_proposal_drafting([shape], store=store)
+    pending = list_pending_dimension_proposals(store)
     decision_id = pending[0]["id"]
     return knowledge_root, wiki_root, raw_root, decision_id
 
 
 class TestRatificationApprove:
-    def test_approve_writes_dimension_into_athenaeum_yaml(self, tmp_path: Path) -> None:
+    def test_approve_writes_dimension_into_athenaeum_yaml(self, tmp_path: Path, store) -> None:
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.dimensions import build_registry
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         assert report.applied == 1
 
         cfg = load_config(knowledge_root)
@@ -570,7 +566,9 @@ class TestRatificationApprove:
         registry = build_registry(dims)
         assert registry.get("jurisdiction") is not None
 
-    def test_approve_strips_the_ask_budget_max_pairs_annotation(self, tmp_path: Path) -> None:
+    def test_approve_strips_the_ask_budget_max_pairs_annotation(
+        self, tmp_path: Path, store
+    ) -> None:
         """The drafter's narrowed-applies_to annotation (enforce_ask_budget's
         "max_pairs") is informational about the backfill plan, never a real
         applies_to selector key -- it must not be written into the
@@ -580,40 +578,42 @@ class TestRatificationApprove:
 
         shape = _shape(count=1000, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
-            tmp_path, shape=shape
+            tmp_path, store, shape=shape
         )
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         dims = load_config(knowledge_root).get("dimensions") or []
         assert "max_pairs" not in dims[0]["applies_to"]
 
-    def test_reapplying_an_approved_proposal_is_already_resolved(self, tmp_path: Path) -> None:
+    def test_reapplying_an_approved_proposal_is_already_resolved(
+        self, tmp_path: Path, store
+    ) -> None:
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         codes = {o.error_code for o in report.outcomes if not o.applied}
         assert "already_resolved" in codes
         # And the yaml entry was not duplicated.
@@ -621,7 +621,7 @@ class TestRatificationApprove:
         assert len(dims) == 1
 
     def test_approve_ingests_the_ratification_as_a_resolution_claim(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Issue athenaeum#2017 AC1: a dimension-proposal ratification is
         ingested as a claim naming the registered dimension."""
@@ -629,15 +629,15 @@ class TestRatificationApprove:
         from athenaeum.resolution_claims import read_resolution_claims
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
 
         claims = read_resolution_claims(wiki_root)
         matching = [
@@ -650,42 +650,42 @@ class TestRatificationApprove:
         assert matching[0]["dimension_name"] == "jurisdiction"
         assert matching[0]["verdict"] == "approve"
 
-    def test_approve_refuses_a_kernel_name_collision(self, tmp_path: Path) -> None:
+    def test_approve_refuses_a_kernel_name_collision(self, tmp_path: Path, store) -> None:
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.storage import load_config
 
         shape = _shape(missing=("scope",))
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
-            tmp_path, shape=shape
+            tmp_path, store, shape=shape
         )
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_dimension_entry"
         assert load_config(knowledge_root).get("dimensions") in (None, [])
 
 
 class TestRatificationRename:
-    def test_rename_registers_under_the_new_name(self, tmp_path: Path) -> None:
+    def test_rename_registers_under_the_new_name(self, tmp_path: Path, store) -> None:
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="rename",
             name="geo-region",
         )
-        report = apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         assert report.applied == 1
         dims = load_config(knowledge_root).get("dimensions") or []
         assert dims[0]["name"] == "geo-region"
@@ -693,23 +693,23 @@ class TestRatificationRename:
 
 
 class TestRatificationReject:
-    def test_reject_never_writes_athenaeum_yaml(self, tmp_path: Path) -> None:
+    def test_reject_never_writes_athenaeum_yaml(self, tmp_path: Path, store) -> None:
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="reject",
         )
-        report = apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         assert report.applied == 1
         assert load_config(knowledge_root).get("dimensions") in (None, [])
 
-    def test_reject_suppresses_redrafting(self, tmp_path: Path) -> None:
+    def test_reject_suppresses_redrafting(self, tmp_path: Path, store) -> None:
         """A rejected (dimension, shape) pair is never re-drafted -- the
         drafter's own idempotent resolved-id filter reads the SAME ledger
         this applier writes to."""
@@ -718,23 +718,23 @@ class TestRatificationReject:
 
         shape = _shape(count=10, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
-            tmp_path, shape=shape
+            tmp_path, store, shape=shape
         )
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="reject",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
 
-        summary = run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
         assert summary.skipped_suppressed == 1 or summary.skipped_pending == 1
-        assert list_pending_dimension_proposals(wiki_root) == []
+        assert list_pending_dimension_proposals(store) == []
 
-    def test_approve_suppresses_redrafting(self, tmp_path: Path) -> None:
+    def test_approve_suppresses_redrafting(self, tmp_path: Path, store) -> None:
         """Issue athenaeum#2016: an APPROVED id must be suppressed exactly
         like a rejected one -- before ratification existed this path was
         unreachable; now approve is a real ledger outcome and a re-run of
@@ -745,21 +745,21 @@ class TestRatificationReject:
 
         shape = _shape(count=10, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
-            tmp_path, shape=shape
+            tmp_path, store, shape=shape
         )
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
 
-        summary = run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
+        summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
         assert summary.skipped_suppressed == 1
-        assert list_pending_dimension_proposals(wiki_root) == []
+        assert list_pending_dimension_proposals(store) == []
 
 
 # ---------------------------------------------------------------------------
@@ -772,7 +772,7 @@ class TestRatificationReject:
 
 class TestThreeExamplePairCap:
     def test_ledger_record_never_carries_more_than_three_example_pairs(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         # _shape()'s own example_pairs default is 2; verify the cap holds
         # even if a caller tries to pass more than 3 directly into the
@@ -782,10 +782,8 @@ class TestThreeExamplePairCap:
             threshold=5,
             example_pairs=("a+b", "c+d", "e+f", "g+h", "i+j"),
         )
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        run_dimension_proposal_drafting([shape], wiki_root=wiki_root)
-        pending = list_pending_dimension_proposals(wiki_root)
+        run_dimension_proposal_drafting([shape], store=store)
+        pending = list_pending_dimension_proposals(store)
         assert len(pending) == 1
         # The drafter forwards shape.example_pairs verbatim (it is the
         # signal-mining step's own job to cap it at 3) -- so a shape built
@@ -794,7 +792,7 @@ class TestThreeExamplePairCap:
         # cap this module does not itself enforce.
         assert len(pending[0]["example_pairs"]) == 5
 
-    def test_signal_mining_itself_caps_at_three(self, tmp_path: Path) -> None:
+    def test_signal_mining_itself_caps_at_three(self, tmp_path: Path, store) -> None:
         """The REAL cap: athenaeum.signal_mining.mine_underdetermined_shapes
         never emits more than 3 example pairs per shape -- this is what
         ratification actually ever sees in practice, over the real
@@ -807,7 +805,7 @@ class TestThreeExamplePairCap:
         from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         names = [f"page-{i}" for i in range(10)]
         for name in names:
             (wiki_root / f"{name}.md").write_text(
@@ -835,11 +833,11 @@ class TestThreeExamplePairCap:
                     at=f"2026-10-0{(i // 2) + 1}",
                     decided_by="comparator",
                 )
-                append_verdict(wiki_root, entry, lock=lock)
+                append_verdict(store, entry, lock=lock)
 
         config = {"librarian": {"signal_mining": {"threshold": 2, "window_days": 30}}}
         now = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)
-        shapes = mine_underdetermined_shapes(wiki_root, config=config, now=now)
+        shapes = mine_underdetermined_shapes(store, config=config, now=now)
         triggered = [s for s in shapes if s.triggered]
         assert triggered
         assert triggered[0].count == 5
@@ -848,7 +846,7 @@ class TestThreeExamplePairCap:
 
 class TestRatifiedDimensionReusesExistingFlip:
     def test_ratified_dimension_flips_backfill_to_enforced_unmodified(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """AC: a ratified dimension enters at state: backfill and follows
         the EXISTING backfill -> enforced flip unmodified -- one lifecycle,
@@ -857,15 +855,15 @@ class TestRatifiedDimensionReusesExistingFlip:
         from athenaeum.dimensions import LifecycleState, build_registry, maybe_flip_to_enforced
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
             raw_root,
             decision_id=decision_id,
             decision_type="dimension-proposal",
-            shown_fingerprint=_shown(wiki_root, "dimension-proposal", decision_id),
+            shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
 
         registry = build_registry(load_config(knowledge_root).get("dimensions"))
         dim = registry.get("jurisdiction")
@@ -878,11 +876,11 @@ class TestRatifiedDimensionReusesExistingFlip:
 
 
 class TestCLIRenameAndNameMisuse:
-    def test_cli_rename_registers_the_operator_chosen_name(self, tmp_path: Path) -> None:
+    def test_cli_rename_registers_the_operator_chosen_name(self, tmp_path: Path, store) -> None:
         from athenaeum.cli import main as cli_main
         from athenaeum.storage import load_config
 
-        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         rc = cli_main(
             [
                 "decisions",
@@ -896,23 +894,27 @@ class TestCLIRenameAndNameMisuse:
                 "--answer",
                 '{"verdict": "rename", "name": "geo-region"}',
                 "--shown-fingerprint",
-                _shown(wiki_root, "dimension-proposal", decision_id),
+                _shown(store, "dimension-proposal", decision_id),
             ]
         )
         assert rc == 0
         from athenaeum.decision_answers import apply_decision_answers
 
-        apply_decision_answers(wiki_root, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
         dims = load_config(knowledge_root).get("dimensions") or []
         assert dims[0]["name"] == "geo-region"
 
-    def test_approve_with_a_name_is_refused_as_schema_invalid(self, tmp_path: Path) -> None:
+    def test_approve_with_a_name_is_refused_as_schema_invalid(
+        self, tmp_path: Path, store
+    ) -> None:
         """The schema's own conditional forbids "name" alongside approve/
         reject -- a caller that supplies one anyway must be refused at the
         boundary, never silently ignored."""
         from athenaeum.cli import main as cli_main
 
-        knowledge_root, _wiki_root, _raw_root, decision_id = _drafted_knowledge_root(tmp_path)
+        knowledge_root, _wiki_root, _raw_root, decision_id = _drafted_knowledge_root(
+            tmp_path, store
+        )
         rc = cli_main(
             [
                 "decisions",

@@ -92,10 +92,8 @@ def _scan_corpus(
     ``wiki/`` does not exist — distinct from a real zero, which is a
     legitimate corpus reading.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     wiki_root = knowledge_dir / "wiki"
     if not local.probe(wiki_root).is_dir:
         return {
@@ -106,7 +104,7 @@ def _scan_corpus(
     total = 0
     empty_sources = 0
     pages = dir_view(wiki_root).pages
-    for path in discover_auto_pages(wiki_root):
+    for path in discover_auto_pages(res.store):
         try:
             raw = pages.read(path.name)
             text = raw.decode("utf-8") if raw is not None else None
@@ -160,7 +158,15 @@ def cmd_recovery_yield(args: argparse.Namespace) -> int:
         "verdict": evaluation.verdict,
         "updated": _load_updated(cache_dir),
     }
-    payload.update(_scan_corpus(knowledge_root))
+    # athenaeum#3919: the scan reads through the knowledge root's store. A read-only readout
+    # never opened one, so a storage configuration that will not open must not stop it:
+    # the path stands in and resolves as it did.
+    scan_store: storage.StoreArg = knowledge_root
+    try:
+        scan_store = storage.facade_for(knowledge_root, cfg)
+    except storage.StorageConfigError:
+        pass
+    payload.update(_scan_corpus(scan_store))
 
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0

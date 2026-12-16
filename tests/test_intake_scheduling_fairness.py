@@ -28,14 +28,18 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.intake import round_robin_by_source
 from athenaeum.librarian import _render_run_summary, run
 from athenaeum.models import RawFile
+from athenaeum.request_context import RequestContext
 from athenaeum.run_summary_log import (
     REASON_SKIPPED_DEADLINE,
     STALL_FIELD,
@@ -55,6 +59,27 @@ from athenaeum.run_summary_log import (
     starvation_streaks,
     starved_sources_in_record,
 )
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (the ``store`` fixture's
+    shape, for a test whose tree is not ``tmp_path``; athenaeum#3919)."""
+    opened: dict[Path, Any] = {}
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            if root not in opened:
+                opened[root] = storage.open_facade(
+                    {"storage": {"history": "none"}}, root, create=True
+                )
+            return opened[root]
+
+        yield _open
+        for facade in opened.values():
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _raw(source: str, name: str, content_reader) -> RawFile:
@@ -736,7 +761,8 @@ def _budget_counting_process_one(seen: list[str], wiki_root: Path):
 
 class TestEndToEndFairness:
     def test_a_later_source_receives_slots_despite_a_refilled_early_source(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         # AC2, verbatim: a large, alphabetically-early, continuously-refilled
         # source and a later source that must still receive slots. Before
@@ -755,9 +781,9 @@ class TestEndToEndFairness:
                 _recording_process_one(seen, root / "wiki"),
             )
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=store_at(root),
+                wiki_store=store_at(root),
+                store=store_at(root),
                 max_files=10,
                 max_api_calls=1000,
                 out_run_stats=stats,
@@ -775,7 +801,8 @@ class TestEndToEndFairness:
             _write_source(root, "aaa-early", 5, day_offset=2 + run_no)
 
     def test_caller_scoped_files_stay_pinned_at_the_head(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         # The athenaeum#900 guarantee must survive the round-robin: the caller's
         # own files compile FIRST, and fair scheduling applies only to the
@@ -802,9 +829,9 @@ class TestEndToEndFairness:
         monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=4,
             max_api_calls=100,
             entity_changed_paths={mine},
@@ -819,7 +846,8 @@ class TestEndToEndFairness:
 
 
     def test_a_starved_source_is_named_in_the_run_summary_after_k_runs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog,
+        store_at,
     ) -> None:
         # AC3 end-to-end, on the ONE starvation shape the scheduler cannot fix
         # by rotating: the athenaeum#900 caller-scoped pin. A compile whose
@@ -856,9 +884,9 @@ class TestEndToEndFairness:
             with caplog.at_level("INFO", logger="athenaeum.librarian"):
                 caplog.clear()
                 rc = run(
-                    raw_root=root / "raw",
-                    wiki_root=root / "wiki",
-                    knowledge_root=root,
+                    raw_store=store_at(root),
+                    wiki_store=store_at(root),
+                    store=store_at(root),
                     max_files=2,
                     max_api_calls=1000,
                     entity_changed_paths=set(mine),
@@ -918,7 +946,8 @@ class TestEndToEndFairness:
 
 class TestEndToEndProcessingStall:
     def test_a_mid_window_api_call_budget_trip_stalls_the_last_turn_source(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         # AC2, literally: interleave a window across THREE sources (so the
         # window is genuinely interleaved, not just two sources trivially
@@ -946,9 +975,9 @@ class TestEndToEndProcessingStall:
         stats: dict = {}
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=6,
             max_api_calls=2,
             out_run_stats=stats,
@@ -963,7 +992,8 @@ class TestEndToEndProcessingStall:
         assert stats["starved_sources"] == []
 
     def test_a_processed_source_is_never_named_stalled(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         # The direct negative of the above: alpha and beta each processed a
         # file this run, so neither may appear in `stalled_sources` even
@@ -985,9 +1015,9 @@ class TestEndToEndProcessingStall:
         stats: dict = {}
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=6,
             max_api_calls=2,
             out_run_stats=stats,
@@ -999,7 +1029,8 @@ class TestEndToEndProcessingStall:
 
 class TestBothChannelsInOneRun:
     def test_zero_slot_and_zero_processed_fire_together_without_conflation(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog,
+        store_at,
     ) -> None:
         # AC1: both starvation channels can trip in the SAME run --
         # `ccc` gets NO slots at all (the athenaeum#1291 case), `bbb` gets a
@@ -1023,9 +1054,9 @@ class TestBothChannelsInOneRun:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=store_at(root),
+                wiki_store=store_at(root),
+                store=store_at(root),
                 # A window narrower than the source count: only 2 of 3
                 # sources get ANY slot at all.
                 max_files=2,
@@ -1049,7 +1080,8 @@ class TestBothChannelsInOneRun:
 
 class TestStallStreakEndToEnd:
     def test_a_stalled_source_is_named_after_k_runs_and_resets(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog,
+        store_at,
     ) -> None:
         # AC3 end-to-end. A caller-scoped pin (exempt from round-robin AND
         # from priority-order aging, per athenaeum#900) always consumes the
@@ -1087,9 +1119,9 @@ class TestStallStreakEndToEnd:
             with caplog.at_level("INFO", logger="athenaeum.librarian"):
                 caplog.clear()
                 rc = run(
-                    raw_root=root / "raw",
-                    wiki_root=root / "wiki",
-                    knowledge_root=root,
+                    raw_store=store_at(root),
+                    wiki_store=store_at(root),
+                    store=store_at(root),
                     # 1 pinned + 2 round-robin slots for `backlog`.
                     max_files=3,
                     max_api_calls=1,
@@ -1140,9 +1172,9 @@ class TestStallStreakEndToEnd:
         )
         stats = {}
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=3,
             max_api_calls=1000,
             entity_changed_paths=set(mine),
@@ -1155,7 +1187,8 @@ class TestStallStreakEndToEnd:
 
 class TestTurnOrderAgesInStalledSource:
     def test_a_stalled_source_leads_the_very_next_runs_turn_order(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store_at,
     ) -> None:
         # Plan step 3: without this, the signal is diagnostic only. Two
         # sources, discovery order alphabetical (`aaa-normal` naturally
@@ -1180,9 +1213,9 @@ class TestTurnOrderAgesInStalledSource:
         )
         stats1: dict = {}
         rc1 = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=2,
             max_api_calls=1,
             out_run_stats=stats1,
@@ -1200,9 +1233,9 @@ class TestTurnOrderAgesInStalledSource:
         )
         stats2: dict = {}
         rc2 = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store_at(root),
+            wiki_store=store_at(root),
+            store=store_at(root),
             max_files=2,
             max_api_calls=1,
             out_run_stats=stats2,
@@ -1216,7 +1249,8 @@ class TestTurnOrderAgesInStalledSource:
 
 class TestStallSignalUnchangedOnHealthyRuns:
     def test_a_healthy_runs_summary_line_and_ledger_record_are_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog,
+        store_at,
     ) -> None:
         # Negative case: every file fits and every file is processed --
         # `stalled_sources` (and STALL_FIELD on the ledger record) must be
@@ -1240,9 +1274,9 @@ class TestStallSignalUnchangedOnHealthyRuns:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=store_at(root),
+                wiki_store=store_at(root),
+                store=store_at(root),
                 max_files=10,
                 max_api_calls=1000,
                 out_run_stats=stats,

@@ -52,6 +52,13 @@ class _Server:
         raise KeyboardInterrupt
 
 
+def _ks(root: Path) -> Any:
+    """The open store over the knowledge root, for ``status`` (it reads its own config)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
 @pytest.fixture
 def knowledge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "knowledge"
@@ -492,6 +499,6 @@ class TestStatusShowsTheChoice:
     )
     def test_status_line(self, knowledge: Path, yaml_text: str, line: str) -> None:
         _write(knowledge, yaml_text)
-        info = status(knowledge)
+        info = status(_ks(knowledge))
         assert info["contact_details"].startswith(line)
         assert f"Contact details:      {line}" in format_status(info)

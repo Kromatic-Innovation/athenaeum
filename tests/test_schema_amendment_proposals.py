@@ -108,9 +108,9 @@ class TestProposalItemId:
 
 
 class TestRecordSchemaMisfit:
-    def test_first_misfit_creates_one_proposal_with_count_one(self, tmp_path: Path) -> None:
+    def test_first_misfit_creates_one_proposal_with_count_one(self, store) -> None:
         record = record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
@@ -123,131 +123,129 @@ class TestRecordSchemaMisfit:
         assert record["affected_uids"] == ["person-a"]
 
     def test_repeated_misfit_of_the_same_shape_adds_to_the_existing_proposal(
-        self, tmp_path: Path
+        self, store
     ) -> None:
         """AC: repeated misfits of the same shape ADD to the existing proposal
         instead of creating new ones."""
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment="add a deal entity type",
         )
         second = record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-b",
             proposed_amendment="add a deal entity type",
         )
-        pending = list_pending_schema_amendment_proposals(tmp_path)
+        pending = list_pending_schema_amendment_proposals(store)
         assert len(pending) == 1, "one shape -> one proposal, never two"
         assert pending[0]["id"] == second["id"]
         assert pending[0]["affected_page_count"] == 2
         assert sorted(pending[0]["affected_uids"]) == ["person-a", "person-b"]
 
-    def test_same_page_recorded_twice_does_not_inflate_the_count(self, tmp_path: Path) -> None:
+    def test_same_page_recorded_twice_does_not_inflate_the_count(self, store) -> None:
         """Idempotent per (shape, uid): the SAME page misfiring twice (e.g. two
         colliding fields in the same group on one raw) counts as one page."""
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment="add a deal entity type",
         )
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment="add a deal entity type",
         )
-        pending = list_pending_schema_amendment_proposals(tmp_path)
+        pending = list_pending_schema_amendment_proposals(store)
         assert len(pending) == 1
         assert pending[0]["affected_page_count"] == 1
 
-    def test_different_shapes_never_collapse_into_one_proposal(self, tmp_path: Path) -> None:
+    def test_different_shapes_never_collapse_into_one_proposal(self, store) -> None:
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment="add a deal entity type",
         )
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="company",
             field_group="deal",
             uid="company-a",
             proposed_amendment="add a deal entity type",
         )
-        pending = list_pending_schema_amendment_proposals(tmp_path)
+        pending = list_pending_schema_amendment_proposals(store)
         assert len(pending) == 2
         shapes = {(r["page_type"], r["field_group"]) for r in pending}
         assert shapes == {("person", "deal"), ("company", "deal")}
 
-    def test_ledger_is_append_only_jsonl(self, tmp_path: Path) -> None:
+    def test_ledger_is_append_only_jsonl(self, store) -> None:
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment="add a deal entity type",
         )
         record_schema_misfit(
-            tmp_path,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-b",
             proposed_amendment="add a deal entity type",
         )
-        ledger_path = default_schema_amendment_proposals_ledger_path(tmp_path)
+        ledger_path = default_schema_amendment_proposals_ledger_path(store)
         assert ledger_path.exists()
         lines = [ln for ln in ledger_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert len(lines) == 2, "each occurrence appends a line; nothing rewritten in place"
-        records = read_schema_amendment_proposals_ledger(tmp_path)
+        records = read_schema_amendment_proposals_ledger(store)
         assert len(records) == 2
 
 
 class TestRecordFieldGroupMisfits:
     def test_two_fields_of_the_same_group_on_one_raw_record_the_page_once(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, store
     ) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         (wiki / f"{PERSON_UID}.md").write_text(PERSON_PAGE, encoding="utf-8")
         raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
         out = tier0_structured_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             PERSON_TYPES,
             config=FIELD_GROUP_CONFIG,
         )
         assert out is not None and out.status == "refused"
         assert len(out.field_group_misfits) == 2  # both crm_deal_* fields collided
 
-        record_field_group_misfits(out.field_group_misfits, wiki_root=wiki, uid=out.uid)
+        record_field_group_misfits(out.field_group_misfits, store=store, uid=out.uid)
 
-        pending = list_pending_schema_amendment_proposals(wiki)
+        pending = list_pending_schema_amendment_proposals(store)
         assert len(pending) == 1
         assert pending[0]["affected_page_count"] == 1
 
 
 class TestListPendingDecisions:
-    def test_proposal_appears_in_list_pending_decisions(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_proposal_appears_in_list_pending_decisions(self, store) -> None:
         record_schema_misfit(
-            wiki_root,
+            store,
             page_type="person",
             field_group="deal",
             uid="person-a",
             proposed_amendment=default_schema_amendment_text("person", "deal"),
         )
-        items = list_pending_decisions(wiki_root)
+        items = list_pending_decisions(store)
         schema_items = [i for i in items if i["type"] == "schema-amendment-proposal"]
         assert len(schema_items) == 1
         assert schema_items[0]["payload"]["page_type"] == "person"
@@ -274,23 +272,21 @@ class TestListPendingDecisions:
 
 
 class TestHumanAdoptionOnly:
-    def test_an_unresolved_proposal_changes_no_configuration(self, tmp_path: Path) -> None:
+    def test_an_unresolved_proposal_changes_no_configuration(self, store) -> None:
         """AC: nothing changes the deployment's schema configuration
         automatically -- a proposal is adopted only by a human resolution."""
         config_before = dict(FIELD_GROUP_CONFIG)
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
 
         for i in range(3):
             record_schema_misfit(
-                wiki_root,
+                store,
                 page_type="person",
                 field_group="deal",
                 uid=f"person-{i}",
                 proposed_amendment=default_schema_amendment_text("person", "deal"),
             )
 
-        pending = list_pending_schema_amendment_proposals(wiki_root)
+        pending = list_pending_schema_amendment_proposals(store)
         assert pending[0]["affected_page_count"] == 3
 
         # The config dict passed around by every caller is untouched -- this

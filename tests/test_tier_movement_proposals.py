@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from athenaeum.tier_movement_proposals import (
     _RETIRED_TIER_TOKENS,
     PROPOSED_ACTION_ADVISORY_REVIEW,
@@ -64,21 +62,17 @@ class TestDraft:
 
 
 class TestRunDrafting:
-    def test_disabled_by_default_does_no_io(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_disabled_by_default_does_no_io(self, store) -> None:
         summary = run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root,
+            store=store,
             config=None,
             usages={"claim-1": _usage()},
         )
         assert summary.candidates_seen == 0
         assert summary.proposed == 0
-        assert not default_tier_movement_proposals_ledger_path(wiki_root).exists()
+        assert not default_tier_movement_proposals_ledger_path(store).exists()
 
-    def test_enabled_drafts_and_ledgers_crossing_claims(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_enabled_drafts_and_ledgers_crossing_claims(self, store) -> None:
         config = {
             "librarian": {
                 "tier_movement_proposals_enabled": True,
@@ -92,74 +86,67 @@ class TestRunDrafting:
             "rarely-pushed": _usage("rarely-pushed", pushed=2, referenced=0),
         }
         summary = run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root, config=config, usages=usages
+            store=store, config=config, usages=usages
         )
         assert summary.candidates_seen == 3
         assert summary.proposed == 1
         assert summary.skipped_below_threshold == 2
         assert [d.claim_id for d in summary.drafts] == ["low-value"]
 
-        pending = list_pending_tier_movement_proposals(wiki_root)
+        pending = list_pending_tier_movement_proposals(store)
         assert len(pending) == 1
         assert pending[0]["claim_id"] == "low-value"
 
-    def test_idempotent_on_second_pass(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_idempotent_on_second_pass(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
         usages = {"low-value": _usage("low-value", pushed=10, referenced=0)}
-        run_tier_movement_proposal_drafting(wiki_root=wiki_root, config=config, usages=usages)
+        run_tier_movement_proposal_drafting(store=store, config=config, usages=usages)
         summary2 = run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root, config=config, usages=usages
+            store=store, config=config, usages=usages
         )
         assert summary2.proposed == 0
         assert summary2.skipped_pending == 1
-        assert len(list_pending_tier_movement_proposals(wiki_root)) == 1
+        assert len(list_pending_tier_movement_proposals(store)) == 1
 
-    def test_rejected_proposal_stays_suppressed(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_rejected_proposal_stays_suppressed(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
         usage = _usage("low-value", pushed=10, referenced=0)
         usages = {"low-value": usage}
-        run_tier_movement_proposal_drafting(wiki_root=wiki_root, config=config, usages=usages)
+        run_tier_movement_proposal_drafting(store=store, config=config, usages=usages)
         item_id = proposal_item_id(usage, window_days=30)
 
-        ledger_path = default_tier_movement_proposals_ledger_path(wiki_root)
+        ledger_path = default_tier_movement_proposals_ledger_path(store)
         import json
 
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"v": 1, "kind": REJECT_KIND, "id": item_id}) + "\n")
 
         summary2 = run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root, config=config, usages=usages
+            store=store, config=config, usages=usages
         )
         assert summary2.proposed == 0
         assert summary2.skipped_suppressed == 1
-        assert list_pending_tier_movement_proposals(wiki_root) == []
+        assert list_pending_tier_movement_proposals(store) == []
 
-    def test_dry_run_computes_but_does_not_ledger(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+    def test_dry_run_computes_but_does_not_ledger(self, store) -> None:
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
         usages = {"low-value": _usage("low-value", pushed=10, referenced=0)}
         summary = run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root, config=config, usages=usages, dry_run=True
+            store=store, config=config, usages=usages, dry_run=True
         )
         assert summary.proposed == 0
         assert len(summary.drafts) == 1
-        assert not default_tier_movement_proposals_ledger_path(wiki_root).exists()
+        assert not default_tier_movement_proposals_ledger_path(store).exists()
 
 
 class TestLedgerTolerance:
-    def test_read_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        ledger_path = default_tier_movement_proposals_ledger_path(wiki_root)
+    def test_read_tolerates_torn_trailing_line(self, store) -> None:
+        ledger_path = default_tier_movement_proposals_ledger_path(store)
+        ledger_path.parent.mkdir(exist_ok=True)
         ledger_path.write_text(
             '{"v": 1, "kind": "proposal", "id": "a"}\n{"v": 1, "kind": "pro', encoding="utf-8"
         )
-        records = read_tier_movement_proposals_ledger(wiki_root)
+        records = read_tier_movement_proposals_ledger(store)
         assert len(records) == 1
         assert records[0]["id"] == "a"
 
@@ -186,34 +173,30 @@ class TestQueueVisibility:
         assert "low-value" in item["summary"]
         assert item["payload"]["claim_id"] == "low-value"
 
-    def test_proposal_reaches_list_pending_decisions(self, tmp_path: Path) -> None:
+    def test_proposal_reaches_list_pending_decisions(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
         run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root,
+            store=store,
             config=config,
             usages={"low-value": _usage("low-value", pushed=10, referenced=0)},
         )
 
-        items = list_pending_decisions(wiki_root)
+        items = list_pending_decisions(store)
         tm_items = [i for i in items if i["type"] == "tier-movement-proposal"]
         assert len(tm_items) == 1
         assert tm_items[0]["payload"]["claim_id"] == "low-value"
 
-    def test_restricted_caller_never_sees_tier_movement_items(self, tmp_path: Path) -> None:
+    def test_restricted_caller_never_sees_tier_movement_items(self, store) -> None:
         from athenaeum.decisions import list_pending_decisions
 
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         config = {"librarian": {"tier_movement_proposals_enabled": True}}
         run_tier_movement_proposal_drafting(
-            wiki_root=wiki_root,
+            store=store,
             config=config,
             usages={"low-value": _usage("low-value", pushed=10, referenced=0)},
         )
 
-        items = list_pending_decisions(wiki_root, caller_audience=set())
+        items = list_pending_decisions(store, caller_audience=set())
         assert not [i for i in items if i["type"] == "tier-movement-proposal"]

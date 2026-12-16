@@ -473,7 +473,7 @@ class TestFindDuplicateViaName:
 
 class TestFindDuplicatesInWiki:
     def test_scans_wiki_and_flags_duplicates_only(
-        self, tmp_path: Path, manifest: AuthorityManifest
+        self, tmp_path: Path, manifest: AuthorityManifest, store
     ) -> None:
         wiki_root = tmp_path / "wiki"
         _write_page(
@@ -484,13 +484,13 @@ class TestFindDuplicatesInWiki:
         )
         _write_page(wiki_root, "unique.md", topics=["something-else"], body="Fine.")
 
-        matches = find_duplicates_in_wiki(wiki_root, manifest)
+        matches = find_duplicates_in_wiki(store, manifest)
         names = {m.page_path.name for m in matches}
         assert names == {"dup.md"}
         assert matches[0].source.slug == "skill-dijkstra"
 
     def test_already_converted_stub_is_skipped(
-        self, tmp_path: Path, manifest: AuthorityManifest
+        self, tmp_path: Path, manifest: AuthorityManifest, store
     ) -> None:
         wiki_root = tmp_path / "wiki"
         _write_page(
@@ -500,16 +500,16 @@ class TestFindDuplicatesInWiki:
             pointer_stub=True,
             body="pointer line",
         )
-        matches = find_duplicates_in_wiki(wiki_root, manifest)
+        matches = find_duplicates_in_wiki(store, manifest)
         assert matches == []
 
     def test_missing_wiki_root_returns_empty(
-        self, tmp_path: Path, manifest: AuthorityManifest
+        self, tmp_path: Path, manifest: AuthorityManifest, store
     ) -> None:
-        assert find_duplicates_in_wiki(tmp_path / "nope", manifest) == []
+        assert find_duplicates_in_wiki(store, manifest) == []
 
     def test_reproduction_scan_flags_persona_not_entity(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         # athenaeum#488 reproduction, both directions in one corpus scan:
         # - the persona summary (name "Spartacus persona") IS flagged (AC1)
@@ -531,7 +531,7 @@ class TestFindDuplicatesInWiki:
             body="20KB of accumulated session history that duplicates nothing "
             "in SKILL.md. " * 200,
         )
-        matches = find_duplicates_in_wiki(wiki_root, spartacus)
+        matches = find_duplicates_in_wiki(store, spartacus)
         names = {m.page_path.name for m in matches}
         assert names == {"47400778-spartacus-persona.md"}
         # AC4: the match names the source slug and the reason (matched topic).
@@ -636,7 +636,7 @@ class TestIsPointerStub:
 
 class TestStubExcludedFromMergeProposals:
     def test_pointer_stub_excluded_from_dedupe_candidates(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, store
     ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
@@ -649,7 +649,7 @@ class TestStubExcludedFromMergeProposals:
             body="Stub title — see some/path (authoritative: some-slug)",
         )
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        candidates = discover_wiki_dedupe_candidates(store, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 

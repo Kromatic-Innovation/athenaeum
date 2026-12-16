@@ -89,92 +89,94 @@ class TestAutoMemoryTypeFromFrontmatter:
 
 
 class TestFrontmatterTypeFallback:
-    def test_kebab_slug_file_is_discovered(self, tmp_path: Path, content_reader) -> None:
+    def test_kebab_slug_file_is_discovered(self, tmp_path: Path, content_reader, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/absence-is-not-success.md", MEMORY_DOC)
-        found = discover_auto_memory_files(tmp_path, None, reader=content_reader)
+        found = discover_auto_memory_files(store, None, reader=content_reader)
         assert [f.path.name for f in found] == ["absence-is-not-success.md"]
         assert found[0].memory_type == "feedback"
 
-    def test_conforming_filename_still_wins(self, tmp_path: Path, content_reader) -> None:
+    def test_conforming_filename_still_wins(self, tmp_path: Path, content_reader, store) -> None:
         # The filename prefix remains authoritative when present, even if the
         # frontmatter disagrees -- this fix widens WHERE the type may be
         # declared, it does not change precedence.
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/project_thing.md", _doc("feedback"))
-        found = discover_auto_memory_files(tmp_path, None, reader=content_reader)
+        found = discover_auto_memory_files(store, None, reader=content_reader)
         assert [f.memory_type for f in found] == ["project"]
 
-    def test_untyped_file_still_skipped(self, tmp_path: Path, content_reader) -> None:
+    def test_untyped_file_still_skipped(self, tmp_path: Path, content_reader, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/no-frontmatter.md", "just prose\n")
-        assert discover_auto_memory_files(tmp_path, None, reader=content_reader) == []
+        assert discover_auto_memory_files(store, None, reader=content_reader) == []
 
-    def test_entity_schema_file_still_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_entity_schema_file_still_falls_through(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         # <timestamp>-<uuid8>.md in a scope dir belongs to the entity tier.
         # It must not be claimed as auto-memory even if it declares a type.
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/20260810T120000Z-abcdef01.md", _doc("project"))
-        assert discover_auto_memory_files(tmp_path, None, reader=content_reader) == []
+        assert discover_auto_memory_files(store, None, reader=content_reader) == []
 
-    def test_audit_no_longer_flags_a_now_claimed_file(self, tmp_path: Path) -> None:
+    def test_audit_no_longer_flags_a_now_claimed_file(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/absence-is-not-success.md", MEMORY_DOC)
-        assert find_unclaimed_raw_files(raw, tmp_path) == []
+        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-    def test_audit_still_flags_an_untyped_file(self, tmp_path: Path) -> None:
+    def test_audit_still_flags_an_untyped_file(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/mystery.md", "no frontmatter here\n")
-        found = find_unclaimed_raw_files(raw, tmp_path)
+        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert [f.reason for f in found] == [REASON_MISSING_NAMING_CONVENTION]
         assert found[0].group_key == "auto-memory/repo-a"
 
 
 class TestOneLevelDescentNotFlagged:
-    def test_md_in_source_subdir_is_claimed(self, tmp_path: Path) -> None:
+    def test_md_in_source_subdir_is_claimed(self, tmp_path: Path, store) -> None:
         # The live-store shape: raw/drive/kromatic-intake/<uid>-<slug>.md
         raw = tmp_path / "raw"
         _write(raw, "drive/kromatic-intake/8d69fdc7-afce.md", "---\n---\nbody\n")
-        assert find_unclaimed_raw_files(raw, tmp_path) == []
+        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-    def test_jsonl_in_source_subdir_is_claimed(self, tmp_path: Path) -> None:
+    def test_jsonl_in_source_subdir_is_claimed(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/rows.jsonl", '{"a": 1}\n')
-        assert find_unclaimed_raw_files(raw, tmp_path) == []
+        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-    def test_wrong_extension_in_source_subdir_still_flagged(self, tmp_path: Path) -> None:
+    def test_wrong_extension_in_source_subdir_still_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/export.csv", "a,b\n")
-        found = find_unclaimed_raw_files(raw, tmp_path)
+        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert [f.reason for f in found] == [REASON_UNMATCHED_EXTENSION]
         assert found[0].group_key == "drive/oep-intake"
 
-    def test_two_levels_deep_still_unrecognised(self, tmp_path: Path) -> None:
+    def test_two_levels_deep_still_unrecognised(self, tmp_path: Path, store) -> None:
         # discover_raw_files descends EXACTLY one level, never deeper.
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/nested/deep.md", "---\n---\nbody\n")
-        found = find_unclaimed_raw_files(raw, tmp_path)
+        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert [f.reason for f in found] == [REASON_UNRECOGNISED_SHAPE]
 
 
 class TestLibrarianOwnFilesNotFlagged:
-    def test_cluster_sidecar_at_raw_root_ignored(self, tmp_path: Path) -> None:
+    def test_cluster_sidecar_at_raw_root_ignored(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "_librarian-clusters-20260825T162443Z.jsonl", '{"c": 1}\n')
         _write(raw, "_librarian-clusters.jsonl", '{"c": 1}\n')
-        assert find_unclaimed_raw_files(raw, tmp_path) == []
+        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-    def test_ds_store_ignored_anywhere(self, tmp_path: Path) -> None:
+    def test_ds_store_ignored_anywhere(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, ".DS_Store", "\x00")
         _write(raw, "mural/.DS_Store", "\x00")
-        assert find_unclaimed_raw_files(raw, tmp_path) == []
+        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
 
-    def test_ordinary_loose_file_at_raw_root_still_flagged(self, tmp_path: Path) -> None:
+    def test_ordinary_loose_file_at_raw_root_still_flagged(self, tmp_path: Path, store) -> None:
         # Only leading-underscore names are the librarian's own; a genuine
         # stray must still raise.
         raw = tmp_path / "raw"
         _write(raw, "stray-note.md", "body\n")
-        found = find_unclaimed_raw_files(raw, tmp_path)
+        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert [f.reason for f in found] == [REASON_UNRECOGNISED_SHAPE]
         assert found[0].group_key == "(raw root)"

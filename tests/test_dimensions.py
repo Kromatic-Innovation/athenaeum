@@ -943,7 +943,7 @@ class TestMaybeFlipToEnforced:
         assert marked == 0
 
     def test_crossing_threshold_flips_and_stale_marks_end_to_end(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         from athenaeum.verdicts import mark_pairs_stale, select_stale_for_dimension_change
 
@@ -953,8 +953,6 @@ class TestMaybeFlipToEnforced:
             state=LifecycleState.BACKFILL,
             coverage_threshold=0.8,
         )
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
         lock = RunLock(tmp_path)
         entry = _entry("alpha", "beta")
 
@@ -962,14 +960,14 @@ class TestMaybeFlipToEnforced:
             reasons = select_stale_for_dimension_change(
                 [entry], d.name, changed_ids={"alpha"}
             )
-            return mark_pairs_stale(wiki_root, reasons, lock=lock) if reasons else 0
+            return mark_pairs_stale(store, reasons, lock=lock) if reasons else 0
 
         with lock:
-            append_verdict(wiki_root, entry, lock=lock)
+            append_verdict(store, entry, lock=lock)
             flipped, marked = maybe_flip_to_enforced(dim, coverage=0.95, on_flip=on_flip)
         assert flipped.state == LifecycleState.ENFORCED
         assert marked == 1
-        found = lookup_pair(wiki_root, entry.pair)
+        found = lookup_pair(store, entry.pair)
         assert found.stale is True
         assert "engagement" in found.stale_reason
 

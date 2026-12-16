@@ -509,7 +509,6 @@ intake,check_raw_retention,legacy_path,1
 intake,check_raw_retention,param:raw_root,1
 intake,discover_auto_memory_files,legacy_path,1
 intake,discover_auto_memory_files,param:knowledge_root,1
-intake,discover_raw_backlog_bytes,legacy_path,1
 intake,discover_raw_backlog_bytes,param:raw_root,1
 intake,discover_raw_files,legacy_path,1
 intake,discover_raw_files,param:raw_root,1
@@ -524,9 +523,7 @@ intake,tier0_passthrough,param:wiki_root,1
 intake_check,check_paths,param:knowledge_root,1
 intake_check,load_vocabulary,legacy_path,1
 intake_check,load_vocabulary,param:knowledge_root,1
-intake_destination,destination_for_entity,legacy_path,1
 intake_destination,destination_for_entity,param:knowledge_root,1
-intake_destination,destination_for_new_entity,legacy_path,1
 intake_destination,destination_for_new_entity,param:knowledge_root,1
 intake_destination,resolve_destination,legacy_path,1
 intake_destination,resolve_destination,param:knowledge_root,1
@@ -1346,13 +1343,10 @@ subject_population,discover_raw_member_candidates,legacy_path,1
 subject_population,discover_raw_member_candidates,param:knowledge_root,1
 subject_population,run_subject_population,legacy_path,1
 subject_population,run_subject_population,param:wiki_root,1
-sync_filing_checks,file_findings,legacy_path,1
 sync_filing_checks,file_findings,param:knowledge_root,1
 sync_filing_checks,run_after_push,param:knowledge_root,1
-sync_integrate,_answer_held_decision,legacy_path,1
 sync_integrate,answer_held_decision,legacy_path,1
 sync_integrate,answer_held_decision,param:knowledge_root,1
-sync_integrate,make_held_filer,legacy_path,1
 sync_integrate,make_held_filer,param:knowledge_root,1
 sync_integrate,plan_repo_syncs,legacy_path,1
 sync_integrate,plan_repo_syncs,param:knowledge_root,1

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from athenaeum import librarian, store_rights
+from athenaeum import librarian, storage, store_rights
 from athenaeum.librarian import run
 
 ISS = "https://git.example.net"
@@ -43,7 +43,8 @@ def _root(tmp_path: Path, declaration: str | None) -> Path:
 
 
 def _run(root: Path) -> int:
-    return run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root, merge_only=True)
+    store = storage.facade_for(root)
+    return run(store, store, store, merge_only=True)
 
 
 def _tree(root: Path) -> list[str]:

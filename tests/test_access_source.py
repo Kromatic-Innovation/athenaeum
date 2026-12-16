@@ -17,7 +17,7 @@ from athenaeum.intake import persist_recovered_origin_session_id
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import parse_frontmatter
 from athenaeum.request_context import RequestContext, acting_as
-from athenaeum.storage import Key, Ref, RunLock
+from athenaeum.storage import Key, Ref, RunLock, facade_for
 from athenaeum.storage.authz import NoStamper
 from athenaeum.storage.facade import open_store
 from tests.storage.facade_support import _store_locations, facade  # noqa: F401
@@ -36,6 +36,12 @@ def label_of(data: bytes, name: str = "a.md") -> dict[str, Any]:
     found = source.read_label(data.decode(), jsonl=name.endswith(".jsonl"))
     assert found is not None, data
     return found
+
+
+def _open_kb(kb: Path) -> Any:
+    """The store over the knowledge root *kb*, opened in the caller's context (so under
+    ``authorizing()`` when the caller is inside it, as an entry point opens one)."""
+    return open_store({"storage": {"history": "none"}}, kb, create=True)
 
 
 def open_stamped(tmp_path: Path, config: dict | None = None, **kw: Any) -> Any:
@@ -77,9 +83,7 @@ def test_a_remember_write_through_the_facade_carries_the_label(tmp_path: Path) -
     kb = tmp_path / "kb"
     (kb / "raw").mkdir(parents=True)
     with acting_as(access.context.stdio("Test Client")), access.authorizing():
-        reply = remember_write(
-            kb / "raw", "A fact.\n", "sessions", sources="user-stated:test", knowledge_root=kb
-        )
+        reply = remember_write(_open_kb(kb), "A fact.\n", "sessions", sources="user-stated:test")
     written = Path(reply.splitlines()[0].removeprefix("Saved to "))
     label = label_of(written.read_bytes())
     assert CORE_KEYS <= set(label)
@@ -108,14 +112,13 @@ def test_single_user_remember_differs_from_today_only_by_the_block(
         (kb / "raw").mkdir(parents=True)
         kwargs: dict[str, Any] = dict(
             sources={"_source": "user-stated:t", "_model": "m-1", "_on_behalf_of": "pat"},
-            knowledge_root=kb,
             stamp_env_provenance=False,
         )
         if mode == "stamped":
             with acting_as(access.context.cli()), access.authorizing():
-                reply = remember_write(kb / "raw", body, "s", **kwargs)
+                reply = remember_write(_open_kb(kb), body, "s", **kwargs)
         else:
-            reply = remember_write(kb / "raw", body, "s", **kwargs)
+            reply = remember_write(_open_kb(kb), body, "s", **kwargs)
         outputs[mode] = Path(reply.splitlines()[0].removeprefix("Saved to ")).read_text()
     stripped, had = source.strip_label(outputs["stamped"])
     assert had and stripped == outputs["today"]
@@ -141,9 +144,7 @@ def test_a_caller_block_is_dropped_and_reported_by_remember(
     (kb / "raw").mkdir(parents=True)
     with acting_as(access.context.stdio("Client")), access.authorizing():
         with caplog.at_level("WARNING"):
-            reply = remember_write(
-                kb / "raw", FORGED, "s", sources="user-stated:t", knowledge_root=kb
-            )
+            reply = remember_write(_open_kb(kb), FORGED, "s", sources="user-stated:t")
     assert "Note: The note's own `athenaeum_source:` was dropped" in reply
     assert "dropped a caller-supplied athenaeum_source" in caplog.text
     written = Path(reply.splitlines()[0].removeprefix("Saved to ")).read_text()
@@ -237,9 +238,7 @@ def test_no_routine_rewrites_the_core(tmp_path: Path, content_reader: Any) -> No
     kb = tmp_path / "kb"
     (kb / "raw").mkdir(parents=True)
     with acting_as(access.context.stdio("Client")), access.authorizing():
-        reply = remember_write(
-            kb / "raw", "A fact.\n", "sessions", sources="user-stated:t", knowledge_root=kb
-        )
+        reply = remember_write(_open_kb(kb), "A fact.\n", "sessions", sources="user-stated:t")
     path = Path(reply.splitlines()[0].removeprefix("Saved to "))
     before = core_of(path.read_bytes())
 
@@ -251,7 +250,7 @@ def test_no_routine_rewrites_the_core(tmp_path: Path, content_reader: Any) -> No
     assert updated is not None
     path.write_text(updated)
 
-    files = discover_raw_files(kb / "raw", None, reader=content_reader)
+    files = discover_raw_files(_open_kb(kb), None, reader=content_reader)
     assert [f.path for f in files] == [path]
     after = core_of(path.read_bytes())
     assert after == before
@@ -515,10 +514,8 @@ def test_the_correction_batch_writer_stamps_its_batch(tmp_path: Path) -> None:
     from athenaeum.rules import write_correction_batch
 
     with acting_as(access.context.scheduled()):
-        open_stamped(tmp_path)
-        path = write_correction_batch(
-            raw_root=tmp_path / "knowledge" / "raw", source="rules", submitter="t", records=[]
-        )
+        store = open_stamped(tmp_path)
+        path = write_correction_batch(store=store, source="rules", submitter="t", records=[])
     text = path.read_text()
     assert source.verify_label(text, jsonl=True)
     assert label_of(text.encode(), path.name)["submitter"] == "service:librarian"
@@ -534,8 +531,8 @@ def test_the_import_memory_stager_stamps_a_staged_copy(tmp_path: Path) -> None:
     note.write_text("content of topic\n")
     project = discover_project_memories(root)[0]
     with acting_as(access.context.cli()):
-        open_stamped(tmp_path)
-        staged = _stage_file(tmp_path / "knowledge", project, project.files[0])
+        store = open_stamped(tmp_path)
+        staged = _stage_file(store, project, project.files[0])
     assert source.strip_label(staged.read_text()) == ("content of topic\n", True)
     assert note.read_text() == "content of topic\n"  # the user's own note is not touched
 
@@ -663,7 +660,8 @@ def test_a_librarian_compile_run_leaves_every_raw_core_byte_identical(
     before = core_of(stamped)
 
     with acting_as(access.context.scheduled()), access.authorizing():
-        assert run(raw_root=kb / "raw", wiki_root=kb / "wiki", knowledge_root=kb) == 0
+        kb_store = facade_for(kb)  # as the entry point opens it: under authorizing()
+        assert run(kb_store, kb_store, kb_store) == 0
 
     assert list((kb / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md")), "the run compiled the item"
     assert core_of(item.read_bytes()) == before  # still there, label untouched

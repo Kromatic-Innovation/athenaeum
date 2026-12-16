@@ -150,6 +150,8 @@ def find_unclaimed_raw_files(
     raw_root: Path,
     knowledge_root: Path,
     config: dict[str, Any] | None = None,
+    *,
+    store: storage.StoreArg | None = None,
 ) -> list[UnclaimedFile]:
     """Return every raw-intake file neither discovery path would claim.
 
@@ -165,6 +167,10 @@ def find_unclaimed_raw_files(
     reimplements the narrow, stable CLAIM predicate each function's glob
     itself applies (extension + naming-convention shape), which is exactly
     the layer this audit exists to backstop.
+
+    *store*, when given, is the open store the knowledge root belongs to: the
+    compiled-exempt manifest is read through it instead of through the
+    ``knowledge_root`` path (which is still what locates the raw tree).
     """
     raw_view = storage.dir_view(raw_root)
     if not raw_view.present():
@@ -173,7 +179,7 @@ def find_unclaimed_raw_files(
         config = load_config(knowledge_root)
 
     non_intake = resolve_non_intake_sources(config)
-    exempt_refs = load_exempt(knowledge_root)
+    exempt_refs = load_exempt(store if store is not None else knowledge_root)
     indexed_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(knowledge_root, config=config)
     }
@@ -314,6 +320,7 @@ def discover_unclaimed_shape_rule_candidates(
     config: dict[str, Any] | None = None,
     *,
     reader: ContentReader,
+    store: storage.StoreArg | None = None,
 ) -> list[RawFile]:
     """Wrap :func:`find_unclaimed_raw_files` as :class:`RawFile` candidates
     for the shape-rule phase (issue athenaeum#1133).
@@ -356,7 +363,7 @@ def discover_unclaimed_shape_rule_candidates(
     predicate those two functions apply, so its output is already disjoint
     from theirs by construction (see that function's own docstring).
     """
-    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config)
+    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config, store=store)
     if config is None:
         config = load_config(knowledge_root)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
@@ -580,6 +587,7 @@ def run_intake_audit(
     config: dict[str, Any] | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    store: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Find + raise in one call -- the entry point ``librarian.run`` uses.
 
@@ -587,7 +595,7 @@ def run_intake_audit(
     but never writes to ``_pending_questions.md`` (mirrors every other
     deterministic phase's dry-run contract).
     """
-    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config)
+    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config, store=store)
     if dry_run:
         groups = {(u.reason, u.group_key) for u in unclaimed}
         return {

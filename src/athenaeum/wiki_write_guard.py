@@ -84,6 +84,16 @@ TYPE_REJECTED_DIR_NAME = "_type_rejected"
 TYPE_REJECTED_LEDGER_NAME = "_type_rejected.jsonl"
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def resolve_admitted_wiki_types(
     store: storage.StoreArg | None = None,
     *,
@@ -95,11 +105,9 @@ def resolve_admitted_wiki_types(
     docstring for why the union (not either set alone) is the correct
     boundary-guard admission rule.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
-    return declared_entity_classes(wiki_dir) | KNOWN_TYPES
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    return declared_entity_classes(_wiki_arg(res, wiki_dir)) | KNOWN_TYPES
 
 
 def guard_entity_write_type(
@@ -132,12 +140,10 @@ def guard_entity_write_type(
     overwrites its own prior parked copy — nothing else can collide with
     it), so there is no data-loss risk here even on a repeated run.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     etype = str(meta.get("type", "") or "").strip()
-    admitted = resolve_admitted_wiki_types(wiki_dir)
+    admitted = resolve_admitted_wiki_types(_wiki_arg(res, wiki_dir))
     if etype in admitted:
         return True
 
