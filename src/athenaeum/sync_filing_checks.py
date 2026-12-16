@@ -193,7 +193,7 @@ def file_findings(
     """
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     _file_findings(
-        storage.legacy_path(res, "knowledge_root"),
+        res.store,
         store_id,
         findings,
         result,

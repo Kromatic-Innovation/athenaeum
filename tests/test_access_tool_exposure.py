@@ -58,13 +58,19 @@ def corpus(tmp_path: Path) -> Path:
     return tmp_path / "knowledge"
 
 
+def _corpus_store(corpus: Path) -> Any:
+    """The open store over the knowledge root."""
+    from athenaeum import storage
+
+    return storage.facade_for(corpus, SINGLE_USER)
+
+
 def _names(corpus: Path, config: dict[str, Any], **kwargs: Any) -> set[str]:
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        _corpus_store(corpus),
         cache_dir=corpus.parent / "cache",
         config=config,
         **kwargs,
@@ -239,8 +245,7 @@ def _call_on(
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        _corpus_store(corpus),
         cache_dir=corpus.parent / "cache",
         config=config,
         **server_args,

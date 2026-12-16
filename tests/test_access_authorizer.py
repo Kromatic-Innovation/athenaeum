@@ -29,7 +29,7 @@ from athenaeum.storage.authz import (
     current_authorizer_factory,
     using_authorizer,
 )
-from athenaeum.storage.facade import open_store
+from athenaeum.storage.facade import facade_for, open_store
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 from tests.test_mcp_oauth_resource_server import (
     _no_ambient_serve_auth_env as _env_fixture,
@@ -513,8 +513,7 @@ def _server(tmp_path: Path) -> Any:
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
     server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
+        facade_for(knowledge, {"storage": {"history": "none"}}),
         cache_dir=tmp_path / "cache",
         config={"storage": {"history": "none"}},
     )

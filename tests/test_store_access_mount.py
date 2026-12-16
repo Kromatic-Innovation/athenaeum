@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import librarian, store_rights
+from athenaeum import librarian, storage, store_rights
 from athenaeum.mcp_server import entity_read, recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import StorageConfigError, resolve_indexed_surfaces, resolve_locator_surfaces
@@ -79,10 +79,23 @@ def _prefixes(kr: Path, config: dict) -> list[str]:
     return [s.prefix for s in resolve_indexed_surfaces(kr, config)]
 
 
+def _store_over(kr: Path, config: dict | None = None) -> Any:
+    """The open store over the knowledge root (its own ``athenaeum.yaml`` when no config)."""
+    return storage.facade_for(kr, config)
+
+
+def _cache(kr: Path) -> Path:
+    """The derived-data directory: beside the knowledge root, not in it (a machine-local
+    kind may not share a directory with the open store's content)."""
+    return kr.parent / f"{kr.name}-cache"
+
+
 def _recall(kr: Path, config: dict) -> str:
-    cache = kr / "cache"
+    cache = _cache(kr)
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(kr / "wiki", cache, indexed_roots=surfaces, config=config)
+    get_backend("fts5").build_index(
+        _store_over(kr, config), cache, indexed_roots=surfaces, config=config
+    )
     return recall_search(
         kr / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,
@@ -121,13 +134,13 @@ def test_refusal_is_reported_per_store_without_page_text(
 
 def test_nothing_on_disk_is_deleted(tmp_path: Path) -> None:
     kr, config = _kb(tmp_path, READER)
-    cache = kr / "cache"
-    librarian.reindex(kr, config=config, cache_dir=cache, backend="fts5")
+    cache = _cache(kr)
+    librarian.reindex(_store_over(kr, config), config=config, cache_dir=cache, backend="fts5")
     before = sorted(p for p in kr.rglob("*") if p.is_file() and "cache" not in p.parts)
     # The grant is withdrawn: the install stops mounting the store.
     (kr / "recipes" / "_store" / "access.yaml").write_text(PROPOSER_ONLY, encoding="utf-8")
     store_rights.reset_run_rights()
-    librarian.reindex(kr, config=config, cache_dir=cache, backend="fts5")
+    librarian.reindex(_store_over(kr, config), config=config, cache_dir=cache, backend="fts5")
     after = sorted(p for p in kr.rglob("*") if p.is_file() and "cache" not in p.parts)
     assert after == before
     assert (cache).exists()  # existing derived data is left in place (removal is S4c)
@@ -252,9 +265,8 @@ def test_librarian_run_reports_and_leaves_the_store_untouched(
         subprocess.run(["git", *args], cwd=kr, check=True, capture_output=True)
     before = (kr / "recipes" / "loaf.md").read_bytes()
     with caplog.at_level(logging.INFO):
-        librarian.run(
-            raw_root=kr / "raw", wiki_root=kr / "wiki", knowledge_root=kr, merge_only=True
-        )
+        kb_store = _store_over(kr)
+        librarian.run(kb_store, kb_store, kb_store, merge_only=True)
     assert "store 'recipes' not mounted: no-read-right" in caplog.text
     assert "unmounted=recipes=no-read-right" in caplog.text
     assert (kr / "recipes" / "loaf.md").read_bytes() == before
@@ -281,8 +293,7 @@ def test_run_start_reports_only_surfaces_the_gather_checks(
     ):
         subprocess.run(["git", *args], cwd=kr, check=True, capture_output=True)
     with caplog.at_level(logging.INFO):
-        librarian.run(
-            raw_root=kr / "raw", wiki_root=kr / "wiki", knowledge_root=kr, merge_only=True
-        )
+        kb_store = _store_over(kr)
+        librarian.run(kb_store, kb_store, kb_store, merge_only=True)
     assert "not mounted" not in caplog.text
     assert "unmounted=" not in caplog.text

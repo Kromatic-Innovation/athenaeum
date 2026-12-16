@@ -15,7 +15,7 @@ from athenaeum import access, corrections
 from athenaeum.access import effective_token, source
 from athenaeum.access.policy import compile_policy
 from athenaeum.precedence import source_rank
-from athenaeum.storage import Ref
+from athenaeum.storage import Ref, facade_for
 
 FIXTURES = Path(__file__).parent / "fixtures" / "access"
 PRECEDENCE = Path(__file__).resolve().parents[1] / "src" / "athenaeum" / "precedence.py"
@@ -244,7 +244,7 @@ def _run(
         record,
         envelope,
         index=index,
-        knowledge_root=tmp_path,
+        store=facade_for(tmp_path, {"storage": {"history": "none"}}),
         registry_entities={},
         config=cfg,
     )
@@ -351,7 +351,7 @@ def test_remote_user_write_is_stored_as_claude_and_never_becomes_tier_one(
             record,
             envelope,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=tmp_path,
+            store=facade_for(tmp_path, {"storage": {"history": "none"}}),
             registry_entities={},
             config=cfg,
         )
@@ -392,7 +392,7 @@ def test_local_operator_user_write_stores_and_ranks_tier_one(
             record,
             envelope,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=tmp_path,
+            store=facade_for(tmp_path, {"storage": {"history": "none"}}),
             registry_entities={},
             config=cfg,
         ).disposition

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import librarian, sync_filing_checks, sync_integrate
+from athenaeum import librarian, storage, sync_filing_checks, sync_integrate
 from athenaeum.models import render_frontmatter
 from athenaeum.storage import PushResult, Repository, repository
 from athenaeum.store_decisions import load_queue, queue_path
@@ -93,15 +93,20 @@ def publish(h: TwoCloneHarness, mine: dict[str, str], theirs: dict[str, str]) ->
     return outcome
 
 
-def run(h: TwoCloneHarness, outcome: PushOutcome, tmp_path: Path) -> tuple[FilingResult, Path]:
-    kr = tmp_path / "kr"
-    kr.mkdir(exist_ok=True)
+def kr_store(root: Path) -> Any:
+    """The open store over the knowledge root *root*."""
+    root.mkdir(exist_ok=True)
+    return storage.facade_for(root, {"storage": {"history": "none"}})
+
+
+def run(h: TwoCloneHarness, outcome: PushOutcome, tmp_path: Path) -> tuple[FilingResult, Any]:
+    kr = kr_store(tmp_path / "kr")
     report = SyncReport()
     result = run_after_push(
         h.second.root,
         outcome,
         ROOTS,
-        knowledge_root=kr,
+        store=kr,
         store_id=STORE,
         report=report,
         mounts={STORE: h.second.root / "wiki"},
@@ -329,7 +334,7 @@ def test_a_crashing_check_is_reported_and_the_push_outcome_stands(
     report = SyncReport()
     assert (
         run_after_push(
-            h.second.root, outcome, ROOTS, knowledge_root=tmp_path, store_id=STORE, report=report
+            h.second.root, outcome, ROOTS, store=kr_store(tmp_path), store_id=STORE, report=report
         )
         is None
     )
@@ -342,7 +347,7 @@ def test_no_check_runs_after_a_failed_push(h: TwoCloneHarness, tmp_path: Path) -
     report = SyncReport()
     assert (
         run_after_push(
-            h.second.root, failed, ROOTS, knowledge_root=tmp_path, store_id=STORE, report=report
+            h.second.root, failed, ROOTS, store=kr_store(tmp_path), store_id=STORE, report=report
         )
         is None
     )
@@ -380,13 +385,13 @@ def test_an_install_without_compile_files_nothing_and_still_reports_the_findings
         h.second.root,
         outcome,
         ROOTS,
-        knowledge_root=tmp_path,
+        store=kr_store(tmp_path),
         store_id=STORE,
         mounts={STORE: h.second.root / "wiki"},
         asserter={"iss": ISS, "sub": "stranger"},
     )
     assert result is not None and len(result.findings) == 1 and result.refused == 1
-    assert result.filed == 0 and load_queue(tmp_path, STORE) == []
+    assert result.filed == 0 and load_queue(kr_store(tmp_path), STORE) == []
 
 
 # -- AC4: pages are read at the pushed revision through the seam; no index --------------
@@ -449,8 +454,7 @@ def test_a_declared_integrate_run_files_the_decision_and_reports_a_filing_checks
         "_store/access.yaml": declaration_text(),
     }
     hh = make_two_clone_harness(tmp_path / "h", seed=seed)
-    kr = tmp_path / "kr"
-    kr.mkdir()
+    kr = kr_store(tmp_path / "kr")
     cfg = {
         "owner": {"asserter": ME},
         "storage": {
@@ -487,8 +491,7 @@ def test_a_crash_in_the_checks_does_not_fail_the_librarian_run(
     hh = make_two_clone_harness(
         tmp_path / "h", seed={"jordan.md": JORDAN, "_store/access.yaml": declaration_text()}
     )
-    kr = tmp_path / "kr"
-    kr.mkdir()
+    kr = kr_store(tmp_path / "kr")
     cfg = {
         "owner": {"asserter": ME},
         "storage": {
