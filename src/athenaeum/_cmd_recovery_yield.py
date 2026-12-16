@@ -160,7 +160,15 @@ def cmd_recovery_yield(args: argparse.Namespace) -> int:
         "verdict": evaluation.verdict,
         "updated": _load_updated(cache_dir),
     }
-    payload.update(_scan_corpus(knowledge_root))
+    # athenaeum#3919: the scan reads through the knowledge root's store. A read-only readout
+    # never opened one, so a storage configuration that will not open must not stop it:
+    # the path stands in and resolves as it did.
+    scan_store: storage.StoreArg = knowledge_root
+    try:
+        scan_store = storage.facade_for(knowledge_root, cfg)
+    except storage.StorageConfigError:
+        pass
+    payload.update(_scan_corpus(scan_store))
 
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
