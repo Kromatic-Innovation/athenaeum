@@ -95,6 +95,11 @@ vector = [
     # the vector backend is asked for. Drop the marker once athenaeum#3345 (text
     # embedding through the provider seam) or an onnxruntime 3.15 wheel lands.
     'chromadb>=0.5.0,<2.0; python_version < "3.15"',
+    # athenaeum#4012: tokenizers 1.0.0 removed `Tokenizer.enable_truncation`, which
+    # chromadb's default ONNX MiniLM embedder calls on every embed. chromadb declares
+    # `tokenizers>=0.13.2` with no cap, so a fresh install pulled 1.0.0 and every
+    # embed failed. Capped below 1.0 until chromadb supports the 1.x API.
+    'tokenizers>=0.13.2,<1.0; python_version < "3.15"',
     # Issue athenaeum#542: declared explicitly — recurring_claims.py's numpy fast-path
     # (`import numpy as np  # noqa: PLC0415`) was previously an undeclared
     # dependency, riding in only transitively via chromadb.
