@@ -64,7 +64,7 @@ class FieldSpec:
     wiki_key: str
     join_key: str
     allowance: str
-    compute: Callable[[Path, Path, date | None], Any]
+    compute: Callable[[Any, Path, date | None], Any]
     exceeds_allowance: Callable[[Any], bool]
     is_complete: Callable[[Any], bool]
     render_report: Callable[[Any], str]
@@ -121,8 +121,8 @@ _register(
             "evidence-class asymmetry, docs/design/bounce-surface-convergence.md); "
             "pii marks with no wiki entry are NOT tolerated (zero)."
         ),
-        compute=lambda wiki_root, contacts_root, as_of: bounce_divergence.compute_divergence(
-            wiki_root, contacts_root, as_of=as_of
+        compute=lambda store, contacts_root, as_of: bounce_divergence.compute_divergence(
+            store, contacts_root, as_of=as_of
         ),
         exceeds_allowance=_bounced_exceeds_allowance,
         is_complete=lambda report: report.complete,
@@ -142,8 +142,8 @@ _register(
             "excluded surface); marked_on_excluded_not_wiki is NOT "
             "tolerated (zero)."
         ),
-        compute=lambda wiki_root, contacts_root, as_of: (
-            do_not_email_divergence.compute_do_not_email_divergence(wiki_root, contacts_root)
+        compute=lambda store, contacts_root, as_of: (
+            do_not_email_divergence.compute_do_not_email_divergence(store, contacts_root)
         ),
         exceeds_allowance=_do_not_email_exceeds_allowance,
         is_complete=lambda report: report.complete,

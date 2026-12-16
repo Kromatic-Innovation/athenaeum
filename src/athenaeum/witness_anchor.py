@@ -85,6 +85,17 @@ __all__ = [
 ]
 
 
+def _wiki_arg(res: storage.Resolved, wiki: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking helper (athenaeum#3919).
+
+    The store, when *res* names its default wiki; a surface's root stays a path, because the
+    store alone would drop that location.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki
+
+
 #: What reading a ledger file can raise short of a bug: the old ``OSError`` plus the
 #: storage refusals for a name or location it will not read.
 _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendError)
@@ -373,6 +384,7 @@ def mirror_witness_anchors(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _wiki_arg(res, wiki)
     existing: dict[str, set[tuple[str, int]]] = {}
     try:
         mirrored = dir_view(wiki).files.list(
@@ -382,7 +394,7 @@ def mirror_witness_anchors(
         mirrored = []
     for meta in sorted(mirrored, key=lambda m: m.key.name):
         seen: set[tuple[str, int]] = set()
-        raw_text = _read_ledger_text(wiki, wiki / meta.key.name) or ""
+        raw_text = _read_ledger_text(wiki_arg, wiki / meta.key.name) or ""
         for raw_line in raw_text.splitlines():
             raw_line = raw_line.strip()
             if not raw_line:
@@ -410,13 +422,13 @@ def mirror_witness_anchors(
         if (line.ledger_id, line.seq) in existing.get(month, set()):
             continue
         record = _mirror_record(line, [dict(raw_att)])
-        path = witness_anchors_partition_path(wiki, month)
+        path = witness_anchors_partition_path(wiki_arg, month)
         dir_view(wiki).files.append(
             path.relative_to(wiki).as_posix(),
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
         )
         existing.setdefault(month, set()).add((line.ledger_id, line.seq))
-        _copy_proof(wiki, proofs.get(line.seq))
+        _copy_proof(wiki_arg, proofs.get(line.seq))
         written += 1
     return written
 
@@ -443,7 +455,7 @@ def _copy_proof(
         return
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki = storage.legacy_path(res, "wiki_root")
-    dest = witness_anchor_proofs_dir(wiki) / PurePosixPath(proof_path).name
+    dest = witness_anchor_proofs_dir(_wiki_arg(res, wiki)) / PurePosixPath(proof_path).name
     try:
         dir_view(wiki).files.put(
             dest.relative_to(wiki).as_posix(), attestation.proof, mode=0o644
@@ -479,7 +491,8 @@ def _anchored_sources(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     covered: set[str] = set()
-    for record in receipt_sealers.iter_stored_anchors(storage.legacy_path(res, "wiki_root"), month):
+    wiki = storage.legacy_path(res, "wiki_root")
+    for record in receipt_sealers.iter_stored_anchors(_wiki_arg(res, wiki), month):
         if record.digest != digest:
             continue
         for att in record.attestations:
@@ -591,6 +604,7 @@ def run_nightly_anchor(
     receipt_sealers.require_lock(lock)
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _wiki_arg(res, wiki)
     timeout = resolve_receipt_anchor_timeout_seconds(config)
     calendars = tuple(resolve_receipt_anchor_ots_calendars(config))
     anchorers = receipt_sealers.select_anchorers(config)
@@ -604,16 +618,16 @@ def run_nightly_anchor(
     configured_sources = [getattr(a, "source", "") for a in anchorers]
 
     # 1. Receipt partitions.
-    for month in receipt_sealers.iter_months(wiki):
-        partition = receipt_sealers.partition_path(wiki, month)
-        text = _read_ledger_text(wiki, partition)
+    for month in receipt_sealers.iter_months(wiki_arg):
+        partition = receipt_sealers.partition_path(wiki_arg, month)
+        text = _read_ledger_text(wiki_arg, partition)
         if text is None:
             continue
         lines = text.splitlines()
         if not lines:
             continue
         digest = receipt_sealers.partition_digest(lines)
-        covered = _anchored_sources(wiki, month, digest)
+        covered = _anchored_sources(wiki_arg, month, digest)
         if covered and set(configured_sources) <= covered:
             report.unchanged.append(month)
             continue
@@ -639,5 +653,5 @@ def run_nightly_anchor(
         report.upgraded.extend(_upgrade_pending(ledger, timeout=timeout, calendars=calendars))
 
     # 4. The off-machine mirror, last.
-    report.mirrored = mirror_witness_anchors(ledger_dir, wiki, lock=lock)
+    report.mirrored = mirror_witness_anchors(ledger_dir, wiki_arg, lock=lock)
     return report

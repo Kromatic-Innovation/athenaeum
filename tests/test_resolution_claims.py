@@ -42,10 +42,12 @@ def _wiki_root(tmp_path: Path) -> Path:
 
 
 class TestIngestionAC1:
-    def test_ingests_coordinate_answer_as_claim_with_provenance(self, tmp_path: Path) -> None:
+    def test_ingests_coordinate_answer_as_claim_with_provenance(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = _wiki_root(tmp_path)
         record = ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dec-1",
             decision_type="coordinate",
             verdict='{"answers": []}',
@@ -63,11 +65,11 @@ class TestIngestionAC1:
         assert claims[0]["id"] == claim_id("dec-1", "coordinate")
 
     def test_ingests_dimension_proposal_ratification_with_dimension_name(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
-        wiki_root = _wiki_root(tmp_path)
+        _wiki_root(tmp_path)
         record = ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dp-1",
             decision_type="dimension-proposal",
             verdict="approve",
@@ -76,21 +78,23 @@ class TestIngestionAC1:
         assert record is not None
         assert record["dimension_name"] == "jurisdiction"
 
-    def test_ingests_audit_contradiction_call(self, tmp_path: Path) -> None:
-        wiki_root = _wiki_root(tmp_path)
+    def test_ingests_audit_contradiction_call(self, tmp_path: Path, store: Any) -> None:
+        _wiki_root(tmp_path)
         record = ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="audit-1",
             decision_type="audit",
             verdict="agree",
         )
         assert record is not None
 
-    def test_ignores_decision_types_outside_the_named_enumeration(self, tmp_path: Path) -> None:
+    def test_ignores_decision_types_outside_the_named_enumeration(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = _wiki_root(tmp_path)
         for decision_type in ("question", "merge", "proposed-rule"):
             record = ingest_resolution_claim(
-                wiki_root,
+                store,
                 decision_id=f"x-{decision_type}",
                 decision_type=decision_type,
                 verdict="whatever",
@@ -98,36 +102,36 @@ class TestIngestionAC1:
             assert record is None
         assert read_resolution_claims(wiki_root) == []
 
-    def test_reingesting_the_same_decision_is_idempotent(self, tmp_path: Path) -> None:
+    def test_reingesting_the_same_decision_is_idempotent(self, tmp_path: Path, store: Any) -> None:
         wiki_root = _wiki_root(tmp_path)
         ingest_resolution_claim(
-            wiki_root, decision_id="dec-1", decision_type="audit", verdict="agree"
+            store, decision_id="dec-1", decision_type="audit", verdict="agree"
         )
         ingest_resolution_claim(
-            wiki_root, decision_id="dec-1", decision_type="audit", verdict="agree"
+            store, decision_id="dec-1", decision_type="audit", verdict="agree"
         )
         claims = [c for c in read_resolution_claims(wiki_root) if c.get("kind") == CLAIM_KIND]
         assert len(claims) == 1
 
 
 class TestRevocationAC5:
-    def test_revocation_never_deletes_the_original_claim(self, tmp_path: Path) -> None:
+    def test_revocation_never_deletes_the_original_claim(self, tmp_path: Path, store: Any) -> None:
         wiki_root = _wiki_root(tmp_path)
         ingest_resolution_claim(
-            wiki_root, decision_id="dec-1", decision_type="audit", verdict="agree"
+            store, decision_id="dec-1", decision_type="audit", verdict="agree"
         )
         with RunLock(wiki_root.parent) as lock:
-            revoke_resolution_claim(wiki_root, "dec-1", reason="human reversed the call", lock=lock)
+            revoke_resolution_claim(store, "dec-1", reason="human reversed the call", lock=lock)
 
         records = read_resolution_claims(wiki_root)
         kinds = [r["kind"] for r in records]
         assert CLAIM_KIND in kinds
         assert REVOCATION_KIND in kinds
         assert is_revoked("dec-1", records)
-        assert list_active_resolution_claims(wiki_root) == []
+        assert list_active_resolution_claims(store) == []
 
     def test_revocation_stale_marks_verdicts_citing_the_decision_in_coord_origins(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         for n in ("alpha", "beta"):
@@ -135,7 +139,7 @@ class TestRevocationAC5:
                 f"---\nname: {n}\ntype: feedback\n---\nbody\n", encoding="utf-8"
             )
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dec-coord-1",
             decision_type="coordinate",
             verdict='{"answers": []}',
@@ -158,28 +162,28 @@ class TestRevocationAC5:
                 ),
                 decided_by="human-batch:dec-coord-1",
             )
-            append_verdict(wiki_root, entry, lock=lock)
+            append_verdict(store, entry, lock=lock)
 
             pair = entry.pair
-            assert not lookup_pair(wiki_root, pair).stale
+            assert not lookup_pair(store, pair).stale
 
             result = revoke_resolution_claim(
-                wiki_root, "dec-coord-1", reason="coordinate answer challenged", lock=lock
+                store, "dec-coord-1", reason="coordinate answer challenged", lock=lock
             )
 
         assert result["marked_verdicts"] == 1
-        refreshed = lookup_pair(wiki_root, pair)
+        refreshed = lookup_pair(store, pair)
         assert refreshed is not None
         assert refreshed.stale is True
         assert refreshed.stale_reason is not None
 
     def test_revocation_stale_marks_proposals_citing_the_decision_never_deletes(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         ledger_path = wiki_root / "_dimension_proposals.jsonl"
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dec-coord-2",
             decision_type="coordinate",
             verdict='{"answers": []}',
@@ -208,20 +212,20 @@ class TestRevocationAC5:
             fh.write(json.dumps(proposal_record, sort_keys=True) + "\n")
 
         with RunLock(wiki_root.parent) as lock:
-            revoke_resolution_claim(wiki_root, "dec-coord-2", reason="answer reversed", lock=lock)
+            revoke_resolution_claim(store, "dec-coord-2", reason="answer reversed", lock=lock)
         marked = mark_proposals_stale_for_decision(
-            wiki_root, "dec-coord-2", reason="resolution claim revoked: answer reversed"
+            store, "dec-coord-2", reason="resolution claim revoked: answer reversed"
         )
 
         assert marked == ["proposal-1"]
-        records = read_dimension_proposals_ledger(wiki_root)
+        records = read_dimension_proposals_ledger(store)
         # Never deletes the original proposal record.
         assert any(r["kind"] == PROPOSAL_KIND and r["id"] == "proposal-1" for r in records)
         assert "proposal-1" in stale_proposal_ids(records)
 
         # Idempotent: calling mark_proposals_stale_for_decision again does
         # not re-mark an already-stale proposal.
-        again = mark_proposals_stale_for_decision(wiki_root, "dec-coord-2", reason="second pass")
+        again = mark_proposals_stale_for_decision(store, "dec-coord-2", reason="second pass")
         assert again == []
 
 

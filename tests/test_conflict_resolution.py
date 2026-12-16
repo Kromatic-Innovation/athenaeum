@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -131,7 +132,7 @@ class TestTier0PassthroughSkipOnConflict:
         return _make_raw(f"---\n{frontmatter}---\n\n{body}\n", content_reader=content_reader)
 
     def test_tier0_passthrough_uid_already_in_index_skips(
-        self, tmp_path: Path, content_reader
+        self, store: Any, tmp_path: Path, content_reader
     ) -> None:
         wiki = _wiki_root(tmp_path)
         _person_wiki(wiki, uid="abc12345", name="Alice")
@@ -139,11 +140,12 @@ class TestTier0PassthroughSkipOnConflict:
         raw = self._make_raw_md(
             "uid: abc12345\ntype: person\nname: Alice Different\n", content_reader=content_reader
         )
-        result = tier0_passthrough(raw, index, wiki, ["person"])
+        result = tier0_passthrough(raw, index, store, ["person"])
         assert result is None
 
     def test_tier0_passthrough_filename_collision_different_uid_skips(
         self,
+        store: Any,
         tmp_path: Path,
         content_reader,
     ) -> None:
@@ -155,28 +157,33 @@ class TestTier0PassthroughSkipOnConflict:
         raw = self._make_raw_md(
             "uid: newuid01\ntype: person\nname: Alice\n", content_reader=content_reader
         )
-        result = tier0_passthrough(raw, index, wiki, ["person"])
+        result = tier0_passthrough(raw, index, store, ["person"])
         assert result is None
 
-    def test_tier0_passthrough_invalid_type_skips(self, tmp_path: Path, content_reader) -> None:
+    def test_tier0_passthrough_invalid_type_skips(
+        self, store: Any, tmp_path: Path, content_reader
+    ) -> None:
         wiki = _wiki_root(tmp_path)
         index = load_entity_index(wiki, reader=content_reader)
         raw = self._make_raw_md(
             "uid: newuid01\ntype: not-a-type\nname: Alice\n", content_reader=content_reader
         )
-        result = tier0_passthrough(raw, index, wiki, ["person"])
+        result = tier0_passthrough(raw, index, store, ["person"])
         assert result is None
 
-    def test_tier0_passthrough_missing_required_skips(self, tmp_path: Path, content_reader) -> None:
+    def test_tier0_passthrough_missing_required_skips(
+        self, store: Any, tmp_path: Path, content_reader
+    ) -> None:
         wiki = _wiki_root(tmp_path)
         index = load_entity_index(wiki, reader=content_reader)
         raw = self._make_raw_md(
             "type: person\nname: Alice\n", content_reader=content_reader
         )  # no uid
-        assert tier0_passthrough(raw, index, wiki, ["person"]) is None
+        assert tier0_passthrough(raw, index, store, ["person"]) is None
 
     def test_tier0_passthrough_eligible_writes_verbatim_incoming_wins(
         self,
+        store: Any,
         tmp_path: Path,
         content_reader,
     ) -> None:
@@ -192,7 +199,7 @@ class TestTier0PassthroughSkipOnConflict:
             body="# Alice\n\nNotes.",
             content_reader=content_reader,
         )
-        entity = tier0_passthrough(raw, index, wiki, ["person"])
+        entity = tier0_passthrough(raw, index, store, ["person"])
         assert entity is not None
         out = (wiki / "newuid01-alice.md").read_text(encoding="utf-8")
         meta, body = parse_frontmatter(out)
@@ -1429,7 +1436,7 @@ class TestSourcePrecedenceTaxonomyChannelSplit:
         assert "witnessed" in SOURCE_TYPES
 
     def test_model_prior_source_type_round_trips_tier0(
-        self, tmp_path: Path, content_reader
+        self, store: Any, tmp_path: Path, content_reader
     ) -> None:
         # Acceptance criterion 1 (issue athenaeum#326): a claim written with
         # `source_type: model-prior` + `model:` round-trips tier0
@@ -1460,7 +1467,7 @@ class TestSourcePrecedenceTaxonomyChannelSplit:
             reader=content_reader,
         )
         index = load_entity_index(wiki, reader=content_reader)
-        result = tier0_passthrough(rf, index, wiki, ["concept"])
+        result = tier0_passthrough(rf, index, store, ["concept"])
         assert result is not None
         # Read the written wiki page and confirm the channel-split fields
         # survived byte-for-byte. tier0 always stamps `updated:` (§1); it

@@ -87,13 +87,13 @@ def _mark(contacts_root: Path, identifier: str = "alex@example.org") -> None:
 class TestJoinChain:
     """identifier -> person record -> uid -> wiki page, however far it reaches."""
 
-    def test_address_with_person_record_and_wiki_page(self, tmp_path: Path) -> None:
+    def test_address_with_person_record_and_wiki_page(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         person = _person_record(contacts_root)
         page = _wiki_page(wiki_root)
         _mark(contacts_root)
 
-        join = join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join = join_identifier(contacts_root, store, "alex@example.org")
 
         assert join.joined is True
         assert join.reached == "wiki-page"
@@ -102,13 +102,13 @@ class TestJoinChain:
         assert join.wiki_page == page
         assert join.pii_marked is True
 
-    def test_address_with_person_record_but_no_wiki_page(self, tmp_path: Path) -> None:
+    def test_address_with_person_record_but_no_wiki_page(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         person = _person_record(contacts_root)
         wiki_root.mkdir(parents=True)
         _mark(contacts_root)
 
-        join = join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join = join_identifier(contacts_root, store, "alex@example.org")
 
         assert join.joined is False
         assert join.reached == "uid"
@@ -117,69 +117,73 @@ class TestJoinChain:
         assert join.wiki_page is None
         assert join.pii_marked is True  # the mark is still readable
 
-    def test_address_with_neither(self, tmp_path: Path) -> None:
+    def test_address_with_neither(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir(parents=True)
         wiki_root.mkdir(parents=True)
 
-        join = join_identifier(contacts_root, wiki_root, "nobody@example.com")
+        join = join_identifier(contacts_root, store, "nobody@example.com")
 
         assert join == BounceJoin(identifier="nobody@example.com")
         assert join.joined is False
         assert join.reached == "identifier"
         assert join.pii_marked is False
 
-    def test_person_record_without_a_uid_breaks_at_the_record(self, tmp_path: Path) -> None:
+    def test_person_record_without_a_uid_breaks_at_the_record(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root, uid=None)
         _wiki_page(wiki_root)
         _mark(contacts_root)
 
-        join = join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join = join_identifier(contacts_root, store, "alex@example.org")
 
         assert join.reached == "person-record"
         assert join.uid is None
         assert join.pii_marked is True
 
-    def test_second_address_on_the_record_joins_to_the_same_page(self, tmp_path: Path) -> None:
+    def test_second_address_on_the_record_joins_to_the_same_page(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         page = _wiki_page(wiki_root)
 
-        join = join_identifier(contacts_root, wiki_root, "alex.example@example.net")
+        join = join_identifier(contacts_root, store, "alex.example@example.net")
 
         assert join.wiki_page == page
         assert join.pii_marked is False  # unmarked address, joined all the same
 
-    def test_unmarked_address_still_joins(self, tmp_path: Path) -> None:
+    def test_unmarked_address_still_joins(self, tmp_path: Path, store: Any) -> None:
         # The join is about reachability, not about a mark existing — a report
         # needs the "on the wiki surface but unmarked" direction too (athenaeum#853).
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         _wiki_page(wiki_root, bounced="MailboxDoesNotExist")
 
-        join = join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join = join_identifier(contacts_root, store, "alex@example.org")
 
         assert join.joined is True
         assert join.pii_marked is False
         assert join.wiki_bounced == "MailboxDoesNotExist"
 
-    def test_missing_roots_never_raise(self, tmp_path: Path) -> None:
-        join = join_identifier(tmp_path / "absent", tmp_path / "gone", "a@example.org")
+    def test_missing_roots_never_raise(self, tmp_path: Path, store: Any) -> None:
+        join = join_identifier(tmp_path / "absent", store, "a@example.org")
         assert join.reached == "identifier"
 
     def test_wiki_page_for_uid_skips_underscore_files_and_misses_cleanly(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         _wiki_page(wiki_root)
         (wiki_root / "_index.md").write_text("---\nuid: '99999'\n---\n\nx\n", encoding="utf-8")
 
-        assert wiki_page_for_uid(wiki_root, "99999") is None
-        assert wiki_page_for_uid(wiki_root, "nosuchuid") is None
-        assert wiki_page_for_uid(wiki_root, "") is None
+        assert wiki_page_for_uid(store, "99999") is None
+        assert wiki_page_for_uid(store, "nosuchuid") is None
+        assert wiki_page_for_uid(store, "") is None
 
-    def test_as_of_rewinds_the_mark(self, tmp_path: Path) -> None:
+    def test_as_of_rewinds_the_mark(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         _wiki_page(wiki_root)
@@ -188,13 +192,13 @@ class TestJoinChain:
         # Inclusive last-valid date: still deliverable ON the observed date.
         assert (
             join_identifier(
-                contacts_root, wiki_root, "alex@example.org", as_of=date(2026, 8, 5)
+                contacts_root, store, "alex@example.org", as_of=date(2026, 8, 5)
             ).pii_marked
             is False
         )
         assert (
             join_identifier(
-                contacts_root, wiki_root, "alex@example.org", as_of=date(2026, 8, 6)
+                contacts_root, store, "alex@example.org", as_of=date(2026, 8, 6)
             ).pii_marked
             is True
         )
@@ -308,19 +312,19 @@ class TestEvidenceClassesStaySeparate:
         assert results[0].wiki_verdict == "550 5.1.1 user unknown"
         assert results[0].hard_bounced is False
 
-    def test_the_join_never_writes_to_the_wiki(self, tmp_path: Path) -> None:
+    def test_the_join_never_writes_to_the_wiki(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         page = _wiki_page(wiki_root)
         _mark(contacts_root)
         before = page.read_text(encoding="utf-8")
 
-        join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join_identifier(contacts_root, store, "alex@example.org")
         deliverability_for_page(page, contacts_root)
 
         assert page.read_text(encoding="utf-8") == before
 
-    def test_no_third_state_is_recorded(self, tmp_path: Path) -> None:
+    def test_no_third_state_is_recorded(self, tmp_path: Path, store: Any) -> None:
         # The join reads; it introduces no new field on either surface.
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         person = _person_record(contacts_root)
@@ -328,7 +332,7 @@ class TestEvidenceClassesStaySeparate:
         _mark(contacts_root)
         snapshot = (person.read_text(encoding="utf-8"), page.read_text(encoding="utf-8"))
 
-        join_identifier(contacts_root, wiki_root, "alex@example.org")
+        join_identifier(contacts_root, store, "alex@example.org")
 
         assert (person.read_text(encoding="utf-8"), page.read_text(encoding="utf-8")) == snapshot
 
@@ -361,7 +365,7 @@ class TestReReportContract:
         assert changed is False
         assert person.read_text(encoding="utf-8") == before
 
-    def test_a_later_observed_at_wins_in_place(self, tmp_path: Path) -> None:
+    def test_a_later_observed_at_wins_in_place(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
         _wiki_page(wiki_root)
@@ -376,14 +380,14 @@ class TestReReportContract:
         )
 
         join = join_identifier(
-            contacts_root, wiki_root, "alex@example.org", as_of=date(2026, 8, 15)
+            contacts_root, store, "alex@example.org", as_of=date(2026, 8, 15)
         )
         # Last writer wins: the mark now closes at 2026-09-01, so an as-of read
         # between the two dates reads as still deliverable.
         assert join.pii_marked is False
         assert (
             join_identifier(
-                contacts_root, wiki_root, "alex@example.org", as_of=date(2026, 9, 2)
+                contacts_root, store, "alex@example.org", as_of=date(2026, 9, 2)
             ).pii_marked
             is True
         )

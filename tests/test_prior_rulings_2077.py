@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,6 +34,7 @@ def _page(wiki: Path, filename: str, name: str, body: str = "Some facts.") -> Pa
 
 
 def _rule(
+    store: Any,
     wiki: Path,
     bare: Path,
     qualified: Path,
@@ -53,6 +55,7 @@ def _rule(
         rationale="athenaeum#1577 qualified-name scan: fixture",
         draft_merged_body=bare.read_text(encoding="utf-8"),
         confidence=0.5,
+        store=store,
     )
     pm = list_pending_merges(merges)[-1]
     if decision in ("approve", "attach-as-subpage"):
@@ -79,7 +82,7 @@ def _rule(
             pm["id"],
             "reject",
             note="not the same thing",
-            wiki_root=wiki,
+            store=store,
             answered_at=answered_at,
         )
         assert result["ok"], result
@@ -88,7 +91,7 @@ def _rule(
 
 
 @pytest.fixture
-def wiki(tmp_path: Path) -> Path:
+def wiki(tmp_path: Path, store: Any) -> Path:
     root = tmp_path / "wiki"
     _page(root, "orca.md", "ORCA")
     _page(root, "orca-coaching.md", "ORCA (Coaching Awesomeness)")
@@ -123,14 +126,16 @@ OLD = "2026-01-01T09:00:00Z"
 
 
 class TestRejectedPairNotReproposed:
-    def test_baseline_without_ruling_is_queued(self, wiki: Path) -> None:
-        counts = propose_qualified_name_merges(wiki)
+    def test_baseline_without_ruling_is_queued(self, wiki: Path, store: Any) -> None:
+        counts = propose_qualified_name_merges(store)
         assert counts["queued"] == 1 and counts["ruled_out"] == 0
 
-    def test_proposal_rationale_names_attach_as_subpage_as_an_option(self, wiki: Path) -> None:
+    def test_proposal_rationale_names_attach_as_subpage_as_an_option(
+        self, wiki: Path, store: Any
+    ) -> None:
         """Issue athenaeum#2539 AC5: a proposal name_structure raises says,
         in its context, that attaching is an option -- not only merge/reject."""
-        propose_qualified_name_merges(wiki)
+        propose_qualified_name_merges(store)
         (rationale,) = [
             m["rationale"]
             for m in list_pending_merges(wiki / "_pending_merges.md")
@@ -138,14 +143,17 @@ class TestRejectedPairNotReproposed:
         ]
         assert "attach-as-subpage" in rationale
 
-    def test_archived_human_rejection_suppresses_forever_by_default(self, wiki: Path) -> None:
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
-        counts = propose_qualified_name_merges(wiki)
+    def test_archived_human_rejection_suppresses_forever_by_default(
+        self, wiki: Path, store: Any
+    ) -> None:
+        _rule(store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
+        counts = propose_qualified_name_merges(store)
         assert counts == {"splits": 1, "queued": 0, "unfoldable": 0, "ruled_out": 1}
         assert _open_ids(wiki) == []
 
-    def test_unarchived_resolved_block_also_counts(self, wiki: Path) -> None:
+    def test_unarchived_resolved_block_also_counts(self, wiki: Path, store: Any) -> None:
         _rule(
+            store,
             wiki,
             wiki / "orca.md",
             wiki / "orca-coaching.md",
@@ -153,45 +161,51 @@ class TestRejectedPairNotReproposed:
             answered_at=RECENT,
             archive=False,
         )
-        assert propose_qualified_name_merges(wiki)["ruled_out"] == 1
+        assert propose_qualified_name_merges(store)["ruled_out"] == 1
 
-    def test_dry_run_writes_nothing_and_leaves_the_ruling_in_force(self, wiki: Path) -> None:
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT)
+    def test_dry_run_writes_nothing_and_leaves_the_ruling_in_force(
+        self, wiki: Path, store: Any
+    ) -> None:
+        _rule(
+            store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT
+        )
         merges = wiki / "_pending_merges.md"
         before = merges.read_bytes()
 
-        dry = propose_qualified_name_merges(wiki, dry_run=True)
+        dry = propose_qualified_name_merges(store, dry_run=True)
 
         assert dry["splits"] == 1 and dry["queued"] == 0
         assert merges.read_bytes() == before
         assert _open_ids(wiki) == []
         # A later real run is still governed by the ruling: the dry run neither
         # queued the pair nor consumed anything.
-        real = propose_qualified_name_merges(wiki)
+        real = propose_qualified_name_merges(store)
         assert real == {"splits": 1, "queued": 0, "unfoldable": 0, "ruled_out": 1}
 
-    def test_dry_run_on_an_unruled_pair_queues_nothing(self, wiki: Path) -> None:
+    def test_dry_run_on_an_unruled_pair_queues_nothing(self, wiki: Path, store: Any) -> None:
         # No ruling exists, so the only thing standing between this pair and
         # a queued block is the ``dry_run`` guard itself (athenaeum#2101).
         merges = wiki / "_pending_merges.md"
         assert not merges.exists()
 
-        dry = propose_qualified_name_merges(wiki, dry_run=True)
+        dry = propose_qualified_name_merges(store, dry_run=True)
 
         assert dry == {"splits": 1, "queued": 0, "unfoldable": 0, "ruled_out": 0}
         assert not merges.exists()
         assert _open_ids(wiki) == []
         # The same pair IS queued by a real run, so the dry run was the
         # difference, not an unqueueable fixture.
-        assert propose_qualified_name_merges(wiki)["queued"] == 1
+        assert propose_qualified_name_merges(store)["queued"] == 1
 
 
 class TestCooldown:
-    def test_reproposed_after_cooldown_with_earlier_rejection_named(self, wiki: Path) -> None:
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
+    def test_reproposed_after_cooldown_with_earlier_rejection_named(
+        self, wiki: Path, store: Any
+    ) -> None:
+        _rule(store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
         # 2026-01-01 is far older than 30 days from the real clock.
         cfg = {"librarian": {"rejected_merge_cooldown_days": 30}}
-        counts = propose_qualified_name_merges(wiki, config=cfg)
+        counts = propose_qualified_name_merges(store, config=cfg)
         assert counts["queued"] == 1 and counts["ruled_out"] == 0
         (block,) = _open_ids(wiki)
         rationale = next(
@@ -202,11 +216,11 @@ class TestCooldown:
         assert "previously rejected by a human on 2026-01-01" in rationale
         assert "not the same thing" in rationale
 
-    def test_inside_cooldown_still_suppressed(self, wiki: Path) -> None:
+    def test_inside_cooldown_still_suppressed(self, wiki: Path, store: Any) -> None:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=today)
+        _rule(store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=today)
         cfg = {"librarian": {"rejected_merge_cooldown_days": 30}}
-        assert propose_qualified_name_merges(wiki, config=cfg)["ruled_out"] == 1
+        assert propose_qualified_name_merges(store, config=cfg)["ruled_out"] == 1
 
     @pytest.mark.parametrize("bad", [-1, True, "7", 1.5, None])
     def test_invalid_knob_means_forever(self, bad: object) -> None:
@@ -219,9 +233,11 @@ class TestCooldown:
             == 0
         )
 
-    def test_match_rulings_expiry_uses_now(self, wiki: Path) -> None:
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT)
-        rulings = load_prior_rulings(wiki)
+    def test_match_rulings_expiry_uses_now(self, wiki: Path, store: Any) -> None:
+        _rule(
+            store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT
+        )
+        rulings = load_prior_rulings(store)
         srcs = [str(wiki / "orca.md"), str(wiki / "orca-coaching.md")]
         assert match_rulings(rulings, srcs, cooldown_days=7, now=NOW).in_force is not None
         later = datetime(2026, 11, 30, tzinfo=timezone.utc)
@@ -231,8 +247,9 @@ class TestCooldown:
 
 class TestApprovedPairNotReproposed:
     @pytest.mark.parametrize("auto", [False, True])
-    def test_approved_pair_ignores_cooldown(self, wiki: Path, auto: bool) -> None:
+    def test_approved_pair_ignores_cooldown(self, wiki: Path, store: Any, auto: bool) -> None:
         _rule(
+            store,
             wiki,
             wiki / "orca.md",
             wiki / "orca-coaching.md",
@@ -241,7 +258,7 @@ class TestApprovedPairNotReproposed:
             auto_applied=auto,
         )
         cfg = {"librarian": {"rejected_merge_cooldown_days": 1}}
-        counts = propose_qualified_name_merges(wiki, config=cfg)
+        counts = propose_qualified_name_merges(store, config=cfg)
         assert counts["queued"] == 0 and counts["ruled_out"] == 1
 
 
@@ -250,8 +267,11 @@ class TestAttachAsSubpageNotReproposed:
     proposed again by the qualified-name scan or by wiki dedupe, matching
     how an approve/reject is already honoured by both proposers."""
 
-    def test_second_name_structure_scan_raises_no_new_proposal(self, wiki: Path) -> None:
+    def test_second_name_structure_scan_raises_no_new_proposal(
+        self, wiki: Path, store: Any
+    ) -> None:
         _rule(
+            store,
             wiki,
             wiki / "orca.md",
             wiki / "orca-coaching.md",
@@ -261,11 +281,11 @@ class TestAttachAsSubpageNotReproposed:
         # Issue athenaeum#2539: like an approve, an attach never decays --
         # a short cooldown must not resurrect the pair either.
         cfg = {"librarian": {"rejected_merge_cooldown_days": 1}}
-        counts = propose_qualified_name_merges(wiki, config=cfg)
+        counts = propose_qualified_name_merges(store, config=cfg)
         assert counts["queued"] == 0 and counts["ruled_out"] == 1
         assert _open_ids(wiki) == []
 
-    def test_wiki_dedupe_also_skips_before_any_comparison(self, tmp_path: Path) -> None:
+    def test_wiki_dedupe_also_skips_before_any_comparison(self, tmp_path: Path, store: Any) -> None:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
@@ -278,17 +298,17 @@ class TestAttachAsSubpageNotReproposed:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "attach-as-subpage", answered_at=RECENT, base_name="venture-a")
+        _rule(store, wiki, a, b, "attach-as-subpage", answered_at=RECENT, base_name="venture-a")
 
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -301,27 +321,33 @@ class TestAttachAsSubpageNotReproposed:
 
 class TestBasePageVariant:
     def test_same_qualified_page_against_a_duplicate_base_is_the_same_ruling(
-        self, wiki: Path
+        self, wiki: Path, store: Any
     ) -> None:
         _page(wiki, "orca-dup.md", "ORCA")  # second page of the same base name
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT)
-        counts = propose_qualified_name_merges(wiki)
+        _rule(
+            store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT
+        )
+        counts = propose_qualified_name_merges(store)
         # (orca, coaching) exact + (orca-dup, coaching) variant: both ruled out.
         assert counts["splits"] == 2
         assert counts["queued"] == 0 and counts["ruled_out"] == 2
 
-    def test_variant_does_not_reach_a_different_base_name(self, wiki: Path) -> None:
+    def test_variant_does_not_reach_a_different_base_name(self, wiki: Path, store: Any) -> None:
         _page(wiki, "reach.md", "REACH")
         _page(wiki, "reach-q.md", "REACH (Scope)")
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT)
-        counts = propose_qualified_name_merges(wiki)
+        _rule(
+            store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=RECENT
+        )
+        counts = propose_qualified_name_merges(store)
         assert counts["queued"] == 1 and counts["ruled_out"] == 1
 
-    def test_expired_variant_is_proposed_and_names_the_rejection(self, wiki: Path) -> None:
+    def test_expired_variant_is_proposed_and_names_the_rejection(
+        self, wiki: Path, store: Any
+    ) -> None:
         _page(wiki, "orca-dup.md", "ORCA")
-        _rule(wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
+        _rule(store, wiki, wiki / "orca.md", wiki / "orca-coaching.md", "reject", answered_at=OLD)
         cfg = {"librarian": {"rejected_merge_cooldown_days": 30}}
-        assert propose_qualified_name_merges(wiki, config=cfg)["queued"] == 2
+        assert propose_qualified_name_merges(store, config=cfg)["queued"] == 2
         texts = [
             m["rationale"]
             for m in list_pending_merges(wiki / "_pending_merges.md")
@@ -331,9 +357,11 @@ class TestBasePageVariant:
 
 
 class TestProvenance:
-    def test_retired_blocks_are_archive_rulings_not_human_ones(self, wiki: Path) -> None:
+    def test_retired_blocks_are_archive_rulings_not_human_ones(
+        self, wiki: Path, store: Any
+    ) -> None:
         """Issue athenaeum#2514 AC2 supersedes this case's original
-        assertion (``load_prior_rulings(wiki) == []``). A retired block IS a
+        assertion (``load_prior_rulings(store) == []``). A retired block IS a
         ruling now -- the queue-hygiene sweep's, not a human's -- so what
         this guards is that it is never MISREAD as a human decision."""
         archive = wiki / "_pending_merges_archive.md"
@@ -352,19 +380,21 @@ class TestProvenance:
             encoding="utf-8",
         )
         (wiki / "_pending_merges.md").unlink()
-        (ruling,) = load_prior_rulings(wiki)
+        (ruling,) = load_prior_rulings(store)
         assert ruling.decision == "archived"
         assert ruling.note == "stale"
         assert "archived as stale on 2026-10-15" in ruling.describe()
         assert "by a human" not in ruling.describe()
 
-    def test_open_proposal_is_not_a_ruling(self, wiki: Path) -> None:
-        propose_qualified_name_merges(wiki)
-        assert load_prior_rulings(wiki) == []
+    def test_open_proposal_is_not_a_ruling(self, wiki: Path, store: Any) -> None:
+        propose_qualified_name_merges(store)
+        assert load_prior_rulings(store) == []
 
 
 class TestWikiDedupeHonoursRulings:
-    def test_rejected_pair_is_skipped_before_any_comparison(self, tmp_path: Path) -> None:
+    def test_rejected_pair_is_skipped_before_any_comparison(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
@@ -377,17 +407,17 @@ class TestWikiDedupeHonoursRulings:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "reject", answered_at=RECENT, base_name="venture-a")
+        _rule(store, wiki, a, b, "reject", answered_at=RECENT, base_name="venture-a")
 
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -397,7 +427,7 @@ class TestWikiDedupeHonoursRulings:
         assert results == []
         client.messages.create.assert_not_called()
 
-    def test_pair_is_compared_again_once_cooldown_lapses(self, tmp_path: Path) -> None:
+    def test_pair_is_compared_again_once_cooldown_lapses(self, tmp_path: Path, store: Any) -> None:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
@@ -409,18 +439,18 @@ class TestWikiDedupeHonoursRulings:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
+        _rule(store, wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
         cfg = {"librarian": {"rejected_merge_cooldown_days": 30}}
 
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -456,7 +486,7 @@ class TestQueuedDuplicateNamesEarlierRuling:
     has lapsed, so these tests exercise the production path unstripped.
     """
 
-    def _run(self, tmp_path: Path, *, auto_apply: bool) -> Path:
+    def _run(self, tmp_path: Path, store: Any, *, auto_apply: bool) -> Path:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
@@ -468,11 +498,11 @@ class TestQueuedDuplicateNamesEarlierRuling:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
+        _rule(store, wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
         # The rejection's own stamp stays on disk (issue athenaeum#2107).
         assert "merge_rejected_with" in a.read_text(encoding="utf-8")
         cfg = {
@@ -486,7 +516,7 @@ class TestQueuedDuplicateNamesEarlierRuling:
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -503,8 +533,10 @@ class TestQueuedDuplicateNamesEarlierRuling:
         assert "not the same thing" in text
         assert "the rejection cooldown has since lapsed." in text
 
-    def test_auto_apply_on_block_rationale_names_the_lapsed_rejection(self, tmp_path: Path) -> None:
-        wiki = self._run(tmp_path, auto_apply=True)
+    def test_auto_apply_on_block_rationale_names_the_lapsed_rejection(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        wiki = self._run(tmp_path, store, auto_apply=True)
         # athenaeum#3790: with no git history the auto-apply is no longer refused
         # (``no_git_repo``); it folds the pair with undo copies, so the block is resolved.
         blocks = parse_pending_merges(wiki / "_pending_merges.md")
@@ -513,8 +545,10 @@ class TestQueuedDuplicateNamesEarlierRuling:
         assert "athenaeum#716 reversible-verdict auto-apply" in rationales[0]
         self._assert_names_ruling(rationales[0])
 
-    def test_auto_apply_off_question_item_names_the_lapsed_rejection(self, tmp_path: Path) -> None:
-        wiki = self._run(tmp_path, auto_apply=False)
+    def test_auto_apply_off_question_item_names_the_lapsed_rejection(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        wiki = self._run(tmp_path, store, auto_apply=False)
         assert not (wiki / "_pending_merges.md").read_text(encoding="utf-8").count("Rationale")
         questions = (wiki / "_pending_questions.md").read_text(encoding="utf-8")
         assert "Approve folding" in questions
@@ -537,7 +571,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
     """
 
     def test_fold_on_duplicate_auto_apply_actually_tombstones_once_lapsed(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         from athenaeum.models import is_tombstone, parse_frontmatter
         from athenaeum.storage.runlock import RunLock
@@ -552,11 +586,11 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
+        _rule(store, wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
         init_git_repo(wiki)
         cfg = {
             "librarian": {
@@ -569,7 +603,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -584,7 +618,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
             "expected exactly one side tombstoned by the completed fold"
         )
 
-    def test_zero_cooldown_keeps_the_refusal_strict(self, tmp_path: Path) -> None:
+    def test_zero_cooldown_keeps_the_refusal_strict(self, tmp_path: Path, store: Any) -> None:
         """The default (``rejected_merge_cooldown_days`` unset/0) must stay
         exactly as strict as before this fix -- cooldown-awareness is an
         opt-in, never a silent widening of what auto-apply can override."""
@@ -601,11 +635,11 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
-        _rule(wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
+        _rule(store, wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
         init_git_repo(wiki)
         # No rejected_merge_cooldown_days -- resolves to 0 (never expires),
         # so the pair loop never lifts the stamp and Gate 1 still settles
@@ -622,7 +656,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -644,6 +678,7 @@ class TestStampDoesNotOutliveCooldown:
     @staticmethod
     def _run(
         tmp_path: Path,
+        store: Any,
         monkeypatch: pytest.MonkeyPatch,
         *,
         cooldown: int,
@@ -661,12 +696,13 @@ class TestStampDoesNotOutliveCooldown:
             _write_page,
         )
 
-        root = tmp_path / "knowledge"
+        root = tmp_path
         wiki = root / "wiki"
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
         # Rejected through the real ``resolve_merge`` path, stamped "now".
         _rule(
+            store,
             wiki,
             a,
             b,
@@ -675,14 +711,14 @@ class TestStampDoesNotOutliveCooldown:
             base_name="venture-a",
         )
         if seed is not None:
-            seed(root, a, b)
+            seed(store, root, a, b)
         _advance_clock(monkeypatch, days)
         cfg = {"librarian": {"rejected_merge_cooldown_days": cooldown}}
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
         with lock:
             results = propose_wiki_page_merges(
-                root,
+                store,
                 config=cfg,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -692,25 +728,25 @@ class TestStampDoesNotOutliveCooldown:
         return results, client
 
     def test_lapsed_rejection_reaches_gate_2(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        results, client = self._run(tmp_path, monkeypatch, cooldown=30, days=31)
+        results, client = self._run(tmp_path, store, monkeypatch, cooldown=30, days=31)
         assert [r["verdict"] for r in results] == ["duplicate"]
         client.messages.create.assert_called()
 
     def test_memoized_gate_1_distinct_does_not_pin_a_lapsed_pair(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A ``distinct`` the stamp already earned in the verdict ledger
         (e.g. from another comparator caller) is re-decided after the lapse."""
         from athenaeum.comparator import page_from_path, record_comparison
         from athenaeum.storage.runlock import RunLock
 
-        def seed(root: Path, a: Path, b: Path) -> None:
+        def seed(store: Any, root: Path, a: Path, b: Path) -> None:
             lock = RunLock(root)
             with lock:
                 rec = record_comparison(
-                    root / "wiki",
+                    store,
                     page_from_path(a),
                     page_from_path(b),
                     client=None,
@@ -718,21 +754,21 @@ class TestStampDoesNotOutliveCooldown:
                 )
             assert rec["verdict"] == "distinct"
 
-        results, client = self._run(tmp_path, monkeypatch, cooldown=30, days=31, seed=seed)
+        results, client = self._run(tmp_path, store, monkeypatch, cooldown=30, days=31, seed=seed)
         assert [r["verdict"] for r in results] == ["duplicate"]
         client.messages.create.assert_called()
 
     def test_rejection_still_in_force_makes_no_llm_call(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        results, client = self._run(tmp_path, monkeypatch, cooldown=30, days=5)
+        results, client = self._run(tmp_path, store, monkeypatch, cooldown=30, days=5)
         assert results == []
         client.messages.create.assert_not_called()
 
     def test_zero_cooldown_never_lapses(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        results, client = self._run(tmp_path, monkeypatch, cooldown=0, days=3650)
+        results, client = self._run(tmp_path, store, monkeypatch, cooldown=0, days=3650)
         assert results == []
         client.messages.create.assert_not_called()
 

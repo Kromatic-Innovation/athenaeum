@@ -591,6 +591,20 @@ def _files(wiki_root: Path) -> Any:
     return storage.dir_view(wiki_root).files
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a sibling ledger function
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the sibling reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _name(*parts: str) -> str:
     """A name under the wiki root: ``_verdicts/<part>``."""
     return "/".join((LEDGER_DIRNAME, *parts))
@@ -710,7 +724,7 @@ def lookup_pair(
         raise TypeError("lookup_pair() missing required argument: 'pair_key'")
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
-    candidates = [e for _, e in iter_live_entries(wiki_root) if e.pair == pair_key]
+    candidates = [e for _, e in iter_live_entries(_wiki_arg(res, wiki_root)) if e.pair == pair_key]
     if not candidates:
         return None
     # ``at`` is date-only, so same-day entries tie: break the tie by ledger
@@ -736,7 +750,7 @@ def get_verdict_status(
         raise TypeError("get_verdict_status() missing required argument: 'pair_key'")
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
-    entry = lookup_pair(wiki_root, pair_key)
+    entry = lookup_pair(_wiki_arg(res, wiki_root), pair_key)
     if entry is None:
         return {"decided": False, "fresh": False, "verdict": None, "at": None, "stale_reason": None}
     return {
@@ -963,7 +977,11 @@ def mark_pairs_stale(
 
 
 def challenge_coordinate_answer(
-    wiki_root: Path, answer_id: str, *, lock: RunLock
+    store: storage.StoreArg | None = None,
+    answer_id: str = _MISSING,
+    *,
+    lock: RunLock,
+    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Challenge/revoke a previously-recorded coordinate answer (issue athenaeum#1994).
 
@@ -1012,12 +1030,16 @@ def challenge_coordinate_answer(
     ``basis.coord_origins`` names *answer_id* at all — e.g. the answer
     never produced one.
     """
+    if answer_id is _MISSING:
+        raise TypeError("challenge_coordinate_answer() missing required argument: 'answer_id'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
     current_by_pair: dict[str, VerdictEntry] = {}
-    for _, entry in iter_live_entries(wiki_root):
+    for _, entry in iter_live_entries(ledger):
         current_by_pair[entry.pair] = entry
     entries = list(current_by_pair.values())
     reasons = select_stale_for_coordinate_challenged(entries, answer_id)
-    marked = mark_pairs_stale(wiki_root, reasons, lock=lock) if reasons else 0
+    marked = mark_pairs_stale(ledger, reasons, lock=lock) if reasons else 0
     return {
         "ok": True,
         "answer_id": answer_id,
@@ -1437,7 +1459,7 @@ def record_pair_decision(
             )
             return {"ok": True, "error_code": None, "pair": entry.pair, "ledger": "off-corpus"}
 
-        append_verdict(wiki_root, entry, lock=lock)
+        append_verdict(_wiki_arg(res, wiki_root), entry, lock=lock)
         return {"ok": True, "error_code": None, "pair": entry.pair}
     except Exception as exc:  # noqa: BLE001 — a ledger write must never break
         # the merge decision it is recording (same discipline as
@@ -1451,8 +1473,12 @@ def record_pair_decision(
 # ---------------------------------------------------------------------------
 
 
-def ledger_count(wiki_root: Path) -> int:
-    return len(iter_live_entries(wiki_root))
+def ledger_count(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+) -> int:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
+    return len(iter_live_entries(ledger))
 
 
 def list_by_verdict(
@@ -1463,19 +1489,32 @@ def list_by_verdict(
 ) -> list[dict[str, Any]]:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
-    entries = [e for _, e in iter_live_entries(wiki_root)]
+    entries = [e for _, e in iter_live_entries(_wiki_arg(res, wiki_root))]
     if verdict is not None:
         entries = [e for e in entries if e.verdict == verdict]
     return [e.to_dict() for e in sorted(entries, key=lambda e: e.pair)]
 
 
-def show_one_pair(wiki_root: Path, pair_key: str) -> dict[str, Any] | None:
-    entry = lookup_pair(wiki_root, pair_key)
+def show_one_pair(
+    store: storage.StoreArg | None = None,
+    pair_key: str = _MISSING,
+    *,
+    wiki_root: storage.StoreArg | None = None,
+) -> dict[str, Any] | None:
+    if pair_key is _MISSING:
+        raise TypeError("show_one_pair() missing required argument: 'pair_key'")
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
+    entry = lookup_pair(ledger, pair_key)
     return entry.to_dict() if entry is not None else None
 
 
-def show_stale(wiki_root: Path) -> list[dict[str, Any]]:
-    entries = [e for _, e in iter_live_entries(wiki_root) if e.stale]
+def show_stale(
+    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+) -> list[dict[str, Any]]:
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
+    entries = [e for _, e in iter_live_entries(ledger) if e.stale]
     return [e.to_dict() for e in sorted(entries, key=lambda e: e.pair)]
 
 

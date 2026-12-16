@@ -9,6 +9,7 @@ deterministic and dependency-free.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -49,7 +50,7 @@ def _write_page(
 @pytest.fixture
 def clique_wiki(tmp_path: Path) -> Path:
     """3 mutually-similar 'concept' pages + 1 unrelated singleton."""
-    wiki_root = tmp_path / "knowledge" / "wiki"
+    wiki_root = tmp_path / "wiki"  # the ``store`` fixture's wiki
     _write_page(wiki_root, "venture-a.md", body=_BODY_A)
     _write_page(wiki_root, "venture-b.md", body=_BODY_B)
     _write_page(wiki_root, "venture-c.md", body=_BODY_C)
@@ -58,10 +59,10 @@ def clique_wiki(tmp_path: Path) -> Path:
 
 
 class TestRunShadowLinkage:
-    def test_forms_expected_clique_and_singleton(self, clique_wiki: Path) -> None:
+    def test_forms_expected_clique_and_singleton(self, clique_wiki: Path, store: Any) -> None:
         from athenaeum.shadow_linkage import run_shadow_linkage
 
-        result = run_shadow_linkage(clique_wiki, embedding_provider=_fake_embed)
+        result = run_shadow_linkage(store, embedding_provider=_fake_embed)
         assert result.candidate_file_count == 4
         # One 3-member clique + one singleton, under complete linkage.
         assert result.complete_linkage.cluster_count == 2
@@ -70,25 +71,25 @@ class TestRunShadowLinkage:
         # C(3,2) = 3 pairs would reach content-comparison.
         assert result.complete_linkage.comparator_pair_count == 3
 
-    def test_empty_wiki_is_a_trivial_zero_result(self, tmp_path: Path) -> None:
+    def test_empty_wiki_is_a_trivial_zero_result(self, store: Any) -> None:
         from athenaeum.shadow_linkage import run_shadow_linkage
 
-        result = run_shadow_linkage(tmp_path / "empty-knowledge", embedding_provider=_fake_embed)
+        result = run_shadow_linkage(store, embedding_provider=_fake_embed)
         assert result.candidate_file_count == 0
         assert result.complete_linkage.cluster_count == 0
         assert result.single_linkage.cluster_count == 0
 
-    def test_result_carries_snapshot_identity(self, clique_wiki: Path) -> None:
+    def test_result_carries_snapshot_identity(self, clique_wiki: Path, store: Any) -> None:
         from athenaeum.shadow_linkage import run_shadow_linkage
 
-        result = run_shadow_linkage(clique_wiki, embedding_provider=_fake_embed)
+        result = run_shadow_linkage(store, embedding_provider=_fake_embed)
         assert result.corpus_digest  # non-empty
         assert result.athenaeum_version
         assert result.git_sha
         assert result.generated.endswith("Z")
 
     def test_read_only_never_touches_pending_merges_or_wiki_pages(
-        self, clique_wiki: Path
+        self, clique_wiki: Path, store: Any
     ) -> None:
         from athenaeum.shadow_linkage import run_shadow_linkage
 
@@ -97,7 +98,7 @@ class TestRunShadowLinkage:
         pending_path = wiki_root / "_pending_merges.md"
         assert not pending_path.exists()
 
-        run_shadow_linkage(clique_wiki, embedding_provider=_fake_embed)
+        run_shadow_linkage(store, embedding_provider=_fake_embed)
 
         after = {p.name: p.read_text() for p in sorted(wiki_root.glob("*.md"))}
         assert before == after
@@ -115,7 +116,7 @@ class TestNoLLMCalls:
     """
 
     def test_shadow_linkage_never_constructs_an_anthropic_client(
-        self, clique_wiki: Path, monkeypatch: pytest.MonkeyPatch
+        self, clique_wiki: Path, monkeypatch: pytest.MonkeyPatch, store: Any
     ) -> None:
         import anthropic
 
@@ -129,7 +130,7 @@ class TestNoLLMCalls:
         # Uses the real embedding path (chromadb-or-hashing fallback, never
         # an LLM) — proves the zero-LLM property end to end, not just for
         # the stub-embedder tests above.
-        result = run_shadow_linkage(clique_wiki)
+        result = run_shadow_linkage(store)
         assert result.candidate_file_count == 4
 
 
@@ -151,7 +152,9 @@ class TestWriteSnapshot:
         with pytest.raises(ValueError, match="candidate_file_count=0"):
             write_snapshot(result, docs_path=tmp_path / "measurements.md")
 
-    def test_writes_idempotent_snapshot(self, clique_wiki: Path, tmp_path: Path) -> None:
+    def test_writes_idempotent_snapshot(
+        self, clique_wiki: Path, tmp_path: Path, store: Any
+    ) -> None:
         from athenaeum.shadow_linkage import (
             SECTION_HEADING,
             run_shadow_linkage,
@@ -159,7 +162,7 @@ class TestWriteSnapshot:
         )
 
         docs_path = tmp_path / "docs" / "measurements" / "memory-model-measurements.md"
-        result = run_shadow_linkage(clique_wiki, embedding_provider=_fake_embed)
+        result = run_shadow_linkage(store, embedding_provider=_fake_embed)
         write_snapshot(result, docs_path=docs_path)
         text = docs_path.read_text(encoding="utf-8")
         assert SECTION_HEADING in text

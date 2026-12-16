@@ -125,7 +125,9 @@ def _reasoning_tier_activity(
     summary`` cannot show (see :data:`_TIER_ARM_RESOLVERS`).
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    records = read_reasoning_tier_decisions(storage.legacy_path(res, "wiki_root"))
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    records = read_reasoning_tier_decisions(wiki_arg)
     armed: dict[str, bool] = {
         tier: resolver(config) for tier, (resolver, _hint) in _TIER_ARM_RESOLVERS.items()
     }

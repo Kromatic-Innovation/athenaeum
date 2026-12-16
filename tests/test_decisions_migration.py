@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -50,7 +51,7 @@ from athenaeum.recompare import identify_pii_hazards
 @pytest.fixture
 def wiki_root(tmp_path: Path) -> Path:
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     return root
 
 
@@ -92,7 +93,7 @@ def _write_merges_file(wiki_root: Path, blocks: list[str]) -> Path:
 
 
 @pytest.fixture
-def legacy_store(wiki_root: Path) -> dict:
+def legacy_store(store: Any, wiki_root: Path) -> dict:
     """Build the fixture legacy store: 4 merges + 2 questions, known ids.
 
     - ``merge_pending``: plain, unresolved.
@@ -192,7 +193,7 @@ def legacy_store(wiki_root: Path) -> dict:
     # reviewed (confirmed). rate=1.0 forces deterministic sampling so the
     # fixture doesn't depend on the hash-based sampler picking these ids.
     audit_pending = sample_tier_decision(
-        wiki_root,
+        store,
         tier="T1",
         verdict="reject",
         proposal_id="audit-fixture-pending",
@@ -200,7 +201,7 @@ def legacy_store(wiki_root: Path) -> dict:
         config={"librarian": {"audit_sample_rate_t1_rejects": 1.0}},
     )
     audit_reviewed = sample_tier_decision(
-        wiki_root,
+        store,
         tier="T2",
         verdict="approve",
         proposal_id="audit-fixture-reviewed",
@@ -211,10 +212,11 @@ def legacy_store(wiki_root: Path) -> dict:
     assert audit_pending is not None
     assert audit_reviewed is not None
     record_audit_review(
-        wiki_root, audit_id=audit_reviewed["id"], human_verdict="approve"
+        store, audit_id=audit_reviewed["id"], human_verdict="approve"
     )
 
     return {
+        "store": store,
         "wiki_root": wiki_root,
         "merge_pending_id": pending_id,
         "merge_approved_id": approved_id,
@@ -241,6 +243,7 @@ def test_pii_hazard_fixtures_are_actually_flagged(legacy_store: dict) -> None:
 def test_legacy_store_disposition_before_migration(legacy_store: dict) -> None:
     """Sanity-check the fixture's own BEFORE state, read straight off the legacy files."""
     wiki_root = legacy_store["wiki_root"]
+    store = legacy_store["store"]
     merges = {pm.id: pm for pm in parse_pending_merges(wiki_root / "_pending_merges.md")}
     questions = {
         pq.id: pq for pq in parse_pending_questions(wiki_root / "_pending_questions.md")
@@ -256,7 +259,7 @@ def test_legacy_store_disposition_before_migration(legacy_store: dict) -> None:
     assert not questions[legacy_store["question_pending_id"]].answered
     assert questions[legacy_store["question_answered_id"]].answered
 
-    ledger = read_calibration_ledger(wiki_root)
+    ledger = read_calibration_ledger(store)
     audit_ids = {str(r.get("id")) for r in ledger if r.get("kind") == "audit"}
     review_ids = {str(r.get("id")) for r in ledger if r.get("kind") == "review"}
     assert legacy_store["audit_pending_id"] in audit_ids
@@ -267,17 +270,18 @@ def test_legacy_store_disposition_before_migration(legacy_store: dict) -> None:
 def test_migration_zero_item_count_and_disposition_drift(legacy_store: dict) -> None:
     """The issue's own test AC: id-set comparison, not a bare count."""
     wiki_root = legacy_store["wiki_root"]
+    store = legacy_store["store"]
 
     # BEFORE snapshot, read directly off the legacy stores/ledger.
     before_merges = {pm.id: pm for pm in parse_pending_merges(wiki_root / "_pending_merges.md")}
     before_questions = {
         pq.id: pq for pq in parse_pending_questions(wiki_root / "_pending_questions.md")
     }
-    before_ledger = read_calibration_ledger(wiki_root)
+    before_ledger = read_calibration_ledger(store)
     before_audit_ids = {str(r.get("id")) for r in before_ledger if r.get("kind") == "audit"}
     before_ids = set(before_merges) | set(before_questions) | before_audit_ids
 
-    report = migrate_legacy_queues(wiki_root)
+    report = migrate_legacy_queues(store)
     assert isinstance(report, MigrationReport)
 
     # Zero item-count drift, verified by id SET equality (not len(...) ==).
@@ -307,7 +311,7 @@ def test_migration_zero_item_count_and_disposition_drift(legacy_store: dict) -> 
     assert report.by_id[legacy_store["audit_reviewed_id"]] == "confirmed"
 
     # The persisted mirror round-trips to the same id set and dispositions.
-    persisted = load_migrated_queue(wiki_root)
+    persisted = load_migrated_queue(store)
     persisted_by_id = {rec["id"]: rec["disposition"] for rec in persisted}
     assert set(persisted_by_id) == before_ids
     assert persisted_by_id == report.by_id
@@ -335,12 +339,13 @@ def test_migration_zero_item_count_and_disposition_drift(legacy_store: dict) -> 
 def test_migration_never_mutates_the_legacy_stores(legacy_store: dict) -> None:
     """Migration is read-only w.r.t. the legacy files/ledger — byte-identical before/after."""
     wiki_root = legacy_store["wiki_root"]
+    store = legacy_store["store"]
     merges_before = (wiki_root / "_pending_merges.md").read_text(encoding="utf-8")
     questions_before = (wiki_root / "_pending_questions.md").read_text(encoding="utf-8")
     ledger_path = wiki_root / "_calibration.jsonl"
     ledger_before = ledger_path.read_text(encoding="utf-8")
 
-    migrate_legacy_queues(wiki_root)
+    migrate_legacy_queues(store)
 
     assert (wiki_root / "_pending_merges.md").read_text(encoding="utf-8") == merges_before
     assert (wiki_root / "_pending_questions.md").read_text(encoding="utf-8") == questions_before
@@ -349,11 +354,11 @@ def test_migration_never_mutates_the_legacy_stores(legacy_store: dict) -> None:
 
 def test_migration_is_idempotent(legacy_store: dict) -> None:
     """Re-running migration with no legacy change produces a byte-identical file."""
-    wiki_root = legacy_store["wiki_root"]
-    report1 = migrate_legacy_queues(wiki_root)
+    store = legacy_store["store"]
+    report1 = migrate_legacy_queues(store)
     text1 = report1.path.read_text(encoding="utf-8")
 
-    report2 = migrate_legacy_queues(wiki_root)
+    report2 = migrate_legacy_queues(store)
     text2 = report2.path.read_text(encoding="utf-8")
 
     assert report1.ids == report2.ids
@@ -368,7 +373,8 @@ def test_migration_reflects_a_later_answer_on_resync(legacy_store: dict) -> None
     one-shot snapshot that goes stale the moment an answer lands.
     """
     wiki_root = legacy_store["wiki_root"]
-    migrate_legacy_queues(wiki_root)
+    store = legacy_store["store"]
+    migrate_legacy_queues(store)
 
     questions_path = wiki_root / "_pending_questions.md"
     result = resolve_by_id(
@@ -379,7 +385,7 @@ def test_migration_reflects_a_later_answer_on_resync(legacy_store: dict) -> None
     )
     assert result["ok"]
 
-    report = migrate_legacy_queues(wiki_root)
+    report = migrate_legacy_queues(store)
     assert report.by_id[legacy_store["question_pending_id"]] == "answered"
     # Everything else untouched.
     assert report.by_id[legacy_store["merge_pii_1_id"]] == "pending"
@@ -387,8 +393,8 @@ def test_migration_reflects_a_later_answer_on_resync(legacy_store: dict) -> None
 
 
 def test_migrated_record_shape_is_json_line_per_item(legacy_store: dict) -> None:
-    wiki_root = legacy_store["wiki_root"]
-    report = migrate_legacy_queues(wiki_root)
+    store = legacy_store["store"]
+    report = migrate_legacy_queues(store)
     lines = report.path.read_text(encoding="utf-8").splitlines()
     assert lines  # non-empty
     for line in lines:
@@ -409,7 +415,7 @@ class TestListPendingDecisionsIsAuthoritative:
     ) -> None:
         import athenaeum.decisions as decisions_mod
 
-        wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
         calls = {"migrate": 0, "load": 0}
 
         real_migrate = decisions_mod.migrate_legacy_queues
@@ -426,7 +432,7 @@ class TestListPendingDecisionsIsAuthoritative:
         monkeypatch.setattr(decisions_mod, "migrate_legacy_queues", _spy_migrate)
         monkeypatch.setattr(decisions_mod, "load_migrated_queue", _spy_load)
 
-        result = decisions_mod.list_pending_decisions(wiki_root)
+        result = decisions_mod.list_pending_decisions(store)
 
         assert calls["migrate"] == 1
         assert calls["load"] == 1
@@ -450,7 +456,7 @@ class TestListPendingDecisionsIsAuthoritative:
         """
         import athenaeum.decisions as decisions_mod
 
-        wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
         fabricated_item = {
             "type": "merge",
             "id": "fabricated-0000",
@@ -477,7 +483,7 @@ class TestListPendingDecisionsIsAuthoritative:
 
         monkeypatch.setattr(decisions_mod, "load_migrated_queue", _fake_load)
 
-        result = decisions_mod.list_pending_decisions(wiki_root)
+        result = decisions_mod.list_pending_decisions(store)
 
         ids = {d["id"] for d in result}
         assert "fabricated-0000" in ids
@@ -487,14 +493,14 @@ class TestListPendingDecisionsIsAuthoritative:
 
     def test_audit_items_are_owner_only(self, legacy_store: dict) -> None:
 
-        wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
 
-        owner_ids = {d["id"] for d in list_pending_decisions(wiki_root)}
+        owner_ids = {d["id"] for d in list_pending_decisions(store)}
         assert legacy_store["audit_pending_id"] in owner_ids
 
         restricted_ids = {
             d["id"]
-            for d in list_pending_decisions(wiki_root, caller_audience=set())
+            for d in list_pending_decisions(store, caller_audience=set())
         }
         assert legacy_store["audit_pending_id"] not in restricted_ids
 
@@ -508,15 +514,16 @@ class TestListPendingDecisionsIsAuthoritative:
         from athenaeum.pending_merges import resolve_merge
 
         wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
         merges_path = wiki_root / "_pending_merges.md"
 
-        before_ids = {d["id"] for d in list_pending_decisions(wiki_root)}
+        before_ids = {d["id"] for d in list_pending_decisions(store)}
         assert legacy_store["merge_pending_id"] in before_ids
 
         result = resolve_merge(merges_path, legacy_store["merge_pending_id"], "reject")
         assert result["ok"]
 
-        after_ids = {d["id"] for d in list_pending_decisions(wiki_root)}
+        after_ids = {d["id"] for d in list_pending_decisions(store)}
         assert legacy_store["merge_pending_id"] not in after_ids
         # Everything else (notably the two PII-hazard proposals) unaffected.
         assert legacy_store["merge_pii_1_id"] in after_ids
@@ -544,6 +551,7 @@ class TestListPendingDecisionsFailSoft:
         import logging
 
         wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
         # A read-only SUBDIRECTORY derived from tmp_path (never a hand-rolled
         # absolute-home-style path literal, per public-safe-lint's
         # absolute-path gate) blocks atomic_write_text's mkstemp call inside
@@ -553,7 +561,7 @@ class TestListPendingDecisionsFailSoft:
         wiki_root.chmod(0o555)
         try:
             with caplog.at_level(logging.WARNING, logger="athenaeum.decisions"):
-                result = list_pending_decisions(wiki_root)
+                result = list_pending_decisions(store)
         finally:
             # Restore before the test ends so pytest's tmp_path teardown
             # (which needs to unlink entries inside this directory) succeeds.
@@ -591,10 +599,10 @@ class TestListPendingDecisionsFailSoft:
         import athenaeum.decisions as decisions_mod
         from athenaeum.storage import wiki_dir
 
-        wiki_root = legacy_store["wiki_root"]
+        store = legacy_store["store"]
 
         # Ground truth: what the NORMAL (persisted) path returns.
-        expected = list_pending_decisions(wiki_root)
+        expected = list_pending_decisions(store)
         expected_by_id = {d["id"]: d for d in expected}
 
         def _boom(*args: object, **kwargs: object) -> None:
@@ -602,12 +610,12 @@ class TestListPendingDecisionsFailSoft:
 
         monkeypatch.setattr(wiki_dir._Files, "put", _boom)
 
-        report = decisions_mod.migrate_legacy_queues(wiki_root)
+        report = decisions_mod.migrate_legacy_queues(store)
         assert report.persisted is False
         assert report.records  # the in-memory construction is still there
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.decisions"):
-            result = decisions_mod.list_pending_decisions(wiki_root)
+            result = decisions_mod.list_pending_decisions(store)
 
         assert any(
             rec.levelno == logging.WARNING and "persist" in rec.message
@@ -636,24 +644,21 @@ class TestQuestionDecisionKindDispatchIsComplete:
     """
 
     def test_coordinate_item_round_trips_with_type_and_members_intact(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.verdict_effects import parse_coordinate_batch_members
         from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
-        wiki_root = tmp_path
-        with RunLock(wiki_root) as lock:
-            _, _, _, _, pair_key, pq = _seed_underdetermined_coordinate_item(
-                wiki_root, lock
-            )
+        with RunLock(tmp_path) as lock:
+            _, _, _, _, pair_key, pq = _seed_underdetermined_coordinate_item(store, lock)
         assert pq.decision_kind == "coordinate"
         expected_members = parse_coordinate_batch_members(pq.description)
 
         # Through migrate_legacy_queues -> load_migrated_queue directly.
-        report = migrate_legacy_queues(wiki_root)
+        report = migrate_legacy_queues(store)
         assert report.by_id[pq.id] == "pending"
-        persisted = load_migrated_queue(wiki_root)
+        persisted = load_migrated_queue(store)
         rec = next(r for r in persisted if r["id"] == pq.id)
         assert rec["type"] == "coordinate"
         assert rec["item"]["type"] == "coordinate"
@@ -663,7 +668,7 @@ class TestQuestionDecisionKindDispatchIsComplete:
         ]
 
         # And through the full list_pending_decisions READ path.
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         matches = [d for d in decisions if d["id"] == pq.id]
         assert len(matches) == 1
         decision = matches[0]
@@ -672,6 +677,7 @@ class TestQuestionDecisionKindDispatchIsComplete:
 
     def test_unrecognized_decision_kind_logs_a_warning_and_still_migrates(
         self,
+        store: Any,
         wiki_root: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -707,7 +713,7 @@ class TestQuestionDecisionKindDispatchIsComplete:
         questions_path.write_text(after_text, encoding="utf-8")
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.decisions"):
-            migrate_legacy_queues(wiki_root)
+            migrate_legacy_queues(store)
 
         assert any(
             rec.levelno == logging.WARNING
@@ -716,7 +722,7 @@ class TestQuestionDecisionKindDispatchIsComplete:
             for rec in caplog.records
         ), f"expected an unrecognized-kind warning; got: {[r.message for r in caplog.records]}"
 
-        persisted = load_migrated_queue(wiki_root)
+        persisted = load_migrated_queue(store)
         rec = next(r for r in persisted if r["id"] == raised["decision_id"])
         # Still migrates -- nothing dropped -- as the safe generic shape.
         assert rec["type"] == "question"

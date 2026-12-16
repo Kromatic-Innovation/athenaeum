@@ -22,8 +22,10 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.pending_merges import parse_pending_merges, render_block, write_pending_merge
+from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
 
 # Reused fixtures/scenarios from the existing `merges` test suites (issue
@@ -290,14 +292,23 @@ class TestRecompareLockFix:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         root = self._knowledge_root(tmp_path)
         merges_path = root / "wiki" / "_pending_merges.md"
-        write_pending_merge(
-            merges_path,
-            merge_target_name="still-unresolved",
-            sources=["/k/a.md", "/k/b.md"],
-            rationale="untouched by a refused apply",
-            draft_merged_body="draft",
-            confidence=0.8,
-        )
+        # Seeded through a store of its own, closed before the command under test runs.
+        with storage.acting_as(RequestContext.system("cli")):
+            seed = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            try:
+                write_pending_merge(
+                    merges_path,
+                    merge_target_name="still-unresolved",
+                    sources=["/k/a.md", "/k/b.md"],
+                    rationale="untouched by a refused apply",
+                    draft_merged_body="draft",
+                    confidence=0.8,
+                    store=seed,
+                )
+            finally:
+                close = getattr(seed, "close", None)
+                if callable(close):
+                    close()
         before = merges_path.read_text(encoding="utf-8")
 
         holder = RunLock(root)

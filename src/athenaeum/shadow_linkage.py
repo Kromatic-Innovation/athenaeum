@@ -196,10 +196,10 @@ def run_shadow_linkage(
     root = storage.legacy_path(res, "knowledge_root")
     wiki_root = root / "wiki"
     resolved_config = config if config is not None else load_config(root)
-    threshold = resolve_cluster_threshold(root, resolved_config)
+    threshold = resolve_cluster_threshold(res.store, resolved_config)
 
     files = discover_wiki_dedupe_candidates(
-        wiki_root,
+        res.store,
         config=resolved_config,
         reader=content_reader_for(root, resolved_config),
     )

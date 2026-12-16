@@ -17,17 +17,21 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.config import DEFAULT_LIBRARIAN_MAX_API_CALLS as DEFAULT_MAX_API_CALLS
 from athenaeum.librarian import (
     EXIT_LIBRARIAN_REFUSAL,
     librarian_max_api_calls,
     run,
 )
+from athenaeum.request_context import RequestContext
 from athenaeum.resolutions import resolve_max_per_run
 
 # ---------------------------------------------------------------------------
@@ -58,6 +62,18 @@ def _seed_knowledge_root(tmp_path: Path, n_files: int = 3) -> Path:
     return root
 
 
+def _open_store(root: Path) -> Any:
+    """The store over *root*, opened as its own configuration says (athenaeum#3919)."""
+    return storage.open_facade(storage.load_config(root), root)
+
+
+@pytest.fixture(autouse=True)
+def _as_cli() -> Iterator[None]:
+    """Run each test as the CLI caller, which a store write needs."""
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+
+
 def _fake_process_one_factory(calls_per_file: int = 2):
     """A process_one stand-in that burns *calls_per_file* API calls per file."""
 
@@ -83,6 +99,7 @@ class TestDeferredManifest:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         root = _seed_knowledge_root(tmp_path, n_files=3)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
         monkeypatch.setattr(
@@ -92,9 +109,9 @@ class TestDeferredManifest:
 
         # Budget of 1: file 1 burns 2 calls, files 2+3 are deferred.
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=1,
         )
 
@@ -130,6 +147,7 @@ class TestDeferredManifest:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         root = _seed_knowledge_root(tmp_path, n_files=1)
+        kstore = _open_store(root)
         # Stale manifest from a previous budget-tripped run.
         stale = root / "wiki" / "_deferred_work.md"
         stale.write_text("# Deferred work — stale from previous run\n")
@@ -141,9 +159,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=100,
         )
 
@@ -161,6 +179,7 @@ class TestDeferredManifest:
     ) -> None:
         """The DEGRADED summary line is a WARNING, matching the trip warning."""
         root = _seed_knowledge_root(tmp_path, n_files=2)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
         monkeypatch.setattr(
@@ -169,9 +188,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=1,
         )
 
@@ -195,6 +214,7 @@ class TestDeferredManifest:
         forever once the backlog drained without new intake.
         """
         root = _seed_knowledge_root(tmp_path, n_files=0)
+        kstore = _open_store(root)
         stale = root / "wiki" / "_deferred_work.md"
         stale.write_text("# Deferred work — stale from previous run\n")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
@@ -202,9 +222,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
         )
 
         assert rc == 0
@@ -225,6 +245,7 @@ class TestDeferredManifest:
         of falling through to the (now second) auto-memory block.
         """
         root = _seed_knowledge_root(tmp_path, n_files=0)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
@@ -243,9 +264,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
         )
 
         assert rc == 0
@@ -263,6 +284,7 @@ class TestDeferredManifest:
     ) -> None:
         """Dry run never trips the budget, never writes, never clears."""
         root = _seed_knowledge_root(tmp_path, n_files=3)
+        kstore = _open_store(root)
         stale = root / "wiki" / "_deferred_work.md"
         stale_content = "# Deferred work — stale from previous run\n"
         stale.write_text(stale_content)
@@ -273,9 +295,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             dry_run=True,
             max_api_calls=1,
         )
@@ -294,6 +316,7 @@ class TestDeferredManifest:
     ) -> None:
         """A second tripped run replaces the manifest; it does not append."""
         root = _seed_knowledge_root(tmp_path, n_files=3)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
         monkeypatch.setattr(
@@ -301,11 +324,11 @@ class TestDeferredManifest:
         )
         caplog.set_level(logging.INFO, logger="athenaeum")
 
-        kwargs = dict(raw_root=root / "raw", wiki_root=root / "wiki")
+        kwargs = dict(raw_store=kstore, wiki_store=kstore)
         # Run 1: file 0 processed (and deleted), files 1+2 deferred.
-        assert run(knowledge_root=root, max_api_calls=1, **kwargs) == 0
+        assert run(store=kstore, max_api_calls=1, **kwargs) == 0
         # Run 2: file 1 processed, file 2 deferred.
-        assert run(knowledge_root=root, max_api_calls=1, **kwargs) == 0
+        assert run(store=kstore, max_api_calls=1, **kwargs) == 0
 
         text = (root / "wiki" / "_deferred_work.md").read_text(encoding="utf-8")
         assert text.count("# Deferred work — librarian run budget exhausted") == 1
@@ -327,6 +350,7 @@ class TestDeferredManifest:
         reports the TRUE backlog (3), with the window split itemized.
         """
         root = _seed_knowledge_root(tmp_path, n_files=4)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
         monkeypatch.setattr(
@@ -335,9 +359,9 @@ class TestDeferredManifest:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_files=2,
             max_api_calls=1,
         )
@@ -362,6 +386,7 @@ class TestDeferredManifest:
     ) -> None:
         """Files that errored this run appear in their own manifest section."""
         root = _seed_knowledge_root(tmp_path, n_files=3)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
@@ -377,9 +402,9 @@ class TestDeferredManifest:
 
         # Budget 1: file 0 fails (burns nothing), file 1 burns 2, file 2 trips.
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=1,
         )
 
@@ -437,6 +462,7 @@ class TestMaxApiCallsPrecedence:
     ) -> None:
         """run(max_api_calls=None) picks up the env cap (precedence wired in)."""
         root = _seed_knowledge_root(tmp_path, n_files=2)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_MAX_API_CALLS", "1")
         monkeypatch.setattr(
@@ -445,9 +471,9 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=None,
         )
 
@@ -464,6 +490,7 @@ class TestMaxApiCallsPrecedence:
     ) -> None:
         """run(max_api_calls=200) wins over env ATHENAEUM_MAX_API_CALLS=1."""
         root = _seed_knowledge_root(tmp_path, n_files=2)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_MAX_API_CALLS", "1")
         monkeypatch.setattr(
@@ -472,9 +499,9 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=200,
         )
 
@@ -503,6 +530,7 @@ class TestMaxApiCallsPrecedence:
         athenaeum#1135 predicate/marker-line/allow_degraded coverage.
         """
         root = _seed_knowledge_root(tmp_path, n_files=2)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_MAX_API_CALLS", "0")
         monkeypatch.setattr(
@@ -511,9 +539,9 @@ class TestMaxApiCallsPrecedence:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=None,
         )
 
@@ -555,6 +583,7 @@ class TestZeroBudgetStartupWarning:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         root = _seed_knowledge_root(tmp_path, n_files=1)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_MAX_API_CALLS", "0")
         monkeypatch.setattr(
@@ -563,9 +592,9 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=None,
         )
 
@@ -594,6 +623,7 @@ class TestZeroBudgetStartupWarning:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         root = _seed_knowledge_root(tmp_path, n_files=1)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
         monkeypatch.setattr(
@@ -602,9 +632,9 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=100,
         )
 
@@ -620,6 +650,7 @@ class TestZeroBudgetStartupWarning:
     ) -> None:
         """Positive budget resolved from env (not CLI arg) is also silent."""
         root = _seed_knowledge_root(tmp_path, n_files=1)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_MAX_API_CALLS", "5")
         monkeypatch.setattr(
@@ -628,9 +659,9 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=None,
         )
 
@@ -646,6 +677,7 @@ class TestZeroBudgetStartupWarning:
     ) -> None:
         """yaml ``librarian.max_api_calls: 0`` triggers the warning too."""
         root = _seed_knowledge_root(tmp_path, n_files=1)
+        kstore = _open_store(root)
         (root / "athenaeum.yaml").write_text(
             "librarian:\n  max_api_calls: 0\n", encoding="utf-8"
         )
@@ -657,9 +689,9 @@ class TestZeroBudgetStartupWarning:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=None,
         )
 
@@ -705,6 +737,7 @@ class TestRunLevelBudgetThreading:
         below already uses for exactly this purpose.
         """
         root = _seed_knowledge_root(tmp_path, n_files=2)
+        kstore = _open_store(root)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
@@ -735,9 +768,9 @@ class TestRunLevelBudgetThreading:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=5,
         )
 
@@ -802,15 +835,16 @@ class TestEarlyReturnPathsClearStaleManifest:
         indefinitely.
         """
         root = _seed_knowledge_root(tmp_path, n_files=0)
+        kstore = _open_store(root)
         stale = root / "wiki" / "_deferred_work.md"
         stale.write_text("# Deferred work — stale from previous run\n")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             **{mode: True},
         )
 
@@ -823,6 +857,7 @@ class TestEarlyReturnPathsClearStaleManifest:
     ) -> None:
         """Dry-run merge-only / cluster-only must not touch the manifest."""
         root = _seed_knowledge_root(tmp_path, n_files=0)
+        kstore = _open_store(root)
         stale = root / "wiki" / "_deferred_work.md"
         stale_content = "# Deferred work — stale from previous run\n"
         stale.write_text(stale_content)
@@ -830,9 +865,9 @@ class TestEarlyReturnPathsClearStaleManifest:
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             dry_run=True,
             **{mode: True},
         )
@@ -863,11 +898,12 @@ class TestStrictBudget:
     ) -> None:
         """Budget trip + strict_budget=True → exit 1 (manifest still written)."""
         root = self._setup(tmp_path, monkeypatch, n_files=3)
+        kstore = _open_store(root)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=1,
             strict_budget=True,
         )
@@ -881,11 +917,12 @@ class TestStrictBudget:
     ) -> None:
         """Default behavior unchanged: budget trip exits 0."""
         root = self._setup(tmp_path, monkeypatch, n_files=3)
+        kstore = _open_store(root)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=1,
         )
 
@@ -896,11 +933,12 @@ class TestStrictBudget:
     ) -> None:
         """strict_budget on a run that never trips must not change the exit."""
         root = self._setup(tmp_path, monkeypatch, n_files=1)
+        kstore = _open_store(root)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=kstore,
+            wiki_store=kstore,
+            store=kstore,
             max_api_calls=50,
             strict_budget=True,
         )

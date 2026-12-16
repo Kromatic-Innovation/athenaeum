@@ -97,7 +97,13 @@ def _answered_today(
 ) -> Counter[str]:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     counts: Counter[str] = Counter()
-    for event in read_decision_budget_events(storage.legacy_path(res, "wiki_root")):
+    # The store for the default wiki, a surface's root otherwise (athenaeum#3919).
+    wiki_arg: Any = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
+    )
+    for event in read_decision_budget_events(wiki_arg):
         answered_at = event.get("answered_at")
         if isinstance(answered_at, str) and answered_at[:10] == today:
             counts[_budget_key(str(event.get("decision_type") or ""))] += 1
@@ -114,9 +120,12 @@ def _page_recompile_backlog(
         from athenaeum.page_recompile import find_recompile_candidates
 
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        return len(
-            find_recompile_candidates(storage.legacy_path(res, "wiki_root"), config).candidates
+        wiki_arg: Any = (
+            res.store
+            if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+            else storage.legacy_path(res, "wiki_root")
         )
+        return len(find_recompile_candidates(wiki_arg, config).candidates)
     except Exception as exc:  # noqa: BLE001 - a digest must not fail on a backlog count
         log.warning("decision digest: page-recompile backlog unavailable: %s", exc)
         return None
@@ -152,17 +161,18 @@ def queue_digest(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     when = now or datetime.now(timezone.utc)
     today = when.astimezone(timezone.utc).date()
     caps = resolve_decisions_surface_caps(config)
     batch_size = resolve_decisions_digest_batch_size(config)
 
     items = collect_unframed_decisions(
-        wiki_path,
+        wiki_arg,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
         caller_audience=caller_audience,
     )
-    stored = load_presentations(wiki_path)
+    stored = load_presentations(wiki_arg)
 
     pending: list[dict[str, Any]] = []
     held_total = 0
@@ -185,7 +195,7 @@ def queue_digest(
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
 
-    answered = _answered_today(wiki_path, today.isoformat())
+    answered = _answered_today(wiki_arg, today.isoformat())
     per_type_daily = {
         t: {
             "cap": cap,
@@ -236,7 +246,7 @@ def queue_digest(
 
     backlog: dict[str, int] = {}
     if caller_audience is None:
-        count = _page_recompile_backlog(wiki_path, config)
+        count = _page_recompile_backlog(wiki_arg, config)
         if count is not None:
             backlog["page_recompile"] = count
 

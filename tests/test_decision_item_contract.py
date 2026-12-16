@@ -174,7 +174,7 @@ class TestStoredThroughTheReadPath:
         from athenaeum.answers import raise_pending_question
 
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         source = wiki / "feedback_subject.md"
         source.write_text("---\nname: Subject\n---\n\nbody\n", encoding="utf-8")
         raise_pending_question(
@@ -186,13 +186,15 @@ class TestStoredThroughTheReadPath:
         )
         return wiki
 
-    def test_unframed_item_is_templated_in_process_and_persisted(self, tmp_path: Path) -> None:
+    def test_unframed_item_is_templated_in_process_and_persisted(
+        self, store: Any, tmp_path: Path
+    ) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
         assert not (wiki / PRESENTATIONS_FILENAME).exists()
 
-        (item,) = list_pending_decisions(wiki)
+        (item,) = list_pending_decisions(store)
 
         assert item["contract_version"] == 1
         assert item["presentation"]["framed_by"]["method"] == "template"
@@ -201,41 +203,41 @@ class TestStoredThroughTheReadPath:
         assert rows[0]["state_digest"].startswith("sha256:")
         assert rows[0]["presentation"] == item["presentation"]
 
-    def test_stored_framing_is_reused_verbatim(self, tmp_path: Path) -> None:
+    def test_stored_framing_is_reused_verbatim(self, store: Any, tmp_path: Path) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
-        (first,) = list_pending_decisions(wiki)
+        (first,) = list_pending_decisions(store)
         path = wiki / PRESENTATIONS_FILENAME
         before = path.read_text()
-        (second,) = list_pending_decisions(wiki)
+        (second,) = list_pending_decisions(store)
 
         assert second["presentation"] == first["presentation"]  # same framed_at too
         assert second["fingerprint"] == first["fingerprint"]
         assert path.read_text() == before  # unchanged reads do not rewrite
 
-    def test_a_stored_presentation_is_what_is_served(self, tmp_path: Path) -> None:
+    def test_a_stored_presentation_is_what_is_served(self, store: Any, tmp_path: Path) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
-        (first,) = list_pending_decisions(wiki)
+        (first,) = list_pending_decisions(store)
         path = wiki / PRESENTATIONS_FILENAME
         row = json.loads(path.read_text())
         row["presentation"]["job"] = "Stored wording that hosts must not re-word."
         path.write_text(json.dumps(row) + "\n")
 
-        (second,) = list_pending_decisions(wiki)
+        (second,) = list_pending_decisions(store)
 
         assert second["presentation"]["job"] == "Stored wording that hosts must not re-word."
         assert second["fingerprint"] != first["fingerprint"]
 
     def test_change_to_a_decision_relevant_field_invalidates_stored_framing(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
-        (first,) = list_pending_decisions(wiki)
+        (first,) = list_pending_decisions(store)
         path = wiki / PRESENTATIONS_FILENAME
         row = json.loads(path.read_text())
         row["presentation"]["job"] = "STALE"
@@ -244,43 +246,45 @@ class TestStoredThroughTheReadPath:
         pq = wiki / "_pending_questions.md"
         pq.write_text(pq.read_text().replace("Which figure holds?", "Which figure is right?"))
 
-        (second,) = list_pending_decisions(wiki)
+        (second,) = list_pending_decisions(store)
 
         assert second["summary"] != first["summary"]
         assert second["presentation"]["job"] != "STALE"
         assert second["fingerprint"] != first["fingerprint"]
-        stored = load_presentations(wiki)
+        stored = load_presentations(store)
         assert stored[second["id"]]["presentation"]["job"] != "STALE"
 
-    def test_resolved_items_are_pruned_from_the_store(self, tmp_path: Path) -> None:
+    def test_resolved_items_are_pruned_from_the_store(self, store: Any, tmp_path: Path) -> None:
         from athenaeum.decisions import list_pending_decisions
 
         wiki = self._wiki(tmp_path)
-        list_pending_decisions(wiki)
+        list_pending_decisions(store)
         (wiki / "_pending_questions.md").write_text("")
-        assert list_pending_decisions(wiki) == []
-        assert load_presentations(wiki) == {}
+        assert list_pending_decisions(store) == []
+        assert load_presentations(store) == {}
 
     def test_unwritable_store_degrades_persistence_not_the_read(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.decisions import list_pending_decisions
         from athenaeum.storage import wiki_dir
 
-        wiki = self._wiki(tmp_path)
+        self._wiki(tmp_path)
 
         def deny(*_a: Any, **_k: Any) -> None:
             raise OSError("read-only")
 
         monkeypatch.setattr(wiki_dir._Files, "put", deny)
-        (item,) = list_pending_decisions(wiki)
+        (item,) = list_pending_decisions(store)
         assert item["presentation"]["job"].strip()
 
-    def test_list_pending_decisions_page_items_carry_the_contract(self, tmp_path: Path) -> None:
+    def test_list_pending_decisions_page_items_carry_the_contract(
+        self, store: Any, tmp_path: Path
+    ) -> None:
         from athenaeum.decisions import list_pending_decisions_page
 
-        wiki = self._wiki(tmp_path)
-        page = list_pending_decisions_page(wiki)
+        self._wiki(tmp_path)
+        page = list_pending_decisions_page(store)
         for item in page["items"]:
             for key in (
                 "contract_version",
@@ -295,7 +299,7 @@ class TestStoredThroughTheReadPath:
 
 
 def test_save_presentations_re_plans_when_another_writer_lands_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An entry written between our read and our put is merged with, not overwritten."""
     from athenaeum.decision_presentations import (
@@ -306,7 +310,7 @@ def test_save_presentations_re_plans_when_another_writer_lands_first(
     from athenaeum.storage import wiki_dir
 
     wiki = tmp_path / "wiki"
-    wiki.mkdir()
+    wiki.mkdir(exist_ok=True)
     mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
     theirs = {"state_digest": "d2", "presentation": {"job": "theirs"}}
     real_put = wiki_dir._Files.put
@@ -322,10 +326,10 @@ def test_save_presentations_re_plans_when_another_writer_lands_first(
     monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
     assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
     assert calls["n"] == 2
-    assert load_presentations(wiki) == {"mine": mine, "theirs": theirs}
+    assert load_presentations(store) == {"mine": mine, "theirs": theirs}
 
 
-def test_save_presentations_overwrites_an_unreadable_store(tmp_path: Path) -> None:
+def test_save_presentations_overwrites_an_unreadable_store(store: Any, tmp_path: Path) -> None:
     """A store whose read fails is replaced, not conflicted with forever."""
     from athenaeum.decision_presentations import (
         PRESENTATIONS_FILENAME,
@@ -334,11 +338,11 @@ def test_save_presentations_overwrites_an_unreadable_store(tmp_path: Path) -> No
     )
 
     wiki = tmp_path / "wiki"
-    wiki.mkdir()
+    wiki.mkdir(exist_ok=True)
     (wiki / PRESENTATIONS_FILENAME).write_bytes(b"\xff\xfe not utf-8")
     mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
     assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
-    assert load_presentations(wiki) == {"mine": mine}
+    assert load_presentations(store) == {"mine": mine}
 
 
 # -- the store seam of athenaeum#3919 (wave 0) ----------------------------------------------
