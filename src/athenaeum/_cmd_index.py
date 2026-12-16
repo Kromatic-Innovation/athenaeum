@@ -42,6 +42,9 @@ if TYPE_CHECKING:
     from athenaeum.reasoning_triggers import TriggerDecision
     from athenaeum.storage import RunLock
 
+#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
+_MISSING: Any = object()
+
 
 def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
     """Register ``reindex``, ``compile``, ``registry``,
@@ -850,8 +853,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     # Only a FIRED trigger sets it, below.
     run_type: str | None = None
     if getattr(args, "if_triggered", False):
+        # athenaeum#3919: the store (the root's own raw intake) is what the evaluation reads.
+        trigger_store = facade_for(knowledge_root, cfg)
         decision, quiesce_state = _evaluate_ingest_trigger(
-            knowledge_root, raw_root, cfg, args.cache_dir
+            trigger_store, None, cfg, args.cache_dir
         )
         trigger_reason = decision.reason
         # Issue athenaeum#3406: a trigger that fired cannot compile anything once
@@ -864,7 +869,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         spend_limit: str | None = None
         if decision.fired and not args.dry_run:
             try:
-                spend_limit = _per_day_limit_reached(knowledge_root, cfg)
+                spend_limit = _per_day_limit_reached(trigger_store, cfg)
                 if spend_limit is not None:
                     _log_spend_limit_once(spend_limit, cfg, args.cache_dir)
             except Exception as exc:  # noqa: BLE001 — fail open to the run path
@@ -999,7 +1004,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def _evaluate_ingest_trigger(
-    knowledge_root: Path, raw_root: Path, config: dict[str, Any], cache_dir: Path | None
+    store: storage.StoreArg | None = None,
+    raw_store: storage.StoreArg | None = None,
+    config: dict[str, Any] = _MISSING,
+    cache_dir: Path | None = _MISSING,
+    *,
+    knowledge_root: storage.StoreArg | None = None,
+    raw_root: storage.StoreArg | None = None,
 ) -> "tuple[TriggerDecision, QuiesceState | None]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
@@ -1029,10 +1040,26 @@ def _evaluate_ingest_trigger(
     from athenaeum.reasoning_triggers import evaluate_triggers
     from athenaeum.storage import content_reader_for
 
-    quiesce_state = read_quiesce_state(knowledge_root)
-    reader = content_reader_for(knowledge_root, config)
-    backlog_files = len(discover_raw_files(raw_root, config, reader=reader))
-    backlog_bytes = discover_raw_backlog_bytes(raw_root, config, reader=reader)
+    for name, value in (("config", config), ("cache_dir", cache_dir)):
+        if value is _MISSING:
+            raise TypeError(f"_evaluate_ingest_trigger() missing required argument: '{name}'")
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    # athenaeum#3919: with no raw store (or raw_root=) given, the raw intake is the
+    # store's own; the store, not a path, is what the backlog scan reads.
+    if raw_store is None and raw_root is None:
+        raw_res = storage.merge_legacy(res.store, kind="raw_root")
+    else:
+        raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
+    raw_arg: storage.StoreArg = (
+        raw_res.store
+        if raw_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else raw_res.store.directory("raw", location=raw_res.location)
+    )
+    knowledge_dir = res.store.directory()
+    quiesce_state = read_quiesce_state(knowledge_dir)
+    reader = content_reader_for(knowledge_dir, config)
+    backlog_files = len(discover_raw_files(raw_arg, config, reader=reader))
+    backlog_bytes = discover_raw_backlog_bytes(raw_arg, config, reader=reader)
     stamp_path = resolve_cache_dir(cache_dir) / REASONING_TRIGGER_STAMP_NAME
     last_run = _load_timestamp_stamp(stamp_path)
     since_last_run = (
@@ -1080,13 +1107,10 @@ def _cmd_ingest_evaluate_only(
     ``2`` - a trigger fired (a "found something" signal: the caller should
     now run ``ingest --if-triggered`` to actually compile).
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root), "raw_root"
-    )
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
+    raw_dir = storage.legacy_path(raw_res, "raw_root")
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     import json
 
     from athenaeum.storage import load_config
@@ -1107,8 +1131,12 @@ def _cmd_ingest_evaluate_only(
         # JSON payload only ever reports `decision.reason` (already
         # "quiesced" when applicable, issue athenaeum#1898), never
         # holder/expiry detail — see this function's own docstring.
+        # athenaeum#3919: stores, not their paths (a surface raw root stays a path).
         decision, _quiesce_state = _evaluate_ingest_trigger(
-            knowledge_dir, raw_dir, cfg, args.cache_dir
+            res.store,
+            raw_res.store if raw_res.location in (None, storage.DEFAULT_ADAPTER_NAME) else raw_dir,
+            cfg,
+            args.cache_dir,
         )
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(

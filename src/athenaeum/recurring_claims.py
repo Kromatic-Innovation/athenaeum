@@ -174,11 +174,15 @@ def extract_claim_occurrences(
     then skipped. Entities with source ``claim:`` footnotes yield ``footnote``
     occurrences; otherwise the body is sentence-split into ``sentence`` ones.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
     occurrences: list[Occurrence] = []
-    for _fname, path in _iter_wiki_entries(wiki_dir):
+    for _fname, path in _iter_wiki_entries(wiki_arg):
         try:
             raw = read_file(path)
             if raw is None:

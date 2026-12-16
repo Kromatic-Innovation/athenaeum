@@ -170,14 +170,28 @@ def _record(**overrides) -> dict:
 _LOG_NO_MATCH: dict = {"librarian": {"shape_rules": {"log_no_match": True}}}
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
 def _run(tmp_path: Path, config: dict | None = _LOG_NO_MATCH, **kwargs):
     # A live emit/rollup/drop only counts once its raw file is retired, which needs history.
     if not (tmp_path / ".git").exists():
         _git_init(tmp_path)
     return run_shape_rule_phase(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
+        knowledge_store=_store(tmp_path),
         config=config,
         **kwargs,
     )
@@ -186,7 +200,7 @@ def _run(tmp_path: Path, config: dict | None = _LOG_NO_MATCH, **kwargs):
 def _ledger_lines(tmp_path: Path) -> list[dict]:
     from athenaeum.rules import default_shape_rules_ledger_path
 
-    path = default_shape_rules_ledger_path(tmp_path / "wiki")
+    path = default_shape_rules_ledger_path(_store(tmp_path))
     if not path.is_file():
         return []
     return [
@@ -197,7 +211,7 @@ def _ledger_lines(tmp_path: Path) -> list[dict]:
 
 
 def _disposition_rows(tmp_path: Path) -> list[dict]:
-    path = default_shape_rule_dispositions_path(tmp_path / "wiki")
+    path = default_shape_rule_dispositions_path(_store(tmp_path))
     if not path.is_file():
         return []
     return [
@@ -379,7 +393,7 @@ class TestRetainDisposition:
 
         assert summary["dispositions"] == {"retain": 1}
         assert raw_path.exists()  # AC2: NOT deleted
-        assert load_exempt(tmp_path) == {"journal/20260806T140211Z-9f3ac1d2.jsonl"}
+        assert load_exempt(_store(tmp_path)) == {"journal/20260806T140211Z-9f3ac1d2.jsonl"}
         assert (tmp_path / COMPILED_EXEMPT_FILENAME).is_file()
 
     def test_compiled_exempt_file_is_skipped_by_discovery(
@@ -390,10 +404,10 @@ class TestRetainDisposition:
             tmp_path / "raw", "journal", "20260806T140211Z-9f3ac1d2.jsonl", {"e": 1}
         )
         # Visible to discovery BEFORE the retain...
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 1
         _run(tmp_path)
         # ...and invisible on every subsequent run (AC3).
-        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
+        assert discover_raw_files(_store(tmp_path), reader=content_reader) == []
 
     def test_exemption_survives_across_runs(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _retain_rule())
@@ -417,8 +431,8 @@ class TestRetainDisposition:
         )
         summary = _run(tmp_path)
         assert summary["dispositions"] == {"observed-retain": 1}
-        assert load_exempt(tmp_path) == set()
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
+        assert load_exempt(_store(tmp_path)) == set()
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 1
 
 
 def _write_unclaimed_txt(raw_root: Path, source: str, name: str, content: str = "plain\n") -> Path:
@@ -498,7 +512,7 @@ class TestUnclaimedRetain:
 
         assert summary["dispositions"] == {"retain": 1}
         assert raw_path.exists()
-        assert load_exempt(tmp_path) == {"daily-activity/dump.txt"}
+        assert load_exempt(_store(tmp_path)) == {"daily-activity/dump.txt"}
 
     def test_observe_mode_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         _write_rule(
@@ -521,29 +535,29 @@ class TestUnclaimedRetain:
 
         assert summary["dispositions"] == {"observed-retain": 1}
         assert raw_path.exists()
-        assert load_exempt(tmp_path) == set()
+        assert load_exempt(_store(tmp_path)) == set()
 
 
 class TestCompiledExemptManifest:
     def test_absent_manifest_is_an_empty_set(self, tmp_path: Path) -> None:
-        assert load_exempt(tmp_path) == set()
+        assert load_exempt(_store(tmp_path)) == set()
 
     def test_malformed_manifest_fails_open(self, tmp_path: Path) -> None:
         (tmp_path / COMPILED_EXEMPT_FILENAME).write_text("{not json", encoding="utf-8")
-        assert load_exempt(tmp_path) == set()
+        assert load_exempt(_store(tmp_path)) == set()
 
     def test_mark_is_idempotent_and_merges(self, tmp_path: Path) -> None:
-        assert mark_exempt(tmp_path, ["a/1.md"]) == {"a/1.md"}
-        assert mark_exempt(tmp_path, ["a/1.md"]) == {"a/1.md"}
-        assert mark_exempt(tmp_path, ["b/2.md"]) == {"a/1.md", "b/2.md"}
-        assert load_exempt(tmp_path) == {"a/1.md", "b/2.md"}
+        assert mark_exempt(_store(tmp_path), ["a/1.md"]) == {"a/1.md"}
+        assert mark_exempt(_store(tmp_path), ["a/1.md"]) == {"a/1.md"}
+        assert mark_exempt(_store(tmp_path), ["b/2.md"]) == {"a/1.md", "b/2.md"}
+        assert load_exempt(_store(tmp_path)) == {"a/1.md", "b/2.md"}
 
     def test_manifest_lives_in_the_knowledge_repo_not_a_cache(
         self, tmp_path: Path
     ) -> None:
         # The durability property the `retain` disposition rests on: a cache
         # wipe must never resurrect a preserved source document into the wiki.
-        mark_exempt(tmp_path, ["a/1.md"])
+        mark_exempt(_store(tmp_path), ["a/1.md"])
         assert (tmp_path / COMPILED_EXEMPT_FILENAME).is_file()
 
 
@@ -553,7 +567,7 @@ class TestCompiledExemptManifestConflicts:
     def test_a_manifest_changed_between_read_and_write_is_merged_not_clobbered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        mark_exempt(tmp_path, ["a/1.md"])
+        mark_exempt(_store(tmp_path), ["a/1.md"])
         manifest = tmp_path / COMPILED_EXEMPT_FILENAME
         real_put = _Files.put
         raced: list[int] = []
@@ -569,13 +583,13 @@ class TestCompiledExemptManifestConflicts:
 
         monkeypatch.setattr(_Files, "put", racing_put)
 
-        assert mark_exempt(tmp_path, ["b/2.md"]) == {"a/1.md", "b/2.md", "c/3.md"}
-        assert load_exempt(tmp_path) == {"a/1.md", "b/2.md", "c/3.md"}
+        assert mark_exempt(_store(tmp_path), ["b/2.md"]) == {"a/1.md", "b/2.md", "c/3.md"}
+        assert load_exempt(_store(tmp_path)) == {"a/1.md", "b/2.md", "c/3.md"}
 
     def test_a_manifest_that_never_settles_raises_after_five_attempts(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        mark_exempt(tmp_path, ["a/1.md"])
+        mark_exempt(_store(tmp_path), ["a/1.md"])
         manifest = tmp_path / COMPILED_EXEMPT_FILENAME
         real_put = _Files.put
         attempts: list[int] = []
@@ -591,9 +605,9 @@ class TestCompiledExemptManifestConflicts:
         monkeypatch.setattr(_Files, "put", racing_put)
 
         with pytest.raises(ConflictError):
-            mark_exempt(tmp_path, ["b/2.md"])
+            mark_exempt(_store(tmp_path), ["b/2.md"])
         assert len(attempts) == 5
-        assert "b/2.md" not in load_exempt(tmp_path)
+        assert "b/2.md" not in load_exempt(_store(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -647,7 +661,7 @@ class TestRollupDisposition:
         _run(tmp_path)
         # Every rolled-up raw file is compiled away; only the batch remains,
         # and a batch is claimed by the correction phase, not ordinary intake.
-        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
+        assert discover_raw_files(_store(tmp_path), reader=content_reader) == []
 
     def test_distinct_groups_produce_distinct_corrections(
         self, tmp_path: Path
@@ -705,7 +719,7 @@ class TestRollupDisposition:
         assert summary["dispositions"] == {"observed-rollup": 3}
         assert summary["rollups_written"] == 0
         assert find_correction_batches(tmp_path / "raw") == []
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 3
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 3
 
     def test_unresolvable_group_by_degrades_to_transform_error(
         self, tmp_path: Path, content_reader
@@ -721,7 +735,7 @@ class TestRollupDisposition:
         # the raw files are left for the reasoning tiers.
         assert summary["dispositions"] == {"transform-error": 3}
         assert find_correction_batches(tmp_path / "raw") == []
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 3
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -990,7 +1004,7 @@ class TestNoRawValuesInDispositionRows:
         )
         _run(tmp_path)
 
-        path = default_shape_rule_dispositions_path(tmp_path / "wiki")
+        path = default_shape_rule_dispositions_path(_store(tmp_path))
         raw_bytes = path.read_bytes()
         assert sentinel.encode("utf-8") not in raw_bytes
 
@@ -1167,7 +1181,7 @@ class TestDedupeAtWrite:
 
 
 def _seed_disposition_row(
-    wiki_root: Path,
+    store,
     *,
     source_ref: str,
     at: datetime,
@@ -1175,7 +1189,7 @@ def _seed_disposition_row(
     disposition: str = "no-match",
 ) -> None:
     append_shape_rule_disposition_row(
-        wiki_root,
+        store,
         {
             "schema_version": 1,
             "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1195,16 +1209,15 @@ class TestPruneShapeRuleDispositions:
     def test_row_outside_window_is_dropped_row_inside_is_kept(
         self, tmp_path: Path
     ) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         _seed_disposition_row(
-            wiki_root, source_ref="s/old.jsonl", at=self._NOW - timedelta(days=31)
+            store, source_ref="s/old.jsonl", at=self._NOW - timedelta(days=31)
         )
         _seed_disposition_row(
-            wiki_root, source_ref="s/fresh.jsonl", at=self._NOW - timedelta(days=1)
+            store, source_ref="s/fresh.jsonl", at=self._NOW - timedelta(days=1)
         )
 
-        dropped = prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW)
+        dropped = prune_shape_rule_dispositions(store, window_days=30, now=self._NOW)
 
         assert dropped == 1
         remaining = _disposition_rows(tmp_path)
@@ -1217,52 +1230,47 @@ class TestPruneShapeRuleDispositions:
         # so the detector's own read still counts it. Pruning must never
         # drop a row the detector would still see, so this boundary case is
         # KEPT here too, not dropped.
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         _seed_disposition_row(
-            wiki_root, source_ref="s/boundary.jsonl", at=self._NOW - timedelta(days=30)
+            store, source_ref="s/boundary.jsonl", at=self._NOW - timedelta(days=30)
         )
-        dropped = prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW)
+        dropped = prune_shape_rule_dispositions(store, window_days=30, now=self._NOW)
         assert dropped == 0
         assert len(_disposition_rows(tmp_path)) == 1
 
     def test_row_one_second_past_the_boundary_is_dropped(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         _seed_disposition_row(
-            wiki_root,
+            store,
             source_ref="s/just-outside.jsonl",
             at=self._NOW - timedelta(days=30, seconds=1),
         )
-        dropped = prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW)
+        dropped = prune_shape_rule_dispositions(store, window_days=30, now=self._NOW)
         assert dropped == 1
         assert _disposition_rows(tmp_path) == []
 
     def test_nothing_to_prune_leaves_the_file_untouched(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         _seed_disposition_row(
-            wiki_root, source_ref="s/fresh.jsonl", at=self._NOW - timedelta(days=1)
+            store, source_ref="s/fresh.jsonl", at=self._NOW - timedelta(days=1)
         )
-        path = default_shape_rule_dispositions_path(wiki_root)
+        path = default_shape_rule_dispositions_path(store)
         before = path.read_bytes()
 
-        dropped = prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW)
+        dropped = prune_shape_rule_dispositions(store, window_days=30, now=self._NOW)
 
         assert dropped == 0
         assert path.read_bytes() == before
 
     def test_missing_ledger_prunes_nothing(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
-        assert prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW) == 0
+        store = _store(tmp_path)
+        assert prune_shape_rule_dispositions(store, window_days=30, now=self._NOW) == 0
 
     def test_row_with_unparseable_at_is_kept_not_dropped(self, tmp_path: Path) -> None:
         # Fail-open: a malformed timestamp is a reason to leave a row
         # alone, never a license to silently delete it.
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
-        path = default_shape_rule_dispositions_path(wiki_root)
+        store = _store(tmp_path)
+        path = default_shape_rule_dispositions_path(store)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(
@@ -1280,7 +1288,7 @@ class TestPruneShapeRuleDispositions:
             + "\n",
             encoding="utf-8",
         )
-        dropped = prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW)
+        dropped = prune_shape_rule_dispositions(store, window_days=30, now=self._NOW)
         assert dropped == 0
         assert len(_disposition_rows(tmp_path)) == 1
 
@@ -1289,10 +1297,9 @@ class TestPruneShapeRuleDispositions:
         # fresh candidate this run actually evaluates. After the phase
         # runs, the old row is gone from the on-disk ledger and the fresh
         # one (from THIS run) is present.
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         _seed_disposition_row(
-            wiki_root, source_ref="s/ancient.jsonl", at=self._NOW - timedelta(days=90)
+            store, source_ref="s/ancient.jsonl", at=self._NOW - timedelta(days=90)
         )
         _write_rule(tmp_path / "rules", "r1.yaml", _emit_rule())
         _write_raw_jsonl(
@@ -1303,9 +1310,7 @@ class TestPruneShapeRuleDispositions:
         )
 
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             # Issue athenaeum#1274 re-keyed retention off
             # `librarian.rule_proposals.window_days` onto its own key, and
             # made the `no-match` row this test looks for opt-in.
@@ -1411,7 +1416,7 @@ class TestNoMatchLogging:
         assert summary["files_matched"] == 0
         assert summary["no_match_rows_suppressed"] == 1
         assert _disposition_rows(tmp_path) == []
-        assert not default_shape_rule_dispositions_path(tmp_path / "wiki").exists()
+        assert not default_shape_rule_dispositions_path(_store(tmp_path)).exists()
 
     def test_dry_run_reports_no_suppression(self, tmp_path: Path) -> None:
         # A dry run writes NO disposition row of any kind (athenaeum#975,
@@ -1494,19 +1499,18 @@ class TestDispositionsRetentionDays:
     Seeded ages are relative to `datetime.now` for that reason."""
 
     def _seed_old_and_fresh(self, tmp_path: Path) -> Path:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        store = _store(tmp_path)
         now = datetime.now(timezone.utc)
         _seed_disposition_row(
-            wiki_root, source_ref="s/ancient.jsonl", at=now - timedelta(days=90)
+            store, source_ref="s/ancient.jsonl", at=now - timedelta(days=90)
         )
         _seed_disposition_row(
-            wiki_root, source_ref="s/old.jsonl", at=now - timedelta(days=20)
+            store, source_ref="s/old.jsonl", at=now - timedelta(days=20)
         )
         _seed_disposition_row(
-            wiki_root, source_ref="s/fresh.jsonl", at=now - timedelta(days=1)
+            store, source_ref="s/fresh.jsonl", at=now - timedelta(days=1)
         )
-        return wiki_root
+        return store
 
     def test_default_is_thirty_days(self) -> None:
         from athenaeum.config import resolve_shape_rules_dispositions_retention_days
@@ -1543,7 +1547,7 @@ class TestDispositionsRetentionDays:
         # The AC that matters: the cap actually bounds the file across a
         # run. Seed three rows spanning 90 days, run the phase with a
         # 7-day retention, and only the fresh one survives on disk.
-        wiki_root = self._seed_old_and_fresh(tmp_path)
+        store = self._seed_old_and_fresh(tmp_path)
         assert len(_disposition_rows(tmp_path)) == 3
         _write_unmatched_record(tmp_path)
 
@@ -1555,7 +1559,7 @@ class TestDispositionsRetentionDays:
         assert summary["disposition_rows_pruned"] == 2
         remaining = _disposition_rows(tmp_path)
         assert [row["source_ref"] for row in remaining] == ["s/fresh.jsonl"]
-        assert default_shape_rule_dispositions_path(wiki_root).is_file()
+        assert default_shape_rule_dispositions_path(store).is_file()
 
     def test_steady_state_is_bounded_across_repeated_runs(self, tmp_path: Path) -> None:
         # Monotonic growth is the defect this issue exists for. Ten
@@ -1588,7 +1592,7 @@ class TestDispositionsRetentionDays:
         for run_index in range(10):
             for stale_index in range(run_index + 1):
                 _seed_disposition_row(
-                    tmp_path / "wiki",
+                    _store(tmp_path),
                     source_ref=f"s/stale-{run_index}-{stale_index}.jsonl",
                     at=datetime.now(timezone.utc) - timedelta(days=45),
                 )
@@ -1625,7 +1629,7 @@ class TestPruneConflicts:
 
     _NOW = datetime(2026, 8, 31, 0, 0, 0, tzinfo=timezone.utc)
 
-    def _racing(self, monkeypatch: pytest.MonkeyPatch, wiki_root: Path, *, always: bool):
+    def _racing(self, monkeypatch: pytest.MonkeyPatch, store, *, always: bool):
         """Make every ``put`` (or only the first) follow a concurrent append."""
         real_put = _Files.put
         attempts: list[int] = []
@@ -1635,7 +1639,7 @@ class TestPruneConflicts:
             attempts.append(1)
             if always or len(attempts) == 1:
                 _seed_disposition_row(
-                    wiki_root,
+                    store,
                     source_ref=f"s/raced-{len(attempts)}.jsonl",
                     at=now,
                     disposition="preserve",
@@ -1645,21 +1649,20 @@ class TestPruneConflicts:
         monkeypatch.setattr(_Files, "put", racing_put)
         return attempts
 
-    def _seed(self, wiki_root: Path) -> None:
-        wiki_root.mkdir(parents=True, exist_ok=True)
+    def _seed(self, store) -> None:
         _seed_disposition_row(
-            wiki_root, source_ref="s/old.jsonl", at=self._NOW - timedelta(days=31)
+            store, source_ref="s/old.jsonl", at=self._NOW - timedelta(days=31)
         )
-        _seed_disposition_row(wiki_root, source_ref="s/nomatch.jsonl", at=self._NOW)
+        _seed_disposition_row(store, source_ref="s/nomatch.jsonl", at=self._NOW)
 
     def test_age_prune_keeps_a_row_appended_between_read_and_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        wiki_root = tmp_path / "wiki"
-        self._seed(wiki_root)
-        attempts = self._racing(monkeypatch, wiki_root, always=False)
+        store = _store(tmp_path)
+        self._seed(store)
+        attempts = self._racing(monkeypatch, store, always=False)
 
-        assert prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW) == 1
+        assert prune_shape_rule_dispositions(store, window_days=30, now=self._NOW) == 1
 
         assert len(attempts) == 2
         refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
@@ -1668,11 +1671,11 @@ class TestPruneConflicts:
     def test_age_prune_that_never_settles_leaves_the_ledger_and_returns_zero(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        wiki_root = tmp_path / "wiki"
-        self._seed(wiki_root)
-        attempts = self._racing(monkeypatch, wiki_root, always=True)
+        store = _store(tmp_path)
+        self._seed(store)
+        attempts = self._racing(monkeypatch, store, always=True)
 
-        assert prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW) == 0
+        assert prune_shape_rule_dispositions(store, window_days=30, now=self._NOW) == 0
 
         assert len(attempts) == 5
         refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}

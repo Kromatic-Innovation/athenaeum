@@ -197,11 +197,12 @@ def measure_coordinate_coverage(
 ) -> CoordinateCoverageReport:
     """Per-type dimension-coverage counts (the issue's "Counting rule"),
     read-only, zero-spend."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     report = CoordinateCoverageReport()
-    for path in iter_wiki_files(wiki_dir):
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
+    for path in iter_wiki_files(wiki_arg):
         try:
             text = _read_text(path)
         except _UNREADABLE:
@@ -344,11 +345,8 @@ def subject_relation_counts_from_clusters(
     shape) -- a member path that cannot be read is silently skipped from
     every pair it would have formed.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    path = clusters_path if clusters_path is not None else newest_clusters_file(knowledge_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    path = clusters_path if clusters_path is not None else newest_clusters_file(res.store)
     counts = _zero_relation_counts()
     text = None if path is None else _read_text(path)
     if text is None:
@@ -365,7 +363,7 @@ def subject_relation_counts_from_clusters(
 
         metas: list[dict[str, Any]] = []
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(knowledge_dir, str(member_path))
+            resolved = _resolve_cluster_member_path(res.store, str(member_path))
             meta = _read_meta(resolved)
             if meta is not None:
                 metas.append(meta)
@@ -401,11 +399,8 @@ def raw_member_subject_coverage_from_clusters(
     silently skipped (mirrors :func:`subject_relation_counts_from_clusters`'s
     own fail-open posture).
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    path = clusters_path if clusters_path is not None else newest_clusters_file(knowledge_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    path = clusters_path if clusters_path is not None else newest_clusters_file(res.store)
     counts = {"present": 0, "undeterminable": 0, "absent": 0}
     text = None if path is None else _read_text(path)
     if text is None:
@@ -421,7 +416,7 @@ def raw_member_subject_coverage_from_clusters(
         if not isinstance(member_paths, list):
             continue
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(knowledge_dir, str(member_path))
+            resolved = _resolve_cluster_member_path(res.store, str(member_path))
             if resolved in seen_paths:
                 continue
             seen_paths.add(resolved)

@@ -23,8 +23,9 @@ import json
 import sys
 from pathlib import Path
 
+from athenaeum._cli_shared import read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 from athenaeum.storage import local as _local_storage
 
 
@@ -34,9 +35,9 @@ def cmd_convergence(args: argparse.Namespace) -> int:
     chosen = (args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     knowledge_root = _local_storage.probe(chosen).resolved
     config = load_config(knowledge_root)
-    wiki_root = knowledge_root / "wiki"
-
-    report = compute_convergence_report(wiki_root, config=config)
+    # athenaeum#3919: hand the report the store, not a path to its wiki.
+    store = read_store(lambda: facade_for(knowledge_root, config), knowledge_root / "wiki")
+    report = compute_convergence_report(store, config=config)
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")

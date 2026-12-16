@@ -37,6 +37,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -136,7 +137,7 @@ class TestRegistry:
         assert field_names() == ["bounced", "do_not_email"]
 
     def test_bounced_report_is_unchanged_from_bounce_divergence_directly(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """The AC: `bounced`'s numbers and JSON keys are unchanged."""
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
@@ -144,9 +145,9 @@ class TestRegistry:
         _bounce_wiki_page(wiki_root, bounced="MailboxDoesNotExist")
         _mark_bounced(contacts_root)
 
-        direct = compute_divergence(wiki_root, contacts_root)
+        direct = compute_divergence(store, contacts_root)
         spec = get_field("bounced")
-        via_registry = spec.compute(wiki_root, contacts_root, None)
+        via_registry = spec.compute(store, contacts_root, None)
 
         assert spec.report_as_dict(via_registry) == bounce_report_as_dict(direct)
         assert spec.render_report(via_registry) == bounce_render_report(direct)
@@ -159,20 +160,20 @@ class TestRegistry:
 class TestAllowance:
     """Each field's declared allowance, exercised at the boundary."""
 
-    def test_bounced_tolerates_wiki_only_entry(self, tmp_path: Path) -> None:
+    def test_bounced_tolerates_wiki_only_entry(self, tmp_path: Path, store: Any) -> None:
         """Wiki-surface entry with no pii mark — the documented asymmetry."""
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         contacts_root.mkdir()
         _bounce_wiki_page(wiki_root, bounced="MailboxDoesNotExist")
 
         spec = get_field("bounced")
-        report = spec.compute(wiki_root, contacts_root, None)
+        report = spec.compute(store, contacts_root, None)
 
         assert report.on_wiki_not_marked  # diverges...
         assert not report.marked_not_on_wiki
         assert spec.exceeds_allowance(report) is False  # ...but is tolerated
 
-    def test_bounced_fails_on_pii_mark_with_no_wiki_entry(self, tmp_path: Path) -> None:
+    def test_bounced_fails_on_pii_mark_with_no_wiki_entry(self, tmp_path: Path, store: Any) -> None:
         """Pii mark with no wiki entry — zero tolerance in this direction."""
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _person_record(contacts_root)
@@ -180,12 +181,12 @@ class TestAllowance:
         _mark_bounced(contacts_root)
 
         spec = get_field("bounced")
-        report = spec.compute(wiki_root, contacts_root, None)
+        report = spec.compute(store, contacts_root, None)
 
         assert report.marked_not_on_wiki
         assert spec.exceeds_allowance(report) is True
 
-    def test_do_not_email_tolerates_wiki_only_mark(self, tmp_path: Path) -> None:
+    def test_do_not_email_tolerates_wiki_only_mark(self, tmp_path: Path, store: Any) -> None:
         """The design's ONLY legal steady state (issue athenaeum#1039): the
         wiki page is the sole authoring surface, and athenaeum#960's
         Out-of-scope forbids backfilling marks onto the excluded surface —
@@ -198,12 +199,12 @@ class TestAllowance:
         contacts_root.mkdir()
 
         spec = get_field("do_not_email")
-        report = spec.compute(wiki_root, contacts_root, None)
+        report = spec.compute(store, contacts_root, None)
 
         assert report.marked_on_wiki_not_excluded
         assert spec.exceeds_allowance(report) is False
 
-    def test_do_not_email_fails_on_excluded_only_mark(self, tmp_path: Path) -> None:
+    def test_do_not_email_fails_on_excluded_only_mark(self, tmp_path: Path, store: Any) -> None:
         """The one direction the design actually forbids (issue
         athenaeum#1039 / athenaeum#963's guard): the excluded surface newly
         carrying a `do_not_email` mark the wiki does not."""
@@ -212,18 +213,18 @@ class TestAllowance:
         _dne_contact_record(contacts_root, marked=True)
 
         spec = get_field("do_not_email")
-        report = spec.compute(wiki_root, contacts_root, None)
+        report = spec.compute(store, contacts_root, None)
 
         assert report.marked_on_excluded_not_wiki
         assert spec.exceeds_allowance(report) is True
 
-    def test_do_not_email_tolerates_nothing(self, tmp_path: Path) -> None:
+    def test_do_not_email_tolerates_nothing(self, tmp_path: Path, store: Any) -> None:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
         _dne_wiki_page(wiki_root, marked=True)
         _dne_contact_record(contacts_root, marked=True)
 
         spec = get_field("do_not_email")
-        report = spec.compute(wiki_root, contacts_root, None)
+        report = spec.compute(store, contacts_root, None)
 
         assert spec.exceeds_allowance(report) is False
 
@@ -311,6 +312,32 @@ class TestCli:
                 str(tmp_path),
                 "--wiki-root",
                 str(wiki_root),
+                "--contacts-root",
+                str(contacts_root),
+            ]
+        )
+
+        assert rc == 0
+
+    def test_explicit_wiki_root_other_than_the_default_wiki_is_the_one_read(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        """A mark only in <root>/altwiki matches the excluded surface's mark: the explicit
+        --wiki-root is read, not <root>/wiki (which is empty)."""
+        contacts_root, alt = tmp_path / "contacts", tmp_path / "altwiki"
+        (tmp_path / "wiki").mkdir()
+        _dne_wiki_page(alt, marked=True)
+        _dne_contact_record(contacts_root, marked=True)
+
+        rc = main(
+            [
+                "surface-divergence",
+                "--field",
+                "do_not_email",
+                "--path",
+                str(tmp_path),
+                "--wiki-root",
+                str(alt),
                 "--contacts-root",
                 str(contacts_root),
             ]
@@ -437,7 +464,7 @@ class TestCli:
         assert payload["diverged"] is False
 
     def test_json_diverged_do_not_email_wiki_only_mark_matches_exit_code(
-        self, tmp_path: Path, capsys
+        self, tmp_path: Path, capsys, store: Any
     ) -> None:
         """Anti-recurrence test for issue athenaeum#1111's AC4.
 
@@ -475,12 +502,12 @@ class TestCli:
         # for this fixture — proving the test exercises the contradiction
         # this fix closes, not a case where the two were never going to
         # differ.
-        report = get_field("do_not_email").compute(wiki_root, contacts_root, None)
+        report = get_field("do_not_email").compute(store, contacts_root, None)
         assert report.diverged is True
         assert payload["diverged"] is False  # matches rc == 0, not report.diverged
 
     def test_json_diverged_bounced_wiki_only_entry_matches_exit_code(
-        self, tmp_path: Path, capsys
+        self, tmp_path: Path, capsys, store: Any
     ) -> None:
         """Same anti-recurrence test as above, for the `bounced` field's own
         tolerated direction (the documented evidence-class asymmetry,
@@ -506,7 +533,7 @@ class TestCli:
 
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
-        report = get_field("bounced").compute(wiki_root, contacts_root, None)
+        report = get_field("bounced").compute(store, contacts_root, None)
         assert report.diverged is True
         assert payload["diverged"] is False  # matches rc == 0, not report.diverged
 

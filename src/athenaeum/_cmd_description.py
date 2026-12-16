@@ -36,11 +36,12 @@ def cmd_description(args: argparse.Namespace) -> int:
         print("usage: athenaeum description backfill [...]", file=sys.stderr)
         return 2
 
+    from athenaeum._cli_shared import read_store
     from athenaeum.page_description import (
         apply_description_backfill,
         build_description_report,
     )
-    from athenaeum.storage import local
+    from athenaeum.storage import facade_for, local
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
@@ -76,8 +77,15 @@ def cmd_description(args: argparse.Namespace) -> int:
             )
             return 1
 
+    # athenaeum#3919: one store serves the scan, the lock and the page writes.
+    # (A dry run opened no store before: an invalid storage config must not stop it.)
+    store = (
+        facade_for(knowledge_root, config)
+        if should_write
+        else read_store(lambda: facade_for(knowledge_root, config), wiki_root)
+    )
     report = build_description_report(
-        wiki_root,
+        store,
         mechanical=args.mechanical,
         client=client,
         config=config,
@@ -95,14 +103,9 @@ def cmd_description(args: argparse.Namespace) -> int:
             from athenaeum.storage import load_config
 
             config = load_config(knowledge_root)
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
-        # Open the store of the knowledge root so the page writes below are gated by it
-        # (athenaeum#3853).
-        from athenaeum.storage import facade_for
-
-        facade_for(knowledge_root, config)
 
     try:
         changed = apply_description_backfill(report) if should_write else 0

@@ -2717,7 +2717,7 @@ class TestUserPromptRecall:
         )
 
     def test_cold_and_refused_boundaries_survive_the_tier_retirement(
-        self, hook_env: dict[str, str], tmp_path: Path
+        self, hook_env: dict[str, str], tmp_path: Path, store: Any
     ) -> None:
         """Issue athenaeum#1514 AC3/AC4: the `cold` and `refused`
         boundaries are PRESERVED and are now named for their real
@@ -2757,8 +2757,8 @@ class TestUserPromptRecall:
         assert is_embedded("credential", cold_config) is False
         assert is_embedded("person", cold_config) is True
 
-        cold_root = tmp_path / "cold-wiki"
-        cold_root.mkdir()
+        cold_root = tmp_path / "wiki"  # the wiki of the ``store`` fixture
+        cold_root.mkdir(exist_ok=True)
         (cold_root / "secret-sonderling.md").write_text(
             "---\n"
             "name: Sonderling Secret\n"
@@ -2767,9 +2767,10 @@ class TestUserPromptRecall:
             "description: Sonderling protocol lead\n"
             "---\n\nbody\n"
         )
-        cold_cache = tmp_path / "cold-cache"
+        # beside, not inside, the store root: the index cache may not share a directory with it
+        cold_cache = tmp_path.with_name(tmp_path.name + "-cold-cache")
         cold_cache.mkdir()
-        FTS5Backend().build_index(cold_root, cold_cache, config=cold_config)
+        FTS5Backend().build_index(store, cold_cache, config=cold_config)
         conn = sqlite3.connect(cold_cache / "wiki-index.db")
         try:
             cold_rows = conn.execute(

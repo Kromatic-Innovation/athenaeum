@@ -28,11 +28,11 @@ class TestStuckLedgerDropsRetiredPersonRefusals:
     against the live host file, per this lane's build-environment scope.
     """
 
-    def test_a_retired_last_error_entry_is_dropped_on_load(self, tmp_path: Path) -> None:
+    def test_a_retired_last_error_entry_is_dropped_on_load(self, store, tmp_path: Path) -> None:
         from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME, load_stuck_ledger
 
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         (wiki / STUCK_MANIFEST_NAME).write_text(
             json.dumps(
                 {
@@ -60,7 +60,7 @@ class TestStuckLedgerDropsRetiredPersonRefusals:
             encoding="utf-8",
         )
 
-        ledger = load_stuck_ledger(wiki)
+        ledger = load_stuck_ledger(store)
 
         assert "sessions/retired-refusal.md" not in ledger, (
             "a PersonNeverLLMRewriteError entry must be dropped at load time "

@@ -215,13 +215,17 @@ def _supply_series(
     current_quarter: str,
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, int]:
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
     from athenaeum.dimension_proposals import APPROVE_KIND, read_dimension_proposals_ledger
 
     counts: dict[str, int] = {}
-    for record in read_dimension_proposals_ledger(wiki_dir):
+    for record in read_dimension_proposals_ledger(wiki_arg):
         if record.get("kind") != APPROVE_KIND:
             continue
         at = _parse_at(record.get("answered_at") or record.get("created_at"))
@@ -255,12 +259,16 @@ def _demand_series(
     """
     from athenaeum.verdicts import iter_live_entries
 
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
 
     latest_by_pair: dict[str, Any] = {}
-    for _, entry in iter_live_entries(wiki_dir):
+    for _, entry in iter_live_entries(wiki_arg):
         current = latest_by_pair.get(entry.pair)
         if current is None or entry.at > current.at:
             latest_by_pair[entry.pair] = entry

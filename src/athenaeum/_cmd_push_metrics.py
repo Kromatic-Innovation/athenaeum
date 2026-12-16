@@ -116,8 +116,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import DOCS_URL, _resolve_wiki_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root, _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 
 _SUBCOMMANDS = (
@@ -257,11 +258,14 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "coverage-audit"
-    wiki_root = _resolve_wiki_root(args)
+    # athenaeum#3919: the worksheet resolves the wiki, so it gets a store. Opened over the
+    # files backend with no history and an empty configuration: a path used to be enough, so
+    # ``athenaeum.yaml`` is not read and no repository is touched.
+    store = facade_for(_resolve_knowledge_root(args), {"storage": {"history": "none"}})
     try:
         worksheet = push_metrics.build_coverage_worksheet(
             n=args.n,
-            wiki_root=wiki_root,
+            store=store,
             cache_dir=args.cache_dir,
             seed=getattr(args, "seed", None),
             exclude_sessions=getattr(args, "exclude_session", None),
@@ -565,7 +569,9 @@ def _cmd_push_metrics_score_used(args: argparse.Namespace) -> int:
             labels,
             cache_dir=args.cache_dir,
             projects_root=args.projects_root,
-            wiki_root=_resolve_wiki_root(args),
+            # athenaeum#3919: the content signal reads the wiki's pages, so it gets a store
+            # (files backend, no history, empty configuration: a path used to be enough).
+            store=facade_for(_resolve_knowledge_root(args), {"storage": {"history": "none"}}),
             confidence=args.confidence,
         )
     except ValueError as exc:

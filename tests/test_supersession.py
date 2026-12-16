@@ -137,7 +137,7 @@ def _decide(
     page_b: ComparatorPage,
     outcome: CompareOutcome | None = None,
     *,
-    wiki_root: Path,
+    store: Any,
     config: dict[str, Any] | None = ENABLED_CONFIG,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     now: datetime | None = None,
@@ -147,7 +147,7 @@ def _decide(
         page_a,
         page_b,
         outcome if outcome is not None else _contradiction(),
-        wiki_root=wiki_root,
+        store=store,
         config=config,
         registry=registry,
         now=now,
@@ -167,9 +167,9 @@ def _assert_only_blocked(decision: SupersessionDecision, *names: str) -> None:
 
 
 class TestGoldenPathAppliesViaRouteA:
-    def test_all_conditions_pass_and_applies(self, tmp_path: Path) -> None:
+    def test_all_conditions_pass_and_applies(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.action == SUPERSESSION_APPLIED
         assert decision.winner_id == "winner-page"
         assert decision.loser_id == "loser-page"
@@ -179,10 +179,10 @@ class TestGoldenPathAppliesViaRouteA:
         assert "route (a)" in decision.reason
         assert all(decision.conditions[name] for name in supersession_mod._DRIVING_CONDITIONS)
 
-    def test_order_independent_a_b_swap(self, tmp_path: Path) -> None:
+    def test_order_independent_a_b_swap(self, tmp_path: Path, store: Any) -> None:
         """Passing (loser, winner) instead of (winner, loser) reaches the same verdict."""
         winner, loser = _golden_pair()
-        decision = _decide(loser, winner, wiki_root=tmp_path)
+        decision = _decide(loser, winner, store=store)
         assert decision.action == SUPERSESSION_APPLIED
         assert decision.winner_id == "winner-page"
         assert decision.loser_id == "loser-page"
@@ -194,22 +194,24 @@ class TestGoldenPathAppliesViaRouteA:
 
 
 class TestConditionAutoSupersessionEnabled:
-    def test_disabled_config_queues(self, tmp_path: Path) -> None:
+    def test_disabled_config_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         assert decision.conditions["auto_supersession_enabled"] is False
         _assert_only_blocked(decision, "auto_supersession_enabled")
 
-    def test_none_config_defaults_off_and_queues(self, tmp_path: Path) -> None:
+    def test_none_config_defaults_off_and_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=None)
+        decision = _decide(winner, loser, store=store, config=None)
         assert decision.conditions["auto_supersession_enabled"] is False
         _assert_only_blocked(decision, "auto_supersession_enabled")
 
-    def test_enabled_env_var(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_enabled_env_var(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("ATHENAEUM_AUTO_SUPERSESSION_ENABLED", "1")
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=None)
+        decision = _decide(winner, loser, store=store, config=None)
         assert decision.conditions["auto_supersession_enabled"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
@@ -220,16 +222,16 @@ class TestConditionAutoSupersessionEnabled:
 
 
 class TestConditionVerdictIsContradiction:
-    def test_non_contradiction_verdict_queues(self, tmp_path: Path) -> None:
+    def test_non_contradiction_verdict_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         outcome = CompareOutcome(verdict=VERDICT_DUPLICATE, conflicting_passages=["irrelevant"])
-        decision = _decide(winner, loser, outcome, wiki_root=tmp_path)
+        decision = _decide(winner, loser, outcome, store=store)
         _assert_only_blocked(decision, "verdict_is_contradiction")
 
-    def test_none_verdict_queues(self, tmp_path: Path) -> None:
+    def test_none_verdict_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         outcome = CompareOutcome(verdict=None, conflicting_passages=["irrelevant"])
-        decision = _decide(winner, loser, outcome, wiki_root=tmp_path)
+        decision = _decide(winner, loser, outcome, store=store)
         _assert_only_blocked(decision, "verdict_is_contradiction")
 
 
@@ -239,16 +241,16 @@ class TestConditionVerdictIsContradiction:
 
 
 class TestConditionLocated:
-    def test_empty_conflicting_passages_queues(self, tmp_path: Path) -> None:
+    def test_empty_conflicting_passages_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         outcome = _contradiction(passages=[])
-        decision = _decide(winner, loser, outcome, wiki_root=tmp_path)
+        decision = _decide(winner, loser, outcome, store=store)
         _assert_only_blocked(decision, "located")
         assert decision.located_passages == []
 
-    def test_nonempty_passages_pass(self, tmp_path: Path) -> None:
+    def test_nonempty_passages_pass(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, _contradiction(["a", "b"]), wiki_root=tmp_path)
+        decision = _decide(winner, loser, _contradiction(["a", "b"]), store=store)
         assert decision.conditions["located"] is True
         assert decision.located_passages == ["a", "b"]
 
@@ -259,33 +261,33 @@ class TestConditionLocated:
 
 
 class TestConditionStandingState:
-    def test_loser_observation_claim_kind_queues(self, tmp_path: Path) -> None:
+    def test_loser_observation_claim_kind_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_claim_kind="observation")
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "standing_state")
 
-    def test_winner_opinion_claim_kind_queues(self, tmp_path: Path) -> None:
+    def test_winner_opinion_claim_kind_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_claim_kind="opinion")
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "standing_state")
 
-    def test_unclassified_claim_kind_fails_closed(self, tmp_path: Path) -> None:
+    def test_unclassified_claim_kind_fails_closed(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_claim_kind=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "standing_state")
 
-    def test_decision_and_policy_kinds_pass(self, tmp_path: Path) -> None:
+    def test_decision_and_policy_kinds_pass(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_claim_kind="decision", loser_claim_kind="policy")
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["standing_state"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_operator_widened_claim_kinds_via_config(self, tmp_path: Path) -> None:
+    def test_operator_widened_claim_kinds_via_config(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_claim_kind="observation")
         config = dict(ENABLED_CONFIG)
         config["librarian"] = dict(config["librarian"])
         config["librarian"]["standing_state_claim_kinds"] = ["fact", "observation"]
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=config)
+        decision = _decide(winner, loser, store=store, config=config)
         assert decision.conditions["standing_state"] is True
 
 
@@ -317,28 +319,28 @@ class TestConditionNoOverlaps:
         meta_loser = {"engagement": "bob"}
         assert _same_coordinates(registry, meta_winner, meta_loser) is True
 
-    def test_overlapping_valid_time_queues(self, tmp_path: Path) -> None:
+    def test_overlapping_valid_time_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(
             winner_extra={"valid_from": date(2026, 1, 1), "valid_until": date(2026, 1, 31)},
             loser_extra={"valid_from": date(2026, 1, 15), "valid_until": date(2026, 2, 15)},
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "no_overlaps")
 
-    def test_disjoint_valid_time_passes_no_overlaps(self, tmp_path: Path) -> None:
+    def test_disjoint_valid_time_passes_no_overlaps(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(
             winner_extra={"valid_from": date(2026, 2, 1), "valid_until": date(2026, 2, 28)},
             loser_extra={"valid_from": date(2026, 1, 1), "valid_until": date(2026, 1, 31)},
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["no_overlaps"] is True
 
-    def test_identical_coordinates_pass_no_overlaps(self, tmp_path: Path) -> None:
+    def test_identical_coordinates_pass_no_overlaps(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(
             winner_extra={"subject": "acme-headcount"},
             loser_extra={"subject": "acme-headcount"},
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["no_overlaps"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
@@ -349,29 +351,31 @@ class TestConditionNoOverlaps:
 
 
 class TestConditionObservedTimeStrictlyLater:
-    def test_equal_observed_time_queues_and_no_winner(self, tmp_path: Path) -> None:
+    def test_equal_observed_time_queues_and_no_winner(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_observed_at=WINNER_OBSERVED)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "observed_time_strictly_later")
         assert decision.winner_id is None
         assert decision.loser_id is None
 
-    def test_missing_winner_observed_at_queues_and_no_winner(self, tmp_path: Path) -> None:
+    def test_missing_winner_observed_at_queues_and_no_winner(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair(winner_observed_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "observed_time_strictly_later")
         assert decision.winner_id is None
 
-    def test_missing_both_observed_at_queues(self, tmp_path: Path) -> None:
+    def test_missing_both_observed_at_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_observed_at=None, loser_observed_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "observed_time_strictly_later")
 
-    def test_earlier_side_never_wins(self, tmp_path: Path) -> None:
+    def test_earlier_side_never_wins(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         # Swap call order; the LATER observed_at must still win regardless of
         # which positional argument it arrives as.
-        decision = _decide(loser, winner, wiki_root=tmp_path)
+        decision = _decide(loser, winner, store=store)
         assert decision.winner_id == "winner-page"
 
 
@@ -381,28 +385,28 @@ class TestConditionObservedTimeStrictlyLater:
 
 
 class TestConditionRecordedTimeNotEarlier:
-    def test_winner_recorded_before_loser_queues(self, tmp_path: Path) -> None:
+    def test_winner_recorded_before_loser_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(
             winner_recorded_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
             loser_recorded_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "recorded_time_not_earlier")
 
-    def test_missing_winner_recorded_at_queues(self, tmp_path: Path) -> None:
+    def test_missing_winner_recorded_at_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_recorded_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "recorded_time_not_earlier")
 
-    def test_missing_loser_recorded_at_queues(self, tmp_path: Path) -> None:
+    def test_missing_loser_recorded_at_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_recorded_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         _assert_only_blocked(decision, "recorded_time_not_earlier")
 
-    def test_equal_recorded_at_passes(self, tmp_path: Path) -> None:
+    def test_equal_recorded_at_passes(self, tmp_path: Path, store: Any) -> None:
         same = datetime(2026, 6, 1, tzinfo=timezone.utc)
         winner, loser = _golden_pair(winner_recorded_at=same, loser_recorded_at=same)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["recorded_time_not_earlier"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
@@ -413,15 +417,15 @@ class TestConditionRecordedTimeNotEarlier:
 
 
 class TestConditionAsserterRouteA:
-    def test_same_asserter_passes_route_a(self, tmp_path: Path) -> None:
+    def test_same_asserter_passes_route_a(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=ALICE)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_a_same_asserter"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_different_asserter_fails_route_a_only(self, tmp_path: Path) -> None:
+    def test_different_asserter_fails_route_a_only(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_a_same_asserter"] is False
         # No grants on either side -> EQUAL authority -> route (b) also fails,
         # and no live_claims -> route (c) also fails -> the whole precondition
@@ -430,40 +434,40 @@ class TestConditionAsserterRouteA:
 
 
 class TestConditionAsserterRouteB:
-    def test_strictly_greater_authority_passes_route_b(self, tmp_path: Path) -> None:
+    def test_strictly_greater_authority_passes_route_b(self, tmp_path: Path, store: Any) -> None:
         winner_asserter = {**ALICE, "grants": ["reader", "editor"]}
         loser_asserter = {**BOB, "grants": ["reader"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_a_same_asserter"] is False
         assert decision.conditions["route_b_greater_authority"] is True
         assert decision.action == SUPERSESSION_APPLIED
         assert "route (b)" in decision.reason
 
-    def test_lesser_authority_does_not_grant_route_b(self, tmp_path: Path) -> None:
+    def test_lesser_authority_does_not_grant_route_b(self, tmp_path: Path, store: Any) -> None:
         winner_asserter = {**ALICE, "grants": ["reader"]}
         loser_asserter = {**BOB, "grants": ["reader", "editor"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_b_greater_authority"] is False
         _assert_only_blocked(decision, "asserter_route")
 
-    def test_incomparable_grants_do_not_grant_route_b(self, tmp_path: Path) -> None:
+    def test_incomparable_grants_do_not_grant_route_b(self, tmp_path: Path, store: Any) -> None:
         winner_asserter = {**ALICE, "grants": ["billing"]}
         loser_asserter = {**BOB, "grants": ["deploy"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_b_greater_authority"] is False
         _assert_only_blocked(decision, "asserter_route")
 
 
 class TestConditionAsserterRouteC:
     def test_equal_authority_with_independent_corroboration_passes_route_c(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(corroborator,))
+        decision = _decide(winner, loser, store=store, live_claims=(corroborator,))
         assert decision.conditions["route_a_same_asserter"] is False
         assert decision.conditions["route_b_greater_authority"] is False
         assert decision.conditions["route_c_corroborated"] is True
@@ -472,30 +476,34 @@ class TestConditionAsserterRouteC:
         assert "route (c)" in decision.reason
 
     def test_incomparable_authority_with_corroboration_also_passes_route_c(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         winner_asserter = {**ALICE, "grants": ["billing"]}
         loser_asserter = {**BOB, "grants": ["deploy"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
         corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(corroborator,))
+        decision = _decide(winner, loser, store=store, live_claims=(corroborator,))
         assert decision.conditions["route_c_corroborated"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_no_corroborating_claim_fails_route_c(self, tmp_path: Path) -> None:
+    def test_no_corroborating_claim_fails_route_c(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=())
+        decision = _decide(winner, loser, store=store, live_claims=())
         assert decision.conditions["route_c_corroborated"] is False
         _assert_only_blocked(decision, "asserter_route")
 
-    def test_corroborator_from_winner_asserter_does_not_count(self, tmp_path: Path) -> None:
+    def test_corroborator_from_winner_asserter_does_not_count(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """A live claim from the WINNER's own identity is not "independent"."""
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         not_independent = _page("third-page", _meta(name="third-page", asserter=ALICE))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(not_independent,))
+        decision = _decide(winner, loser, store=store, live_claims=(not_independent,))
         assert decision.conditions["route_c_corroborated"] is False
 
-    def test_corroborator_at_different_coordinates_does_not_count(self, tmp_path: Path) -> None:
+    def test_corroborator_at_different_coordinates_does_not_count(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair(
             winner_asserter=ALICE,
             loser_asserter=BOB,
@@ -504,23 +512,25 @@ class TestConditionAsserterRouteC:
         elsewhere = _page(
             "third-page", _meta(name="third-page", asserter=CAROL, subject="unrelated-topic")
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(elsewhere,))
+        decision = _decide(winner, loser, store=store, live_claims=(elsewhere,))
         assert decision.conditions["route_c_corroborated"] is False
 
-    def test_superseded_corroborator_does_not_count(self, tmp_path: Path) -> None:
+    def test_superseded_corroborator_does_not_count(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         retired = _page(
             "third-page", _meta(name="third-page", asserter=CAROL, superseded_by="someone-else")
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(retired,))
+        decision = _decide(winner, loser, store=store, live_claims=(retired,))
         assert decision.conditions["route_c_corroborated"] is False
 
-    def test_unknown_asserter_identity_never_grants_route_c(self, tmp_path: Path) -> None:
+    def test_unknown_asserter_identity_never_grants_route_c(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Doubt never grants the permissive route -- an identity-less
         candidate compares "unknown", never "different", to either side."""
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         no_identity = _page("third-page", _meta(name="third-page"))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(no_identity,))
+        decision = _decide(winner, loser, store=store, live_claims=(no_identity,))
         assert decision.conditions["route_c_corroborated"] is False
 
 
@@ -530,41 +540,45 @@ class TestConditionAsserterRouteC:
 
 
 class TestConditionNoThirdConflictingLiveClaim:
-    def test_third_claim_from_losers_asserter_queues(self, tmp_path: Path) -> None:
+    def test_third_claim_from_losers_asserter_queues(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         echo_of_loser = _page("third-page", _meta(name="third-page", asserter=ALICE))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(echo_of_loser,))
+        decision = _decide(winner, loser, store=store, live_claims=(echo_of_loser,))
         assert decision.conditions["no_third_conflicting_live_claim"] is False
         _assert_only_blocked(decision, "no_third_conflicting_live_claim")
 
-    def test_third_claim_with_unknown_identity_queues_on_doubt(self, tmp_path: Path) -> None:
+    def test_third_claim_with_unknown_identity_queues_on_doubt(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair()
         no_identity = _page("third-page", _meta(name="third-page"))
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(no_identity,))
+        decision = _decide(winner, loser, store=store, live_claims=(no_identity,))
         assert decision.conditions["no_third_conflicting_live_claim"] is False
 
-    def test_third_claim_excluded_when_superseded(self, tmp_path: Path) -> None:
+    def test_third_claim_excluded_when_superseded(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         retired_echo = _page(
             "third-page", _meta(name="third-page", asserter=ALICE, superseded_by="somebody")
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(retired_echo,))
+        decision = _decide(winner, loser, store=store, live_claims=(retired_echo,))
         assert decision.conditions["no_third_conflicting_live_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_third_claim_excluded_when_not_at_same_coordinates(self, tmp_path: Path) -> None:
+    def test_third_claim_excluded_when_not_at_same_coordinates(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair(winner_extra={"subject": "acme-headcount"})
         elsewhere = _page(
             "third-page", _meta(name="third-page", asserter=ALICE, subject="other-topic")
         )
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(elsewhere,))
+        decision = _decide(winner, loser, store=store, live_claims=(elsewhere,))
         assert decision.conditions["no_third_conflicting_live_claim"] is True
 
     def test_the_two_pages_under_comparison_are_excluded_from_the_pool(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, live_claims=(winner, loser))
+        decision = _decide(winner, loser, store=store, live_claims=(winner, loser))
         assert decision.conditions["no_third_conflicting_live_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
@@ -575,12 +589,12 @@ class TestConditionNoThirdConflictingLiveClaim:
 
 
 class TestRateLimitPerClaim:
-    def test_one_prior_self_revision_still_applies(self, tmp_path: Path) -> None:
+    def test_one_prior_self_revision_still_applies(self, tmp_path: Path, store: Any) -> None:
         """The first two same-asserter self-revisions auto-apply -- this
         call is the SECOND (one prior record already in the ledger)."""
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         append_supersession_record(
-            tmp_path,
+            store,
             {
                 "action": SUPERSESSION_APPLIED,
                 "loser_id": "loser-page",
@@ -589,15 +603,15 @@ class TestRateLimitPerClaim:
             },
         )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_third_self_revision_within_window_queues(self, tmp_path: Path) -> None:
+    def test_third_self_revision_within_window_queues(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(2):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": "loser-page",
@@ -606,16 +620,16 @@ class TestRateLimitPerClaim:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.rate_limited == "per-claim"
         assert decision.conditions["rate_limit_per_claim"] is False
         assert decision.action == SUPERSESSION_QUEUE
 
-    def test_prior_revision_outside_window_does_not_count(self, tmp_path: Path) -> None:
+    def test_prior_revision_outside_window_does_not_count(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for _ in range(3):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": "loser-page",
@@ -624,15 +638,17 @@ class TestRateLimitPerClaim:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_prior_revision_of_a_different_loser_does_not_count(self, tmp_path: Path) -> None:
+    def test_prior_revision_of_a_different_loser_does_not_count(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for _ in range(3):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": "some-other-page",
@@ -641,14 +657,14 @@ class TestRateLimitPerClaim:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_claim"] is True
 
-    def test_queued_records_never_counted(self, tmp_path: Path) -> None:
+    def test_queued_records_never_counted(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for _ in range(5):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_QUEUE,
                     "loser_id": "loser-page",
@@ -657,14 +673,14 @@ class TestRateLimitPerClaim:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_configurable_window_and_max(self, tmp_path: Path) -> None:
+    def test_configurable_window_and_max(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         append_supersession_record(
-            tmp_path,
+            store,
             {
                 "action": SUPERSESSION_APPLIED,
                 "loser_id": "loser-page",
@@ -679,17 +695,19 @@ class TestRateLimitPerClaim:
             }
         }
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=config, now=now)
+        decision = _decide(winner, loser, store=store, config=config, now=now)
         assert decision.conditions["rate_limit_per_claim"] is False
         assert decision.rate_limited == "per-claim"
 
-    def test_route_a_not_attempted_never_computes_rate_limits(self, tmp_path: Path) -> None:
+    def test_route_a_not_attempted_never_computes_rate_limits(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Different asserters -> route (a) inapplicable -> both caps ``True``
         (not applicable), even with a saturated ledger for a DIFFERENT pair."""
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for _ in range(20):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": "loser-page",
@@ -699,18 +717,18 @@ class TestRateLimitPerClaim:
             )
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now, live_claims=(corroborator,))
+        decision = _decide(winner, loser, store=store, now=now, live_claims=(corroborator,))
         assert decision.conditions["rate_limit_per_claim"] is True
         assert decision.conditions["rate_limit_per_asserter"] is True
         assert decision.rate_limited is None
 
 
 class TestRateLimitPerAsserter:
-    def test_nine_prior_applies_this_week_still_applies(self, tmp_path: Path) -> None:
+    def test_nine_prior_applies_this_week_still_applies(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(9):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": f"other-loser-{i}",
@@ -719,15 +737,15 @@ class TestRateLimitPerAsserter:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_asserter"] is True
         assert decision.action == SUPERSESSION_APPLIED
 
-    def test_tenth_prior_apply_this_week_suspends_route_a(self, tmp_path: Path) -> None:
+    def test_tenth_prior_apply_this_week_suspends_route_a(self, tmp_path: Path, store: Any) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(10):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": f"other-loser-{i}",
@@ -736,16 +754,18 @@ class TestRateLimitPerAsserter:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_asserter"] is False
         assert decision.rate_limited == "per-asserter"
         assert decision.action == SUPERSESSION_QUEUE
 
-    def test_prior_apply_outside_trailing_week_does_not_count(self, tmp_path: Path) -> None:
+    def test_prior_apply_outside_trailing_week_does_not_count(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(20):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": f"other-loser-{i}",
@@ -754,14 +774,16 @@ class TestRateLimitPerAsserter:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_asserter"] is True
 
-    def test_prior_apply_from_a_different_asserter_does_not_count(self, tmp_path: Path) -> None:
+    def test_prior_apply_from_a_different_asserter_does_not_count(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(20):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": f"other-loser-{i}",
@@ -770,16 +792,18 @@ class TestRateLimitPerAsserter:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_asserter"] is True
 
-    def test_per_claim_pass_does_not_imply_per_asserter_pass(self, tmp_path: Path) -> None:
+    def test_per_claim_pass_does_not_imply_per_asserter_pass(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Ten distinct losers, same asserter, all this week -- per-claim is
         fine (no repeats of THIS loser) but per-asserter trips."""
         now = datetime(2026, 7, 1, tzinfo=timezone.utc)
         for i in range(10):
             append_supersession_record(
-                tmp_path,
+                store,
                 {
                     "action": SUPERSESSION_APPLIED,
                     "loser_id": f"other-loser-{i}",
@@ -788,7 +812,7 @@ class TestRateLimitPerAsserter:
                 },
             )
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, now=now)
+        decision = _decide(winner, loser, store=store, now=now)
         assert decision.conditions["rate_limit_per_claim"] is True
         assert decision.conditions["rate_limit_per_asserter"] is False
 
@@ -818,19 +842,19 @@ class TestConditionsAlwaysFullyPopulated:
         }
     )
 
-    def test_applied_decision_has_every_key(self, tmp_path: Path) -> None:
+    def test_applied_decision_has_every_key(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert set(decision.conditions) == self._EXPECTED_KEYS
         assert all(isinstance(v, bool) for v in decision.conditions.values())
 
-    def test_queued_decision_has_every_key_too(self, tmp_path: Path) -> None:
+    def test_queued_decision_has_every_key_too(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         assert set(decision.conditions) == self._EXPECTED_KEYS
         assert all(isinstance(v, bool) for v in decision.conditions.values())
 
-    def test_maximally_broken_pair_still_fully_populates(self, tmp_path: Path) -> None:
+    def test_maximally_broken_pair_still_fully_populates(self, tmp_path: Path, store: Any) -> None:
         """Every precondition fails simultaneously -- conditions must still be
         a complete, all-bool dict, and blocked_by must list every failure."""
         winner, loser = _golden_pair(
@@ -847,7 +871,7 @@ class TestConditionsAlwaysFullyPopulated:
             winner,
             loser,
             CompareOutcome(verdict=VERDICT_DUPLICATE, conflicting_passages=[]),
-            wiki_root=tmp_path,
+            store=store,
             config=DISABLED_CONFIG,
         )
         assert set(decision.conditions) == self._EXPECTED_KEYS
@@ -861,28 +885,30 @@ class TestConditionsAlwaysFullyPopulated:
 
 
 class TestBlockedByAndReason:
-    def test_applied_blocked_by_is_empty(self, tmp_path: Path) -> None:
+    def test_applied_blocked_by_is_empty(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.blocked_by == []
 
-    def test_blocked_by_is_sorted(self, tmp_path: Path) -> None:
+    def test_blocked_by_is_sorted(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(loser_claim_kind="observation")
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         assert decision.blocked_by == sorted(decision.blocked_by)
         assert decision.blocked_by == ["auto_supersession_enabled", "standing_state"]
 
-    def test_route_sub_booleans_never_appear_in_blocked_by(self, tmp_path: Path) -> None:
+    def test_route_sub_booleans_never_appear_in_blocked_by(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert "route_a_same_asserter" not in decision.blocked_by
         assert "route_b_greater_authority" not in decision.blocked_by
         assert "route_c_corroborated" not in decision.blocked_by
         assert "asserter_route" in decision.blocked_by
 
-    def test_queued_reason_names_blocked_conditions(self, tmp_path: Path) -> None:
+    def test_queued_reason_names_blocked_conditions(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         assert "auto_supersession_enabled" in decision.reason
 
 
@@ -921,9 +947,9 @@ class TestNoConfidenceThresholdsAnywhere:
 
 
 class TestSilentNoOpTrap:
-    def test_enactment_can_never_silently_no_op(self, tmp_path: Path) -> None:
+    def test_enactment_can_never_silently_no_op(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.action == SUPERSESSION_APPLIED
         assert decision.located_passages != []
         assert decision.winner_id is not None
@@ -936,19 +962,19 @@ class TestSilentNoOpTrap:
                 decision,
                 loser_path=tmp_path / "does-not-exist.md",
                 winner_id=decision.winner_id,
-                wiki_root=tmp_path,
+                store=store,
             )
 
     def test_no_observed_time_never_reaches_enactment_default_registry(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         winner, loser = _golden_pair(winner_observed_at=None, loser_observed_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path, registry=DEFAULT_REGISTRY)
+        decision = _decide(winner, loser, store=store, registry=DEFAULT_REGISTRY)
         assert decision.action == SUPERSESSION_QUEUE
         assert decision.conditions["observed_time_strictly_later"] is False
 
     def test_no_observed_time_never_reaches_enactment_with_a_backfill_dimension(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         backfill_dim = Dimension(
             name="engagement-tier",
@@ -961,11 +987,13 @@ class TestSilentNoOpTrap:
         )
         registry = DimensionRegistry(dimensions=DEFAULT_REGISTRY.dimensions + (backfill_dim,))
         winner, loser = _golden_pair(winner_observed_at=None, loser_observed_at=None)
-        decision = _decide(winner, loser, wiki_root=tmp_path, registry=registry)
+        decision = _decide(winner, loser, store=store, registry=registry)
         assert decision.action == SUPERSESSION_QUEUE
         assert decision.conditions["observed_time_strictly_later"] is False
 
-    def test_manually_constructed_broken_applied_decision_raises(self, tmp_path: Path) -> None:
+    def test_manually_constructed_broken_applied_decision_raises(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Guards against a caller hand-building a malformed decision, not
         just against decide_supersession's own outputs."""
         broken = SupersessionDecision(
@@ -980,19 +1008,17 @@ class TestSilentNoOpTrap:
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
-            enact_supersession(
-                broken, loser_path=loser_file, winner_id="winner-page", wiki_root=tmp_path
-            )
+            enact_supersession(broken, loser_path=loser_file, winner_id="winner-page", store=store)
 
-    def test_enact_never_returns_none_on_the_queue_path(self, tmp_path: Path) -> None:
+    def test_enact_never_returns_none_on_the_queue_path(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         assert decision.action == SUPERSESSION_QUEUE
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
             enact_supersession(
-                decision, loser_path=loser_file, winner_id="winner-page", wiki_root=tmp_path
+                decision, loser_path=loser_file, winner_id="winner-page", store=store
             )
 
 
@@ -1008,9 +1034,9 @@ class TestEnactSupersessionSuccess:
         loser_file.write_text(render_frontmatter(meta) + "the loser's claim body\n")
         return loser_file
 
-    def test_writes_superseded_fields_and_preserves_body(self, tmp_path: Path) -> None:
+    def test_writes_superseded_fields_and_preserves_body(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         assert decision.action == SUPERSESSION_APPLIED
         loser_file = self._write_loser_file(tmp_path)
 
@@ -1018,7 +1044,7 @@ class TestEnactSupersessionSuccess:
             decision,
             loser_path=loser_file,
             winner_id=decision.winner_id,
-            wiki_root=tmp_path,
+            store=store,
             now=datetime(2026, 7, 4, 12, 0, 0, tzinfo=timezone.utc),
             winner_meta=winner.meta,
         )
@@ -1033,28 +1059,28 @@ class TestEnactSupersessionSuccess:
         assert meta["name"] == "loser-page"
         assert "the loser's claim body" in body
 
-    def test_never_returns_none(self, tmp_path: Path) -> None:
+    def test_never_returns_none(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = self._write_loser_file(tmp_path)
         result = enact_supersession(
-            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+            decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
         )
         assert result is not None
         assert isinstance(result, Path)
 
-    def test_appends_applied_record_to_ledger(self, tmp_path: Path) -> None:
+    def test_appends_applied_record_to_ledger(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = self._write_loser_file(tmp_path)
         enact_supersession(
             decision,
             loser_path=loser_file,
             winner_id=decision.winner_id,
-            wiki_root=tmp_path,
+            store=store,
             winner_meta=winner.meta,
         )
-        records = read_supersession_records(tmp_path)
+        records = read_supersession_records(store)
         assert len(records) == 1
         assert records[0]["action"] == SUPERSESSION_APPLIED
         assert records[0]["winner_id"] == "winner-page"
@@ -1062,38 +1088,40 @@ class TestEnactSupersessionSuccess:
         assert records[0]["winner_asserter_key"] == ["https://accounts.example.com", "alice"]
         assert records[0]["located_passages"] == decision.located_passages
 
-    def test_omitted_winner_meta_records_empty_asserter_key(self, tmp_path: Path) -> None:
+    def test_omitted_winner_meta_records_empty_asserter_key(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = self._write_loser_file(tmp_path)
         enact_supersession(
-            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+            decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
         )
-        records = read_supersession_records(tmp_path)
+        records = read_supersession_records(store)
         assert records[0]["winner_asserter_key"] == []
 
-    def test_never_touches_the_winner_file(self, tmp_path: Path) -> None:
+    def test_never_touches_the_winner_file(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         winner_file = tmp_path / "winner.md"
         winner_file.write_text(render_frontmatter({"name": "winner-page"}) + "winner body\n")
         original = winner_file.read_text(encoding="utf-8")
         loser_file = self._write_loser_file(tmp_path)
 
         enact_supersession(
-            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+            decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
         )
 
         assert winner_file.read_text(encoding="utf-8") == original
 
-    def test_ledger_file_is_named_correctly(self, tmp_path: Path) -> None:
+    def test_ledger_file_is_named_correctly(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = self._write_loser_file(tmp_path)
         enact_supersession(
-            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+            decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
         )
-        assert (tmp_path / SUPERSESSION_LEDGER_NAME).exists()
+        assert (tmp_path / "wiki" / SUPERSESSION_LEDGER_NAME).exists()
         assert SUPERSESSION_LEDGER_NAME == "_supersessions.jsonl"
 
 
@@ -1103,30 +1131,32 @@ class TestEnactSupersessionSuccess:
 
 
 class TestEnactSupersessionRaises:
-    def test_raises_on_queue_decision(self, tmp_path: Path) -> None:
+    def test_raises_on_queue_decision(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path, config=DISABLED_CONFIG)
+        decision = _decide(winner, loser, store=store, config=DISABLED_CONFIG)
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
             enact_supersession(
-                decision, loser_path=loser_file, winner_id="winner-page", wiki_root=tmp_path
+                decision, loser_path=loser_file, winner_id="winner-page", store=store
             )
 
-    def test_raises_when_loser_path_missing(self, tmp_path: Path) -> None:
+    def test_raises_when_loser_path_missing(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         with pytest.raises(SupersessionNotEnactable):
             enact_supersession(
                 decision,
                 loser_path=tmp_path / "missing.md",
                 winner_id=decision.winner_id,
-                wiki_root=tmp_path,
+                store=store,
             )
 
-    def test_raises_when_write_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_raises_when_write_fails(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
 
@@ -1136,16 +1166,16 @@ class TestEnactSupersessionRaises:
         monkeypatch.setattr(wiki_dir._Pages, "put", _boom)
         with pytest.raises(SupersessionNotEnactable):
             enact_supersession(
-                decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+                decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
             )
         # And no ledger record was appended for a write that never landed.
-        assert read_supersession_records(tmp_path) == []
+        assert read_supersession_records(store) == []
 
     def test_a_page_edited_during_the_enact_is_re_planned_not_overwritten(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
         real_put = wiki_dir._Pages.put
@@ -1161,15 +1191,15 @@ class TestEnactSupersessionRaises:
 
         monkeypatch.setattr(wiki_dir._Pages, "put", _racing_put)
         enact_supersession(
-            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+            decision, loser_path=loser_file, winner_id=decision.winner_id, store=store
         )
         meta, _ = parse_frontmatter(loser_file.read_text())
         assert calls["n"] == 2
         assert meta["tag"] == "kept"
         assert meta["superseded_by"] == decision.winner_id
-        assert len(read_supersession_records(tmp_path)) == 1
+        assert len(read_supersession_records(store)) == 1
 
-    def test_raises_when_located_passages_empty(self, tmp_path: Path) -> None:
+    def test_raises_when_located_passages_empty(self, tmp_path: Path, store: Any) -> None:
         broken = SupersessionDecision(
             action=SUPERSESSION_APPLIED,
             winner_id="w",
@@ -1182,9 +1212,9 @@ class TestEnactSupersessionRaises:
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "l"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
-            enact_supersession(broken, loser_path=loser_file, winner_id="w", wiki_root=tmp_path)
+            enact_supersession(broken, loser_path=loser_file, winner_id="w", store=store)
 
-    def test_raises_when_winner_id_none_on_decision(self, tmp_path: Path) -> None:
+    def test_raises_when_winner_id_none_on_decision(self, tmp_path: Path, store: Any) -> None:
         broken = SupersessionDecision(
             action=SUPERSESSION_APPLIED,
             winner_id=None,
@@ -1197,9 +1227,9 @@ class TestEnactSupersessionRaises:
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "l"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
-            enact_supersession(broken, loser_path=loser_file, winner_id="w", wiki_root=tmp_path)
+            enact_supersession(broken, loser_path=loser_file, winner_id="w", store=store)
 
-    def test_raises_when_loser_id_none_on_decision(self, tmp_path: Path) -> None:
+    def test_raises_when_loser_id_none_on_decision(self, tmp_path: Path, store: Any) -> None:
         broken = SupersessionDecision(
             action=SUPERSESSION_APPLIED,
             winner_id="w",
@@ -1212,7 +1242,7 @@ class TestEnactSupersessionRaises:
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "l"}) + "body\n")
         with pytest.raises(SupersessionNotEnactable):
-            enact_supersession(broken, loser_path=loser_file, winner_id="w", wiki_root=tmp_path)
+            enact_supersession(broken, loser_path=loser_file, winner_id="w", store=store)
 
 
 # ---------------------------------------------------------------------------
@@ -1221,24 +1251,25 @@ class TestEnactSupersessionRaises:
 
 
 class TestAppendReadSupersessionRecords:
-    def test_read_empty_when_absent(self, tmp_path: Path) -> None:
-        assert read_supersession_records(tmp_path) == []
+    def test_read_empty_when_absent(self, tmp_path: Path, store: Any) -> None:
+        assert read_supersession_records(store) == []
 
-    def test_round_trip(self, tmp_path: Path) -> None:
+    def test_round_trip(self, tmp_path: Path, store: Any) -> None:
         record = {"action": "queue", "winner_id": None, "loser_id": None, "at": "2026-01-01"}
-        path = append_supersession_record(tmp_path, record)
-        assert path == tmp_path / SUPERSESSION_LEDGER_NAME
-        records = read_supersession_records(tmp_path)
+        path = append_supersession_record(store, record)
+        assert path == tmp_path / "wiki" / SUPERSESSION_LEDGER_NAME
+        records = read_supersession_records(store)
         assert records == [record]
 
-    def test_multiple_appends_preserve_order(self, tmp_path: Path) -> None:
+    def test_multiple_appends_preserve_order(self, tmp_path: Path, store: Any) -> None:
         for i in range(5):
-            append_supersession_record(tmp_path, {"action": "applied", "n": i})
-        records = read_supersession_records(tmp_path)
+            append_supersession_record(store, {"action": "applied", "n": i})
+        records = read_supersession_records(store)
         assert [r["n"] for r in records] == [0, 1, 2, 3, 4]
 
-    def test_tolerant_of_torn_or_malformed_lines(self, tmp_path: Path) -> None:
-        path = tmp_path / SUPERSESSION_LEDGER_NAME
+    def test_tolerant_of_torn_or_malformed_lines(self, tmp_path: Path, store: Any) -> None:
+        path = tmp_path / "wiki" / SUPERSESSION_LEDGER_NAME
+        path.parent.mkdir(exist_ok=True)
         path.write_text(
             json.dumps({"action": "applied", "n": 1})
             + "\n"
@@ -1247,13 +1278,12 @@ class TestAppendReadSupersessionRecords:
             + json.dumps({"action": "applied", "n": 2})
             + "\n"
         )
-        records = read_supersession_records(tmp_path)
+        records = read_supersession_records(store)
         assert [r["n"] for r in records] == [1, 2]
 
-    def test_all_io_stays_under_wiki_root(self, tmp_path: Path) -> None:
+    def test_all_io_stays_under_wiki_root(self, tmp_path: Path, store: Any) -> None:
         sub_root = tmp_path / "wiki"
-        sub_root.mkdir()
-        append_supersession_record(sub_root, {"action": "applied"})
+        append_supersession_record(store, {"action": "applied"})
         assert (sub_root / SUPERSESSION_LEDGER_NAME).exists()
         assert not (tmp_path / SUPERSESSION_LEDGER_NAME).exists()
 
@@ -1288,6 +1318,7 @@ class TestPublicAPIShape:
             "page_a",
             "page_b",
             "outcome",
+            "store",
             "wiki_root",
             "config",
             "registry",
@@ -1299,19 +1330,19 @@ class TestPublicAPIShape:
         assert sig.parameters["live_claims"].default == ()
 
     def test_enact_supersession_documented_five_argument_shape_still_works(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """The exact five-argument call shape from the dispatch brief (no
         winner_meta) must keep working -- winner_meta is additive."""
         winner, loser = _golden_pair()
-        decision = _decide(winner, loser, wiki_root=tmp_path)
+        decision = _decide(winner, loser, store=store)
         loser_file = tmp_path / "loser.md"
         loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
         result = enact_supersession(
             decision,
             loser_path=loser_file,
             winner_id=decision.winner_id,
-            wiki_root=tmp_path,
+            store=store,
             now=None,
         )
         assert result == loser_file
@@ -1329,10 +1360,10 @@ class TestPublicAPIShape:
             "rate_limited",
         }
 
-    def test_supersession_decision_is_frozen(self, tmp_path: Path) -> None:
+    def test_supersession_decision_is_frozen(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair()
         decision = decide_supersession(
-            winner, loser, _contradiction(), wiki_root=tmp_path, config=ENABLED_CONFIG
+            winner, loser, _contradiction(), store=store, config=ENABLED_CONFIG
         )
         with pytest.raises(Exception):
             decision.action = SUPERSESSION_QUEUE  # type: ignore[misc]
@@ -1365,7 +1396,7 @@ def test_audit_ledger_append_refuses_both_or_neither_and_a_missing_record(
     store: Any, tmp_path: Path
 ) -> None:
     with pytest.raises(TypeError):
-        supersession_mod.append_supersession_record(store, {"k": 1}, wiki_root=tmp_path / "wiki")
+        supersession_mod.append_supersession_record(store, {"k": 1}, store=store / "wiki")
     with pytest.raises(TypeError):
         supersession_mod.append_supersession_record(record={"k": 1})
     with pytest.raises(TypeError):

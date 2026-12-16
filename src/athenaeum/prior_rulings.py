@@ -143,6 +143,7 @@ def load_prior_rulings(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
 
     rulings: list[PriorRuling] = []
     # One memo for this whole load, so a page named by twenty archived
@@ -174,7 +175,7 @@ def load_prior_rulings(
                         and pm.source_digest
                         != source_content_digest(
                             pm.sources,
-                            wiki_root=wiki_path,
+                            wiki_root=wiki_arg,
                             page_digests=page_digests,
                         ),
                     )
@@ -322,7 +323,9 @@ def rejection_still_binds(
         else resolve_rejected_merge_cooldown_days(config)
     )
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    rulings = load_prior_rulings(storage.legacy_path(res, "wiki_root"))
+    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    rulings = load_prior_rulings(wiki_arg)
     match = match_rulings(rulings, [name_a, name_b], cooldown_days=resolved_cooldown_days)
     return not (match.expired is not None and match.in_force is None)
 
@@ -353,9 +356,10 @@ def all_pairs_rejection_lapsed(
         return False
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     for name_a, name_b in combinations(names, 2):
         if rejection_still_binds(
-            wiki_path, name_a, name_b, config=config, cooldown_days=cooldown_days
+            wiki_arg, name_a, name_b, config=config, cooldown_days=cooldown_days
         ):
             return False
     return True

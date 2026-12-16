@@ -445,6 +445,15 @@ def parse_relevance_policy(
     return RelevancePolicy(rules=tuple(rules), present=True, classes=tuple(classes))
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def policy_vocabulary(
     store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> tuple[set[str], set[str]]:
@@ -485,7 +494,7 @@ def load_relevance_policy(
     if data is None:
         return RelevancePolicy()
     text = data.decode("utf-8")
-    valid_types, valid_tags = policy_vocabulary(wiki_path)
+    valid_types, valid_tags = policy_vocabulary(_wiki_arg(res, wiki_path))
     return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
 
 
@@ -504,7 +513,7 @@ def policy_hash_token(
         return None
     wiki_path = storage.legacy_path(res, "wiki_root")
     try:
-        policy = load_relevance_policy(wiki_path)
+        policy = load_relevance_policy(_wiki_arg(res, wiki_path))
     except RelevancePolicyError:
         return "invalid"
     except _REFUSALS:
@@ -945,7 +954,7 @@ def report_never_matches(
         return []
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     out: list[NeverMatch] = []
-    for name, text in _top_level_pages(storage.legacy_path(res, "wiki_root")):
+    for name, text in _top_level_pages(_wiki_arg(res, storage.legacy_path(res, "wiki_root"))):
         try:
             meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):
@@ -1005,7 +1014,7 @@ def report_always_matches(
         return []
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     out: list[AlwaysMatch] = []
-    for name, text in _top_level_pages(storage.legacy_path(res, "wiki_root")):
+    for name, text in _top_level_pages(_wiki_arg(res, storage.legacy_path(res, "wiki_root"))):
         try:
             meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):

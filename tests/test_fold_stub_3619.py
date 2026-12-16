@@ -53,8 +53,19 @@ def _undo_entry(meta: dict[str, Any]) -> Path:
     return resolve_cache_dir(None) / "undo" / f"{meta['fold_body_undo']}.undo"
 
 
-def _store(tmp_path: Path, kind: str) -> tuple[Path, Path]:
-    """A knowledge root of one of the three medium kinds; returns ``(root, wiki)``."""
+def _open(root: Path) -> Any:
+    """The store over *root*, opened as its own configuration says (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.open_facade(storage.load_config(root), root)
+
+
+def _store(tmp_path: Path, kind: str, *, open_store: bool = True) -> tuple[Any, Path, Path]:
+    """A knowledge root of one of the three medium kinds; returns ``(store, root, wiki)``.
+
+    ``open_store=False`` leaves no store open (``store`` is ``None``), for a test that drives a
+    CLI entry point and asserts what it opens itself.
+    """
     root = tmp_path / "knowledge"
     wiki = root / "wiki"
     wiki.mkdir(parents=True)
@@ -65,10 +76,10 @@ def _store(tmp_path: Path, kind: str) -> tuple[Path, Path]:
     _page(wiki / "src-b.md", "Src B", BODY_B)
     if kind == "git":
         init_git_repo(root)
-    return root, wiki
+    return (_open(root) if open_store else None), root, wiki
 
 
-def _fold(root: Path, wiki: Path, *, cache: Path | None = None) -> dict[str, Any]:
+def _fold(store: Any, root: Path, wiki: Path, *, cache: Path | None = None) -> dict[str, Any]:
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -78,13 +89,14 @@ def _fold(root: Path, wiki: Path, *, cache: Path | None = None) -> dict[str, Any
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     pm = parse_pending_merges(merges)[0]
     return _apply_fold_into_existing(
         pm,
         target_path=wiki / "canonical.md",
         target_slug="canonical",
-        wiki_root=wiki,
+        store=store,
         repo_root=root,
         cache_dir=cache,
         search_backend=None,
@@ -101,8 +113,8 @@ def test_new_fold_leaves_only_the_stub_and_the_body_is_in_the_undo_area(
 ) -> None:
     # The same behaviour on every medium: a git store, a synced folder (history declared
     # none) and a plain directory. Nothing here asks which one it is.
-    root, wiki = _store(tmp_path, kind)
-    result = _fold(root, wiki)
+    store, root, wiki = _store(tmp_path, kind)
+    result = _fold(store, root, wiki)
     assert result["ok"] is True, result
     for name, body in (("src-a.md", BODY_A), ("src-b.md", BODY_B)):
         meta, tree_body = parse_frontmatter((wiki / name).read_text(encoding="utf-8"))
@@ -120,7 +132,7 @@ def test_new_fold_leaves_only_the_stub_and_the_body_is_in_the_undo_area(
 
 
 def test_unfold_restores_the_body_from_the_undo_area_via_resolve_merge(tmp_path: Path) -> None:
-    root, wiki = _store(tmp_path, "git")
+    store, root, wiki = _store(tmp_path, "git")
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -130,13 +142,14 @@ def test_unfold_restores_the_body_from_the_undo_area_via_resolve_merge(tmp_path:
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     pm_id = parse_pending_merges(merges)[0].id
-    assert resolve_merge(merges, pm_id, "approve", wiki_root=wiki)["ok"]
+    assert resolve_merge(merges, pm_id, "approve", store=store)["ok"]
     meta, body = parse_frontmatter((wiki / "src-a.md").read_text(encoding="utf-8"))
     assert body == "" and is_tombstone(meta)
 
-    result = unfold_page(wiki / "src-a.md", wiki_root=wiki)
+    result = unfold_page(wiki / "src-a.md", store=store)
 
     assert result.action == "direct"
     restored_meta, restored_body = parse_frontmatter((wiki / "src-a.md").read_text("utf-8"))
@@ -146,7 +159,7 @@ def test_unfold_restores_the_body_from_the_undo_area_via_resolve_merge(tmp_path:
 
 
 def test_unfold_past_the_window_refuses_and_never_restores_an_empty_page(tmp_path: Path) -> None:
-    root, wiki = _store(tmp_path, "git")
+    store, root, wiki = _store(tmp_path, "git")
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -156,15 +169,16 @@ def test_unfold_past_the_window_refuses_and_never_restores_an_empty_page(tmp_pat
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     pm_id = parse_pending_merges(merges)[0].id
-    assert resolve_merge(merges, pm_id, "approve", wiki_root=wiki)["ok"]
+    assert resolve_merge(merges, pm_id, "approve", store=store)["ok"]
     meta, _ = parse_frontmatter((wiki / "src-a.md").read_text(encoding="utf-8"))
     before = (wiki / "src-a.md").read_text(encoding="utf-8")
     _undo_entry(meta).unlink()  # aged out of the window and purged
 
     with pytest.raises(fold_bodies.FoldBodyAgedOut) as err:
-        unfold_page(wiki / "src-a.md", wiki_root=wiki)
+        unfold_page(wiki / "src-a.md", store=store)
 
     message = str(err.value)
     assert "undo window is 7 day" in message
@@ -177,7 +191,7 @@ def test_unfold_cli_reports_an_aged_out_body_as_an_error(
 ) -> None:
     from athenaeum._cmd_merges import _cmd_unfold
 
-    root, wiki = _store(tmp_path, "git")
+    store, root, wiki = _store(tmp_path, "git")
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -187,9 +201,10 @@ def test_unfold_cli_reports_an_aged_out_body_as_an_error(
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     pm_id = parse_pending_merges(merges)[0].id
-    assert resolve_merge(merges, pm_id, "approve", wiki_root=wiki)["ok"]
+    assert resolve_merge(merges, pm_id, "approve", store=store)["ok"]
     meta, _ = parse_frontmatter((wiki / "src-a.md").read_text(encoding="utf-8"))
     _undo_entry(meta).unlink()
     args = argparse.Namespace(page="src-a", path=root, json=True, apply=True)
@@ -200,14 +215,14 @@ def test_unfold_cli_reports_an_aged_out_body_as_an_error(
 def test_a_failed_undo_copy_refuses_the_fold_and_touches_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, wiki = _store(tmp_path, "git")
+    store, root, wiki = _store(tmp_path, "git")
     before = {p.name: p.read_text(encoding="utf-8") for p in wiki.glob("*.md")}
 
     def broken(*_a: Any, **_k: Any) -> str:
         raise OSError("undo area is read-only")
 
     monkeypatch.setattr(fold_bodies, "put_undo", broken)
-    result = _fold(root, wiki)
+    result = _fold(store, root, wiki)
 
     assert result["ok"] is False
     assert result["error_code"] == "fold_undo_unwritable"
@@ -220,7 +235,7 @@ def test_a_failed_undo_copy_refuses_the_fold_and_touches_nothing(
 # -- AC2: an archived merge block carries no draft body --------------------------------------
 
 
-def _proposal(wiki: Path, body: str = "DRAFT-BODY-PROPOSAL\n") -> tuple[Path, str]:
+def _proposal(store: Any, wiki: Path, body: str = "DRAFT-BODY-PROPOSAL\n") -> tuple[Path, str]:
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -230,14 +245,15 @@ def _proposal(wiki: Path, body: str = "DRAFT-BODY-PROPOSAL\n") -> tuple[Path, st
         draft_merged_body=body,
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=store,
     )
     return merges, parse_pending_merges(merges)[0].id
 
 
 def test_a_rejected_merge_archives_without_its_draft_body(tmp_path: Path) -> None:
-    root, wiki = _store(tmp_path, "git")
-    merges, pm_id = _proposal(wiki)
-    assert resolve_merge(merges, pm_id, "reject", "not the same", wiki_root=wiki)["ok"]
+    store, root, wiki = _store(tmp_path, "git")
+    merges, pm_id = _proposal(store, wiki)
+    assert resolve_merge(merges, pm_id, "reject", "not the same", store=store)["ok"]
     assert ingest_resolved_merges(merges) == 1
     archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
     assert "DRAFT-BODY-PROPOSAL" not in archive
@@ -259,8 +275,8 @@ def test_a_rejected_merge_archives_without_its_draft_body(tmp_path: Path) -> Non
 
 
 def test_a_stale_merge_block_archives_without_its_draft_body(tmp_path: Path) -> None:
-    root, wiki = _store(tmp_path, "git")
-    merges, _ = _proposal(wiki)
+    store, root, wiki = _store(tmp_path, "git")
+    merges, _ = _proposal(store, wiki)
     block = parse_pending_merges(merges)[0].raw_block
     _archive_stale_merge_block(merges, block, remaining_blocks=[], reason="source tombstoned")
     archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
@@ -296,27 +312,27 @@ def test_pending_question_archive_blocks_carry_no_draft_field() -> None:
 # -- AC3: the migration -----------------------------------------------------------------------
 
 
-def _legacy(tmp_path: Path) -> tuple[Path, Path]:
+def _legacy(tmp_path: Path, *, open_store: bool = True) -> tuple[Any, Path, Path]:
     """A store with a legacy with-body tombstone and an archive block with a draft."""
-    root, wiki = _store(tmp_path, "git")
+    store, root, wiki = _store(tmp_path, "git", open_store=open_store)
     (wiki / "old-fold.md").write_text(
         "---\nname: Old Fold\ntype: concept\nstatus: folded\nfolded_into: canonical\n"
         "embedded: false\n---\nLEGACY-TOMBSTONE-BODY\n",
         encoding="utf-8",
     )
-    merges, _ = _proposal(wiki, "LEGACY-DRAFT-BODY\n")
+    merges, _ = _proposal(store, wiki, "LEGACY-DRAFT-BODY\n")
     block = parse_pending_merges(merges)[0].raw_block
     (wiki / "_pending_merges_archive.md").write_text(
         "# Archived Merges\n\n" + block + "\n\n**Decision**: approve\n**Archived**: 2026-01-01\n",
         encoding="utf-8",
     )
-    return root, wiki
+    return store, root, wiki
 
 
 def test_dry_run_lists_every_change_with_counts_and_writes_nothing(tmp_path: Path) -> None:
-    root, wiki = _legacy(tmp_path)
+    store, root, wiki = _legacy(tmp_path)
     snapshot = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
-    plan = fold_migrate.plan_migration(wiki)
+    plan = fold_migrate.plan_migration(store)
     assert plan.tombstones == ["old-fold.md"]
     assert len(plan.archive_blocks) == 1 and "Canonical" in plan.archive_blocks[0]
     assert plan.fingerprint
@@ -327,25 +343,25 @@ def test_dry_run_lists_every_change_with_counts_and_writes_nothing(tmp_path: Pat
 
 
 def test_apply_refuses_without_a_dry_run_fingerprint_and_with_a_stale_one(tmp_path: Path) -> None:
-    root, wiki = _legacy(tmp_path)
+    store, root, wiki = _legacy(tmp_path)
     with pytest.raises(fold_migrate.MigrationRefused, match="dry run"):
-        fold_migrate.apply_migration(wiki, fingerprint=None)
-    plan = fold_migrate.plan_migration(wiki)
+        fold_migrate.apply_migration(store, fingerprint=None)
+    plan = fold_migrate.plan_migration(store)
     with pytest.raises(fold_migrate.MigrationRefused, match="dry run"):
-        fold_migrate.apply_migration(wiki, fingerprint="0" * 32)
+        fold_migrate.apply_migration(store, fingerprint="0" * 32)
     (wiki / "old-fold.md").write_text(
         (wiki / "old-fold.md").read_text(encoding="utf-8") + "edited since\n", encoding="utf-8"
     )
     with pytest.raises(fold_migrate.MigrationRefused, match="changed since"):
-        fold_migrate.apply_migration(wiki, fingerprint=plan.fingerprint)
+        fold_migrate.apply_migration(store, fingerprint=plan.fingerprint)
     assert "LEGACY-TOMBSTONE-BODY" in (wiki / "old-fold.md").read_text(encoding="utf-8")
 
 
 def test_apply_refuses_when_the_undo_area_cannot_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, wiki = _legacy(tmp_path)
-    plan = fold_migrate.plan_migration(wiki)
+    store, root, wiki = _legacy(tmp_path)
+    plan = fold_migrate.plan_migration(store)
     snapshot = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
 
     def broken(*_a: Any, **_k: Any) -> str:
@@ -353,19 +369,19 @@ def test_apply_refuses_when_the_undo_area_cannot_be_written(
 
     monkeypatch.setattr(fold_bodies, "put_undo", broken)
     with pytest.raises(fold_migrate.MigrationRefused, match="undo area cannot be written"):
-        fold_migrate.apply_migration(wiki, fingerprint=plan.fingerprint)
+        fold_migrate.apply_migration(store, fingerprint=plan.fingerprint)
     assert {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()} == snapshot
 
 
 def test_apply_copies_each_body_to_the_undo_area_then_strips_and_restore_reads_it_back(
     tmp_path: Path,
 ) -> None:
-    root, wiki = _legacy(tmp_path)
+    store, root, wiki = _legacy(tmp_path)
     original_stub = (wiki / "old-fold.md").read_bytes()
     original_archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
-    plan = fold_migrate.plan_migration(wiki)
+    plan = fold_migrate.plan_migration(store)
 
-    report = fold_migrate.apply_migration(wiki, fingerprint=plan.fingerprint)
+    report = fold_migrate.apply_migration(store, fingerprint=plan.fingerprint)
 
     assert (report.tombstones_stripped, report.archive_blocks_stripped) == (1, 1)
     meta, body = parse_frontmatter((wiki / "old-fold.md").read_text(encoding="utf-8"))
@@ -375,9 +391,9 @@ def test_apply_copies_each_body_to_the_undo_area_then_strips_and_restore_reads_i
     assert "LEGACY-DRAFT-BODY" not in archive and "**Draft stripped**: undo " in archive
     assert "**Decision**: approve" in archive
     # Idempotent: nothing left to do.
-    assert fold_migrate.plan_migration(wiki).total == 0
+    assert fold_migrate.plan_migration(store).total == 0
 
-    restored = fold_migrate.restore_migration(wiki)
+    restored = fold_migrate.restore_migration(store)
 
     assert (restored.tombstones_restored, restored.archive_blocks_restored) == (1, 1)
     assert (wiki / "old-fold.md").read_bytes() == original_stub
@@ -389,22 +405,22 @@ def test_apply_copies_each_body_to_the_undo_area_then_strips_and_restore_reads_i
 
 
 def test_restore_past_the_window_reports_what_aged_out(tmp_path: Path) -> None:
-    root, wiki = _legacy(tmp_path)
-    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    store, root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(store, fingerprint=fold_migrate.plan_migration(store).fingerprint)
     for entry in (resolve_cache_dir(None) / "undo").glob("*.undo"):
         entry.unlink()
-    report = fold_migrate.restore_migration(wiki)
+    report = fold_migrate.restore_migration(store)
     assert report.tombstones_restored == 0
     assert len(report.aged_out) == 2
     assert "LEGACY-TOMBSTONE-BODY" not in (wiki / "old-fold.md").read_text(encoding="utf-8")
 
 
 def test_migrated_stub_unfolds_through_the_undo_area(tmp_path: Path) -> None:
-    root, wiki = _legacy(tmp_path)
-    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    store, root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(store, fingerprint=fold_migrate.plan_migration(store).fingerprint)
     meta, body = parse_frontmatter((wiki / "old-fold.md").read_text(encoding="utf-8"))
     assert fold_bodies.is_body_stripped(meta, body)
-    fold_bodies.restore_page(wiki, str(meta["fold_body_undo"]), None)
+    fold_bodies.restore_page(store, str(meta["fold_body_undo"]), None)
     assert "LEGACY-TOMBSTONE-BODY" in (wiki / "old-fold.md").read_text(encoding="utf-8")
 
 
@@ -413,7 +429,7 @@ def test_fold_migrate_command_dry_run_then_apply_then_restore(
 ) -> None:
     from athenaeum._cmd_fold_migrate import EXIT_REFUSED, cmd_fold_migrate
 
-    root, wiki = _legacy(tmp_path)
+    store, root, wiki = _legacy(tmp_path)
 
     def run(**kw: Any) -> tuple[int, dict[str, Any]]:
         ns = argparse.Namespace(
@@ -446,8 +462,8 @@ def test_fold_migrate_is_a_registered_top_level_command() -> None:
 # -- AC4: fold-lint, recall and the collision scan behave the same on a stub -------------------
 
 
-def _two_wikis(tmp_path: Path) -> tuple[Path, Path]:
-    """The same wiki twice: its tombstone with a body, and as a stub."""
+def _two_wikis(tmp_path: Path) -> tuple[tuple[Any, Path], tuple[Any, Path]]:
+    """The same wiki twice, each with its store: its tombstone with a body, and as a stub."""
     wikis = []
     for label, body in (("with-body", "TOMBSTONE-SECRET-WORD lives here.\n"), ("stub", "")):
         wiki = tmp_path / label / "wiki"
@@ -458,22 +474,22 @@ def _two_wikis(tmp_path: Path) -> tuple[Path, Path]:
             f"embedded: false\n---\n{body}",
             encoding="utf-8",
         )
-        wikis.append(wiki)
+        wikis.append((_open(tmp_path / label), wiki))
     return wikis[0], wikis[1]
 
 
 def test_fold_lint_reports_the_same_for_a_stub_and_a_tombstone_with_a_body(tmp_path: Path) -> None:
-    with_body, stub = _two_wikis(tmp_path)
-    a, b = scan_fold_graph(with_body), scan_fold_graph(stub)
+    (with_body_store, with_body), (stub_store, stub) = _two_wikis(tmp_path)
+    a, b = scan_fold_graph(with_body_store), scan_fold_graph(stub_store)
     assert (a.pages_scanned, a.tombstones, a.ok) == (b.pages_scanned, b.tombstones, b.ok)
     assert a.ok and a.tombstones == 1
     # And a violation is reported identically (the live canonical is missing).
     for wiki in (with_body, stub):
         (wiki / "canonical.md").unlink()
-    assert [(v.kind, v.members) for v in scan_fold_graph(with_body).violations] == [
-        (v.kind, v.members) for v in scan_fold_graph(stub).violations
+    assert [(v.kind, v.members) for v in scan_fold_graph(with_body_store).violations] == [
+        (v.kind, v.members) for v in scan_fold_graph(stub_store).violations
     ]
-    assert scan_fold_graph(stub).violations
+    assert scan_fold_graph(stub_store).violations
 
 
 def test_recall_index_excludes_a_stub_exactly_as_it_excludes_a_tombstone_with_a_body(
@@ -481,11 +497,10 @@ def test_recall_index_excludes_a_stub_exactly_as_it_excludes_a_tombstone_with_a_
 ) -> None:
     from athenaeum.search import FTS5Backend, query_fts5_index
 
-    with_body, stub = _two_wikis(tmp_path)
     outcomes = []
-    for wiki in (with_body, stub):
-        cache = wiki.parent / "cache"
-        count = FTS5Backend().build_index(wiki, cache)
+    for store, wiki in _two_wikis(tmp_path):
+        cache = tmp_path / "cache" / wiki.parent.name  # outside every store location
+        count = FTS5Backend().build_index(store, cache)
         outcomes.append(
             (
                 count,
@@ -501,15 +516,14 @@ def test_collision_scan_skips_a_stub_exactly_as_it_skips_a_tombstone_with_a_body
     tmp_path: Path,
 ) -> None:
     # The tombstone shares its (name, type) with the canonical; neither shape competes.
-    with_body, stub = _two_wikis(tmp_path)
-    assert scan_name_collisions(with_body) == scan_name_collisions(stub) == []
+    (with_body_store, _), (stub_store, _) = _two_wikis(tmp_path)
+    assert scan_name_collisions(with_body_store) == scan_name_collisions(stub_store) == []
 
 
 def test_entity_index_and_embed_predicate_ignore_the_body_of_a_tombstone(tmp_path: Path) -> None:
     from athenaeum.storage import page_is_embedded
 
-    with_body, stub = _two_wikis(tmp_path)
-    for wiki in (with_body, stub):
+    for _store_unused, wiki in _two_wikis(tmp_path):
         meta, _ = parse_frontmatter((wiki / "gone.md").read_text(encoding="utf-8"))
         assert is_tombstone(meta)
         assert page_is_embedded(meta, None, None) is False
@@ -517,15 +531,15 @@ def test_entity_index_and_embed_predicate_ignore_the_body_of_a_tombstone(tmp_pat
 
 def test_restore_keeps_a_frontmatter_repair_made_after_the_migration(tmp_path: Path) -> None:
     """Only the body comes back: a re-pointed ``folded_into`` is not reverted."""
-    root, wiki = _legacy(tmp_path)
-    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    store, root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(store, fingerprint=fold_migrate.plan_migration(store).fingerprint)
     stub = wiki / "old-fold.md"
     stub.write_text(
         stub.read_text(encoding="utf-8").replace("folded_into: canonical", "folded_into: repaired"),
         encoding="utf-8",
     )
 
-    report = fold_migrate.restore_migration(wiki)
+    report = fold_migrate.restore_migration(store)
 
     assert report.tombstones_restored == 1
     meta, body = parse_frontmatter(stub.read_text(encoding="utf-8"))
@@ -538,8 +552,8 @@ def test_an_interrupted_archive_restore_puts_back_what_the_archive_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failure after the snapshot is written never loses blocks archived since."""
-    root, wiki = _legacy(tmp_path)
-    fold_migrate.apply_migration(wiki, fingerprint=fold_migrate.plan_migration(wiki).fingerprint)
+    store, root, wiki = _legacy(tmp_path)
+    fold_migrate.apply_migration(store, fingerprint=fold_migrate.plan_migration(store).fingerprint)
     archive = wiki / "_pending_merges_archive.md"
     archive.write_text(
         archive.read_text(encoding="utf-8") + "\n\n---\n\nLATER-ARCHIVED-BLOCK\n", encoding="utf-8"
@@ -551,7 +565,7 @@ def test_an_interrupted_archive_restore_puts_back_what_the_archive_held(
 
     monkeypatch.setattr(fold_migrate, "_merge_restored_archive", boom)
     with pytest.raises(RuntimeError, match="interrupted"):
-        fold_migrate.restore_migration(wiki)
+        fold_migrate.restore_migration(store)
     assert archive.read_bytes() == before
 
 
@@ -562,16 +576,21 @@ def test_fold_migrate_apply_and_restore_refuse_while_the_run_lock_is_held(
     from athenaeum._cmd_fold_migrate import cmd_fold_migrate
     from athenaeum.storage import RunLock
 
-    root, wiki = _legacy(tmp_path)
+    store, root, wiki = _legacy(tmp_path)
     snapshot = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
-    fingerprint = fold_migrate.plan_migration(wiki).fingerprint
+    fingerprint = fold_migrate.plan_migration(store).fingerprint
     held = RunLock(root, wait=0)
     held.acquire()
     try:
         for kw in ({"apply": True, "fingerprint": fingerprint}, {"restore": True}):
             ns = argparse.Namespace(
-                path=root, json=True, apply=False, restore=False, fingerprint=None,
-                dry_run=False, wait=0,
+                path=root,
+                json=True,
+                apply=False,
+                restore=False,
+                fingerprint=None,
+                dry_run=False,
+                wait=0,
             )
             for k, v in kw.items():
                 setattr(ns, k, v)

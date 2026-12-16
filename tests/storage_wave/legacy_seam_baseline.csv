@@ -246,9 +246,7 @@ coordinate_coverage,measure_coordinate_coverage,legacy_path,1
 coordinate_coverage,measure_coordinate_coverage,param:wiki_root,1
 coordinate_coverage,newest_clusters_file,legacy_path,1
 coordinate_coverage,newest_clusters_file,param:knowledge_root,1
-coordinate_coverage,raw_member_subject_coverage_from_clusters,legacy_path,1
 coordinate_coverage,raw_member_subject_coverage_from_clusters,param:knowledge_root,1
-coordinate_coverage,subject_relation_counts_from_clusters,legacy_path,1
 coordinate_coverage,subject_relation_counts_from_clusters,param:knowledge_root,1
 coordinate_coverage,subject_relation_counts_from_report,legacy_path,1
 coordinate_coverage,subject_relation_counts_from_report,param:wiki_root,1
@@ -445,7 +443,6 @@ field_constraints,guard_entity_field_constraints,legacy_path,1
 field_constraints,guard_entity_field_constraints,param:wiki_root,1
 field_constraints,load_field_constraints,legacy_path,1
 field_constraints,load_field_constraints,param:wiki_root,1
-filing_checks,file_findings,legacy_path,1
 filing_checks,file_findings,param:knowledge_root,1
 fingerprint,_cache_path,legacy_path,1
 fingerprint,_cache_path,param:knowledge_root,1
@@ -487,17 +484,14 @@ fold_target_repair,_repair_one,legacy_path,1
 fold_target_repair,_rewrite_ledger_canonical_slugs,legacy_path,1
 fold_target_repair,repair_dangling_fold_targets,legacy_path,1
 fold_target_repair,repair_dangling_fold_targets,param:wiki_root,1
-identity_resolution,_root_of,legacy_path,1
 identity_resolution,_wiki_for,legacy_path,2
 identity_resolution,_wiki_for,param:wiki_root,1
 identity_resolution,_wiki_of,legacy_path,1
 identity_resolution,match_person_mentions,param:wiki_root,1
 identity_resolution,prepare_excluded_index,legacy_path,1
 identity_resolution,prepare_excluded_index,param:knowledge_root,1
-identity_resolution,resolve_handle_query,legacy_path,1
 identity_resolution,resolve_handle_query,param:knowledge_root,1
 identity_resolution,resolve_handle_query,param:wiki_root,1
-identity_resolution,resolve_handles,legacy_path,1
 identity_resolution,resolve_handles,param:knowledge_root,1
 identity_resolution,resolve_handles,param:wiki_root,1
 identity_resolution,resolve_person_mention,legacy_path,2
@@ -527,7 +521,6 @@ intake,store_raw_dir,legacy_path,1
 intake,store_raw_dir,param:raw_root,1
 intake,tier0_passthrough,legacy_path,1
 intake,tier0_passthrough,param:wiki_root,1
-intake_check,check_paths,legacy_path,1
 intake_check,check_paths,param:knowledge_root,1
 intake_check,load_vocabulary,legacy_path,1
 intake_check,load_vocabulary,param:knowledge_root,1
@@ -702,7 +695,6 @@ page_decompose,build_report,legacy_path,1
 page_decompose,build_report,param:wiki_root,1
 page_description,build_description_report,legacy_path,1
 page_description,build_description_report,param:wiki_root,1
-page_description,describe_pages,legacy_path,1
 page_description,describe_pages,param:wiki_root,1
 page_description,discover_wiki_pages,legacy_path,1
 page_description,discover_wiki_pages,param:wiki_root,1
@@ -804,9 +796,7 @@ parked_recovery,_raw_present,legacy_path,1
 parked_recovery,_raw_present,param:knowledge_root,1
 parked_recovery,_write_raw,legacy_path,1
 parked_recovery,_write_raw,param:knowledge_root,1
-parked_recovery,resolve_recovered,legacy_path,1
 parked_recovery,resolve_recovered,param:knowledge_root,1
-parked_recovery,restore_raw_files,legacy_path,1
 parked_recovery,restore_raw_files,param:knowledge_root,1
 pending_merges,_apply_fold_into_existing,legacy_path,1
 pending_merges,_apply_fold_into_existing,param:wiki_root,1
@@ -946,7 +936,6 @@ raise_acceptance,_file_held,param:knowledge_root,1
 raise_acceptance,_pages_at_uid,legacy_path,1
 raise_acceptance,_pages_at_uid,param:wiki_root,1
 raise_acceptance,submit_raise,param:knowledge_root,1
-raise_filing_checks,run_after_publish,legacy_path,1
 raise_filing_checks,run_after_publish,param:knowledge_root,1
 raise_provenance,scan_raised_from,legacy_path,1
 raise_provenance,scan_raised_from,param:knowledge_root,1
@@ -960,13 +949,10 @@ raw_screening,_iter_raw_files,legacy_path,1
 raw_screening,_iter_raw_files,param:knowledge_root,1
 raw_screening,_ledger_object,legacy_path,1
 raw_screening,_ledger_object,param:knowledge_root,1
-raw_screening,_load_ledger,legacy_path,1
 raw_screening,_load_ledger,param:knowledge_root,1
 raw_screening,_prefixes,legacy_path,1
 raw_screening,_prefixes,param:knowledge_root,1
-raw_screening,_save_ledger,legacy_path,1
 raw_screening,_save_ledger,param:knowledge_root,1
-raw_screening,_update_ledger,legacy_path,1
 raw_screening,_update_ledger,param:knowledge_root,1
 raw_screening,atomic_write_text,legacy_path,1
 raw_screening,atomic_write_text,param:knowledge_root,1
@@ -974,7 +960,6 @@ raw_screening,committed_raw_with_values,legacy_path,1
 raw_screening,committed_raw_with_values,param:knowledge_root,1
 raw_screening,emit_hold_messages,legacy_path,1
 raw_screening,emit_hold_messages,param:knowledge_root,1
-raw_screening,hold_messages,legacy_path,1
 raw_screening,hold_messages,param:knowledge_root,1
 raw_screening,install_raw_hold,legacy_path,1
 raw_screening,install_raw_hold,param:knowledge_root,1
@@ -986,7 +971,6 @@ raw_screening,mark_processed,legacy_path,1
 raw_screening,mark_processed,param:knowledge_root,1
 raw_screening,raw_in_git_tree,legacy_path,1
 raw_screening,raw_in_git_tree,param:knowledge_root,1
-raw_screening,raw_screen_ledger_path,legacy_path,1
 raw_screening,raw_screen_ledger_path,param:knowledge_root,1
 raw_screening,register_raw_root,legacy_path,1
 raw_screening,register_raw_root,param:knowledge_root,1
@@ -1142,10 +1126,10 @@ rule_proposals,_read_exemplar_record,legacy_path,1
 rule_proposals,_read_exemplar_record,param:raw_root,1
 rule_proposals,_select_exemplars,param:raw_root,1
 rule_proposals,_tier3_outputs_for_exemplars,param:wiki_root,1
-rule_proposals,_wiki_and_raw,legacy_path,4
+rule_proposals,_wiki_and_raw,legacy_path,2
 rule_proposals,_wiki_and_raw,param:raw_root,1
 rule_proposals,_wiki_and_raw,param:wiki_root,1
-rule_proposals,approve_rule_proposal,legacy_path,3
+rule_proposals,approve_rule_proposal,legacy_path,2
 rule_proposals,approve_rule_proposal,param:knowledge_root,1
 rule_proposals,approve_rule_proposal,param:wiki_root,1
 rule_proposals,default_rule_proposals_ledger_path,legacy_path,1
@@ -1300,7 +1284,6 @@ store_access_check,check_access,param:knowledge_root,1
 store_boundary,extra_surface_roots,param:wiki_root,1
 store_boundary,locator_for,legacy_path,1
 store_boundary,locator_for,param:wiki_root,1
-store_decisions,collect_store_decisions,legacy_path,1
 store_decisions,collect_store_decisions,param:knowledge_root,1
 store_decisions,file_decision,legacy_path,1
 store_decisions,file_decision,param:knowledge_root,1
@@ -1414,7 +1397,6 @@ tombstone_repair,repair_tombstone_status,legacy_path,1
 tombstone_repair,repair_tombstone_status,param:wiki_root,1
 triage,run_triage,legacy_path,1
 triage,run_triage,param:knowledge_root,1
-triage,submit_answer,legacy_path,1
 triage,submit_answer,param:knowledge_root,1
 type_guidance,_has_any_type_fragment,legacy_path,1
 type_guidance,_has_any_type_fragment,param:wiki_root,1
@@ -1453,11 +1435,9 @@ viewer_corpus,_auto_memory_file,legacy_path,1
 viewer_corpus,_auto_memory_file,param:knowledge_root,1
 viewer_corpus,_declared_auto_memory_links,legacy_path,1
 viewer_corpus,_declared_auto_memory_links,param:knowledge_root,1
-viewer_corpus,_load_auto_memory_info,legacy_path,1
 viewer_corpus,_load_auto_memory_info,param:knowledge_root,1
 viewer_corpus,build_uid_index,legacy_path,1
 viewer_corpus,build_uid_index,param:wiki_root,1
-viewer_corpus,load_page_info,legacy_path,1
 viewer_corpus,load_page_info,param:knowledge_root,1
 viewer_corpus,resolve_path,legacy_path,1
 viewer_corpus,resolve_path,param:wiki_root,1

@@ -67,7 +67,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
             signal).
     """
     from athenaeum.reconcile import run_reconcile
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     if not local.probe(knowledge_root).is_dir:
@@ -78,18 +78,19 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    store = facade_for(knowledge_root, cfg)
 
     # --apply mutates the raw tree and can race a concurrent `run`, so it
     # takes the run lock (issue athenaeum#309), same as every other
     # write-capable command. A dry-run reads only — no lock.
     lock: "RunLock | int | None" = None
     if args.apply:
-        lock = _acquire_or_exit(knowledge_root, args, cfg)
+        lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock
     try:
         report = run_reconcile(
-            knowledge_root,
+            store,
             source=args.source,
             import_commit=args.import_commit,
             config=cfg,

@@ -803,7 +803,7 @@ def resolve_auto_apply_threshold_for(
     config: dict[str, Any] | None,
     action: str,
     *,
-    wiki_root: Path | None = None,
+    wiki_root: storage.StoreArg | None = None,
     as_of: str | None = None,
 ) -> float | None:
     """Resolve the auto-apply threshold for a SPECIFIC resolver action.
@@ -1792,7 +1792,7 @@ def _fallback(rationale: str, *, incomplete: bool = False) -> ResolutionProposal
 
 
 def _parse_response(
-    text: str, *, wiki_root: Path | None = None
+    text: str, *, wiki_root: storage.StoreArg | None = None
 ) -> "ResolutionProposal | MergeProposal":
     """Parse the resolver's JSON output.
 
@@ -1928,7 +1928,7 @@ def _propose_via_jev(
     *,
     redact_outbound: bool,
     config: dict[str, Any] | None,
-    wiki_root: Path | None,
+    wiki_root: storage.StoreArg | None,
 ) -> "ResolutionProposal":
     """Resolve one contradiction via the Jev typed-decision backend (athenaeum#1997).
 
@@ -2047,7 +2047,7 @@ def propose_resolution(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    wiki_root: Path | None = None,
+    wiki_root: storage.StoreArg | None = None,
     decision_backend: "_DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
 ) -> "ResolutionProposal | MergeProposal":

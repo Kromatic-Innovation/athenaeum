@@ -29,13 +29,18 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from athenaeum import storage
 from athenaeum.fingerprint import (
     claim_pair_fingerprint,
     normalize_side,
     record_resolution,
 )
 from athenaeum.models import EscalationItem
+from athenaeum.request_context import RequestContext
 from athenaeum.tiers import tier4_escalate
 
 # CLAIM_A is the CORRECT claim throughout; CLAIM_B is the wrong one. A human
@@ -45,10 +50,27 @@ CLAIM_A = "Acme is headquartered in Boston."
 CLAIM_B = "Acme is headquartered in Austin."
 
 
-def _knowledge_root(tmp_path: Path) -> Path:
+_OPEN_STORES: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    """Run as the ``cli`` caller; close every store a test opened (athenaeum#3919)."""
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+        while _OPEN_STORES:
+            close = getattr(_OPEN_STORES.pop(), "close", None)
+            if callable(close):
+                close()
+
+
+def _knowledge_root(tmp_path: Path) -> tuple[Any, Path]:
+    """The knowledge root *tmp_path* with its store open over it; returns ``(store, root)``."""
     (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
-    return tmp_path
+    store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
+    _OPEN_STORES.append(store)
+    return store, tmp_path
 
 
 def _desc(p1: str, p2: str, members: tuple[str, str] | None = None) -> str:
@@ -67,6 +89,7 @@ def _source_member(root: Path, relname: str, body: str) -> Path:
 
 
 def _record_human(
+    store: Any,
     root: Path,
     verdict: str,
     *,
@@ -82,7 +105,7 @@ def _record_human(
     """
     fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, conflict_type)
     record_resolution(
-        root,
+        store,
         fingerprint=fp,
         verdict=verdict,
         resolved_by="human",
@@ -103,9 +126,9 @@ class TestAutoApplyHumanVerdict:
         [a=CLAIM_A, b=CLAIM_B] (aligned). Auto-apply deletes side b (CLAIM_B),
         the CORRECT claim (CLAIM_A) survives, no new block.
         """
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
-        _record_human(root, "correct_a", source_verdict_id="human-verdict-001")
+        _record_human(store, root, "correct_a", source_verdict_id="human-verdict-001")
 
         member_a = _source_member(root, "pageY/a.md", CLAIM_A)  # correct
         member_b = _source_member(root, "pageY/b.md", CLAIM_B)  # wrong
@@ -145,9 +168,9 @@ class TestAutoApplyHumanVerdict:
         Fixed: detects REVERSED orientation, flips to correct_b -> deletes
         member_paths[0] (=CLAIM_B, the wrong claim). CLAIM_A survives.
         """
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
-        _record_human(root, "correct_a", source_verdict_id="human-verdict-swap")
+        _record_human(store, root, "correct_a", source_verdict_id="human-verdict-swap")
 
         # OPPOSITE order: side a is now the WRONG claim, side b the correct one.
         member_a = _source_member(root, "pageS/a.md", CLAIM_B)  # wrong, side a
@@ -179,9 +202,10 @@ class TestAutoApplyHumanVerdict:
     def test_anchorless_enacting_verdict_escalates(self, tmp_path: Path) -> None:
         """Fail-safe #4: a pre-athenaeum#199 record (no anchors) for an enacting verdict
         cannot have its orientation resolved -> escalate, never auto-delete."""
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
         _record_human(
+            store,
             root,
             "correct_a",
             source_verdict_id="human-verdict-noanchor",
@@ -212,9 +236,9 @@ class TestAutoApplyHumanVerdict:
     ) -> None:
         """SHOULD #3: enacting human cache-hit with NO members must escalate
         (block created) and emit NO "auto-applied" log line."""
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
-        _record_human(root, "correct_a", source_verdict_id="human-verdict-nomembers")
+        _record_human(store, root, "correct_a", source_verdict_id="human-verdict-nomembers")
 
         item = EscalationItem(
             raw_ref="wiki/pageM.md",
@@ -239,9 +263,10 @@ class TestAutoApplyHumanVerdict:
     ) -> None:
         """not_a_conflict (non-enacting, orientation-agnostic) suppresses on a
         cache hit regardless of member order — no flip, no block."""
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
         _record_human(
+            store,
             root,
             "not_a_conflict",
             source_verdict_id="human-verdict-nac",
@@ -263,12 +288,12 @@ class TestAutoApplyHumanVerdict:
 
     def test_auto_only_verdict_escalates_not_applied(self, tmp_path: Path) -> None:
         """Auto-only cache hit never auto-applies (would compound a mistake)."""
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
 
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root,
+            store,
             fingerprint=fp,
             verdict="keep_a",
             resolved_by="auto",
@@ -298,11 +323,11 @@ class TestAutoApplyHumanVerdict:
         (no block); auto -> escalate (block). Isolates the gate variable."""
 
         def _run(resolved_by: str, tag: str) -> tuple[int, bool]:
-            root = _knowledge_root(tmp_path / tag)
+            store, root = _knowledge_root(tmp_path / tag)
             pending = root / "wiki" / "_pending_questions.md"
             fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
             record_resolution(
-                root,
+                store,
                 fingerprint=fp,
                 verdict="correct_a",
                 resolved_by=resolved_by,
@@ -344,9 +369,9 @@ class TestAutoApplyHumanVerdict:
         """
         import athenaeum.resolutions as resolutions_mod
 
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
-        _record_human(root, "correct_a", source_verdict_id="human-verdict-enactfail")
+        _record_human(store, root, "correct_a", source_verdict_id="human-verdict-enactfail")
 
         member_a = _source_member(root, "pageF/a.md", CLAIM_A)  # correct
         member_b = _source_member(root, "pageF/b.md", CLAIM_B)  # wrong
@@ -375,9 +400,9 @@ class TestAutoApplyHumanVerdict:
 
     def test_material_change_escalates(self, tmp_path: Path) -> None:
         """Materially different claim -> different fingerprint -> no cache hit."""
-        root = _knowledge_root(tmp_path)
+        store, root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
-        _record_human(root, "correct_a", source_verdict_id="human-verdict-003")
+        _record_human(store, root, "correct_a", source_verdict_id="human-verdict-003")
 
         edited = "Acme is headquartered in Denver."
         member_a = _source_member(root, "pageQ/a.md", CLAIM_A)

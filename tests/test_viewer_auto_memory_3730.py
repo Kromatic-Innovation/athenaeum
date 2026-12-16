@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,14 +14,26 @@ from athenaeum.viewer_corpus import (
     resolve_path,
 )
 
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
+
 RID = "auto-memory/proj-a/note.md"
 GONE = "auto-memory/proj-a/gone.md"
 
 
 def _kr(tmp_path: Path) -> Path:
-    kr = tmp_path / "kr"
+    # The root of the ``store`` fixture (athenaeum#3919).
+    kr = tmp_path
     (kr / "wiki").mkdir(parents=True)
     return kr
+
+
+def _other_store(tmp_path: Path) -> StorageFacade:
+    """A store over a second, empty knowledge root."""
+    from athenaeum import storage
+
+    other = tmp_path.with_name(tmp_path.name + "-other")
+    return storage.open_facade({"storage": {"history": "none"}}, other, create=True)
 
 
 def _write(path: Path, text: str) -> Path:
@@ -32,31 +45,31 @@ def _write(path: Path, text: str) -> Path:
 FM = '---\nname: Note title\ndescription: "A memory"\n---\n\nbody\n'
 
 
-def test_plain_layout_resolves(tmp_path: Path) -> None:
+def test_plain_layout_resolves(tmp_path: Path, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     f = _write(kr / "raw" / "auto-memory" / "proj-a" / "note.md", FM)
-    info = load_page_info(RID, {}, knowledge_root=kr)
+    info = load_page_info(RID, {}, store=store)
     assert info.resolved
     assert info.name == "Note title"
     assert info.description == "A memory"
     assert Path(info.path) == f.resolve()
-    assert resolve_path(RID, wiki_root=kr / "wiki") == f.resolve()
+    assert resolve_path(RID, store=store) == f.resolve()
 
 
-def test_name_falls_back_to_stem(tmp_path: Path) -> None:
+def test_name_falls_back_to_stem(tmp_path: Path, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     _write(kr / "raw" / "auto-memory" / "proj-a" / "note.md", "no frontmatter\n")
-    info = load_page_info(RID, {}, knowledge_root=kr)
+    info = load_page_info(RID, {}, store=store)
     assert info.resolved and info.name == "note" and info.description == ""
 
 
-def test_missing_file_unresolved(tmp_path: Path) -> None:
+def test_missing_file_unresolved(tmp_path: Path, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     (kr / "raw" / "auto-memory" / "proj-a").mkdir(parents=True)
-    info = load_page_info(RID, {}, knowledge_root=kr)
+    info = load_page_info(RID, {}, store=store)
     assert not info.resolved and info.path == "" and info.name == ""
-    assert resolve_path(RID, wiki_root=kr / "wiki") is None
-    assert load_page_info(RID, {}, knowledge_root=_kr(tmp_path / "other")).resolved is False
+    assert resolve_path(RID, store=store) is None
+    assert load_page_info(RID, {}, store=_other_store(tmp_path)).resolved is False
 
 
 @pytest.mark.parametrize(
@@ -76,27 +89,28 @@ def test_missing_file_unresolved(tmp_path: Path) -> None:
         "auto-memory/proj-a/note.md\n",
     ],
 )
-def test_traversal_and_malformed_refused(tmp_path: Path, bad: str) -> None:
+def test_traversal_and_malformed_refused(tmp_path: Path, bad: str, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     _write(kr / "raw" / "auto-memory" / "proj-a" / "note.md", FM)
     assert not is_recorded_id(bad)
-    assert resolve_path(bad, wiki_root=kr / "wiki") is None
-    assert not load_page_info(bad, {}, knowledge_root=kr).resolved
+    assert resolve_path(bad, store=store) is None
+    assert not load_page_info(bad, {}, store=store).resolved
 
 
-def test_file_symlink_escaping_refused(tmp_path: Path) -> None:
+def test_file_symlink_escaping_refused(tmp_path: Path, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     secret = _write(tmp_path / "secret.md", FM)
     scope = kr / "raw" / "auto-memory" / "proj-a"
     scope.mkdir(parents=True)
     (scope / "note.md").symlink_to(secret)
-    assert resolve_path(RID, wiki_root=kr / "wiki") is None
-    assert not load_page_info(RID, {}, knowledge_root=kr).resolved
+    assert resolve_path(RID, store=store) is None
+    assert not load_page_info(RID, {}, store=store).resolved
 
 
 def _linked(tmp_path: Path, *, declare: bool) -> tuple[Path, Path]:
     kr = _kr(tmp_path)
-    target = tmp_path / "outside" / "memdir"
+    # Outside the store's root, as an intake root's target is (athenaeum#3919).
+    target = tmp_path.with_name(tmp_path.name + "-outside") / "memdir"
     f = _write(target / "note.md", FM)
     (kr / "raw" / "auto-memory").mkdir(parents=True)
     (kr / "raw" / "auto-memory" / "proj-a").symlink_to(target)
@@ -109,20 +123,20 @@ def _linked(tmp_path: Path, *, declare: bool) -> tuple[Path, Path]:
     return kr, f
 
 
-def test_declared_symlinked_scope_resolves(tmp_path: Path) -> None:
+def test_declared_symlinked_scope_resolves(tmp_path: Path, store: StorageFacade) -> None:
     kr, f = _linked(tmp_path, declare=True)
-    info = load_page_info(RID, {}, knowledge_root=kr)
+    info = load_page_info(RID, {}, store=store)
     assert info.resolved and info.name == "Note title"
-    assert resolve_path(RID, wiki_root=kr / "wiki") == f.resolve()
+    assert resolve_path(RID, store=store) == f.resolve()
 
 
-def test_undeclared_symlinked_scope_refused(tmp_path: Path) -> None:
+def test_undeclared_symlinked_scope_refused(tmp_path: Path, store: StorageFacade) -> None:
     kr, _ = _linked(tmp_path, declare=False)
-    assert not load_page_info(RID, {}, knowledge_root=kr).resolved
-    assert resolve_path(RID, wiki_root=kr / "wiki") is None
+    assert not load_page_info(RID, {}, store=store).resolved
+    assert resolve_path(RID, store=store) is None
 
 
-def test_enrich_payload_resolves_auto_memory(tmp_path: Path) -> None:
+def test_enrich_payload_resolves_auto_memory(tmp_path: Path, store: StorageFacade) -> None:
     kr = _kr(tmp_path)
     _write(kr / "raw" / "auto-memory" / "proj-a" / "note.md", FM)
     payload = {
@@ -132,7 +146,7 @@ def test_enrich_payload_resolves_auto_memory(tmp_path: Path) -> None:
         "referenced_ids": [],
         "unknown_ids": [],
     }
-    out = _cmd_viewer.enrich_payload(payload, wiki_root=kr / "wiki")
+    out = _cmd_viewer.enrich_payload(payload, store=store)
     rows = {p["id"]: p for p in _pages(out)}
     assert rows[RID]["resolved"] is True and rows[RID]["name"] == "Note title"
     assert rows[GONE]["resolved"] is False
@@ -144,14 +158,14 @@ def _pages(out: dict) -> list[dict]:
     return pages
 
 
-def test_symlinked_raw_is_never_followed(tmp_path: Path) -> None:
+def test_symlinked_raw_is_never_followed(tmp_path: Path, store: StorageFacade) -> None:
     """A symlinked ``raw/`` is refused even when the file it leads to exists."""
     kr = _kr(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     _write(elsewhere / "auto-memory" / "proj-a" / "note.md", FM)
     (kr / "raw").symlink_to(elsewhere)
-    assert resolve_path(RID, wiki_root=kr / "wiki") is None
-    assert not load_page_info(RID, {}, knowledge_root=kr).resolved
+    assert resolve_path(RID, store=store) is None
+    assert not load_page_info(RID, {}, store=store).resolved
 
 
 def test_bare_ids_reject_trailing_newline() -> None:

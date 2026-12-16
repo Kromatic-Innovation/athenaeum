@@ -71,7 +71,7 @@ def _description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, 
 
 def _fold_apply_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
     """``fold-migrate --apply`` then ``--restore`` after a repair re-pointed the stub."""
-    root, wiki = _legacy(tmp_path)
+    _, root, wiki = _legacy(tmp_path, open_store=False)
     page = wiki / "old-fold.md"
     fingerprint = fold_migrate.plan_migration(wiki).fingerprint
     base = ["fold-migrate", "--path", str(root), "--json"]
@@ -94,7 +94,7 @@ def _fold_apply_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 def _fold_restore_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
     """A ``--restore`` that fails while rebuilding the archive puts the archive back."""
-    root, wiki = _legacy(tmp_path)
+    _, root, wiki = _legacy(tmp_path, open_store=False)
     fingerprint = fold_migrate.plan_migration(wiki).fingerprint
     base = ["fold-migrate", "--path", str(root), "--json"]
     assert main([*base, "--apply", "--fingerprint", fingerprint]) == 0
@@ -114,7 +114,7 @@ def _fold_restore_path_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[str, ...]:
     """``fold-migrate --restore`` of an undo entry recorded by path, not by reference."""
-    root, wiki = _legacy(tmp_path)
+    _, root, wiki = _legacy(tmp_path, open_store=False)
     page = wiki / "old-fold.md"
     full = page.read_text(encoding="utf-8")
     undo_id = put_undo_file(page, cache_dir=resolve_cache_dir(None))
@@ -241,7 +241,11 @@ def test_negative_control_unbound_without_the_store(
     described from the view layer.
     """
     scenario, where = CASES[case]
-    monkeypatch.setattr(where, "facade_for", lambda *_a, **_k: None)
+    # A command hands its store on (athenaeum#3919), so the stand-in is the store a bare
+    # path resolves to when none is open: detached, owned by no open store.
+    monkeypatch.setattr(
+        where, "facade_for", lambda root, *_a, **_k: athenaeum.storage.as_store(Path(root))
+    )
     monkeypatch.setattr(facade, "_described", lambda: [])
     monkeypatch.setattr(facade, "_view_roots", lambda: [])
     monkeypatch.setattr(local, "store_locations", lambda: [])
@@ -253,7 +257,7 @@ def test_negative_control_unbound_without_the_store(
 
 def test_json_output_still_parses_for_fold_migrate(tmp_path: Path, capsys) -> None:
     """Opening the store prints nothing: the ``--json`` payload is still the only output."""
-    root, wiki = _legacy(tmp_path)
+    _, root, wiki = _legacy(tmp_path, open_store=False)
     capsys.readouterr()
     fingerprint = fold_migrate.plan_migration(wiki).fingerprint
     argv = ["fold-migrate", "--path", str(root), "--json", "--apply", "--fingerprint", fingerprint]

@@ -66,17 +66,19 @@ def cmd_relate(args: argparse.Namespace) -> int:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
-    acquired = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+    cfg = load_config(knowledge_root)
+    # athenaeum#3919: one store, opened before the lock, serves the lock and the page writes.
+    store = facade_for(knowledge_root, cfg)
+    acquired = _acquire_or_exit(store, args, cfg)
     if isinstance(acquired, int):
         return acquired
     lock = acquired
     try:
-        facade_for(knowledge_root)  # the page writes run under an open store
         if args.detach:
-            remove_relation(wiki_root, child_uid=args.child)
+            remove_relation(store, child_uid=args.child)
             print(f"detached {args.child}")
         else:
-            set_relation(wiki_root, child_uid=args.child, parent_uid=args.parent, via="manual")
+            set_relation(store, child_uid=args.child, parent_uid=args.parent, via="manual")
             print(f"{args.child} is now a child of {args.parent} (via: manual)")
     except RelationError as exc:
         print(f"error: {exc}", file=sys.stderr)

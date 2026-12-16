@@ -61,7 +61,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from athenaeum import push_metrics
+from athenaeum import push_metrics, storage
 from tests.evals.north_star_report import (
     RolloutRow,
     delivered_text_for_utilization,
@@ -426,7 +426,13 @@ def run_synthetic_eval(workdir: Path) -> SyntheticResult:
     cache_dir = workdir / "cache"
     projects_root = workdir / "projects"
     projects_root.mkdir(parents=True, exist_ok=True)
-    wiki_root = workdir / "wiki"
+    # athenaeum#3919: the wiki lives in a store (a knowledge root under *workdir*), so
+    # ``determine_references`` is handed the store; the cache and the transcripts stay
+    # beside it, because machine-local telemetry may not share a directory with a store.
+    knowledge_root = workdir / "knowledge"
+    knowledge_root.mkdir(parents=True, exist_ok=True)
+    wiki_root = knowledge_root / "wiki"
+    store = storage.facade_for(knowledge_root, {})
 
     outcomes: list[QuadrantOutcome] = []
     counts = {"true_positive": 0, "false_positive": 0, "false_negative": 0, "true_negative": 0}
@@ -438,7 +444,7 @@ def run_synthetic_eval(workdir: Path) -> SyntheticResult:
             fixture.session_id,
             cache_dir=cache_dir,
             projects_root=projects_root,
-            wiki_root=wiki_root,
+            store=store,
         )
         pushed_id = push_id_for(fixture)
         heuristic_used = result is not None and pushed_id in result.referenced_ids

@@ -137,7 +137,7 @@ def set_owner(
 
     result = OwnerSetResult(uid=uid, page_path=wiki_root, warnings=warnings)
     for _ in range(_ATTEMPTS):
-        page = _find_page(wiki_root, uid)
+        page = _find_page(res.store, uid)
         result.page_path = page or wiki_root
         if page is None:
             today = date.today().isoformat()

@@ -235,6 +235,9 @@ def enact_verdict_effect(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    # The store when *res* names the default wiki; a surface's root stays a path so the
+    # callee's seam keeps the location (athenaeum#3919).
+    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -243,7 +246,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_path,
+            wiki_root=wiki_arg,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -254,7 +257,7 @@ def enact_verdict_effect(
 
     pair_key = make_pair_key(page_a.id, page_b.id)
     authorized, reason = _duplicate_auto_apply_authorization(
-        wiki_root=wiki_path,
+        wiki_root=wiki_arg,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -265,7 +268,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_path,
+            wiki_root=wiki_arg,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -340,7 +343,7 @@ def enact_verdict_effect(
         merge_id,
         "approve",
         note="athenaeum#716 reversible-verdict auto-apply (fold-on-duplicate)",
-        wiki_root=wiki_path,
+        wiki_root=wiki_arg,
         cache_dir=cache_dir,
         search_backend=search_backend,
         embedding_model=embedding_model,
@@ -357,7 +360,7 @@ def enact_verdict_effect(
         # _apply_fold_into_existing's docstring for the import-cycle
         # reason.
         rejection_cooldown_lapsed=not rejection_still_binds(
-            wiki_path, path_a.name, path_b.name, config=config
+            wiki_arg, path_a.name, path_b.name, config=config
         ),
     )
     if not result.get("ok"):

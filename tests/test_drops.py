@@ -35,6 +35,7 @@ from athenaeum.models import RawFile
 from athenaeum.storage import facade_for, load_entity_index, purge_undo, read_undo
 from athenaeum.storage.facade import StorageFacade, open_store
 from tests.storage.facade_support import facade
+from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 
 
 @pytest.fixture
@@ -449,7 +450,7 @@ class TestHandledNoOpIsNotADrop:
         assert result.updated == []
 
     def test_handle_upsert_no_delta_sets_handled_no_op(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         """Mirrors tests/test_librarian.py::TestTier0HandleUpsert::test_reseed_no_delta_is_noop,
         driven through process_one instead of tier0_handle_upsert directly."""
@@ -478,7 +479,7 @@ class TestHandledNoOpIsNotADrop:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             client,
             valid_types=["company"],
             valid_tags=[],
@@ -487,7 +488,9 @@ class TestHandledNoOpIsNotADrop:
         self._assert_no_entity_change_and_llm_untouched(result, client)
         assert result.handled_no_op is True
 
-    def test_bounce_mark_sets_handled_no_op(self, tmp_path: Path, content_reader) -> None:
+    def test_bounce_mark_sets_handled_no_op(
+        self, tmp_path: Path, store: StorageFacade, content_reader
+    ) -> None:
         """Mirrors tests/test_bounce_mark.py::TestProcessOneShortCircuits::
         test_llm_client_never_called."""
         wiki = tmp_path / "wiki"
@@ -514,7 +517,7 @@ class TestHandledNoOpIsNotADrop:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -525,7 +528,7 @@ class TestHandledNoOpIsNotADrop:
         assert result.handled_no_op is True
 
     def test_bounce_verdict_mark_no_op_sets_handled_no_op(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         """Companion to tests/test_bounce_verdict_mark.py — that file covers
         the CHANGED=True stamp; this covers the idempotent no-op (the page
@@ -559,7 +562,7 @@ class TestHandledNoOpIsNotADrop:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -571,7 +574,7 @@ class TestHandledNoOpIsNotADrop:
         assert "prior verdict" in page.read_text(encoding="utf-8")
 
     def test_do_not_email_mark_no_op_sets_handled_no_op(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         """Companion to tests/test_do_not_email_mark.py — that file covers
         the CHANGED=True stamp; this covers the idempotent no-op (the page
@@ -603,7 +606,7 @@ class TestHandledNoOpIsNotADrop:
         result = process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            store,
             client,
             valid_types=["person", "company"],
             valid_tags=[],
@@ -673,7 +676,8 @@ class TestEntityLoopIntegration:
         for key, value in (extra_env or {}).items():
             monkeypatch.setenv(key, value)
 
-        run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+        held = _store_at(root)
+        run(raw_store=held, wiki_store=held, store=held)
         return root
 
     def test_classify_empty_writes_drop_row_and_deletes_file(
@@ -766,7 +770,8 @@ class TestEntityLoopIntegration:
         cfg = load_config(root)
         assert resolve_drop_action(cfg) == "quarantine"
 
-        run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+        held = _store_at(root)
+        run(raw_store=held, wiki_store=held, store=held)
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert not raw_path.exists()
@@ -814,8 +819,9 @@ class TestEntityLoopIntegration:
         monkeypatch.setattr(drops_module, "quarantine_raw_file", _quarantine_always_fails)
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
+        held = _store_at(root)
         with pytest.raises(OSError, match="simulated"):
-            run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+            run(raw_store=held, wiki_store=held, store=held)
 
         # The raw file was never touched -- disposal failed before anything
         # else happened to it.

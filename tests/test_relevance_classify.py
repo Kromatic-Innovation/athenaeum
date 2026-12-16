@@ -87,6 +87,31 @@ class _Responder:
         return tb._scripted_responder(params)
 
 
+_OPEN_STORES: dict[Path, Any] = {}
+
+
+@pytest.fixture(autouse=True)
+def _close_stores():
+    yield
+    while _OPEN_STORES:
+        _, facade = _OPEN_STORES.popitem()
+        close = getattr(facade, "close", None)
+        if callable(close):
+            close()
+
+
+def _store_at(root: Path) -> Any:
+    """The store over *root*, a seeded knowledge root other than ``tmp_path`` itself
+    (athenaeum#3919). Opened with the root's own configuration, held until the test ends."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    if root not in _OPEN_STORES:
+        with storage.acting_as(RequestContext.system("cli")):
+            _OPEN_STORES[root] = storage.open_facade(storage.load_config(root), root)
+    return _OPEN_STORES[root]
+
+
 def _cache(root: Path) -> Path:
     # Outside the knowledge root: reading the wiki opens a store there, and a
     # machine-local kind may not live inside a store location (athenaeum#3486).
@@ -104,10 +129,11 @@ def _run(root: Path, monkeypatch, responder, *, batch: bool, expect_rc: int = 0)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
     client = tb._FakeClient(responder, allow_sync=True)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
+    held = _store_at(root)
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=held,
+        wiki_store=held,
+        store=held,
         max_api_calls=100,
         batch_mode=batch,
     )
@@ -273,8 +299,8 @@ def test_category_section_only_when_a_tag_keyed_never_rule_exists(tmp_path):
         "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| always | | personal | |\n"
     )
     only_always = _seed(tmp_path / "a", always_only)
-    assert render_relevance_category_section(load_relevance_policy(only_always / "wiki")) == ""
-    policy = load_relevance_policy(_seed(tmp_path / "b") / "wiki")
+    assert render_relevance_category_section(load_relevance_policy(_store_at(only_always))) == ""
+    policy = load_relevance_policy(_store_at(_seed(tmp_path / "b")))
     section = render_relevance_category_section(policy)
     assert "- personal\n- personal/travel\n" in section
     assert '"category"' in section and '"confidence"' in section
@@ -319,7 +345,7 @@ def test_parse_escalation_response(text, expected):
 
 
 def test_escalation_call_failure_propagates_rather_than_dropping(tmp_path):
-    policy = load_relevance_policy(_seed(tmp_path) / "wiki")
+    policy = load_relevance_policy(_store_at(_seed(tmp_path)))
 
     class Boom:
         class messages:
@@ -347,7 +373,7 @@ def test_no_policy_gate_is_a_noop():
 
 def test_reasoning_tier_may_resolve_to_an_always_exception(tmp_path):
     # never personal; always personal/travel
-    policy = load_relevance_policy(_seed(tmp_path) / "wiki")
+    policy = load_relevance_policy(_store_at(_seed(tmp_path)))
     seen: list[dict[str, Any]] = []
 
     class Client:
@@ -368,7 +394,7 @@ def test_reasoning_tier_may_resolve_to_an_always_exception(tmp_path):
 
 
 def test_a_confident_exception_category_is_kept_without_escalation(tmp_path):
-    policy = load_relevance_policy(_seed(tmp_path) / "wiki")
+    policy = load_relevance_policy(_store_at(_seed(tmp_path)))
     entity = ClassifiedEntity(
         "WidgetTrip", "company", [], "internal", True,
         category="personal/travel", category_confidence="high",

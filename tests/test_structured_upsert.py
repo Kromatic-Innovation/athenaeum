@@ -9,7 +9,10 @@ code under test names "recipe"; that type exists only in this test's config.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,6 +21,9 @@ from athenaeum.config import resolve_page_type_field_groups, resolve_structured_
 from athenaeum.librarian import process_one, tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.storage import load_entity_index
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 UID = "recipe-lemon-pistachio-loaf"
 TYPES = ["recipe", "company", "concept"]
@@ -150,11 +156,18 @@ fetch_status: link-only
 
 
 @pytest.fixture
-def wiki(tmp_path: Path) -> Path:
+def wiki(tmp_path: Path, store: StorageFacade) -> Path:
     w = tmp_path / "wiki"
     w.mkdir()
     (w / f"{UID}.md").write_text(LINK_ONLY_PAGE, encoding="utf-8")
     return w
+
+
+def _store_of(wiki: Path) -> StorageFacade:
+    """The store the ``store`` fixture opened over this wiki's root (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.facade_for(wiki.parent)
 
 
 def _raw(tmp_path: Path, content: str, name: str = "r1.md", *, content_reader) -> RawFile:
@@ -171,7 +184,12 @@ def _page(wiki: Path) -> tuple[dict, str]:
 
 def _upsert(raw: RawFile, wiki: Path, content_reader, **kw):
     return tier0_structured_upsert(
-        raw, load_entity_index(wiki, reader=content_reader), wiki, TYPES, config=CONFIG, **kw
+        raw,
+        load_entity_index(wiki, reader=content_reader),
+        _store_of(wiki),
+        TYPES,
+        config=CONFIG,
+        **kw,
     )
 
 
@@ -311,7 +329,7 @@ def test_unconfigured_type_and_no_config_are_inert(
         tier0_structured_upsert(
             _raw(tmp_path, FULL_RAW, "r3.md", content_reader=content_reader),
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store_of(wiki),
             TYPES,
             config=None,
         )
@@ -391,7 +409,7 @@ def _run(raw: RawFile, wiki: Path, client: MagicMock, content_reader):
     return process_one(
         raw,
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        _store_of(wiki),
         client,
         TYPES,
         ["baking"],
@@ -449,7 +467,7 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
         process_one(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            _store_of(wiki),
             MagicMock(),
             TYPES,
             ["baking"],
@@ -493,7 +511,14 @@ def test_process_one_unresolved_uid_refuses(tmp_path: Path, wiki: Path, content_
     client = _no_llm()
     raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
     result = process_one(
-        raw, index, wiki, client, TYPES, ["baking"], ["internal", "public"], config=CONFIG
+        raw,
+        index,
+        _store_of(wiki),
+        client,
+        TYPES,
+        ["baking"],
+        ["internal", "public"],
+        config=CONFIG,
     )
     assert result.skipped == ["structured-upsert-unresolved-uid"]
     assert result.retain_raw is True
@@ -580,7 +605,7 @@ def _batch(root: Path, raw: RawFile, wiki: Path, content_reader):
     result = process_batch_run(
         [raw],
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        _store_of(wiki),
         client,
         TYPES,
         ["baking"],
@@ -615,6 +640,22 @@ def test_batch_refusal_retains_raw(tmp_path: Path, wiki: Path, content_reader) -
 
 
 # --- run() loop: applied raws are consumed, refused raws stay on disk ---------
+
+
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root* (the ``store`` fixture's recipe, for another root)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _seed_root(tmp_path: Path, page_text: str) -> Path:
@@ -663,7 +704,8 @@ def _run_loop(root: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     client.messages.create.side_effect = AssertionError("LLM tier reached")
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-    run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+    with _store_over(root) as st:
+        run(raw_store=st, wiki_store=st, store=st)
     return client
 
 
@@ -869,14 +911,15 @@ def _loop_run(root: Path) -> dict:
     from athenaeum.librarian import run
 
     stats: dict = {}
-    run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
-        max_api_calls=100,
-        max_runtime=0,
-        out_run_stats=stats,
-    )
+    with _store_over(root) as st:
+        run(
+            raw_store=st,
+            wiki_store=st,
+            store=st,
+            max_api_calls=100,
+            max_runtime=0,
+            out_run_stats=stats,
+        )
     return stats
 
 
@@ -993,8 +1036,8 @@ crm_deal_amount: '{amount}'
 
 
 @pytest.fixture
-def person_wiki(tmp_path: Path) -> Path:
-    w = tmp_path / "person_wiki"
+def person_wiki(tmp_path: Path, store: StorageFacade) -> Path:
+    w = tmp_path / "wiki"
     w.mkdir()
     (w / f"{PERSON_UID}.md").write_text(PERSON_PAGE, encoding="utf-8")
     return w
@@ -1014,7 +1057,7 @@ def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
         out = tier0_structured_upsert(
             raw,
             load_entity_index(person_wiki, reader=content_reader),
-            person_wiki,
+            _store_of(person_wiki),
             PERSON_TYPES,
             config=FIELD_GROUP_CONFIG,
         )
@@ -1046,7 +1089,7 @@ def test_matching_value_is_not_a_misfit(tmp_path: Path, person_wiki: Path, conte
     out = tier0_structured_upsert(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         PERSON_TYPES,
         config=FIELD_GROUP_CONFIG,
     )
@@ -1088,7 +1131,7 @@ def test_same_record_update_applies_and_raises_no_misfit(
     out = tier0_structured_upsert(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         PERSON_TYPES,
         config=FIELD_GROUP_CONFIG,
     )
@@ -1113,7 +1156,7 @@ def test_no_declared_groups_means_the_misfit_path_never_fires(
     out = tier0_structured_upsert(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         PERSON_TYPES,
         config=config_without_groups,
     )
@@ -1140,7 +1183,7 @@ def test_declared_group_for_a_different_page_type_does_not_apply_here(
     out = tier0_structured_upsert(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         PERSON_TYPES,
         config=config_other_type_group,
     )
@@ -1163,7 +1206,7 @@ def test_dry_run_misfit_writes_no_proposal_ledger_entry(
     result = process_one(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         MagicMock(name="llm"),
         PERSON_TYPES,
         [],
@@ -1187,7 +1230,7 @@ def test_live_run_misfit_does_write_a_proposal_ledger_entry(
     result = process_one(
         raw,
         load_entity_index(person_wiki, reader=content_reader),
-        person_wiki,
+        _store_of(person_wiki),
         MagicMock(name="llm"),
         PERSON_TYPES,
         [],
@@ -1405,7 +1448,11 @@ def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     raw = _raw(tmp_path, KITCHEN_RAW, "kitchen.md", content_reader=content_reader)
 
     out = tier0_structured_upsert(
-        raw, load_entity_index(wiki, reader=content_reader), wiki, TYPES, config=KITCHEN_CONFIG
+        raw,
+        load_entity_index(wiki, reader=content_reader),
+        _store_of(wiki),
+        TYPES,
+        config=KITCHEN_CONFIG,
     )
     assert out is not None and out.status == "applied"
 
@@ -1473,7 +1520,7 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(
     out = tier0_structured_upsert(
         _raw(tmp_path, raw, "kitchen.md", content_reader=content_reader),
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        _store_of(wiki),
         TYPES,
         config=ranked_config,
     )

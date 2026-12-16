@@ -236,11 +236,8 @@ def raw_screen_ledger_path(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """The ledger file for *knowledge_root* (one per installation, in the cache dir)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    area, name = _ledger_object(knowledge_dir, cache_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    area, name = _ledger_object(res.store, cache_dir)
     return area.locate(name)
 
 
@@ -250,11 +247,8 @@ def _load_ledger(
     *,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, dict[str, str]]:
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    area, name = _ledger_object(knowledge_dir, cache_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    area, name = _ledger_object(res.store, cache_dir)
     try:
         raw = _read_ledger_bytes(area, name)
     except (OSError, local.LocalRefusal):
@@ -306,11 +300,8 @@ def _save_ledger(
     ``Area.put(expect=...)``; until then a write landing inside the re-read-to-write
     window is not detected.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    area, name = _ledger_object(knowledge_dir, cache_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    area, name = _ledger_object(res.store, cache_dir)
     if _read_ledger_bytes(area, name) != expect:
         raise ConflictError(f"the raw-screened ledger {name} changed since it was read")
     text = json.dumps({"version": 1, "files": ledger}, sort_keys=True, indent=0) + "\n"
@@ -330,17 +321,14 @@ def _update_ledger(
     fresh content (never a replay of the stale copy), up to ``_MAX_RETRIES`` times;
     then ``ConflictError`` propagates. Refusals (``LocalRefusal``) propagate too.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    area, name = _ledger_object(knowledge_dir, cache_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    area, name = _ledger_object(res.store, cache_dir)
     for attempt in range(_MAX_RETRIES):
         raw = _read_ledger_bytes(area, name)
         ledger = _parse_ledger(raw)
         apply(ledger)
         try:
-            _save_ledger(knowledge_dir, cache_dir, ledger, expect=raw)
+            _save_ledger(res.store, cache_dir, ledger, expect=raw)
             return
         except ConflictError:
             if attempt == _MAX_RETRIES - 1:
@@ -559,18 +547,16 @@ def screen_raw_intake(
     replace, then the ledger mark. A failure of any step leaves the raw file as
     it was, unscreened, and names it in the report.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     report = RawScreenReport()
-    register_raw_root(knowledge_dir, raw_root)
+    register_raw_root(res.store, raw_root)
     if not rules_configured(config):
         return report
     report.active = True
     report.hold_on = hold_requested(config)
     knowledge_dir = Path(knowledge_dir)
-    ledger = _load_ledger(knowledge_dir, cache_dir)
+    ledger = _load_ledger(res.store, cache_dir)
     view = dir_view(knowledge_dir)
     whole = whole_page_types(config)
     excluded = _out_of_scope_sources(config)
@@ -579,7 +565,7 @@ def screen_raw_intake(
     screen_note_for_intake = storage.screen_note_for_intake
 
     present: set[str] = set()
-    prefixes = _prefixes(knowledge_dir)
+    prefixes = _prefixes(res.store)
     marked: dict[str, dict[str, str]] = {}
 
     def screen_one(rel: str) -> bool:
@@ -618,15 +604,15 @@ def screen_raw_intake(
                 text, raw_ref=f"raw:{rel}", config=config, knowledge_root=knowledge_dir
             )
             if screened_text != text:
-                old_fp = _fingerprint(knowledge_dir, rel)
-                atomic_write_text(knowledge_dir, rel, screened_text, expect=meta_now.version)
+                old_fp = _fingerprint(res.store, rel)
+                atomic_write_text(res.store, rel, screened_text, expect=meta_now.version)
                 rewrite = RawRewrite(
                     rel=rel,
                     ref=_ref_for(rel, prefixes),
                     old_text=text,
                     new_text=screened_text,
                     old_fingerprint=old_fp,
-                    new_fingerprint=_fingerprint(knowledge_dir, rel),
+                    new_fingerprint=_fingerprint(res.store, rel),
                 )
                 digest = _sha(screened_text.encode("utf-8"))
         except (ConflictError, local.LocalRefusal) as exc:
@@ -647,7 +633,7 @@ def screen_raw_intake(
         report.screened += 1
         return False
 
-    for rel in _iter_raw_files(knowledge_dir, excluded, prefixes):
+    for rel in _iter_raw_files(res.store, excluded, prefixes):
         present.add(rel)
         report.scanned += 1
         for _attempt in range(_MAX_RETRIES):
@@ -667,7 +653,7 @@ def screen_raw_intake(
             fresh.pop(rel, None)
 
     try:
-        _update_ledger(knowledge_dir, cache_dir, apply)
+        _update_ledger(res.store, cache_dir, apply)
     except OSError:
         log.warning("raw screening: the screened-state ledger could not be written")
     return report
@@ -685,18 +671,16 @@ def unscreened_raw_files(
     Empty when no routing or discard rule is configured (nothing screens, so
     nothing is unscreened). Reads the files and the ledger; writes neither.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if not rules_configured(config):
         return []
     knowledge_dir = Path(knowledge_dir)
-    ledger = _load_ledger(knowledge_dir, cache_dir)
+    ledger = _load_ledger(res.store, cache_dir)
     view = dir_view(knowledge_dir)
     found: list[str] = []
-    prefixes = _prefixes(knowledge_dir)
-    for rel in _iter_raw_files(knowledge_dir, _out_of_scope_sources(config), prefixes):
+    prefixes = _prefixes(res.store)
+    for rel in _iter_raw_files(res.store, _out_of_scope_sources(config), prefixes):
         try:
             data = view.files.read(rel)
             if data is None:
@@ -725,10 +709,8 @@ def mark_processed(
     screening failed stays held until a later run screens it (processing it does
     not remove a value from the file). Returns whether the file was marked.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if not hold_active(config):
         return False
     knowledge_dir = Path(knowledge_dir)
@@ -744,7 +726,7 @@ def mark_processed(
         text = data.decode("utf-8")
     except (*_STORAGE_ERRORS, ValueError):
         return False
-    if not _in_scope(rel, _out_of_scope_sources(config), _prefixes(knowledge_dir)):
+    if not _in_scope(rel, _out_of_scope_sources(config), _prefixes(res.store)):
         return False
     meta, _body = parse_frontmatter(text)
     if not _needs_processing(meta, whole_page_types(config)):
@@ -755,7 +737,7 @@ def mark_processed(
         fresh[rel] = entry
 
     try:
-        _update_ledger(knowledge_dir, cache_dir, apply)
+        _update_ledger(res.store, cache_dir, apply)
     except OSError:
         return False
     return True
@@ -778,14 +760,17 @@ def make_raw_hold(
     that are in scope and whose current bytes are neither marked screened nor
     marked processed. Reads only the files git reports as changed.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
+    knowledge_dir = Path(
+        storage.legacy_path(
+            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
+            "knowledge_root",
+        )
     )
-    knowledge_dir = Path(knowledge_dir)
     excluded = _out_of_scope_sources(config)
 
     def hold(repo: Path, rel_paths: list[str]) -> list[str]:
+        # The path, not a store: the hold is registered with the storage layer and
+        # outlives the store it was built for (athenaeum#3919).
         ledger = _load_ledger(knowledge_dir)
         view = dir_view(repo)
         held: list[str] = []
@@ -866,19 +851,16 @@ def hold_messages(
     * Either way, raw intake inside a git working tree or a knowledge directory
       that is not a git repository: the reach warning.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if not rules_configured(config):
         return []
     messages: list[HoldMessage] = []
-    in_tree = raw_in_git_tree(knowledge_dir)
+    in_tree = raw_in_git_tree(res.store)
     if hold_requested(config):
         messages.append(HoldMessage("notice", NOTICE_TEXT))
     elif in_tree:
         messages.append(HoldMessage("warning", HOLD_OFF_WARNING_TEXT))
-    if in_tree or not knowledge_dir_is_git_repo(knowledge_dir):
+    if in_tree or not knowledge_dir_is_git_repo(res.store):
         messages.append(HoldMessage("warning", REACH_TEXT))
     return messages
 
@@ -897,17 +879,15 @@ def committed_raw_with_values(
     earlier version that a later commit replaced is not listed. Empty when no
     rule is configured or the directory is not a git repository.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if not rules_configured(config):
         return []
     routed_classes_in = importlib.import_module("athenaeum.sensitivity_routing").routed_classes_in
     knowledge_dir = Path(knowledge_dir)
     excluded = _out_of_scope_sources(config)
     found: list[tuple[str, list[str]]] = []
-    prefixes = _prefixes(knowledge_dir)
+    prefixes = _prefixes(res.store)
     repo = repository(knowledge_dir) if has_repository(knowledge_dir) else None
     if repo is None:
         return []
@@ -949,11 +929,9 @@ def emit_hold_messages(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[HoldMessage]:
     """Log :func:`hold_messages` once per process and knowledge root; return them."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    messages = hold_messages(config, knowledge_dir)
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    messages = hold_messages(config, res.store)
     for message in messages:
         key = (str(local.probe(Path(knowledge_dir)).resolved), message.text)
         if key in _EMITTED:
@@ -974,12 +952,10 @@ def install_raw_hold(
     A ``config`` of ``None`` leaves whatever is registered alone: a caller with no
     configuration to hand must not undo a hold the run installed.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     if config is None:
         return
-    hold = make_raw_hold(knowledge_dir, config) if hold_active(config) else None
+    hold = make_raw_hold(res.store, config) if hold_active(config) else None
     set_raw_hold(knowledge_dir, hold)
 

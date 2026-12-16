@@ -601,8 +601,12 @@ def tier0_structured_upsert(
     )
     if not dry_run:
         # athenaeum#2619: a refusal leaves the raw on disk like every other refusal here.
+        # athenaeum#3919: the store when it names the default wiki, a surface root otherwise.
+        wiki_arg: storage.StoreArg = (
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+        )
         if not admit_page_write(
-            wiki_path, page_path, merged_text, index=index, config=config,
+            wiki_arg, page_path, merged_text, index=index, config=config,
             source="structured-upsert",
         ):
             return refuse(

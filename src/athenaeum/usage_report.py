@@ -99,11 +99,12 @@ def compute_usage_report(
     """
     from athenaeum.push_metrics import read_push_records, read_reference_records
 
-    wiki_path = None
+    wiki_arg: storage.StoreArg | None = None
     if store is not None or wiki_root is not None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
         wiki_path = storage.legacy_path(res, "wiki_root")
-    pushes = read_push_records(cache_dir, wiki_root=wiki_path)
+        wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    pushes = read_push_records(cache_dir, wiki_root=wiki_arg)
     refs = read_reference_records(cache_dir)
 
     def _in_window(ts_raw: Any) -> bool:

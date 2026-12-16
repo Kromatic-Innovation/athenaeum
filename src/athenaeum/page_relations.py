@@ -233,6 +233,17 @@ def is_inactive_relation_target(meta: Mapping[str, object]) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _wiki_arg(res: storage.Resolved, wiki_path: Path) -> storage.StoreArg:
+    """What a caller that resolved its wiki to *res* hands a store-taking helper (athenaeum#3919).
+
+    The store when *res* names its default wiki; a surface's root stays a path, because
+    the store alone would drop that location.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_path
+
+
 def _discover_wiki_pages(
     store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> list[Path]:
@@ -289,8 +300,9 @@ def _index_pages_by_uid(
     this module's job to adjudicate."""
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    arg = _wiki_arg(res, wiki_path)
     index: dict[str, Path] = {}
-    for path in [*_discover_wiki_pages(wiki_path), *_surface_pages(wiki_path, config)]:
+    for path in [*_discover_wiki_pages(arg), *_surface_pages(arg, config)]:
         try:
             text = _read_text(path)
         except _READ_ERRORS:
@@ -531,7 +543,7 @@ def set_relation(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    index = _index_pages_by_uid(wiki_path, config)
+    index = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
     child_path = index.get(child_uid)
     parent_path = index.get(parent_uid)
     if child_path is None:
@@ -630,7 +642,7 @@ def remove_relation(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    index = _index_pages_by_uid(wiki_path, config)
+    index = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
     child_path = index.get(child_uid)
     if child_path is None:
         raise RelationError(f"unknown child uid: {child_uid!r}")
@@ -700,7 +712,7 @@ def count_one_sided_relations(
     ``related`` row on the named parent, or the reverse. Read-only --
     counts only, no further diagnosis."""
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    index = _index_pages_by_uid(storage.legacy_path(res, "wiki_root"))
+    index = _index_pages_by_uid(_wiki_arg(res, storage.legacy_path(res, "wiki_root")))
     metas: dict[str, dict[str, object]] = {uid: _read_meta(path) for uid, path in index.items()}
 
     pairs: set[tuple[str, str]] = set()

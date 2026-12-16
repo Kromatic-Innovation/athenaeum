@@ -23,7 +23,10 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -31,6 +34,9 @@ from athenaeum import contact_index_cache as cic
 from athenaeum import erasure as erasure_mod
 from athenaeum import identity_resolution, pii
 from athenaeum.erasure import load_or_create_erasure_key, purge_erasure_key
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -109,11 +115,39 @@ class TestCacheEquivalence:
         assert isinstance(index, pii.ExcludedRecordIndex)
 
 
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root*, open for the test (the ``store`` fixture's recipe)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+def _store_of(root: Path) -> StorageFacade:
+    """The store :func:`_store_over` opened on *root* (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root)
+
+
 @pytest.fixture
-def knowledge(tmp_path: Path) -> Path:
+def knowledge(tmp_path: Path) -> Iterator[Path]:
     knowledge = tmp_path / "knowledge"
+    with _store_over(knowledge):
+        yield _build_knowledge(knowledge)
+
+
+def _build_knowledge(knowledge: Path) -> Path:
     wiki = knowledge / "wiki"
-    contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    contacts = pii.contacts_surface_root(_store_of(knowledge), EXCLUDED_CONFIG)
     _page(wiki, "aaaa1111-ada-quill.md", "uid: aaaa1111\nname: Ada Quill\ntype: person\n")
     _record(contacts, "aaaa1111-ada.md", "aaaa1111", ["ada@example.org"])
     _page(wiki, "bbbb2222-bram-quill.md", "uid: bbbb2222\nname: Bram Quill\ntype: person\n")
@@ -143,8 +177,8 @@ class TestHandleResolutionEquivalence:
     ) -> None:
         def run(**kw: object) -> dict[str, object]:
             result = identity_resolution.resolve_handle_query(
-                knowledge,
-                knowledge / "wiki",
+                _store_of(knowledge),
+                _store_of(knowledge),
                 query,
                 config=EXCLUDED_CONFIG,
                 with_pii=with_pii,

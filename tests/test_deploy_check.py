@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -171,10 +172,12 @@ class TestConfigCheck:
             ("serve:\n  excluded_fields: on\n", "serve.excluded_fields"),
         ],
     )
-    def test_other_refusing_keys_exit_30(self, tmp_path: Path, yaml_text: str, key: str) -> None:
+    def test_other_refusing_keys_exit_30(
+        self, tmp_path: Path, yaml_text: str, key: str, store: Any
+    ) -> None:
         root = self._root(tmp_path, yaml_text)
         assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_CONFIG_REFUSING
-        assert key in check_live_config(root).refusing[0][0]
+        assert key in check_live_config(store).refusing[0][0]
 
     def test_ignored_removed_key_warns_but_exits_zero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -186,12 +189,12 @@ class TestConfigCheck:
         assert "WARN" in captured.err
 
     def test_unknown_key_warns_but_exits_zero(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], store: Any
     ) -> None:
         root = self._root(tmp_path, "libarian:\n  retire: true\n")
         assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
         assert "libarian" in capsys.readouterr().err
-        assert check_live_config(root).unknown == ["libarian"]
+        assert check_live_config(store).unknown == ["libarian"]
 
     def test_missing_config_is_undetermined(self, tmp_path: Path) -> None:
         assert main(["--config-check", "--knowledge-root", str(tmp_path)]) == EXIT_UNDETERMINED

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -71,9 +72,9 @@ class TestResolverActionMirrorMatchesResolutions:
 
     def test_per_action_thresholds_match_resolutions_table(self) -> None:
         for action, threshold in RESOLVER_AUTO_APPLY_THRESHOLD_PER_ACTION.items():
-            assert (
-                resolutions_mod.DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION[action] == threshold
-            ), f"{action} threshold diverged from resolutions.py"
+            assert resolutions_mod.DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION[action] == threshold, (
+                f"{action} threshold diverged from resolutions.py"
+            )
 
     def test_ported_actions_are_not_on_the_destructive_floor(self) -> None:
         # Operator decision (issue athenaeum#1680): suppress/attribute_both
@@ -150,13 +151,15 @@ class TestSuppressAndAttributeBothThresholdBands:
         )
         assert result.action == "auto-applied"
 
-    def test_suppress_queue_item_visible_in_unified_decisions(self, tmp_path: Path) -> None:
+    def test_suppress_queue_item_visible_in_unified_decisions(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         apply_suppress_or_attribute_both_effect(
             RESOLVER_SUPPRESS_ACTION, 0.5, _page("a"), _page("b"), wiki_root=wiki_root
         )
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         assert any(d["type"] == "question" for d in decisions)
 
     def test_propose_merge_rejected_with_pointer_to_the_right_function(
@@ -221,12 +224,12 @@ class TestProposeMergeNeverAutoApplies:
         assert not (wiki_root / "_pending_merges.md").exists()
 
     def test_queue_item_visible_in_unified_decisions_with_no_confidence(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=wiki_root)
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(store)
         matches = [d for d in decisions if d["type"] == "question"]
         assert matches
         assert all(d["confidence"] is None for d in matches)

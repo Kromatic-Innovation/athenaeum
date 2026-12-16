@@ -32,6 +32,16 @@ from athenaeum.storage import ConflictError
 # ---------------------------------------------------------------------------
 
 
+def _cache_outside(tmp_path: Path) -> Path:
+    """A cache directory beside *tmp_path*, which the ``store`` fixture makes a store root.
+
+    Machine-local telemetry may not share a directory with store content (athenaeum#3919).
+    """
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    cache.mkdir(exist_ok=True)
+    return cache
+
+
 class TestPushRecordsPathIsolation:
     def test_push_records_path_no_arg_resolves_outside_real_cache_dir(self) -> None:
         """AC1: ``push_records_path()`` with NO argument — the exact no-arg
@@ -905,7 +915,7 @@ class TestReferenceContentSignal:
         write_page: bool = True,
         slug: str = "page",
     ) -> tuple[Path, Path, Path]:
-        cache = tmp_path / "cache"
+        cache = _cache_outside(tmp_path)
         push_metrics.record_push(
             push_metrics.build_push_record(
                 session_id=session,
@@ -915,14 +925,14 @@ class TestReferenceContentSignal:
             ),
             cache_dir=cache,
         )
-        projects_root = tmp_path / "projects"
+        projects_root = cache / "projects"  # outside the store root
         scope = projects_root / "-scope"
         scope.mkdir(parents=True)
         (scope / f"{session}.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8"
         )
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         if write_page:
             (wiki / f"{uid}-{slug}.md").write_text(
                 f"---\nuid: {uid}\n---\n\n{page_body}\n", encoding="utf-8"
@@ -931,7 +941,7 @@ class TestReferenceContentSignal:
 
     _FACT = "the lantern ferry departs on the quarter hour from the east slip"
 
-    def test_content_only_use_is_reached_without_any_id(self, tmp_path: Path) -> None:
+    def test_content_only_use_is_reached_without_any_id(self, tmp_path: Path, store: Any) -> None:
         """The breadcrumb path: `name — description` carries no id at all."""
         cache, projects, wiki = self._seed(
             tmp_path,
@@ -960,13 +970,13 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-content", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-content", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == ["ab12cd34"]
 
-    def test_an_echo_with_no_content_use_is_not_counted(self, tmp_path: Path) -> None:
+    def test_an_echo_with_no_content_use_is_not_counted(self, tmp_path: Path, store: Any) -> None:
         cache, projects, wiki = self._seed(
             tmp_path,
             "sess-echo",
@@ -1000,13 +1010,15 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-echo", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-echo", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == []
 
-    def test_an_echo_the_assistant_then_draws_on_is_counted(self, tmp_path: Path) -> None:
+    def test_an_echo_the_assistant_then_draws_on_is_counted(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Recall echoing the page is the NORMAL path — what makes it use is
         the assistant afterwards drawing on it."""
         cache, projects, wiki = self._seed(
@@ -1038,13 +1050,15 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-echo-used", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-echo-used", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == ["ef56ab78"]
 
-    def test_a_short_id_inside_a_git_sha_is_not_a_reference(self, tmp_path: Path) -> None:
+    def test_a_short_id_inside_a_git_sha_is_not_a_reference(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Every compiled entity's push id is eight hex characters."""
         cache, projects, wiki = self._seed(
             tmp_path,
@@ -1066,13 +1080,15 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-collide", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-collide", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == []
 
-    def test_the_whole_id_is_still_matched_when_it_stands_alone(self, tmp_path: Path) -> None:
+    def test_the_whole_id_is_still_matched_when_it_stands_alone(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Anchoring must not break the ordinary citation, including by filename."""
         cache, projects, wiki = self._seed(
             tmp_path,
@@ -1092,13 +1108,13 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-cited", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-cited", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == ["4b17ac02"]
 
-    def test_an_id_the_operator_typed_is_a_citation(self, tmp_path: Path) -> None:
+    def test_an_id_the_operator_typed_is_a_citation(self, tmp_path: Path, store: Any) -> None:
         cache, projects, wiki = self._seed(
             tmp_path,
             "sess-user-cite",
@@ -1117,13 +1133,15 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-user-cite", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-user-cite", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == ["99aa88bb"]
 
-    def test_an_unresolvable_page_falls_back_to_the_prior_verdict(self, tmp_path: Path) -> None:
+    def test_an_unresolvable_page_falls_back_to_the_prior_verdict(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """No page text means echo and use are indistinguishable — do not
         silently convert that into a confident "not used"."""
         cache, projects, wiki = self._seed(
@@ -1145,13 +1163,15 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-nopage", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-nopage", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
         assert result.referenced_ids == ["12ab34cd"]
 
-    def test_the_content_signal_reads_the_assistant_not_the_echo(self, tmp_path: Path) -> None:
+    def test_the_content_signal_reads_the_assistant_not_the_echo(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """The tool result reproduces the page verbatim by construction; if the
         content signal read it, every echo would score as use."""
         cache, projects, wiki = self._seed(
@@ -1180,7 +1200,7 @@ class TestReferenceContentSignal:
         )
 
         result = push_metrics.determine_references(
-            "sess-signal-scope", cache_dir=cache, projects_root=projects, wiki_root=wiki
+            "sess-signal-scope", cache_dir=cache, projects_root=projects, store=store
         )
 
         assert result is not None
@@ -1649,8 +1669,8 @@ class TestWriteSnapshot:
 
 
 class TestCoverageWorksheet:
-    def test_samples_up_to_n_sessions(self, tmp_path: Path) -> None:
-        cache = tmp_path
+    def test_samples_up_to_n_sessions(self, tmp_path: Path, store: Any) -> None:
+        cache = _cache_outside(tmp_path)
         for i in range(5):
             rec = push_metrics.build_push_record(
                 session_id=f"s{i}",
@@ -1660,13 +1680,13 @@ class TestCoverageWorksheet:
             )
             push_metrics.record_push(rec, cache_dir=cache)
         ws = push_metrics.build_coverage_worksheet(
-            n=3, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=3, store=store, cache_dir=cache, seed=1
         )
         assert ws["sampled_session_count"] == 3
         assert len(ws["sessions"]) == 3
 
-    def test_candidates_exclude_own_pushed_set(self, tmp_path: Path) -> None:
-        cache = tmp_path
+    def test_candidates_exclude_own_pushed_set(self, tmp_path: Path, store: Any) -> None:
+        cache = _cache_outside(tmp_path)
         rec1 = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1686,21 +1706,23 @@ class TestCoverageWorksheet:
         push_metrics.record_push(rec1, cache_dir=cache)
         push_metrics.record_push(rec2, cache_dir=cache)
         ws = push_metrics.build_coverage_worksheet(
-            n=2, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=2, store=store, cache_dir=cache, seed=1
         )
         s1 = next(s for s in ws["sessions"] if s["session_id"] == "s1")
         assert "pushed1" in s1["pushed"]
         assert "pushed1" not in s1["candidates_not_pushed"]
         assert "other2" in s1["candidates_not_pushed"]
 
-    def test_no_marking_column_and_structural_fields_populated(self, tmp_path: Path) -> None:
+    def test_no_marking_column_and_structural_fields_populated(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#1036 AC1/AC2/AC5: no per-candidate relevance-marking
         column and no ``coverage_miss_rate`` presented as a measurement;
         instead the structural facts (candidate-pool size, tier/scope
         concentration, window-mate filter removal, policy-set bounds) are
         populated, on a synthetic ledger.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         rec1 = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1720,7 +1742,7 @@ class TestCoverageWorksheet:
         push_metrics.record_push(rec1, cache_dir=cache)
         push_metrics.record_push(rec2, cache_dir=cache)
         ws = push_metrics.build_coverage_worksheet(
-            n=2, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=2, store=store, cache_dir=cache, seed=1
         )
 
         # No marking column, no coverage_miss_rate figure anywhere.
@@ -1757,13 +1779,15 @@ class TestCoverageWorksheet:
             assert "window_mate_pool_before_filter" in session
             assert "filter_removed_fraction" in session
 
-    def test_degenerate_tier_scope_distribution_is_flagged(self, tmp_path: Path) -> None:
+    def test_degenerate_tier_scope_distribution_is_flagged(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#1036 AC5: a ledger where every sampled session's pushed
         items share exactly one tier/scope pairing is reported as
         degenerate, not silently averaged into a filter-removal figure that
         would look like ordinary filter behaviour.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         for i, sid in enumerate(["s1", "s2", "s3"]):
             rec = push_metrics.build_push_record(
                 session_id=sid,
@@ -1780,7 +1804,7 @@ class TestCoverageWorksheet:
             push_metrics.record_push(rec, cache_dir=cache)
 
         ws = push_metrics.build_coverage_worksheet(
-            n=3, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=3, store=store, cache_dir=cache, seed=1
         )
         concentration = ws["structural_summary"]["tier_scope_concentration"]
         assert concentration["degenerate"] is True
@@ -1788,8 +1812,8 @@ class TestCoverageWorksheet:
         assert concentration["degenerate_note"] is not None
         assert "degenerate" in concentration["degenerate_note"]
 
-    def test_non_degenerate_distribution_is_not_flagged(self, tmp_path: Path) -> None:
-        cache = tmp_path
+    def test_non_degenerate_distribution_is_not_flagged(self, tmp_path: Path, store: Any) -> None:
+        cache = _cache_outside(tmp_path)
         rec1 = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1813,15 +1837,17 @@ class TestCoverageWorksheet:
         push_metrics.record_push(rec1, cache_dir=cache)
         push_metrics.record_push(rec2, cache_dir=cache)
         ws = push_metrics.build_coverage_worksheet(
-            n=2, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=2, store=store, cache_dir=cache, seed=1
         )
         concentration = ws["structural_summary"]["tier_scope_concentration"]
         assert concentration["degenerate"] is False
         assert concentration["degenerate_note"] is None
         assert concentration["distinct_pairing_count"] == 2
 
-    def test_write_coverage_worksheet_is_a_file_not_console_only(self, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+    def test_write_coverage_worksheet_is_a_file_not_console_only(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        cache = _cache_outside(tmp_path)
         rec = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1832,22 +1858,22 @@ class TestCoverageWorksheet:
         )
         push_metrics.record_push(rec, cache_dir=cache)
         ws = push_metrics.build_coverage_worksheet(
-            n=1, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=1, store=store, cache_dir=cache, seed=1
         )
-        out = tmp_path / "worksheet.json"
+        out = cache / "worksheet.json"
         push_metrics.write_coverage_worksheet(ws, output_path=out)
         assert out.is_file()
         loaded = json.loads(out.read_text())
         assert loaded["sampled_session_count"] == 1
 
-    def test_candidates_restricted_to_sample_window(self, tmp_path: Path) -> None:
+    def test_candidates_restricted_to_sample_window(self, tmp_path: Path, store: Any) -> None:
         """athenaeum#986 AC1: a session NOT drawn into the sample must never
         contribute a candidate — even though it shares the same default
         tier/scope pairing as every other session here. Pre-fix, candidates
         were drawn from ``all_pushed_ids`` (the WHOLE ledger), so this test
         fails against the old implementation.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         ids: dict[str, str] = {}
         for i, sid in enumerate(["s1", "s2", "s3"]):
             pid = f"id{i}"
@@ -1863,7 +1889,7 @@ class TestCoverageWorksheet:
             ids[sid] = pid
 
         ws = push_metrics.build_coverage_worksheet(
-            n=2, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=2, store=store, cache_dir=cache, seed=1
         )
         sampled_sids = {s["session_id"] for s in ws["sessions"]}
         assert len(sampled_sids) == 2
@@ -1873,12 +1899,14 @@ class TestCoverageWorksheet:
         for session in ws["sessions"]:
             assert excluded_pid not in session["candidates_not_pushed"]
 
-    def test_candidates_require_matching_tier_scope_pairing(self, tmp_path: Path) -> None:
+    def test_candidates_require_matching_tier_scope_pairing(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#986 AC1: a same-window id with a DIFFERENT tier/scope
         pairing than the reviewing session's own pushed set is excluded; a
         same-window id with a MATCHING pairing is included.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         rec1 = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1911,20 +1939,20 @@ class TestCoverageWorksheet:
             push_metrics.record_push(rec, cache_dir=cache)
 
         ws = push_metrics.build_coverage_worksheet(
-            n=3, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=3, store=store, cache_dir=cache, seed=1
         )
         s1 = next(s for s in ws["sessions"] if s["session_id"] == "s1")
         assert "secret3" in s1["candidates_not_pushed"]
         assert "internal2" not in s1["candidates_not_pushed"]
 
-    def test_bounded_candidate_count_vs_whole_corpus(self, tmp_path: Path) -> None:
+    def test_bounded_candidate_count_vs_whole_corpus(self, tmp_path: Path, store: Any) -> None:
         """athenaeum#986 AC4 (live-shaped fixture): many sessions, overlapping
         pushes. Per-session candidate count must stay bounded by the sample
         window (the other ``n - 1`` sampled sessions), well below the full
         corpus size — the exact defect the 2026-08-20 live audit found
         (candidates == whole pushed-id corpus, 503 ids / 4,926 verdict slots).
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         n_sessions = 60
         items_per_session = 5
         for i in range(n_sessions):
@@ -1939,7 +1967,7 @@ class TestCoverageWorksheet:
         corpus_size = n_sessions * items_per_session
 
         ws = push_metrics.build_coverage_worksheet(
-            n=10, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=10, store=store, cache_dir=cache, seed=1
         )
         assert ws["sampled_session_count"] == 10
         for session in ws["sessions"]:
@@ -1948,13 +1976,15 @@ class TestCoverageWorksheet:
             assert session["candidate_pool_size"] <= 9 * items_per_session
             assert session["candidate_pool_size"] < corpus_size
 
-    def test_policy_set_bounds_reproducible_from_worksheet_fields(self, tmp_path: Path) -> None:
+    def test_policy_set_bounds_reproducible_from_worksheet_fields(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#1036 AC2: the policy-set miss-rate bounds are
         reproducible from the worksheet's own ``pushed_count`` /
         ``candidate_pool_size`` fields, and both endpoints are named labels,
         not just bare numbers.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         rec1 = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -1975,7 +2005,7 @@ class TestCoverageWorksheet:
         push_metrics.record_push(rec2, cache_dir=cache)
 
         ws = push_metrics.build_coverage_worksheet(
-            n=2, wiki_root=tmp_path / "wiki", cache_dir=cache, seed=1
+            n=2, store=store, cache_dir=cache, seed=1
         )
         s1 = next(s for s in ws["sessions"] if s["session_id"] == "s1")
         assert s1["pushed_count"] == len(s1["pushed"]) == 1
@@ -1991,13 +2021,15 @@ class TestCoverageWorksheet:
         assert "relevant-missed" in bounds["upper_bound_label"]
         assert "relevant-missed" in bounds["lower_bound_label"]
 
-    def test_exclude_session_drops_from_sample_and_candidates(self, tmp_path: Path) -> None:
+    def test_exclude_session_drops_from_sample_and_candidates(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#986 AC2: ``--exclude-session`` semantics at the function
         level — a known-synthetic session is dropped from the sampling pool
         entirely AND cannot contribute candidates to other sessions, with the
         exclusion always reported (never silently dropped).
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         clean = push_metrics.build_push_record(
             session_id="clean",
             query="q",
@@ -2017,7 +2049,7 @@ class TestCoverageWorksheet:
 
         ws = push_metrics.build_coverage_worksheet(
             n=5,
-            wiki_root=tmp_path / "wiki",
+            store=store,
             cache_dir=cache,
             seed=1,
             exclude_sessions=["synth"],
@@ -2027,11 +2059,11 @@ class TestCoverageWorksheet:
         assert ws["excluded_sessions"] == ["synth"]
         assert ws["excluded_push_records"] == 1
 
-    def test_excluding_an_unknown_session_id_raises(self, tmp_path: Path) -> None:
+    def test_excluding_an_unknown_session_id_raises(self, tmp_path: Path, store: Any) -> None:
         """athenaeum#987: a value that matches no known session id in the
         push-records ledger must be a hard error, never a silent no-op.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         rec = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -2045,17 +2077,19 @@ class TestCoverageWorksheet:
         with pytest.raises(ValueError, match="matches no known session id"):
             push_metrics.build_coverage_worksheet(
                 n=5,
-                wiki_root=tmp_path / "wiki",
+                store=store,
                 cache_dir=cache,
                 seed=1,
                 exclude_sessions=["never-ran"],
             )
 
-    def test_excluding_an_unambiguous_prefix_drops_from_sample(self, tmp_path: Path) -> None:
+    def test_excluding_an_unambiguous_prefix_drops_from_sample(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """athenaeum#987: an unambiguous session-id prefix is accepted and
         resolved to the matching full id, same effect as the full id.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         clean = push_metrics.build_push_record(
             session_id="clean",
             query="q",
@@ -2075,7 +2109,7 @@ class TestCoverageWorksheet:
 
         ws = push_metrics.build_coverage_worksheet(
             n=5,
-            wiki_root=tmp_path / "wiki",
+            store=store,
             cache_dir=cache,
             seed=1,
             exclude_sessions=["d5774338-7d8b"],
@@ -2085,11 +2119,11 @@ class TestCoverageWorksheet:
         assert ws["excluded_sessions"] == ["d5774338-7d8b-4152-a252-248d156f95ef"]
         assert ws["excluded_push_records"] == 1
 
-    def test_excluding_an_ambiguous_prefix_raises(self, tmp_path: Path) -> None:
+    def test_excluding_an_ambiguous_prefix_raises(self, tmp_path: Path, store: Any) -> None:
         """athenaeum#987: a prefix shared by more than one known session id
         must not silently resolve to either — it's a hard error.
         """
-        cache = tmp_path
+        cache = _cache_outside(tmp_path)
         for sid, uid in (("synth-a", "u1"), ("synth-b", "u2")):
             rec = push_metrics.build_push_record(
                 session_id=sid,
@@ -2104,7 +2138,7 @@ class TestCoverageWorksheet:
         with pytest.raises(ValueError, match="ambiguous"):
             push_metrics.build_coverage_worksheet(
                 n=5,
-                wiki_root=tmp_path / "wiki",
+                store=store,
                 cache_dir=cache,
                 seed=1,
                 exclude_sessions=["synth-"],

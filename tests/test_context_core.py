@@ -14,8 +14,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 CONTEXT_PY = Path(__file__).resolve().parent.parent / "src" / "athenaeum" / "context.py"
@@ -1237,7 +1241,9 @@ def test_resolve_parent_names_noop_without_wiki_root(tmp_path: Path) -> None:
     assert c.parent_name == ""
 
 
-def test_resolve_parent_names_reads_relation_off_disk(tmp_path: Path) -> None:
+def test_resolve_parent_names_reads_relation_off_disk(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     from athenaeum.context import Candidate, _resolve_parent_names
 
     wiki_root = tmp_path / "wiki"
@@ -1253,11 +1259,13 @@ def test_resolve_parent_names_reads_relation_off_disk(tmp_path: Path) -> None:
         filename="child.md", name="Finance Desk", description="", backend="fts5",
         relevance=1.0, audience="",
     )
-    _resolve_parent_names([c], wiki_root)
+    _resolve_parent_names([c], store)
     assert c.parent_name == "Acme Corp"
 
 
-def test_resolve_parent_names_no_op_for_a_page_with_no_parent(tmp_path: Path) -> None:
+def test_resolve_parent_names_no_op_for_a_page_with_no_parent(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     from athenaeum.context import Candidate, _resolve_parent_names
 
     wiki_root = tmp_path / "wiki"
@@ -1269,12 +1277,13 @@ def test_resolve_parent_names_no_op_for_a_page_with_no_parent(tmp_path: Path) ->
         filename="lonely.md", name="Lonely Co", description="", backend="fts5",
         relevance=1.0, audience="",
     )
-    _resolve_parent_names([c], wiki_root)
+    _resolve_parent_names([c], store)
     assert c.parent_name == ""
 
 
 def test_resolve_parent_names_skips_undecodable_page_but_resolves_the_rest(
     tmp_path: Path,
+    store: StorageFacade,
 ) -> None:
     """Issue athenaeum#2538: ``UnicodeDecodeError`` is a ``ValueError``
     subclass, not an ``OSError`` -- a page whose bytes are not valid UTF-8
@@ -1322,7 +1331,7 @@ def test_resolve_parent_names_skips_undecodable_page_but_resolves_the_rest(
 
     # Must not raise UnicodeDecodeError -- that is the defect this test
     # catches when run against the unfixed `except OSError:` site.
-    _resolve_parent_names(candidates, wiki_root)
+    _resolve_parent_names(candidates, store)
 
     broken, finance, legal = candidates
     assert broken.parent_name == ""
@@ -1330,9 +1339,15 @@ def test_resolve_parent_names_skips_undecodable_page_but_resolves_the_rest(
     assert legal.parent_name == "Globex Corp"
 
 
-def test_build_context_bullet_names_parent_when_wiki_root_supplied(tmp_path: Path) -> None:
+def test_build_context_bullet_names_parent_when_wiki_root_supplied(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     wiki_root = tmp_path / "wiki"
     wiki_root.mkdir()
+    # Outside the store's root: a machine-local kind may not live inside a store location
+    # (athenaeum#3486).
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    cache.mkdir()
     (wiki_root / "child-page.md").write_text(
         "---\nuid: child-page\ntype: company\nname: Finance Desk\n"
         "parent: company-acme\n---\n\nBody.\n"
@@ -1341,7 +1356,7 @@ def test_build_context_bullet_names_parent_when_wiki_root_supplied(tmp_path: Pat
         "---\nuid: company-acme\ntype: company\nname: Acme Corp\n---\n\nBody.\n"
     )
     _build_index(
-        tmp_path / "wiki-index.db",
+        cache / "wiki-index.db",
         0,
         extra_rows=[
             (
@@ -1359,7 +1374,7 @@ def test_build_context_bullet_names_parent_when_wiki_root_supplied(tmp_path: Pat
     from athenaeum.context import build_context
 
     without_wiki_root = build_context(
-        "finance desk retainer", "sess", cache_dir=tmp_path, use_llm=False
+        "finance desk retainer", "sess", cache_dir=cache, use_llm=False
     )
     text_without = without_wiki_root["render"]["text"]
     assert "Finance Desk" in text_without
@@ -1368,9 +1383,9 @@ def test_build_context_bullet_names_parent_when_wiki_root_supplied(tmp_path: Pat
     with_wiki_root = build_context(
         "finance desk retainer",
         "sess",
-        cache_dir=tmp_path,
+        cache_dir=cache,
         use_llm=False,
-        wiki_root=wiki_root,
+        store=store,
     )
     text_with = with_wiki_root["render"]["text"]
     assert "Finance Desk (under Acme Corp) — handles billing for the retainer" in text_with

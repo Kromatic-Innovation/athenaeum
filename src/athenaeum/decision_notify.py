@@ -48,6 +48,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
 from athenaeum.decision_digest import queue_digest
@@ -306,11 +307,12 @@ def run_command(argv: list[str], payload: dict[str, Any]) -> bool:
 
 
 def maybe_notify(
-    wiki_root: Path,
+    store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     *,
     settings: NotifySettings | None = None,
     now: datetime | None = None,
+    wiki_root: storage.StoreArg | None = None,
 ) -> NotifyResult:
     """Push the digest if the user's settings and the dedupe/throttle rules allow.
 
@@ -318,6 +320,9 @@ def maybe_notify(
     Never raises.
     """
     try:
+        # Resolved inside the try: this function never raises (athenaeum#3919).
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_root = res.store.directory("wiki", location=res.location)
         refuse_corpus_notify_block(config)
         cfg = settings if settings is not None else load_settings()
         if not cfg.push_enabled:
@@ -335,7 +340,13 @@ def maybe_notify(
         if last_attempt is not None and when - last_attempt < timedelta(minutes=wait):
             return NotifyResult("throttled")
 
-        digest = queue_digest(wiki_root, config=config, now=when)
+        # A surface location is not the store's own wiki: keep passing its directory then
+        # (athenaeum#3919).
+        digest = queue_digest(
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_root,
+            config=config,
+            now=when,
+        )
         if not digest.get("actionable_now"):
             return NotifyResult("nothing-to-send")
 

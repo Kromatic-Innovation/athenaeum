@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from athenaeum import decision_answers as da
+from athenaeum import storage
 from athenaeum.cli import main as cli_main
 from athenaeum.decision_answers import (
     ANSWER_VERSION,
@@ -51,10 +52,15 @@ _STALE_FP = "sha256:" + "0" * 64
 
 
 @pytest.fixture
-def kroot(tmp_path: Path) -> Path:
-    (tmp_path / "wiki").mkdir()
-    (tmp_path / "raw").mkdir()
+def kroot(tmp_path: Path, store: Any) -> Path:
+    (tmp_path / "wiki").mkdir(exist_ok=True)
+    (tmp_path / "raw").mkdir(exist_ok=True)
     return tmp_path
+
+
+def _store(kroot: Path) -> Any:
+    """The store the ``store`` fixture holds open on *kroot* (athenaeum#3919)."""
+    return storage.facade_for(kroot)
 
 
 def _wiki(kroot: Path) -> Path:
@@ -66,7 +72,7 @@ def _question(kroot: Path, **kw: Any) -> str:
 
 
 def _item(kroot: Path, decision_id: str) -> dict[str, Any] | None:
-    return next((d for d in list_pending_decisions(_wiki(kroot)) if d["id"] == decision_id), None)
+    return next((d for d in list_pending_decisions(_store(kroot)) if d["id"] == decision_id), None)
 
 
 def _fp(kroot: Path, decision_id: str) -> str:
@@ -83,8 +89,7 @@ def _meta(path: Path) -> dict[str, Any]:
 
 def _answer(kroot: Path, decision_id: str, decision_type: str, verdict: str, **kw: Any):
     return write_and_apply_decision_answer(
-        kroot / "raw",
-        _wiki(kroot),
+        _store(kroot),
         decision_id=decision_id,
         decision_type=decision_type,
         verdict=verdict,
@@ -112,7 +117,7 @@ def _mcp(kroot: Path, name: str):
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
-    server = create_server(raw_root=kroot / "raw", wiki_root=_wiki(kroot))
+    server = create_server(_store(kroot))
 
     async def _get():
         return (await server.get_tool(name)).fn
@@ -142,7 +147,7 @@ class TestRecordFields:
         qid = _question(kroot)
         fp = _fp(kroot, qid)
         path = write_decision_answer(
-            kroot / "raw",
+            _store(kroot),
             decision_id=qid,
             decision_type="question",
             verdict="Series B.",
@@ -174,7 +179,7 @@ class TestRecordFields:
 
     def test_no_fields_keeps_the_version_1_record(self, kroot: Path) -> None:
         path = write_decision_answer(
-            kroot / "raw", decision_id=_question(kroot), decision_type="question", verdict="x"
+            _store(kroot), decision_id=_question(kroot), decision_type="question", verdict="x"
         )
         meta = _meta(path)
         for key in ("answer_version", "shown_fingerprint", "answerer", "channel", "evidence"):
@@ -333,7 +338,7 @@ class TestRecordFields:
         qid = _question(kroot)
         fp = _fp(kroot, qid)
         sub = submit_answer(
-            kroot,
+            _store(kroot),
             decision_id=qid,
             decision_type="question",
             answer={"verdict": "Series B."},
@@ -364,7 +369,7 @@ class TestRecordFields:
     ) -> None:
         with pytest.raises(AnswerRecordInvalid, match=fragment):
             write_decision_answer(
-                kroot / "raw", decision_id="q", decision_type="question", verdict="x", **kwargs
+                _store(kroot), decision_id="q", decision_type="question", verdict="x", **kwargs
             )
         assert not list((kroot / "raw").glob("answers/*.md"))
 
@@ -416,13 +421,13 @@ class TestStale:
     def test_the_deferred_tick_refuses_it_too(self, kroot: Path) -> None:
         qid = _question(kroot)
         write_decision_answer(
-            kroot / "raw",
+            _store(kroot),
             decision_id=qid,
             decision_type="question",
             verdict="x",
             shown_fingerprint=_STALE_FP,
         )
-        report = apply_decision_answers(_wiki(kroot), kroot / "raw")
+        report = apply_decision_answers(_store(kroot))
         assert report.applied == 0
         assert [o.error_code for o in report.outcomes] == ["stale"]
         assert _item(kroot, qid) is not None
@@ -436,9 +441,9 @@ class TestStale:
     def test_a_fingerprint_listed_with_proposals_is_current_too(self, kroot: Path) -> None:
         qid = _question(kroot)
         with_proposal = next(
-            d for d in list_pending_decisions(_wiki(kroot), with_proposal=True) if d["id"] == qid
+            d for d in list_pending_decisions(_store(kroot), with_proposal=True) if d["id"] == qid
         )
-        assert with_proposal["fingerprint"] in current_fingerprints(_wiki(kroot), "question", qid)
+        assert with_proposal["fingerprint"] in current_fingerprints(_store(kroot), "question", qid)
         result = _answer(
             kroot, qid, "question", "x", shown_fingerprint=with_proposal["fingerprint"]
         )
@@ -466,7 +471,7 @@ class TestNoFingerprint:
         assert result.status == "applied"
         assert result.outcome is not None
         assert result.outcome.evidence_strength == "unverified"
-        events = read_decision_budget_events(_wiki(kroot))
+        events = read_decision_budget_events(_store(kroot))
         assert events[-1]["evidence"] == {"strength": "unverified"}
 
     def test_an_unverified_claim_without_a_fingerprint_is_read_as_unverified(
@@ -485,7 +490,7 @@ class TestNoFingerprint:
             "evidence": {"strength": "verified", "ref": None},
         }
         (answers / "hand.md").write_text(f"---\n{yaml.safe_dump(meta)}---\n", encoding="utf-8")
-        report = apply_decision_answers(_wiki(kroot), kroot / "raw")
+        report = apply_decision_answers(_store(kroot))
         assert report.applied == 1
         assert report.outcomes[0].evidence_strength == "unverified"
 
@@ -506,9 +511,9 @@ class TestNoFingerprint:
     def test_held_on_the_deferred_tick_as_well(self, kroot: Path) -> None:
         rid = _seed_rule_proposal(_wiki(kroot))
         write_decision_answer(
-            kroot / "raw", decision_id=rid, decision_type="proposed-rule", verdict="approve"
+            _store(kroot), decision_id=rid, decision_type="proposed-rule", verdict="approve"
         )
-        report = apply_decision_answers(_wiki(kroot), kroot / "raw")
+        report = apply_decision_answers(_store(kroot))
         assert [o.error_code for o in report.outcomes] == ["held_unconfirmed"]
         assert _item(kroot, rid) is not None
 
@@ -616,7 +621,7 @@ class TestLedgerFields:
             evidence={"strength": "asserted", "ref": None},
         )
         assert result.status == "applied"
-        event = read_decision_budget_events(_wiki(kroot))[-1]
+        event = read_decision_budget_events(_store(kroot))[-1]
         assert event["v"] == DECISION_BUDGET_EVENTS_VERSION == 2
         assert event["decision_id"] == qid
         assert event["channel"] == {"host": "claude-code"}
@@ -625,14 +630,14 @@ class TestLedgerFields:
     def test_cli_event_records_host_cli(self, kroot: Path) -> None:
         rc, _out, _ = _cli_answer(kroot, _question(kroot), "question", "x")
         assert rc == 0
-        event = read_decision_budget_events(_wiki(kroot))[-1]
+        event = read_decision_budget_events(_store(kroot))[-1]
         assert event["channel"] == {"host": "cli"}
         assert event["evidence"] == {"strength": "unverified"}
 
     def test_a_refused_answer_writes_no_event(self, kroot: Path) -> None:
         rid = _seed_rule_proposal(_wiki(kroot))
         _answer(kroot, rid, "proposed-rule", "approve")
-        assert read_decision_budget_events(_wiki(kroot)) == []
+        assert read_decision_budget_events(_store(kroot)) == []
 
     def test_a_version_1_event_still_reads(self, kroot: Path) -> None:
         path = _wiki(kroot) / "_decision_budget_events.jsonl"
@@ -649,5 +654,5 @@ class TestLedgerFields:
             + "\n",
             encoding="utf-8",
         )
-        events = read_decision_budget_events(_wiki(kroot))
+        events = read_decision_budget_events(_store(kroot))
         assert [e["decision_id"] for e in events] == ["old"]

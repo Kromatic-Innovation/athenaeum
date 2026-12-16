@@ -295,10 +295,16 @@ def extract_topics(
             from athenaeum import push_metrics, spend, storage
             from athenaeum.models import TokenUsage
 
-            wiki_path = None
+            wiki_arg: "storage.StoreArg | None" = None
             if store is not None or wiki_root is not None:
                 res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-                wiki_path = storage.legacy_path(res, "wiki_root")
+                # The store for the default wiki; a surface's root stays a path
+                # (athenaeum#3919).
+                wiki_arg = (
+                    res.store
+                    if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+                    else storage.legacy_path(res, "wiki_root")
+                )
 
             _u = TokenUsage()
             _u.add(
@@ -318,7 +324,7 @@ def extract_topics(
                 # returns "" for absent).
                 session_id=push_metrics.resolve_session_id() or None,
                 config=config,
-                wiki_root=wiki_path,
+                wiki_root=wiki_arg,
             )
         except Exception:
             # Issue athenaeum#540 (L19): the swallow is correct (a ledger hiccup must not

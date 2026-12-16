@@ -18,7 +18,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _no_history_declared
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _no_history_declared,
+    read_store,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import RunLock
 
@@ -83,20 +88,24 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
     state = (args.state or manifest.parent / "recovery-state.json").expanduser()
 
     lock: RunLock | None = None
+    # athenaeum#3850: the writes run under the store; athenaeum#3919: and are handed it.
+    # A dry run opened no store before, so an invalid storage config must not stop it.
     if args.apply:
         config = load_config(knowledge_root)
-        facade_for(knowledge_root, config)  # athenaeum#3850: the writes run under the store
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        store = facade_for(knowledge_root, config)
+        acquired = _acquire_or_exit(store, args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired
+    else:
+        store = read_store(lambda: facade_for(knowledge_root), knowledge_root)
     try:
         rows = load_manifest(manifest)
         if args.phase == "restore":
-            counts = restore_raw_files(knowledge_root, rows, state, apply=args.apply)
+            counts = restore_raw_files(store, rows, state, apply=args.apply)
         else:
             counts = resolve_recovered(
-                knowledge_root,
+                store,
                 knowledge_root / "wiki" / "_pending_questions.md",
                 rows,
                 state,

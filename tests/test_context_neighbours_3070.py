@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.context import (
     EXCERPT_HEADER,
     HOOK_OUTPUT_CAP_CHARS,
@@ -89,6 +90,10 @@ class Store:
 
     def __init__(self, root: Path) -> None:
         self.wiki = root / "knowledge" / "wiki"
+        # athenaeum#3919: callers hand the store, not the wiki path, to the push builders.
+        self.facade = storage.open_facade(
+            {"storage": {"history": "none"}}, root / "knowledge", create=True
+        )
         self.cache = root / "cache"
         self.cache.mkdir(parents=True, exist_ok=True)
         self.hits: list[tuple[str, str, str]] = []
@@ -109,7 +114,7 @@ class Store:
     def envelope(self, **kwargs):
         self.index()
         kwargs.setdefault("use_llm", False)
-        kwargs.setdefault("wiki_root", self.wiki)
+        kwargs.setdefault("store", self.facade)
         kwargs.setdefault("neighbour_lines", NEIGHBOUR_LINE_CAP)
         return build_context(QUERY, "sess", cache_dir=self.cache, **kwargs)
 
@@ -243,7 +248,7 @@ class TestNoEdges:
         s.hit("b", "Beta", description="second")
         with_block = s.envelope()
         without = build_context(
-            QUERY, "sess", cache_dir=s.cache, use_llm=False, wiki_root=s.wiki, neighbour_lines=0
+            QUERY, "sess", cache_dir=s.cache, use_llm=False, store=s.facade, neighbour_lines=0
         )
         assert NEIGHBOUR_HEADER not in with_block["render"]["text"]
         assert with_block["render"]["text"] == without["render"]["text"]
@@ -262,7 +267,7 @@ class TestNoEdges:
         s.index()
         (s.wiki / filename).unlink()
         env = build_context(
-            QUERY, "s", cache_dir=s.cache, use_llm=False, wiki_root=s.wiki, neighbour_lines=6
+            QUERY, "s", cache_dir=s.cache, use_llm=False, store=s.facade, neighbour_lines=6
         )
         assert env["candidates"] and NEIGHBOUR_HEADER not in env["render"]["text"]
 
@@ -271,14 +276,14 @@ class TestNoEdges:
         s.page("n1", "Neighbour")
         s.hit("a", "Alpha", related=["n1"])
         s.index()
-        env = build_context(QUERY, "s", cache_dir=s.cache, use_llm=False, wiki_root=s.wiki)
+        env = build_context(QUERY, "s", cache_dir=s.cache, use_llm=False, store=s.facade)
         assert NEIGHBOUR_HEADER not in env["render"]["text"]
 
     def test_no_wiki_root_means_no_block(self, tmp_path: Path) -> None:
         s = Store(tmp_path)
         s.page("n1", "Neighbour")
         s.hit("a", "Alpha", related=["n1"])
-        assert NEIGHBOUR_HEADER not in s.envelope(wiki_root=None)["render"]["text"]
+        assert NEIGHBOUR_HEADER not in s.envelope(store=None)["render"]["text"]
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +423,7 @@ class TestPerTurnPath:
             session,
             cache_dir=s.cache,
             use_llm=False,
-            wiki_root=s.wiki,
+            store=s.facade,
             **kwargs,
         )
 

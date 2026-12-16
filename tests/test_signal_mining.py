@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from athenaeum.resolution_claims import ingest_resolution_claim
 from athenaeum.signal_mining import (
@@ -50,7 +51,7 @@ def _write_page(
 
 
 def _seed_underdetermined(
-    wiki_root: Path,
+    store: Any,
     *,
     id_a: str,
     id_b: str,
@@ -66,8 +67,8 @@ def _seed_underdetermined(
         at=at,
         decided_by="comparator",
     )
-    with RunLock(wiki_root.parent) as lock:
-        append_verdict(wiki_root, entry, lock=lock)
+    with RunLock(store.directory()) as lock:
+        append_verdict(store, entry, lock=lock)
 
 
 def _config(threshold: int = 2, window_days: int = 30) -> dict:
@@ -77,92 +78,96 @@ def _config(threshold: int = 2, window_days: int = 30) -> dict:
 class TestTypedClustering:
     """AC2: shapes cluster on typed structure, not free text."""
 
-    def test_same_missing_dimensions_cluster_together(self, tmp_path: Path) -> None:
+    def test_same_missing_dimensions_cluster_together(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta", "gamma", "delta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 2
         assert shapes[0].key.missing_dimensions == ("source-authority",)
         assert shapes[0].triggered
 
-    def test_different_missing_dimensions_do_not_cluster(self, tmp_path: Path) -> None:
+    def test_different_missing_dimensions_do_not_cluster(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta", "gamma", "delta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["deal-stage"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["deal-stage"], at="2026-10-02"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 2
         assert all(not s.triggered for s in shapes)
 
-    def test_memory_class_and_scope_participate_in_the_key(self, tmp_path: Path) -> None:
+    def test_memory_class_and_scope_participate_in_the_key(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         _write_page(wiki_root, name="alpha", memory_class="fact", scope="team-a")
         _write_page(wiki_root, name="beta", memory_class="fact", scope="team-a")
         _write_page(wiki_root, name="gamma", memory_class="decision", scope="team-b")
         _write_page(wiki_root, name="delta", memory_class="decision", scope="team-b")
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         # Same missing dimension, different memory_class/scope -> two distinct
         # shapes, neither crossing the threshold of 2 alone.
         assert len(shapes) == 2
         assert all(s.count == 1 for s in shapes)
 
-    def test_sort_tolerates_mixed_none_and_string_coordinates(self, tmp_path: Path) -> None:
+    def test_sort_tolerates_mixed_none_and_string_coordinates(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Sentry finding (PR#2021): un-backfilled pages leave memory_class/
         scope as None on one shape while another shape has string values —
         sorting must not raise TypeError comparing NoneType to str."""
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         _write_page(wiki_root, name="alpha")
         _write_page(wiki_root, name="beta")
         _write_page(wiki_root, name="gamma", memory_class="fact", scope="team-a")
         _write_page(wiki_root, name="delta", memory_class="fact", scope="team-a")
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
         )
         # Must not raise — this is what reproduced the Sentry-flagged crash.
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 2
 
-    def test_side_order_does_not_fragment_a_shape(self, tmp_path: Path) -> None:
+    def test_side_order_does_not_fragment_a_shape(self, tmp_path: Path, store: Any) -> None:
         """Comparing (a, b) and (b, a) must produce the SAME shape key."""
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         _write_page(wiki_root, name="alpha", memory_class="fact", scope="team-a")
         _write_page(wiki_root, name="beta", memory_class="decision", scope="team-b")
         _write_page(wiki_root, name="gamma", memory_class="decision", scope="team-b")
         _write_page(wiki_root, name="delta", memory_class="fact", scope="team-a")
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 2
 
@@ -170,45 +175,45 @@ class TestTypedClustering:
 class TestWindowAndThreshold:
     """AC1: N and window are configurable; entries outside the window are excluded."""
 
-    def test_entries_outside_window_are_excluded(self, tmp_path: Path) -> None:
+    def test_entries_outside_window_are_excluded(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta", "gamma", "delta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-01-01"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-01-01"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=_config(window_days=30), now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=_config(window_days=30), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 1
 
-    def test_threshold_is_configurable(self, tmp_path: Path) -> None:
+    def test_threshold_is_configurable(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
-        shapes_low = mine_underdetermined_shapes(wiki_root, config=_config(threshold=1), now=_NOW)
+        shapes_low = mine_underdetermined_shapes(store, config=_config(threshold=1), now=_NOW)
         shapes_high = mine_underdetermined_shapes(
-            wiki_root, config=_config(threshold=5), now=_NOW
+            store, config=_config(threshold=5), now=_NOW
         )
         assert triggered_shapes(shapes_low) == shapes_low
         assert triggered_shapes(shapes_high) == []
 
-    def test_default_config_uses_documented_defaults(self, tmp_path: Path) -> None:
+    def test_default_config_uses_documented_defaults(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
-        shapes = mine_underdetermined_shapes(wiki_root, config=None, now=_NOW)
+        shapes = mine_underdetermined_shapes(store, config=None, now=_NOW)
         assert shapes[0].threshold == 5
         assert shapes[0].window_days == 30
 
@@ -216,24 +221,24 @@ class TestWindowAndThreshold:
 class TestDeterminism:
     """AC2: no LLM, no free text -- the same ledger always mines the same result."""
 
-    def test_mining_is_deterministic_across_runs(self, tmp_path: Path) -> None:
+    def test_mining_is_deterministic_across_runs(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for n in ("alpha", "beta", "gamma", "delta"):
             _write_page(wiki_root, name=n)
         _seed_underdetermined(
-            wiki_root, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
+            store, id_a="alpha", id_b="beta", missing=["source-authority"], at="2026-10-01"
         )
         _seed_underdetermined(
-            wiki_root, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
+            store, id_a="gamma", id_b="delta", missing=["source-authority"], at="2026-10-02"
         )
-        first = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
-        second = mine_underdetermined_shapes(wiki_root, config=_config(), now=_NOW)
+        first = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
+        second = mine_underdetermined_shapes(store, config=_config(), now=_NOW)
         assert first == second
 
-    def test_shape_key_is_a_typed_tuple_not_a_string(self, tmp_path: Path) -> None:
+    def test_shape_key_is_a_typed_tuple_not_a_string(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         _write_page(wiki_root, name="alpha")
         _write_page(wiki_root, name="beta")
         entry = build_verdict_entry(
@@ -245,7 +250,7 @@ class TestDeterminism:
             at="2026-10-01",
             decided_by="comparator",
         ).to_dict()
-        key = shape_key_for_entry(entry, wiki_root=wiki_root, cache={})
+        key = shape_key_for_entry(entry, store=store, cache={})
         assert isinstance(key, ShapeKey)
         assert key.verdict_type == "underdetermined"
 
@@ -258,76 +263,78 @@ class TestDeterminism:
 
 class TestDecisionQueueShapeMining:
     def test_same_decision_type_verdict_dimension_cluster_together(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for i in range(2):
             ingest_resolution_claim(
-                wiki_root,
+                store,
                 decision_id=f"dp-{i}",
                 decision_type="dimension-proposal",
                 verdict="approve",
                 dimension_name="jurisdiction",
             )
-        shapes = mine_decision_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_decision_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 2
         assert shapes[0].key.verdict_type == "decision:dimension-proposal:approve"
         assert shapes[0].key.missing_dimensions == ("jurisdiction",)
         assert shapes[0].triggered
 
-    def test_different_verdicts_do_not_cluster(self, tmp_path: Path) -> None:
+    def test_different_verdicts_do_not_cluster(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dp-1",
             decision_type="dimension-proposal",
             verdict="approve",
             dimension_name="jurisdiction",
         )
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="dp-2",
             decision_type="dimension-proposal",
             verdict="reject",
             dimension_name="jurisdiction",
         )
-        shapes = mine_decision_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_decision_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 2
         assert all(not s.triggered for s in shapes)
 
     def test_returns_the_same_type_the_verdict_ledger_miner_returns(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """AC3: mined by the SAME shape-clustering machinery -- a decision
         shape and an underdetermined-verdict shape are the identical
         MinedShape/ShapeKey type, so both can feed the SAME proposal
         drafter with no branching on the caller's side."""
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         ingest_resolution_claim(
-            wiki_root,
+            store,
             decision_id="audit-1",
             decision_type="audit",
             verdict="agree",
         )
-        shapes = mine_decision_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_decision_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         from athenaeum.signal_mining import MinedShape
 
         assert isinstance(shapes[0], MinedShape)
         assert isinstance(shapes[0].key, ShapeKey)
 
-    def test_revoked_resolution_claim_is_excluded_from_mining(self, tmp_path: Path) -> None:
+    def test_revoked_resolution_claim_is_excluded_from_mining(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         from athenaeum.resolution_claims import revoke_resolution_claim
 
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for i in range(2):
             ingest_resolution_claim(
-                wiki_root,
+                store,
                 decision_id=f"dp-{i}",
                 decision_type="dimension-proposal",
                 verdict="approve",
@@ -335,7 +342,7 @@ class TestDecisionQueueShapeMining:
             )
         with RunLock(wiki_root.parent) as lock:
             revoke_resolution_claim(wiki_root, "dp-0", reason="reversed", lock=lock)
-        shapes = mine_decision_shapes(wiki_root, config=_config(), now=_NOW)
+        shapes = mine_decision_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 1
 
@@ -348,30 +355,30 @@ class TestDecisionQueueShapeMining:
         assert key.missing_dimensions == ()
 
     def test_decision_shapes_feed_the_dimension_proposal_drafter(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """AC2/AC3: a triggered decision shape runs through the EXACT same
         drafter the verdict-ledger shapes feed, with no adapter needed."""
         from athenaeum.dimension_proposals import run_dimension_proposal_drafting
 
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for i in range(3):
             ingest_resolution_claim(
-                wiki_root,
+                store,
                 decision_id=f"dp-{i}",
                 decision_type="dimension-proposal",
                 verdict="approve",
                 dimension_name="jurisdiction",
             )
-        shapes = mine_decision_shapes(wiki_root, config=_config(threshold=2), now=_NOW)
-        summary = run_dimension_proposal_drafting(shapes, wiki_root=wiki_root, dry_run=True)
+        shapes = mine_decision_shapes(store, config=_config(threshold=2), now=_NOW)
+        summary = run_dimension_proposal_drafting(shapes, store=store, dry_run=True)
         assert summary.proposed == 0  # dry run
         assert len(summary.drafts) == 1
         assert summary.drafts[0].name == "jurisdiction"
 
     def test_decision_sourced_proposal_coord_origins_and_revocation_stale_mark(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         """Sentry PRRT_kwDOSEs9CM6qiPZL: a decision-sourced proposal's
         coord_origins must be non-empty (the decision itself is the
@@ -386,16 +393,16 @@ class TestDecisionQueueShapeMining:
         from athenaeum.signal_mining import coord_origins_for_decision_shapes
 
         wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root.mkdir(exist_ok=True)
         for i in range(3):
             ingest_resolution_claim(
-                wiki_root,
+                store,
                 decision_id=f"dp-{i}",
                 decision_type="dimension-proposal",
                 verdict="approve",
                 dimension_name="jurisdiction",
             )
-        shapes = mine_decision_shapes(wiki_root, config=_config(threshold=2), now=_NOW)
+        shapes = mine_decision_shapes(store, config=_config(threshold=2), now=_NOW)
         assert len(shapes) == 1
         example_decision_ids = set(shapes[0].example_pairs)
 
@@ -404,7 +411,7 @@ class TestDecisionQueueShapeMining:
             assert origins_by_pair[did] == {"jurisdiction": did}
 
         summary = run_dimension_proposal_drafting(
-            shapes, wiki_root=wiki_root, coord_origins_by_pair=origins_by_pair
+            shapes, store=store, coord_origins_by_pair=origins_by_pair
         )
         assert summary.proposed == 1
         draft = summary.drafts[0]
@@ -422,6 +429,6 @@ class TestDecisionQueueShapeMining:
                 wiki_root, decision_id, reason="ratification reversed", lock=lock
             )
         marked = mark_proposals_stale_for_decision(
-            wiki_root, decision_id, reason="resolution claim revoked"
+            store, decision_id, reason="resolution claim revoked"
         )
         assert marked == [proposal_id]

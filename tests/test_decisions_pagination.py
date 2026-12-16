@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -75,14 +76,14 @@ def _write_bulk_pending_questions(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _make_server(tmp_path: Path):
+def _make_server(store: Any, tmp_path: Path):
     from athenaeum.mcp_server import create_server
 
     raw = tmp_path / "raw"
     wiki = tmp_path / "wiki"
-    raw.mkdir()
-    wiki.mkdir()
-    server = create_server(raw_root=raw, wiki_root=wiki)
+    raw.mkdir(exist_ok=True)
+    wiki.mkdir(exist_ok=True)
+    server = create_server(store)
     return server, raw, wiki
 
 
@@ -93,11 +94,11 @@ def _make_server(tmp_path: Path):
 
 class TestBoundedDefault:
     def test_list_pending_decisions_tool_default_is_one_bounded_page(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         """AC2: an unparameterized MCP call returns a single bounded page."""
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
 
         # Sanity: the fixture actually parses into 3000 unanswered items —
@@ -114,7 +115,7 @@ class TestBoundedDefault:
         assert len(result["items"]) <= 50
         assert result["next_offset"] == 50
 
-    def test_list_pending_decisions_byte_ceiling(self, tmp_path: Path) -> None:
+    def test_list_pending_decisions_byte_ceiling(self, store: Any, tmp_path: Path) -> None:
         """AC4: the bounded envelope stays well under the size that broke
         the MCP stdio transport (11,355,998 bytes / 8,632 items,
         ``Connection closed``). This is the mechanical guard that catches a
@@ -122,7 +123,7 @@ class TestBoundedDefault:
         ``None``.
         """
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 3000
 
@@ -135,11 +136,11 @@ class TestBoundedDefault:
         assert len(encoded) < 1_000_000
 
     def test_list_pending_questions_tool_default_is_one_bounded_page(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         """AC2, same guarantee for the sibling ``list_pending_questions`` tool."""
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 3000
 
@@ -152,10 +153,10 @@ class TestBoundedDefault:
         assert len(result["items"]) <= 50
         assert result["next_offset"] == 50
 
-    def test_list_pending_questions_byte_ceiling(self, tmp_path: Path) -> None:
+    def test_list_pending_questions_byte_ceiling(self, store: Any, tmp_path: Path) -> None:
         """AC4 for ``list_pending_questions``."""
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 3000
 
@@ -168,7 +169,7 @@ class TestBoundedDefault:
         assert len(encoded) < 1_000_000
 
     def test_list_pending_decisions_non_positive_limit_does_not_unbound(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         """A ``limit`` of ``0`` or negative at the MCP boundary must NOT
         reintroduce the unbounded-list failure this issue fixes.
@@ -181,7 +182,7 @@ class TestBoundedDefault:
         default.
         """
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 3000
 
@@ -200,11 +201,11 @@ class TestBoundedDefault:
             assert len(encoded) < 1_000_000
 
     def test_list_pending_questions_non_positive_limit_does_not_unbound(
-        self, tmp_path: Path
+        self, store: Any, tmp_path: Path
     ) -> None:
         """Same MCP-boundary guarantee for ``list_pending_questions``."""
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 3000)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 3000
 
@@ -227,7 +228,7 @@ class TestBoundedDefault:
 
 
 class TestOrderingAcrossPages:
-    def test_paging_reproduces_the_full_oldest_first_list(self, tmp_path: Path) -> None:
+    def test_paging_reproduces_the_full_oldest_first_list(self, store: Any, tmp_path: Path) -> None:
         """Page through with a small limit and confirm the concatenation
         equals the full unpaginated library-level list exactly — same
         order, same length, no duplicates.
@@ -238,7 +239,7 @@ class TestOrderingAcrossPages:
         that paged file order directly would fail this test.
         """
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         n = 23
         # Reverse-of-file-order dates: file index 0 -> latest date, file
         # index n-1 -> earliest date.
@@ -246,7 +247,7 @@ class TestOrderingAcrossPages:
         _write_bulk_pending_questions(wiki / "_pending_questions.md", n, dates=dates)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == n
 
-        full = list_pending_decisions(wiki)
+        full = list_pending_decisions(store)
         assert len(full) == n
         full_ids = [d["id"] for d in full]
 
@@ -286,16 +287,16 @@ class TestOrderingAcrossPages:
 
 
 class TestBackwardCompatibility:
-    def test_list_pending_decisions_unbounded_by_default(self, tmp_path: Path) -> None:
+    def test_list_pending_decisions_unbounded_by_default(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 120)
-        result = list_pending_decisions(wiki)
+        result = list_pending_decisions(store)
         assert len(result) == 120
 
     def test_list_unanswered_unbounded_by_default(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         pending_path = wiki / "_pending_questions.md"
         _write_bulk_pending_questions(pending_path, 120)
         result = list_unanswered(pending_path)
@@ -308,22 +309,22 @@ class TestBackwardCompatibility:
 
 
 class TestEdgeCases:
-    def test_offset_beyond_total_returns_empty_page(self, tmp_path: Path) -> None:
+    def test_offset_beyond_total_returns_empty_page(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 10)
 
-        page = list_pending_decisions_page(wiki, offset=1000, limit=5)
+        page = list_pending_decisions_page(store, offset=1000, limit=5)
         assert page["items"] == []
         assert page["total"] == 10
         assert page["next_offset"] is None
 
-    def test_negative_offset_clamps_to_zero(self, tmp_path: Path) -> None:
+    def test_negative_offset_clamps_to_zero(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 10)
 
-        page = list_pending_decisions_page(wiki, offset=-5, limit=3)
+        page = list_pending_decisions_page(store, offset=-5, limit=3)
         assert page["offset"] == 0
         assert len(page["items"]) == 3
 
@@ -331,15 +332,15 @@ class TestEdgeCases:
         unanswered = list_unanswered(pending_path, offset=-5, limit=3)
         assert len(unanswered) == 3
 
-    def test_zero_or_negative_limit_is_unbounded(self, tmp_path: Path) -> None:
+    def test_zero_or_negative_limit_is_unbounded(self, store: Any, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki.mkdir(exist_ok=True)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 10)
 
-        assert len(list_pending_decisions(wiki, limit=0)) == 10
-        assert len(list_pending_decisions(wiki, limit=-3)) == 10
+        assert len(list_pending_decisions(store, limit=0)) == 10
+        assert len(list_pending_decisions(store, limit=-3)) == 10
 
-        page = list_pending_decisions_page(wiki, offset=0, limit=0)
+        page = list_pending_decisions_page(store, offset=0, limit=0)
         assert page["limit"] is None
         assert len(page["items"]) == 10
         assert page["next_offset"] is None
@@ -423,10 +424,10 @@ class TestConfigKnob:
         assert resolve_decisions_page_limit(None) == 50
 
     def test_env_var_changes_mcp_tool_default_limit(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pytest.importorskip("fastmcp")
-        server, raw, wiki = _make_server(tmp_path)
+        server, raw, wiki = _make_server(store, tmp_path)
         _write_bulk_pending_questions(wiki / "_pending_questions.md", 30)
         assert len(list_unanswered(wiki / "_pending_questions.md")) == 30
 

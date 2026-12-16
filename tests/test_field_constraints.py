@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from athenaeum.field_constraints import (
     BODY_PSEUDO_FIELD,
     FIELD_CONSTRAINT_LEDGER_NAME,
@@ -96,22 +98,37 @@ def _raw(content: str = "irrelevant", *, content_reader) -> RawFile:
 # ---------------------------------------------------------------------------
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
 class TestLoadFieldConstraintsEmptySchema:
     """AC2 counter-example that must fail: an absent/empty file must not
     manufacture a constraint out of nothing."""
 
     def test_absent_file_returns_empty(self, tmp_path: Path) -> None:
-        wiki_root = _wiki_root(tmp_path)
-        assert load_field_constraints(wiki_root) == ()
+        _wiki_root(tmp_path)
+        assert load_field_constraints(_store(tmp_path)) == ()
 
     def test_absent_schema_dir_returns_empty(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki-not-yet-created"
-        assert load_field_constraints(wiki_root) == ()
+        assert load_field_constraints(_store(tmp_path)) == ()
 
     def test_present_but_header_only_file_returns_empty(self, tmp_path: Path) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(wiki_root, "")
-        assert load_field_constraints(wiki_root) == ()
+        assert load_field_constraints(_store(tmp_path)) == ()
 
 
 class TestLoadFieldConstraintsPopulated:
@@ -122,7 +139,7 @@ class TestLoadFieldConstraintsPopulated:
     def test_forbidden_row_parses(self, tmp_path: Path) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(wiki_root, "| company | emails | forbidden | |\n")
-        constraints = load_field_constraints(wiki_root)
+        constraints = load_field_constraints(_store(tmp_path))
         assert constraints == (
             FieldConstraint(entity_type="company", field="emails", rule="forbidden"),
         )
@@ -135,7 +152,7 @@ class TestLoadFieldConstraintsPopulated:
         _write_field_constraints(
             wiki_root, "| project | budget_usd | forbidden | |\n"
         )
-        constraints = load_field_constraints(wiki_root)
+        constraints = load_field_constraints(_store(tmp_path))
         assert constraints == (
             FieldConstraint(entity_type="project", field="budget_usd", rule="forbidden"),
         )
@@ -149,7 +166,7 @@ class TestLoadFieldConstraintsPopulated:
             "| company | emails | allow-pattern | ^(info\\|sales)@ |\n"
             "| person | ssn | deny-pattern | ^\\d{3}-\\d{2}-\\d{4}$ |\n",
         )
-        constraints = load_field_constraints(wiki_root)
+        constraints = load_field_constraints(_store(tmp_path))
         by_field = {c.field: c for c in constraints}
         assert by_field["emails"].rule == "allow-pattern"
         assert by_field["emails"].pattern == "^(info|sales)@"
@@ -158,17 +175,17 @@ class TestLoadFieldConstraintsPopulated:
     def test_unknown_rule_row_skipped_not_enforced(self, tmp_path: Path) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(wiki_root, "| company | emails | delete-silently | |\n")
-        assert load_field_constraints(wiki_root) == ()
+        assert load_field_constraints(_store(tmp_path)) == ()
 
     def test_pattern_rule_missing_pattern_column_skipped(self, tmp_path: Path) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(wiki_root, "| company | emails | allow-pattern | |\n")
-        assert load_field_constraints(wiki_root) == ()
+        assert load_field_constraints(_store(tmp_path)) == ()
 
     def test_invalid_regex_skipped(self, tmp_path: Path) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(wiki_root, "| company | emails | allow-pattern | ( |\n")
-        assert load_field_constraints(wiki_root) == ()
+        assert load_field_constraints(_store(tmp_path)) == ()
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +364,7 @@ class TestGuardEntityFieldConstraintsEmptySchema:
             "---\nuid: u1\ntype: company\nname: Acme\nemails: [bob@example.com]\n---\n\nBody.\n"
         )
         admitted, violations = guard_entity_field_constraints(
-            wiki_root, "acme.md", rendered, meta
+            _store(tmp_path), "acme.md", rendered, meta
         )
         assert admitted is True
         assert violations == ()
@@ -365,7 +382,7 @@ class TestGuardEntityFieldConstraintsPopulatedSchema:
             "---\nuid: u1\ntype: company\nname: Acme\nemails: [bob@example.com]\n---\n\nBody.\n"
         )
         admitted, violations = guard_entity_field_constraints(
-            wiki_root, "acme.md", rendered, meta, source="test"
+            _store(tmp_path), "acme.md", rendered, meta, source="test"
         )
         assert admitted is False
         assert len(violations) == 1
@@ -387,7 +404,7 @@ class TestGuardEntityFieldConstraintsPopulatedSchema:
         meta = {"uid": "u1", "type": "company", "name": "Initech"}
         rendered = "---\nuid: u1\ntype: company\nname: Initech\n---\n\nBody.\n"
         admitted, violations = guard_entity_field_constraints(
-            wiki_root, "initech.md", rendered, meta
+            _store(tmp_path), "initech.md", rendered, meta
         )
         assert admitted is True
         assert violations == ()
@@ -406,7 +423,7 @@ class TestGuardEntityFieldConstraintsPopulatedSchema:
             "Contact Bob at bob@example.com for details.\n"
         )
         admitted, violations = guard_entity_field_constraints(
-            wiki_root, "acme.md", rendered, meta, source="tier3-create"
+            _store(tmp_path), "acme.md", rendered, meta, source="tier3-create"
         )
         assert admitted is False
         assert len(violations) == 1
@@ -443,7 +460,7 @@ class TestWritePathIntegrationEmptySchema:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=wiki_root,
+            store=_store(tmp_path),
             index=index,
             config=None,
         )
@@ -476,7 +493,7 @@ class TestWritePathIntegrationEmptySchema:
             pending_updates=[(existing, new_content)],
             updated_uids=["abc12345"],
             escalations=[],
-            wiki_root=wiki_root,
+            store=_store(tmp_path),
             index=index,
             config=None,
         )
@@ -515,7 +532,7 @@ class TestWritePathIntegrationPopulatedSchema:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=wiki_root,
+            store=_store(tmp_path),
             index=index,
             config=None,
         )
@@ -558,7 +575,7 @@ class TestWritePathIntegrationPopulatedSchema:
             pending_updates=[(existing, new_content)],
             updated_uids=["abc12345"],
             escalations=[],
-            wiki_root=wiki_root,
+            store=_store(tmp_path),
             index=index,
             config=None,
         )
@@ -593,7 +610,7 @@ class TestWritePathIntegrationPopulatedSchema:
             "budget_usd": 500000,
         }
         admitted, violations = guard_entity_field_constraints(
-            wiki_root, "def45678-q4-launch.md", rendered, meta, source="tier3-create"
+            _store(tmp_path), "def45678-q4-launch.md", rendered, meta, source="tier3-create"
         )
         assert admitted is False
         assert len(violations) == 1

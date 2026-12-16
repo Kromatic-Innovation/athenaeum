@@ -24,6 +24,7 @@ directory literals), and no fixture page cites a real GitHub issue number.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -40,6 +41,9 @@ from athenaeum.page_relations import (
     resolve_page_meta_by_uid,
     set_relation,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 
 def _page(
@@ -92,25 +96,29 @@ def _write(wiki: Path, uid: str, name: str, **kwargs) -> Path:
 class TestSetRelationShape:
     """AC1: the on-disk shape after a successful set_relation."""
 
-    def test_child_gets_top_level_parent_key(self, wiki: Path) -> None:
+    def test_child_gets_top_level_parent_key(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "parent01", "Acme Corp")
         child_path = _write(wiki, "child001", "Client Counts")
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         meta, _ = parse_frontmatter(child_path.read_text(encoding="utf-8"))
         assert meta["parent"] == "parent01"
 
-    def test_parent_gets_one_related_row_shaped_uid_role_via(self, wiki: Path) -> None:
+    def test_parent_gets_one_related_row_shaped_uid_role_via(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         parent_path = _write(wiki, "parent01", "Acme Corp")
         _write(wiki, "child001", "Client Counts")
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="attach")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="attach")
 
         meta, _ = parse_frontmatter(parent_path.read_text(encoding="utf-8"))
         assert meta["related"] == [{"uid": "child001", "role": "child", "via": "attach"}]
 
-    def test_second_child_does_not_duplicate_the_first_childs_row(self, wiki: Path) -> None:
+    def test_second_child_does_not_duplicate_the_first_childs_row(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         """Found while adding a regression test for a reviewed finding:
         attaching a SECOND child to an already-populated parent used to
         leave TWO rows for the first child (one surviving from the prior
@@ -122,8 +130,8 @@ class TestSetRelationShape:
         _write(wiki, "child001", "First Child")
         _write(wiki, "child002", "Second Child")
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
-        set_relation(wiki, child_uid="child002", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child002", parent_uid="parent01", via="manual")
 
         meta, _ = parse_frontmatter(parent_path.read_text(encoding="utf-8"))
         assert meta["related"] == [
@@ -136,7 +144,7 @@ class TestAtomicity:
     """AC2: one writer, one remover, each all-or-nothing across both pages."""
 
     def test_failure_after_first_write_leaves_both_pages_unchanged(
-        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         parent_path = _write(wiki, "parent01", "Acme Corp")
         child_path = _write(wiki, "child001", "Client Counts")
@@ -157,17 +165,17 @@ class TestAtomicity:
         monkeypatch.setattr(pr_mod, "_write_text", _flaky)
 
         with pytest.raises(RuntimeError, match="injected failure"):
-            set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+            set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         assert parent_path.read_text(encoding="utf-8") == original_parent
         assert child_path.read_text(encoding="utf-8") == original_child
 
-    def test_remove_relation_round_trips(self, wiki: Path) -> None:
+    def test_remove_relation_round_trips(self, wiki: Path, store: StorageFacade) -> None:
         parent_path = _write(wiki, "parent01", "Acme Corp")
         child_path = _write(wiki, "child001", "Client Counts")
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
-        remove_relation(wiki, child_uid="child001")
+        remove_relation(store, child_uid="child001")
 
         child_meta, _ = parse_frontmatter(child_path.read_text(encoding="utf-8"))
         parent_meta, _ = parse_frontmatter(parent_path.read_text(encoding="utf-8"))
@@ -175,11 +183,11 @@ class TestAtomicity:
         assert not parent_meta.get("related")
 
     def test_remove_relation_failure_after_first_write_leaves_both_unchanged(
-        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         parent_path = _write(wiki, "parent01", "Acme Corp")
         child_path = _write(wiki, "child001", "Client Counts")
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
         original_parent = parent_path.read_text(encoding="utf-8")
         original_child = child_path.read_text(encoding="utf-8")
 
@@ -197,7 +205,7 @@ class TestAtomicity:
         monkeypatch.setattr(pr_mod, "_write_text", _flaky)
 
         with pytest.raises(RuntimeError, match="injected failure"):
-            remove_relation(wiki, child_uid="child001")
+            remove_relation(store, child_uid="child001")
 
         assert parent_path.read_text(encoding="utf-8") == original_parent
         assert child_path.read_text(encoding="utf-8") == original_child
@@ -206,51 +214,53 @@ class TestAtomicity:
 class TestRefusals:
     """AC3: one test per named refusal -- no write in any case."""
 
-    def test_refuses_second_different_parent(self, wiki: Path) -> None:
+    def test_refuses_second_different_parent(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "parentA1", "Parent A")
         parent_b = _write(wiki, "parentB1", "Parent B")
         child_path = _write(wiki, "child001", "Child")
-        set_relation(wiki, child_uid="child001", parent_uid="parentA1", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parentA1", via="manual")
         before_child = child_path.read_text(encoding="utf-8")
         before_parent_b = parent_b.read_text(encoding="utf-8")
 
         with pytest.raises(RelationError, match="already has a parent"):
-            set_relation(wiki, child_uid="child001", parent_uid="parentB1", via="manual")
+            set_relation(store, child_uid="child001", parent_uid="parentB1", via="manual")
 
         assert child_path.read_text(encoding="utf-8") == before_child
         assert parent_b.read_text(encoding="utf-8") == before_parent_b
 
-    def test_same_relation_twice_is_not_a_second_parent_refusal(self, wiki: Path) -> None:
+    def test_same_relation_twice_is_not_a_second_parent_refusal(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         _write(wiki, "parent01", "Parent")
         _write(wiki, "child001", "Child")
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
         # Re-affirming the SAME (child, parent, via) must succeed, not refuse.
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
-    def test_refuses_self_parent_cycle(self, wiki: Path) -> None:
+    def test_refuses_self_parent_cycle(self, wiki: Path, store: StorageFacade) -> None:
         page_path = _write(wiki, "selfy001", "Selfy")
         before = page_path.read_text(encoding="utf-8")
 
         with pytest.raises(RelationError, match="cycle"):
-            set_relation(wiki, child_uid="selfy001", parent_uid="selfy001", via="manual")
+            set_relation(store, child_uid="selfy001", parent_uid="selfy001", via="manual")
 
         assert page_path.read_text(encoding="utf-8") == before
 
-    def test_refuses_third_nesting_level(self, wiki: Path) -> None:
+    def test_refuses_third_nesting_level(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "grandpa1", "Grandparent")
         parent_path = _write(wiki, "parent01", "Parent")
-        set_relation(wiki, child_uid="parent01", parent_uid="grandpa1", via="manual")
+        set_relation(store, child_uid="parent01", parent_uid="grandpa1", via="manual")
         new_leaf = _write(wiki, "leaf0001", "Leaf")
         before_parent = parent_path.read_text(encoding="utf-8")
         before_leaf = new_leaf.read_text(encoding="utf-8")
 
         with pytest.raises(RelationError, match="third nesting level"):
-            set_relation(wiki, child_uid="leaf0001", parent_uid="parent01", via="manual")
+            set_relation(store, child_uid="leaf0001", parent_uid="parent01", via="manual")
 
         assert parent_path.read_text(encoding="utf-8") == before_parent
         assert new_leaf.read_text(encoding="utf-8") == before_leaf
 
-    def test_refuses_inactive_tombstoned_parent(self, wiki: Path) -> None:
+    def test_refuses_inactive_tombstoned_parent(self, wiki: Path, store: StorageFacade) -> None:
         # Real tombstone shape per models.is_tombstone/stamp_tombstone:
         # status: folded (+ folded_into, informational only for this check).
         parent_path = _write(
@@ -264,18 +274,18 @@ class TestRefusals:
         before_parent = parent_path.read_text(encoding="utf-8")
 
         with pytest.raises(RelationError, match="inactive"):
-            set_relation(wiki, child_uid="child001", parent_uid="deadpar1", via="manual")
+            set_relation(store, child_uid="child001", parent_uid="deadpar1", via="manual")
 
         assert child_path.read_text(encoding="utf-8") == before_child
         assert parent_path.read_text(encoding="utf-8") == before_parent
 
-    def test_refuses_retired_parent(self, wiki: Path) -> None:
+    def test_refuses_retired_parent(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "retpar01", "Retired Parent", extra_meta={"retired": "true"})
         child_path = _write(wiki, "child001", "Child")
         before = child_path.read_text(encoding="utf-8")
 
         with pytest.raises(RelationError, match="inactive"):
-            set_relation(wiki, child_uid="child001", parent_uid="retpar01", via="manual")
+            set_relation(store, child_uid="child001", parent_uid="retpar01", via="manual")
 
         assert child_path.read_text(encoding="utf-8") == before
 
@@ -313,7 +323,9 @@ class TestLegacyReadCompat:
         assert "split-into" in (wiki / "hub00001-hub-page.md").read_text(encoding="utf-8")
         assert "split-from" in (wiki / "leaf00001-leaf-page.md").read_text(encoding="utf-8")
 
-    def test_detaching_a_legacy_pair_clears_both_sides(self, wiki: Path) -> None:
+    def test_detaching_a_legacy_pair_clears_both_sides(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         """Review finding (issue athenaeum#2535): a prior version of
         remove_relation only popped the new-shape top-level ``parent:``
         key, never the legacy ``split-from`` row -- so detaching a
@@ -333,7 +345,7 @@ class TestLegacyReadCompat:
             related=[{"uid": "hub00002", "role": "split-from"}],
         )
 
-        remove_relation(wiki, child_uid="leaf00002")
+        remove_relation(store, child_uid="leaf00002")
 
         hub_meta, _ = parse_frontmatter(hub_path.read_text(encoding="utf-8"))
         leaf_meta, _ = parse_frontmatter(leaf_path.read_text(encoding="utf-8"))
@@ -343,14 +355,16 @@ class TestLegacyReadCompat:
         assert "parent" not in leaf_meta
         leaf_rel = read_relations(leaf_meta)
         assert leaf_rel.parent is None
-        assert count_one_sided_relations(wiki) == 0
+        assert count_one_sided_relations(store) == 0
 
 
 class TestIdempotentRendering:
     """AC5: a second write of the same relation is a byte-for-byte no-op;
     an attached page's body is otherwise unchanged."""
 
-    def test_second_identical_write_is_byte_for_byte_noop(self, wiki: Path) -> None:
+    def test_second_identical_write_is_byte_for_byte_noop(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         parent_path = _write(
             wiki, "parent01", "Acme Corp", body="Some pre-existing hub content.\n"
         )
@@ -362,16 +376,16 @@ class TestIdempotentRendering:
             body="The actual client-count figures go here.\n",
         )
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
         after_first_parent = parent_path.read_text(encoding="utf-8")
         after_first_child = child_path.read_text(encoding="utf-8")
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         assert parent_path.read_text(encoding="utf-8") == after_first_parent
         assert child_path.read_text(encoding="utf-8") == after_first_child
 
-    def test_attached_body_otherwise_unchanged(self, wiki: Path) -> None:
+    def test_attached_body_otherwise_unchanged(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "parent01", "Acme Corp", body="Hub prose, paragraph one.\n")
         child_path = _write(
             wiki,
@@ -380,13 +394,13 @@ class TestIdempotentRendering:
             body="Untouched prose that must survive verbatim.\n",
         )
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="attach")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="attach")
 
         _, new_body = parse_frontmatter(child_path.read_text(encoding="utf-8"))
         assert "Untouched prose that must survive verbatim." in new_body
 
     def test_parent_body_gets_sub_pages_section_with_wikilink_and_description(
-        self, wiki: Path
+        self, wiki: Path, store: StorageFacade
     ) -> None:
         parent_path = _write(wiki, "parent01", "Acme Corp")
         _write(
@@ -396,7 +410,7 @@ class TestIdempotentRendering:
             description="How many clients Acme has.",
         )
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         _, parent_body = parse_frontmatter(parent_path.read_text(encoding="utf-8"))
         assert "## Sub-pages" in parent_body
@@ -404,7 +418,7 @@ class TestIdempotentRendering:
         assert "How many clients Acme has." in parent_body
 
     def test_backslash_in_child_description_renders_exactly_and_is_idempotent(
-        self, wiki: Path
+        self, wiki: Path, store: StorageFacade
     ) -> None:
         """Review finding (issue athenaeum#2535): ``apply_sub_pages_section``
         used to replace the existing block with ``_SUBPAGES_BLOCK_RE.sub(block,
@@ -416,7 +430,7 @@ class TestIdempotentRendering:
         replacement) must splice the text in verbatim."""
         parent_path = _write(wiki, "parent01", "Acme Corp")
         _write(wiki, "child001", "First Child", description="Plain, no backslashes.")
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         # This second attach forces apply_sub_pages_section down the
         # REPLACE path (an existing block is already present from the
@@ -428,7 +442,7 @@ class TestIdempotentRendering:
             "Second Child",
             description=r"Counts stored at C:\1Users\2Data",
         )
-        set_relation(wiki, child_uid="child002", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child002", parent_uid="parent01", via="manual")
 
         _, parent_body = parse_frontmatter(parent_path.read_text(encoding="utf-8"))
         assert r"Counts stored at C:\1Users\2Data" in parent_body
@@ -438,14 +452,14 @@ class TestIdempotentRendering:
         after_first_write = parent_path.read_text(encoding="utf-8")
         # Re-affirming the same relation must still be a byte-for-byte
         # no-op even with the backslash-bearing description in play.
-        set_relation(wiki, child_uid="child002", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child002", parent_uid="parent01", via="manual")
         assert parent_path.read_text(encoding="utf-8") == after_first_write
 
-    def test_child_body_gets_first_line_breadcrumb(self, wiki: Path) -> None:
+    def test_child_body_gets_first_line_breadcrumb(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "parent01", "Acme Corp")
         child_path = _write(wiki, "child001", "Client Counts")
 
-        set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
         _, child_body = parse_frontmatter(child_path.read_text(encoding="utf-8"))
         first_line = child_body.splitlines()[0]
@@ -455,7 +469,9 @@ class TestIdempotentRendering:
 class TestCountOneSidedRelations:
     """AC7: count only, no further diagnosis."""
 
-    def test_one_sided_and_complete_pair_counts_exactly_one(self, wiki: Path) -> None:
+    def test_one_sided_and_complete_pair_counts_exactly_one(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         # Complete pair: both directions agree.
         _write(
             wiki,
@@ -469,10 +485,10 @@ class TestCountOneSidedRelations:
         _write(wiki, "parent02", "Lonely Parent")
         _write(wiki, "child002", "Orphaned Child", parent="parent02")
 
-        assert count_one_sided_relations(wiki) == 1
+        assert count_one_sided_relations(store) == 1
 
-    def test_zero_when_corpus_empty(self, wiki: Path) -> None:
-        assert count_one_sided_relations(wiki) == 0
+    def test_zero_when_corpus_empty(self, wiki: Path, store: StorageFacade) -> None:
+        assert count_one_sided_relations(store) == 0
 
 
 class TestFrontmatterValidation:
@@ -497,32 +513,38 @@ class TestResolvePageMetaByUid:
     the recall relation-line renderer and the per-turn hook's parent-name
     resolver."""
 
-    def test_exact_stem_match(self, wiki: Path) -> None:
+    def test_exact_stem_match(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "parent01", "Acme Corp")
-        meta = resolve_page_meta_by_uid(wiki, "parent01")
+        meta = resolve_page_meta_by_uid(store, "parent01")
         assert meta is not None
         assert meta["name"] == "Acme Corp"
 
-    def test_prefix_slug_match_verified_by_own_uid(self, wiki: Path) -> None:
+    def test_prefix_slug_match_verified_by_own_uid(self, wiki: Path, store: StorageFacade) -> None:
         _write(wiki, "c1d2", "Carol Vance")
-        meta = resolve_page_meta_by_uid(wiki, "c1d2")
+        meta = resolve_page_meta_by_uid(store, "c1d2")
         assert meta is not None
         assert meta["name"] == "Carol Vance"
 
-    def test_prefix_candidate_with_a_different_uid_is_rejected(self, wiki: Path) -> None:
+    def test_prefix_candidate_with_a_different_uid_is_rejected(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         # "person-dara" prefixes "person-dara-holt.md", a DIFFERENT entity
         # (uid person-dara-holt) -- the page's own uid settles it.
         _write(wiki, "person-dara-holt", "Dara Holt")
-        assert resolve_page_meta_by_uid(wiki, "person-dara") is None
+        assert resolve_page_meta_by_uid(store, "person-dara") is None
 
-    def test_unresolvable_uid_returns_none(self, wiki: Path) -> None:
-        assert resolve_page_meta_by_uid(wiki, "no-such-uid") is None
+    def test_unresolvable_uid_returns_none(self, wiki: Path, store: StorageFacade) -> None:
+        assert resolve_page_meta_by_uid(store, "no-such-uid") is None
 
-    def test_empty_uid_returns_none(self, wiki: Path) -> None:
-        assert resolve_page_meta_by_uid(wiki, "") is None
+    def test_empty_uid_returns_none(self, wiki: Path, store: StorageFacade) -> None:
+        assert resolve_page_meta_by_uid(store, "") is None
 
-    def test_non_directory_wiki_root_returns_none(self, tmp_path: Path) -> None:
-        assert resolve_page_meta_by_uid(tmp_path / "does-not-exist", "parent01") is None
+    def test_non_directory_wiki_root_returns_none(self, store: StorageFacade) -> None:
+        # No wiki/ under the store's root (athenaeum#3919: the store, not a missing path).
+        assert resolve_page_meta_by_uid(store, "parent01") is None
+        # A directory that does not exist either (outside the fixture store's root).
+        gone = store.directory().parent / f"{store.directory().name}-does-not-exist"
+        assert resolve_page_meta_by_uid(gone, "parent01") is None
 
 
 class TestIsHiddenSplitChild:
