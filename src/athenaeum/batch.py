@@ -362,10 +362,10 @@ def _root_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
     """
     parent = Path(wiki_dir).parent
     if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        root = res.store.directory()
+        probe = storage.local.probe
         if (
-            root.resolve() == parent.resolve()
-            and res.store.directory("wiki").resolve() == Path(wiki_dir).resolve()
+            probe(res.store.directory()).resolved == probe(parent).resolved
+            and probe(res.store.directory("wiki")).resolved == probe(wiki_dir).resolved
         ):
             return res.store
     return parent
