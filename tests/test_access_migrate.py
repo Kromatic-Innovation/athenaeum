@@ -1344,3 +1344,133 @@ def test_an_existing_location_named_main_is_refused(tmp_path: Path) -> None:
     root, config = _surface_root(tmp_path, {"main": all_true})
     with pytest.raises(MigrationRefused, match="'main' already exists"):
         plan_migration(config, root)
+
+
+# -- a vault holding classes with different read audiences (athenaeum#4013) ----------------
+
+_NOT_CORPUS = {"embedded": False, "recallable": False, "merge_eligible": False}
+
+
+def _vault_classes_root(
+    tmp_path: Path,
+    policies: dict[str, dict[str, Any]],
+    *,
+    pinned: bool = True,
+    tagged: bool = False,
+) -> tuple[Path, dict[str, Any]]:
+    """Every class in *policies* routes to the one out-of-corpus location ``vault``."""
+    root = tmp_path / "kb"
+    _page(root, "one.md", **({"audience": ["ops"]} if tagged else {}))
+    _page(root, "two.md")
+    doc: dict[str, Any] = {
+        "sensitivity": {
+            "classes": {
+                name: {"recognizers": [], "read_policy": rp} for name, rp in policies.items()
+            }
+        },
+        "storage": {
+            "adapters": {
+                "vault": {
+                    "backing_store": "markdown",
+                    "surface_root": "vault",
+                    "corpus_policy": _NOT_CORPUS,
+                    "sensitive": True,
+                }
+            },
+            "routes": [{"sensitivity_class": name, "to": ["vault"]} for name in policies],
+        },
+    }
+    # an allow-listed identity, so an unpinned plan is a real plan, not "nothing to do"
+    _principals(root)
+    doc["serve"] = {"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}}
+    if pinned:
+        doc["serve"]["audience"] = ["ops"]
+    config = _config(root, **doc)
+    from athenaeum.sensitivity import available_classes
+    from athenaeum.storage import route_for_sensitivity_class
+
+    for name in policies:  # the refusal below is not vacuous: each class resolves to the vault
+        assert available_classes(config)[name].read_policy is not None
+        decision = route_for_sensitivity_class(name, config)
+        assert decision is not None and decision.targets == ("vault",)
+    return root, config
+
+
+_OPS = {"access": "confidential", "audience": ["ops"]}
+_FINANCE = {"access": "confidential", "audience": ["finance"]}
+
+
+def test_a_vault_mixing_classes_with_different_audiences_is_refused(tmp_path: Path) -> None:
+    root, config = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
+    with pytest.raises(MigrationRefused) as err:
+        plan_migration(config, root)
+    message = str(err.value)
+    assert "'vault'" in message and "ops-notes" in message and "budget" in message
+    assert "separate vault locations" in message
+
+
+def test_a_vault_whose_classes_share_an_audience_is_not_refused(tmp_path: Path) -> None:
+    root, config = _vault_classes_root(
+        tmp_path, {"ops-notes": _OPS, "ops-tickets": {"access": "personal", "audience": ["OPS"]}}
+    )
+    assert plan_migration(config, root).audience_using is True
+
+
+def test_a_vault_mixing_an_open_class_with_an_audience_class_is_refused(tmp_path: Path) -> None:
+    root, config = _vault_classes_root(
+        tmp_path, {"public-notes": {"access": "open"}, "budget": _FINANCE}
+    )
+    with pytest.raises(MigrationRefused, match="public-notes \\(open\\)"):
+        plan_migration(config, root)
+
+
+def test_a_mixed_vault_is_not_refused_when_no_pin_or_audience_tags_exist(tmp_path: Path) -> None:
+    root, config = _vault_classes_root(
+        tmp_path, {"ops-notes": _OPS, "budget": _FINANCE}, pinned=False
+    )
+    plan = plan_migration(config, root)
+    assert plan.audience_using is False and not plan.nothing_to_do
+    assert plan.check.ok
+
+
+def test_a_mixed_vault_is_refused_when_pages_carry_audience_tags(tmp_path: Path) -> None:
+    root, config = _vault_classes_root(
+        tmp_path, {"ops-notes": _OPS, "budget": _FINANCE}, pinned=False, tagged=True
+    )
+    with pytest.raises(MigrationRefused, match="budget"):
+        plan_migration(config, root)
+
+
+def test_the_cli_prints_the_vault_refusal_and_exits_non_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
+    assert main(["access", "migrate", "--path", str(root)]) != 0
+    captured = capsys.readouterr()
+    assert "budget" in captured.out + captured.err
+
+
+def test_an_invalid_class_storage_rule_refuses_rather_than_skipping_the_check(
+    tmp_path: Path,
+) -> None:
+    root, config = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
+    config["storage"]["routes"].append({"sensitivity_class": "budget", "to": ["nowhere"]})
+    with pytest.raises(MigrationRefused, match="'budget' has an invalid storage rule"):
+        plan_migration(config, root)
+
+
+def test_a_vault_mixing_a_class_with_no_read_policy_and_an_audience_class_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The built-in ``pii`` class has no read policy, so every caller read its values
+    # before; sharing a vault with an audience class would widen that class's read.
+    root, config = _vault_classes_root(tmp_path, {"budget": _FINANCE})
+    config["storage"]["routes"].append({"sensitivity_class": "pii", "to": ["vault"]})
+    from athenaeum.sensitivity import available_classes
+    from athenaeum.storage import route_for_sensitivity_class
+
+    assert available_classes(config)["pii"].read_policy is None
+    decision = route_for_sensitivity_class("pii", config)
+    assert decision is not None and decision.targets == ("vault",)
+    with pytest.raises(MigrationRefused, match="pii \\(no read policy"):
+        plan_migration(config, root)
