@@ -83,11 +83,19 @@ def _fake_llm(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return client
 
 
+def _store(root: Path) -> Any:
+    """The open store over the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root)
+
+
 def _ingest(root: Path, tmp_path: Path, *targets: str, **kw: Any) -> lib.IngestResult:
+    store = _store(root)
     return ingest(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        store,
+        store,
+        store,
         cache_dir=tmp_path / "cache",
         raw_targets=list(targets),
         **kw,
@@ -225,7 +233,7 @@ class TestPathResolution:
     def test_path_outside_raw_root_is_refused(self, tmp_path: Path, bad: str) -> None:
         root = _seed(tmp_path)
         with pytest.raises(RawTargetError, match="outside the raw root|after a glob"):
-            resolve_raw_targets(root / "raw", [bad])
+            resolve_raw_targets(_store(root), [bad])
 
     def test_cli_refuses_with_error_and_nonzero_exit_and_compiles_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -260,14 +268,14 @@ class TestPathResolution:
         outside.write_text("x")
         (root / "raw" / "sessions" / "link.md").symlink_to(outside)
         with pytest.raises(RawTargetError):
-            resolve_raw_targets(root / "raw", ["sessions/link.md"])
+            resolve_raw_targets(_store(root), ["sessions/link.md"])
 
     def test_literal_filename_with_glob_characters_names_itself(self, tmp_path: Path) -> None:
         # Seer review on PR athenaeum#3311: `[1]` is a glob class, not part of the name.
         root = _seed(tmp_path)
         odd = root / "raw" / "sessions" / "notes[1].md"
         odd.write_text("x")
-        files, unmatched = resolve_raw_targets(root / "raw", ["sessions/notes[1].md"])
+        files, unmatched = resolve_raw_targets(_store(root), ["sessions/notes[1].md"])
         assert files == [odd.resolve()]
         assert unmatched == []
 
@@ -278,7 +286,7 @@ class TestPathResolution:
         alias = tmp_path / "alias"
         alias.symlink_to(root)
         files, unmatched = resolve_raw_targets(
-            root / "raw", [str(alias / "raw" / "sessions" / a.name)]
+            _store(root), [str(alias / "raw" / "sessions" / a.name)]
         )
         assert files == [a.resolve()]
         assert unmatched == []
@@ -288,7 +296,7 @@ class TestPathResolution:
         a = _tier0(root, "p-0001", "Alice Zhang", "20240410T120000Z")
         b = _tier0(root, "p-0002", "Bob Arlen", "20240411T120000Z")
         files, unmatched = resolve_raw_targets(
-            root / "raw", [f"sessions/{a.name}", "sessions/2024041*", "nope/*.md"]
+            _store(root), [f"sessions/{a.name}", "sessions/2024041*", "nope/*.md"]
         )
         assert files == sorted([a.resolve(), b.resolve()])
         assert unmatched == ["nope/*.md"]
@@ -430,7 +438,7 @@ class TestPerFileOutcomes:
             reader=content_reader,
         )
         lib._write_stuck_ledger(
-            root / "wiki",
+            _store(root),
             {
                 raw.ref: {
                     "hash": lib._stuck_content_hash(raw),
@@ -622,10 +630,11 @@ class TestPhaseGating:
         root = _seed(tmp_path)
         _tier0(root, "p-0001", "Alice Zhang", "20240410T120000Z")
         calls = _spy_phases(monkeypatch, _SKIPPED)
+        store = _store(root)
         ingest(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            store,
+            store,
+            store,
             cache_dir=tmp_path / "cache",
             max_api_calls=50,
         )
@@ -664,10 +673,11 @@ class TestPhaseGating:
         _tier0(root, "p-0001", "Alice Zhang", "20240410T120000Z")
         calls = _spy_phases(monkeypatch, ["_run_wiki_dedup_phase", "_run_page_recompile_phase"])
         stats: dict[str, Any] = {}
+        store = _store(root)
         rc = lib.run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            store,
+            store,
+            store,
             max_api_calls=50,
             out_run_stats=stats,
         )
@@ -689,7 +699,7 @@ class TestIndexRefresh:
         root = _seed(tmp_path)
         a = _tier0(root, "p-0001", "Zanzibar Quimby", "20240410T120000Z")
         cache = tmp_path / "cache"
-        lib.reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+        lib.reindex(_store(root), cache_dir=cache, backend="fts5")
 
         def recall() -> str:
             return recall_search(
