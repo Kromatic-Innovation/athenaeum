@@ -496,6 +496,14 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
 
     cfg = load_config(target)
 
+    # athenaeum#3305: a removed access setting still set refuses the command.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(format_removed_access_refusal(removed_access), file=sys.stderr)
+        return 1
+
     # athenaeum#3170: refuse undeclared vault data before writing anything.
     from athenaeum.vault_declaration import refuse_if_undeclared
 

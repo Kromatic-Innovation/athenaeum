@@ -36,9 +36,24 @@ from athenaeum.config import resolve_owner_asserter
 from athenaeum.models import asserter_identity_key
 from athenaeum.storage import available_adapters
 from athenaeum.store_access import RIGHTS
-from athenaeum.store_rights import READER_ONLY, held_identity_rights
+from athenaeum.store_rights import READER_ONLY, _held_rights
 
 __all__ = ["can"]
+
+
+def held_identity_rights(
+    surface_root: Path,
+    identity: tuple[str, ...] | None,
+) -> tuple[frozenset[str] | None, bool]:
+    """``(rights, narrowed)`` held for *identity* on *surface_root*: resolved once.
+
+    ``rights`` is ``None`` when the surface has no declaration. ``narrowed`` is
+    true when the declaration is invalid, the directory cannot answer, or
+    resolution raised; ``rights`` is then :data:`~athenaeum.store_rights.READER_ONLY`.
+    The answer is held in the per-process table :mod:`athenaeum.store_rights`
+    keeps for the owner's rights, for any identity key.
+    """
+    return _held_rights(surface_root, identity)
 
 
 def can(

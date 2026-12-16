@@ -637,7 +637,6 @@ _YAML_PATH_DECLARED: dict[str, str | None] = {
     "resolve_dimensions": "dimensions",
     "resolve_embedding_model": "vector.embedding_model",
     "resolve_retention_pack_overrides": "erasure.retention_packs",
-    "resolve_authority_grant_implications": "librarian.authority_grant_implications",
 }
 
 

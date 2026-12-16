@@ -166,6 +166,7 @@ wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_migrate.py
+wb19-sync-federation,tests/test_access_one_decider.py
 wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
@@ -181,7 +182,6 @@ wa1-config,tests/test_address_entity_resolution_1126.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
 wb06-answers,tests/test_answers.py
-wa1-config,tests/test_asserter_authority.py
 wb25-ops-host,tests/test_attribution_567.py
 wa2-models,tests/test_attribution_context_checks.py
 wb27-cli-ledgers,tests/test_attribution_escalation.py
@@ -678,6 +678,7 @@ wb18-relevance-rules,tests/test_relevance_policy.py
 wb18-relevance-rules,tests/test_relevance_policy_edit.py
 wb09-retire-erasure,tests/test_relevance_removal_protection.py
 wa1-config,tests/test_remote_audit_log.py
+wa1-config,tests/test_removed_access_settings.py
 wa1-config,tests/test_removed_ingestion_gate_key.py
 wa1-config,tests/test_removed_routing_keys.py
 wb11-fold-repair,tests/test_repair.py
@@ -731,6 +732,7 @@ wa2-models,tests/test_screening.py
 wx-shared,tests/test_scripts_are_referenced.py
 wb16-search-index,tests/test_search.py
 wb05-mcp-memory,tests/test_security_posture_tool_parity.py
+wb06-answers,tests/test_self_declared_authority_removed.py
 wx-shared,tests/test_self_resolving.py
 wl1-wl3-librarian,tests/test_self_tuning_loop_master_gate.py
 wb05-mcp-memory,tests/test_sensitive_flag_rename.py
@@ -881,8 +883,6 @@ wb20-raise-witness,tests/test_witnessed_source_persist.py
 wx-shared,tests/test_write_build_sha.py
 wx-shared,tests/test_write_raw_intake.py
 wb06-answers,tests/test_writeback_members_involved.py
-wa1-config,tests/test_writer_identity_enforcement.py
-wb21-storage-ops,tests/test_writer_identity_inventory.py
-wb21-storage-ops,tests/test_writer_registry.py
+wb19-sync-federation,tests/test_writer_identity_inventory.py
 wb07-decisions-verdicts,tests/test_yesno.py
 wb07-decisions-verdicts,tests/test_yesno_worker.py

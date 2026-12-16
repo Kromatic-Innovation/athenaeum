@@ -81,7 +81,6 @@ if TYPE_CHECKING:
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.fingerprint import (
-    RESOLVED_BY_HUMAN_UNVERIFIED,
     _member_key_str,
     _pair_text_from_passages,
     extract_passages,
@@ -513,7 +512,7 @@ def mint_unique_block_id(
     reproducibly landing on the same id, and it never depends on the
     wall clock, which several existing golden/round-trip tests pin
     inputs specifically to keep ids reproducible (see
-    ``test_writer_identity_enforcement.py``'s ``athenaeum#2120`` comment,
+    ``test_self_declared_authority_removed.py``'s ``athenaeum#2120`` comment,
     pinning the header date for exactly this reason). Note this salt is
     captured ONCE, from *content* as it is at creation — the persisted
     ``**Id salt**:`` line is what `_make_id` reads back later, never a
@@ -2404,13 +2403,6 @@ def ingest_answers(
         )
         return 0
 
-    # athenaeum#2041: read ONCE per run. On, the ``resolved_by`` recorded below
-    # is "human-unverified" -- the answer arrives on the human channel but the
-    # speaker is unverified. Off (default): "human", byte-identical to before.
-    from athenaeum.config import resolve_writer_identity_enforced
-
-    writer_identity_enforced = resolve_writer_identity_enforced(cfg)
-
     # athenaeum#248: meter the LLM calls this run makes (the free-text proposer is the
     # only API call on the ingest-answers path). The accumulator is threaded
     # into _writeback_source; a one-line cost summary is emitted at the end of
@@ -2844,9 +2836,7 @@ def ingest_answers(
                 raw_root.parent,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
-                resolved_by=(
-                    RESOLVED_BY_HUMAN_UNVERIFIED if writer_identity_enforced else "human"
-                ),
+                resolved_by="human",
                 source_verdict_id=pq.id,
                 resolved_at=iso_ts,
                 side_a_norm=side_a_norm,

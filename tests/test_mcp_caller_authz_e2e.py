@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import identity_provider as ip
+from athenaeum.access.providers import request as ip
 from athenaeum.models import asserter_identity_key
 from athenaeum.request_context import Caller, acting_as, current_caller
 from athenaeum.serve_auth import verified_asserter

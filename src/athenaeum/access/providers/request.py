@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Turn the context of a request into a principal (issue athenaeum#3171).
 
-Layering: L3 (imports :mod:`athenaeum.config`, L2, :mod:`athenaeum.models`, L1,
-and :mod:`athenaeum.serve_auth`, L0).
+Layering: tier 3, access group (imports :mod:`athenaeum.config`, tier 2,
+:mod:`athenaeum.models`, tier 1, and :mod:`athenaeum.serve_auth`, tier 0, through
+the provider modules). Code outside the access package reaches the four public
+functions through the :mod:`athenaeum.access` facade (``access.startup_provider_name``,
+``access.get_identity_provider``, ``access.register_identity_provider``,
+``access.request_principal``).
 
 Design: ``docs/design/security-posture.md`` ("Identity providers").
 
@@ -55,8 +59,9 @@ __all__ = [
     "startup_provider_name",
 ]
 
-# Since athenaeum#3287 the registry, the built-ins and the selection rule live in
-# :mod:`athenaeum.access.providers`; this module keeps the names callers use.
+# The registry, the built-ins and the selection rule live in
+# :mod:`athenaeum.access.providers`; this module is the ``principal``-method view
+# of them that the network server uses.
 
 #: What a provider may look at (the registry's :class:`~athenaeum.access.providers.Evidence`).
 IdentityContext = Evidence

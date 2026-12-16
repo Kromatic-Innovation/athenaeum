@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from athenaeum import identity_provider as shim
 from athenaeum.access import providers as reg
 from athenaeum.access.conformance import ProviderConformanceTests
 from athenaeum.access.providers import Authenticated, Evidence
+from athenaeum.access.providers import request as shim
 from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
 from athenaeum.access.providers.oidc import OidcProvider
 from athenaeum.access.vocab import IdentityProof

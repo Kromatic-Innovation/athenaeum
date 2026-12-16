@@ -64,15 +64,21 @@ def test_never_expiring_keys_are_the_reader_visibility_ones() -> None:
         "storage.excluded_fields",
         "storage.excluded_read_mapping",
         "librarian.corrections.sensitive_fields",
+        "serve.audience",
+        "librarian.writer_identity_enforced",
+        "librarian.authority_grant_implications",
     }
 
 
-def test_the_four_stage_stopping_keys_are_classified_refusing() -> None:
+def test_the_stage_stopping_keys_are_classified_refusing() -> None:
     assert set(_REFUSING_REMOVED_CONFIG_KEYS) == {
         "librarian.corrections.sensitive_fields",
         "storage.excluded_fields",
         "storage.excluded_read_mapping",
         "serve.excluded_fields",
+        "serve.audience",
+        "librarian.writer_identity_enforced",
+        "librarian.authority_grant_implications",
     }
 
 

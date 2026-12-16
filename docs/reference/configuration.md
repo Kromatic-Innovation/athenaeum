@@ -935,37 +935,6 @@ approve verdicts is surfaced for a human to confirm or overturn. Env
 ``librarian.audit_sample_rate_t2_approvals`` > default ``0.075`` (7.5%,
 the midpoint of the settled 5-10% band). Clamped to ``[0.0, 1.0]``.
 
-### `resolve_authority_grant_implications`
-
-- **YAML path:** `librarian.authority_grant_implications`
-- **Environment variable:** —
-- **CLI flag:** —
-- **Default:** `{}`
-- **Precedence:** `athenaeum.yaml` > code default
-
-Resolve the grant-implication map used to order asserter authority.
-
-Authority here is a PARTIAL ORDER over the grants an asserter
-declares, never a chain of ranks. This map is what makes the order
-non-trivial: it declares which grants IMPLY which others, so that an
-asserter holding ``admin`` compares as strictly greater than one holding
-only ``reader`` without either having to enumerate the other's grants.
-
-```yaml
-librarian:
-  authority_grant_implications:
-    admin: [editor]
-    editor: [reader]
-```
-
-Yaml only -- an implication graph is not an emergency override and has no
-sane env-var encoding. Default ``{}``: with no declared implications the
-order degenerates to plain set inclusion over declared grants, which is
-still a correct partial order (just a flatter one). Non-string keys,
-non-list values, and non-string members are dropped defensively;
-`athenaeum.asserter_authority.grant_closure` is cycle-safe, so a
-malformed cyclic map cannot hang a run.
-
 ### `resolve_authority_manifest_path`
 
 - **YAML path:** `librarian.authority_manifest_path`
@@ -4333,8 +4302,7 @@ independent of (and the yardstick for) whatever strength a ledger line
 signed by it claims -- see `athenaeum.witness_attestation.
 AttestationIndex.verified_strength`.
 
-Yaml only -- a signing-key registry is not an emergency override, same
-reasoning as `resolve_authority_grant_implications` -- and
+Yaml only -- a signing-key registry is not an emergency override -- and
 strictly defensive, per-entry: a ``key_id`` that is not a non-empty
 string, a value that is not a mapping, a ``public_key`` that is
 missing / not a string / not valid base64 (leading/trailing whitespace
@@ -4421,41 +4389,6 @@ Precedence: ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` env
 unrecognized env strings log a warning and fall through to the next source, exactly like
 `resolve_witness_attestation_enabled`.
 
-### `resolve_writer_identity_enforced`
-
-- **YAML path:** `librarian.writer_identity_enforced`
-- **Environment variable:** `ATHENAEUM_WRITER_IDENTITY_ENFORCED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the writer-identity enforcement opt-in. DEFAULT OFF.
-
-**Off (the default)**: behaviour is byte-identical to before this flag
-existed. Auto-supersession still honours a memory's self-declared
-``asserter`` block and its grants list, and the ``ingest-answers``
-path still records ``resolved_by="human"`` for an escalation answer
-(the channel-implied label), which ``tier4_escalate`` then auto-applies
-to a re-surfaced fingerprint.
-
-**On**: self-declared identity grants no authority. the asserter grants
-count as "none declared" in `athenaeum.asserter_authority.compare_authority`;
-supersession's asserter comparisons answer ``"unknown"`` so route (a)
-never fires and route (c) finds no corroboration; and ``ingest-answers``
-records ``resolved_by="human-unverified"``, which ``tier4_escalate``
-does not auto-apply and which decays like ``"auto"``. Records already on
-disk as ``"human"`` keep their treatment. The ``correct_*`` transcript
-gate already derives authority and is the same in both states.
-
-Nothing here VERIFIES a writer; see ``docs/design/writer-identity.md``.
-
-Mirrors `resolve_transcript_receipts_enabled`'s shape exactly: env
-``ATHENAEUM_WRITER_IDENTITY_ENFORCED`` (``1``/``true``/``yes``/``on``,
-case-insensitive) > yaml ``librarian.writer_identity_enforced`` >
-default ``False``. No seed in ``_DEFAULTS``.
-Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
-source.
-
 ### `resolve_writer_registry_path`
 
 - **YAML path:** `librarian.writer_registry_path`
@@ -4466,7 +4399,7 @@ source.
 
 Resolve the writer registry path.
 
-The writer registry (`athenaeum.writer_registry`) LABELS named
+The writer registry (`athenaeum.access.load_writer_registry`) LABELS named
 writers; it does not verify them and never confers authority. Mirrors
 `resolve_authority_manifest_path`:
 
@@ -4675,8 +4608,7 @@ WITHOUT a code change.
 
 No env override: unlike a run-level budget knob, this is a structural
 corpus-layout fact an operator sets once (if ever), not a per-invocation
-dial — mirrors `resolve_authority_grant_implications`'s yaml-only
-posture for the same reason.
+dial — so it is yaml-only.
 
 ## `pii`
 
@@ -6691,6 +6623,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TOPIC_THINKING` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
-| `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py`, `src/athenaeum/writer_registry.py` |
+| `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config.py` |
+| `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WRITE_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/drain_advisor.py`, `src/athenaeum/librarian.py`, `src/athenaeum/tiers.py` |
 | `ATHENAEUM_ZERO_YIELD_ALERT_THRESHOLD` | `src/athenaeum/librarian.py`, `src/athenaeum/recovery_yield.py` |
