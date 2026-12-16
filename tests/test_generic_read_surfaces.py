@@ -30,6 +30,7 @@ import argparse
 import json
 import types
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -37,6 +38,9 @@ from athenaeum import pii
 from athenaeum._cli_shared import EXIT_INTERNAL_ERROR, EXIT_NOT_FOUND
 from athenaeum._cmd_query import cmd_entity, cmd_recall
 from athenaeum.mcp_server import entity_read
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -82,6 +86,17 @@ def _write_record(root: Path, filename: str, *, uid: str, fields: str) -> Path:
     return path
 
 
+def _store_for(root: Path, config: dict[str, object] = EXCLUDED_CONFIG) -> StorageFacade:
+    """A store over *root* with the corpus's routing config (athenaeum#3919).
+
+    Opened without being kept: the surface helpers below only ask it for the root and the
+    routing, and a CLI run in the same test that finds it sees the same ``athenaeum.yaml``.
+    """
+    from athenaeum import storage
+
+    return storage.open_facade(config, root, create=True)
+
+
 def _write_config(knowledge: Path) -> None:
     """Write the athenaeum.yaml the CLI commands load for themselves."""
     knowledge.mkdir(parents=True, exist_ok=True)
@@ -103,7 +118,7 @@ def corpus(tmp_path: Path) -> Path:
     _write_config(knowledge)
     _write_page(knowledge / "wiki", "alex", name="Alex Widget")
     _write_record(
-        pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+        pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
         "alex-contact.md",
         uid="alex",
         fields="emails:\n  - alex@example.org\n",
@@ -128,8 +143,7 @@ def _server(knowledge: Path, *, caller_audience: set[str] | None = None):
     raw = knowledge / "raw"
     raw.mkdir(parents=True, exist_ok=True)
     return create_server(
-        raw_root=raw,
-        wiki_root=knowledge / "wiki",
+        _store_for(knowledge),
         caller_audience=caller_audience,
         config=EXCLUDED_CONFIG,
     )
@@ -222,7 +236,7 @@ class TestMcpReadEntityTool:
         }
         _write_page(knowledge / "wiki", "acme", name="Acme Ltd", entity_type="vendor")
         _write_record(
-            pii.excluded_surface_root("vendor", knowledge, config),
+            pii.excluded_surface_root("vendor", _store_for(knowledge, config), config),
             "acme.md",
             uid="acme",
             fields="account_numbers:\n  - A-1\n",
@@ -230,7 +244,7 @@ class TestMcpReadEntityTool:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                _store_for(knowledge),
                 "acme",
                 page_class="vendor",
                 include_excluded=True,
@@ -245,7 +259,7 @@ class TestMcpReadEntityTool:
     ) -> None:
         """A restricted caller never receives a value from the tool."""
         generic = entity_read(
-            corpus,
+            _store_for(corpus),
             "alex",
             page_class="person",
             include_excluded=True,
@@ -264,7 +278,7 @@ class TestMcpReadEntityTool:
             knowledge / "wiki", "alex", name="Alex Widget", extra="access: open\n"
         )
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -272,7 +286,7 @@ class TestMcpReadEntityTool:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                _store_for(knowledge),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -301,7 +315,7 @@ class TestPersonRegistryFallback:
         _write_page(retired, "alex", name="Alex Widget", extra=extra)
         if with_record:
             _write_record(
-                pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+                pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
                 "alex-contact.md",
                 uid="alex",
                 fields="emails:\n  - alex@example.org\n",
@@ -314,7 +328,7 @@ class TestPersonRegistryFallback:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                _store_for(knowledge),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -333,14 +347,14 @@ class TestPersonRegistryFallback:
         unmigrated = tmp_path / "unmigrated"
         _write_page(unmigrated / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(unmigrated, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store_for(unmigrated), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
         )
         unmigrated_payload = json.loads(
             entity_read(
-                unmigrated,
+                _store_for(unmigrated),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -352,7 +366,7 @@ class TestPersonRegistryFallback:
         config = dict(EXCLUDED_CONFIG, person_registry={"root": str(retired)})
         migrated_payload = json.loads(
             entity_read(
-                migrated,
+                _store_for(migrated),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -382,7 +396,7 @@ class TestPersonRegistryFallback:
         config = dict(EXCLUDED_CONFIG, person_registry={"root": str(retired)})
 
         payload = json.loads(
-            entity_read(knowledge, "nobody", page_class="person", config=config)
+            entity_read(_store_for(knowledge), "nobody", page_class="person", config=config)
         )
 
         assert payload["ok"] is False
@@ -398,7 +412,7 @@ class TestPersonRegistryFallback:
         config = dict(EXCLUDED_CONFIG, person_registry={"root": str(retired)})
 
         generic = entity_read(
-            knowledge,
+            _store_for(knowledge),
             "alex",
             page_class="person",
             include_excluded=True,
@@ -418,7 +432,7 @@ class TestPersonRegistryFallback:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                _store_for(knowledge),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -458,7 +472,7 @@ class TestDateTypedFrontmatterCoercion:
         )
 
         payload = json.loads(
-            entity_read(knowledge, "alex", page_class="person", config=EXCLUDED_CONFIG)
+            entity_read(_store_for(knowledge), "alex", page_class="person", config=EXCLUDED_CONFIG)
         )
 
         assert payload["frontmatter"]["dob"] == "1990-01-01"
@@ -479,7 +493,7 @@ class TestDateTypedFrontmatterCoercion:
 
         payload = json.loads(
             entity_read(
-                corpus,
+                _store_for(corpus),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -543,7 +557,7 @@ class TestDateTypedFrontmatterCoercion:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=(
@@ -819,7 +833,7 @@ class TestCliRecallWithPii:
         )
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -885,7 +899,7 @@ class TestCliRecallWithPii:
     ) -> None:
         knowledge = tmp_path / "knowledge"
         _write_config(knowledge)
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store_for(knowledge), EXCLUDED_CONFIG)
         for uid in ("alex", "sam", "kim"):
             _write_page(knowledge / "wiki", uid, name=f"{uid.title()} Widget")
             _write_record(

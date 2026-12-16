@@ -109,7 +109,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
-from athenaeum.storage import AccessDenied, BackendKeyError, local
+from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
 #: Default TCP port. Arbitrary but fixed, purely a convenience default --
@@ -650,10 +650,12 @@ def enrich_payload(
     from :func:`shape_viewer_payload` so the ledger-shaping logic stays a pure
     function of the records and can be tested without a corpus on disk.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    index = build_uid_index(wiki_dir)
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store when it names the default wiki (and its root is the wiki's
+    # parent, as the auto-memory ids below assume); a surface or a bare wiki stays a path.
+    on_default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+    index = build_uid_index(res.store if on_default else wiki_dir)
     all_items: dict[str, dict[str, Any]] = payload.pop("all_items", {})
     pushed_ids = set(payload.pop("pushed_ids", []))
     pulled_ids = set(payload.pop("pulled_ids", []))
@@ -662,7 +664,11 @@ def enrich_payload(
     last_turn_record = payload.pop("last_turn_record", None)
     push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    knowledge_root = Path(wiki_dir).parent  # athenaeum#3730: auto-memory ids
+    knowledge_root: storage.StoreArg = (
+        res.store
+        if on_default and res.store.directory() == Path(wiki_dir).parent
+        else Path(wiki_dir).parent  # athenaeum#3730: auto-memory ids
+    )
     info = {uid: load_page_info(uid, index, store=knowledge_root) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
@@ -945,7 +951,8 @@ def build_viewer_data(
     """End-to-end: run the contract, shape the payload, join it to the corpus."""
     records = _run_tail_contract(session_id=session_id, path=path, cache_dir=cache_dir)
     payload = shape_viewer_payload(session_id=session_id, records=records)
-    payload = enrich_payload(payload, store=Path(path) / "wiki", cache_dir=cache_dir)
+    # athenaeum#3919: the corpus join reads through the store of the knowledge root.
+    payload = enrich_payload(payload, store=facade_for(Path(path)), cache_dir=cache_dir)
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
@@ -1045,7 +1052,8 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(uid, str):
             self._reject(400, "uid must be a string")
             return
-        target = resolve_path(uid, store=Path(self.knowledge_path) / "wiki")
+        # athenaeum#3919: confined to the wiki of the knowledge root's store.
+        target = resolve_path(uid, store=facade_for(self.knowledge_path))
         if target is None:
             self._reject(404, "no page for that id inside the knowledge root")
             return

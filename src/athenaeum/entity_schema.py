@@ -141,7 +141,8 @@ def resolve_entity_classes(
     tool — both want a stable order).
     """
     root = _wiki_path(store, wiki_root)
-    declared = declared_entity_classes(root)
+    # athenaeum#3919: the arguments as given, not the directory they resolved to.
+    declared = declared_entity_classes(store, wiki_root=wiki_root)
     counts: dict[str, int] = {}
     fields: dict[str, set[str]] = {}
 

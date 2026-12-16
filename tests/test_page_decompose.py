@@ -29,7 +29,10 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -51,6 +54,9 @@ from athenaeum.page_decompose import (
 )
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import load_entity_index, runlock
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "page_decompose"
 SOURCE_UID = "src00001"
@@ -75,6 +81,30 @@ def workspace(tmp_path: Path) -> Path:
     (_op(root) / "rewrite_body.md").write_bytes((FIXTURE_DIR / "rewrite_body.md").read_bytes())
     (_op(root) / "resolutions.json").write_bytes((FIXTURE_DIR / "resolutions.json").read_bytes())
     return root
+
+
+
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root* (the ``store`` fixture's recipe, for another root)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+@pytest.fixture
+def workspace_store(workspace: Path) -> Iterator[StorageFacade]:
+    """The store over the fixture knowledge root, with the ambient caller the CLI gives."""
+    with _store_over(workspace) as st:
+        yield st
 
 
 def _op(root: Path) -> Path:
@@ -137,8 +167,10 @@ class TestFixtureIntegrity:
     text is edited without regenerating it, every apply test fails for a
     reason that has nothing to do with the code. Say so here instead."""
 
-    def test_committed_resolutions_still_match_the_fixture_page(self, workspace: Path) -> None:
-        report = build_report(workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL)
+    def test_committed_resolutions_still_match_the_fixture_page(
+        self, workspace: Path, workspace_store: StorageFacade
+    ) -> None:
+        report = build_report(workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL)
         ruled = set(load_resolutions(FIXTURE_DIR / "resolutions.json"))
         blocking = {b.id for b in report.bullets if b.disposition in DISPOSITIONS[2:]}
         assert ruled == blocking, (
@@ -757,9 +789,11 @@ class TestNoLLM:
 
 
 class TestDomainErrors:
-    def test_build_report_raises_on_an_unknown_uid(self, workspace: Path) -> None:
+    def test_build_report_raises_on_an_unknown_uid(
+        self, workspace: Path, workspace_store: StorageFacade
+    ) -> None:
         with pytest.raises(DecomposeError):
-            build_report(workspace / "wiki", "nope", subject_until=SUBJECT_UNTIL)
+            build_report(workspace_store, "nope", subject_until=SUBJECT_UNTIL)
 
     def test_load_resolutions_rejects_a_non_object(self, workspace: Path) -> None:
         path = workspace / "bad.json"
@@ -773,8 +807,10 @@ class TestDomainErrors:
         with pytest.raises(DecomposeError):
             load_resolutions(path)
 
-    def test_apply_report_refuses_a_ruling_naming_no_page(self, workspace: Path) -> None:
-        report = build_report(workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL)
+    def test_apply_report_refuses_a_ruling_naming_no_page(
+        self, workspace: Path, workspace_store: StorageFacade
+    ) -> None:
+        report = build_report(workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL)
         rulings = load_resolutions(_op(workspace) / "resolutions.json")
         unresolved = next(b for b in report.bullets if b.disposition == "unresolved")
         rulings[unresolved.id] = "tgt99999"
@@ -782,7 +818,7 @@ class TestDomainErrors:
         with pytest.raises(DecomposeError, match="names no wiki page"):
             apply_report(
                 report,
-                workspace / "wiki",
+                workspace_store,
                 resolutions=rulings,
                 rewrite_body=(_op(workspace) / "rewrite_body.md").read_text(),
                 description=DESCRIPTION,

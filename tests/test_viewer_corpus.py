@@ -12,11 +12,15 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from athenaeum import _cmd_viewer
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 
 def _page(root: Path, uid: str, slug: str, *, name: str, desc: str = "", related: str = "") -> Path:
@@ -39,42 +43,44 @@ def _page(root: Path, uid: str, slug: str, *, name: str, desc: str = "", related
 # --------------------------------------------------------------------------
 
 
-def test_index_and_load_page_info(tmp_path: Path) -> None:
+def test_index_and_load_page_info(tmp_path: Path, store: StorageFacade) -> None:
     wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "orca-faq", name="Orca Partner FAQ", desc="A brainstorm.")
-    info = load_page_info("aaaaaaaa", build_uid_index(wiki))
+    info = load_page_info("aaaaaaaa", build_uid_index(store))
     assert info.resolved is True
     assert info.name == "Orca Partner FAQ"
     assert info.description == "A brainstorm."
     assert info.path.endswith("aaaaaaaa-orca-faq.md")
 
 
-def test_unresolvable_uid_is_flagged_not_blank(tmp_path: Path) -> None:
+def test_unresolvable_uid_is_flagged_not_blank(tmp_path: Path, store: StorageFacade) -> None:
     """A ledger row whose page is gone must be visibly unresolved.
 
     'We pushed something and can no longer say what' is information; a blank
     name would render as an empty cell and read as a display bug.
     """
-    info = load_page_info("deadbeef", build_uid_index(tmp_path / "wiki"))
+    info = load_page_info("deadbeef", build_uid_index(store))
     assert info.resolved is False
     assert info.name == ""
 
 
-def test_missing_corpus_yields_empty_index_not_an_exception(tmp_path: Path) -> None:
-    assert build_uid_index(tmp_path / "nope") == {}
+def test_missing_corpus_yields_empty_index_not_an_exception(
+    tmp_path: Path, store: StorageFacade
+) -> None:
+    assert build_uid_index(store) == {}
 
 
-def test_related_uids_are_collected(tmp_path: Path) -> None:
+def test_related_uids_are_collected(tmp_path: Path, store: StorageFacade) -> None:
     wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "parent", name="Parent", related="bbbbbbbb")
-    info = load_page_info("aaaaaaaa", build_uid_index(wiki))
+    info = load_page_info("aaaaaaaa", build_uid_index(store))
     assert "bbbbbbbb" in info.related
 
 
-def test_quoted_description_is_unquoted(tmp_path: Path) -> None:
+def test_quoted_description_is_unquoted(tmp_path: Path, store: StorageFacade) -> None:
     wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "p", name="P", desc="Quoted value.")
-    info = load_page_info("aaaaaaaa", build_uid_index(wiki))
+    info = load_page_info("aaaaaaaa", build_uid_index(store))
     assert info.description == "Quoted value."
 
 
@@ -83,21 +89,23 @@ def test_quoted_description_is_unquoted(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_resolve_path_returns_page_inside_root(tmp_path: Path) -> None:
+def test_resolve_path_returns_page_inside_root(tmp_path: Path, store: StorageFacade) -> None:
     wiki = tmp_path / "wiki"
     expected = _page(wiki, "aaaaaaaa", "p", name="P")
-    assert resolve_path("aaaaaaaa", wiki_root=wiki) == expected.resolve()
+    assert resolve_path("aaaaaaaa", store=store) == expected.resolve()
 
 
-def test_resolve_path_refuses_path_shaped_uid(tmp_path: Path) -> None:
+def test_resolve_path_refuses_path_shaped_uid(tmp_path: Path, store: StorageFacade) -> None:
     """Nothing path-shaped is ever looked up, so traversal never gets a turn."""
     wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "p", name="P")
     for hostile in ("../../etc/passwd", "..", "/etc/passwd", "aaaaaaaa/../x", ""):
-        assert resolve_path(hostile, wiki_root=wiki) is None
+        assert resolve_path(hostile, store=store) is None
 
 
-def test_resolve_path_refuses_symlink_escaping_the_root(tmp_path: Path) -> None:
+def test_resolve_path_refuses_symlink_escaping_the_root(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """The check resolves symlinks BEFORE testing containment.
 
     A textual prefix test would pass this: the symlink's own path is inside the
@@ -109,10 +117,10 @@ def test_resolve_path_refuses_symlink_escaping_the_root(tmp_path: Path) -> None:
     outside.write_text("secret", encoding="utf-8")
     link = wiki / "aaaaaaaa-escape.md"
     link.symlink_to(outside)
-    assert resolve_path("aaaaaaaa", wiki_root=wiki) is None
+    assert resolve_path("aaaaaaaa", store=store) is None
 
 
-def test_filename_shaped_ids_resolve(tmp_path: Path) -> None:
+def test_filename_shaped_ids_resolve(tmp_path: Path, store: StorageFacade) -> None:
     """The ledger's OTHER id shape.
 
     `opaque_push_id` falls back to the bare filename when a page has no
@@ -126,13 +134,15 @@ def test_filename_shaped_ids_resolve(tmp_path: Path) -> None:
         "---\nname: Complete Phase\ndescription: An auto-memory page.\n---\n",
         encoding="utf-8",
     )
-    info = load_page_info("auto-athenaeum-complete-phase.md", build_uid_index(wiki))
+    info = load_page_info("auto-athenaeum-complete-phase.md", build_uid_index(store))
     assert info.resolved is True
     assert info.name == "Complete Phase"
-    assert resolve_path("auto-athenaeum-complete-phase.md", wiki_root=wiki) is not None
+    assert resolve_path("auto-athenaeum-complete-phase.md", store=store) is not None
 
 
-def test_uid_collision_prefers_the_page_that_names_itself(tmp_path: Path) -> None:
+def test_uid_collision_prefers_the_page_that_names_itself(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """A uid prefix is not unique, and the wrong winner is silent.
 
     Found by LOOKING at the rendered page, not from the JSON: `2dbd1b8c`
@@ -152,15 +162,17 @@ def test_uid_collision_prefers_the_page_that_names_itself(tmp_path: Path) -> Non
         "---\nuid: 2dbd1b8c\nname: verify-list parity\n---\n\nbody\n",
         encoding="utf-8",
     )
-    info = load_page_info("2dbd1b8c", build_uid_index(wiki))
+    info = load_page_info("2dbd1b8c", build_uid_index(store))
     assert info.name == "verify-list parity"
     assert info.path.endswith("2dbd1b8c-verify-list-parity.md")
     # And a click must open the page whose name is on the row.
-    resolved = resolve_path("2dbd1b8c", wiki_root=wiki)
+    resolved = resolve_path("2dbd1b8c", store=store)
     assert resolved is not None and resolved.name == "2dbd1b8c-verify-list-parity.md"
 
 
-def test_page_without_frontmatter_falls_back_to_its_heading(tmp_path: Path) -> None:
+def test_page_without_frontmatter_falls_back_to_its_heading(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """Resolved-but-unnamed must never render as 'no page found'.
 
     That is a different and wrong claim about a file that exists.
@@ -171,29 +183,33 @@ def test_page_without_frontmatter_falls_back_to_its_heading(tmp_path: Path) -> N
         "## From `wiki/87b4fab1-pypi-v0-2-1.md`\n\n# PyPI v0.2.1\n\nbody\n",
         encoding="utf-8",
     )
-    info = load_page_info("pypi-87b4fab1-bd6005a6.md", build_uid_index(wiki))
+    info = load_page_info("pypi-87b4fab1-bd6005a6.md", build_uid_index(store))
     assert info.resolved is True
     assert info.name == "PyPI v0.2.1"
 
 
-def test_nameless_and_headingless_page_falls_back_to_the_stem(tmp_path: Path) -> None:
+def test_nameless_and_headingless_page_falls_back_to_the_stem(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(parents=True)
     (wiki / "auto-nothing.md").write_text("just body text\n", encoding="utf-8")
-    info = load_page_info("auto-nothing.md", build_uid_index(wiki))
+    info = load_page_info("auto-nothing.md", build_uid_index(store))
     assert info.resolved is True
     assert info.name == "auto-nothing"
 
 
-def test_filename_id_with_a_separator_is_refused(tmp_path: Path) -> None:
+def test_filename_id_with_a_separator_is_refused(tmp_path: Path, store: StorageFacade) -> None:
     """A filename-shaped id is a BASENAME; anything path-shaped is refused."""
     wiki = tmp_path / "wiki"
     wiki.mkdir(parents=True)
     for hostile in ("../secret.md", "sub/dir.md", "/etc/x.md", "..%2Fx.md"):
-        assert resolve_path(hostile, wiki_root=wiki) is None
+        assert resolve_path(hostile, store=store) is None
 
 
-def test_sibling_surfaces_like_excluded_are_out_of_reach(tmp_path: Path) -> None:
+def test_sibling_surfaces_like_excluded_are_out_of_reach(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """A page in `excluded/` must not resolve, and must not be openable.
 
     `excluded/` is where the operator routes material off-corpus. It is a
@@ -201,16 +217,16 @@ def test_sibling_surfaces_like_excluded_are_out_of_reach(tmp_path: Path) -> None
     `wiki/` puts it out of reach by construction -- verified here rather than
     left as an incidental property of a path that could be widened later.
     """
-    knowledge = tmp_path / "knowledge"
+    knowledge = tmp_path  # the store's root (the `store` fixture)
     wiki = knowledge / "wiki"
     excluded = knowledge / "excluded"
     wiki.mkdir(parents=True)
-    excluded.mkdir(parents=True)
+    excluded.mkdir(parents=True, exist_ok=True)  # the store already made it
     (excluded / "auto-private-thing.md").write_text("---\nname: Private\n---\n", encoding="utf-8")
-    index = build_uid_index(wiki)
+    index = build_uid_index(store)
     assert "auto-private-thing.md" not in index
     assert load_page_info("auto-private-thing.md", index).resolved is False
-    assert resolve_path("auto-private-thing.md", wiki_root=wiki) is None
+    assert resolve_path("auto-private-thing.md", store=store) is None
 
 
 # --------------------------------------------------------------------------
@@ -280,7 +296,9 @@ def test_unknown_provenance_beats_breadcrumb_and_cold(issue: str = "athenaeum#15
     )
 
 
-def test_breadcrumb_is_one_hop_and_needs_a_pushed_parent(tmp_path: Path) -> None:
+def test_breadcrumb_is_one_hop_and_needs_a_pushed_parent(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """AC3: related-to-a-pushed-page is dark green; related to nothing is red.
 
     Also pins the one-hop rule: `grandchild` is reachable only THROUGH the
@@ -288,7 +306,7 @@ def test_breadcrumb_is_one_hop_and_needs_a_pushed_parent(tmp_path: Path) -> None
     corpus turns almost everything dark green and the colour stops meaning
     anything.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "pushed", name="Pushed", related="bbbbbbbb")
     _page(wiki, "bbbbbbbb", "crumb", name="Crumb", related="cccccccc")
     _page(wiki, "cccccccc", "grandchild", name="Grandchild")
@@ -310,7 +328,7 @@ def test_breadcrumb_is_one_hop_and_needs_a_pushed_parent(tmp_path: Path) -> None
             },
         ],
     )
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     states = {row["id"]: row["classification"] for row in enriched["pages"]}
 
     assert states["aaaaaaaa"] == _cmd_viewer.CLASSIFICATION_PUSHED
@@ -389,14 +407,16 @@ def test_no_edges_still_loses_to_breadcrumb_and_unknown_provenance() -> None:
     )
 
 
-def test_pulled_no_edges_when_pushed_pages_have_no_related_edges(tmp_path: Path) -> None:
+def test_pulled_no_edges_when_pushed_pages_have_no_related_edges(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """issue athenaeum#1568, AC (fixture): `related:` is unpopulated on
     roughly 92% of the live corpus (issue body). When every page pushed this
     session carries no `related:` edge at all, an unpushed pull is a data
     gap, not a miss -- painting it `pulled-cold` would claim evidence that
     was never collected.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "pushed", name="Pushed")  # no related: at all
     _page(wiki, "bbbbbbbb", "pulled", name="Pulled alone")
 
@@ -416,20 +436,22 @@ def test_pulled_no_edges_when_pushed_pages_have_no_related_edges(tmp_path: Path)
             },
         ],
     )
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     states = {row["id"]: row["classification"] for row in enriched["pages"]}
 
     assert states["aaaaaaaa"] == _cmd_viewer.CLASSIFICATION_PUSHED
     assert states["bbbbbbbb"] == _cmd_viewer.CLASSIFICATION_PULLED_NO_EDGES
 
 
-def test_pulled_cold_survives_when_a_pushed_page_does_carry_edges(tmp_path: Path) -> None:
+def test_pulled_cold_survives_when_a_pushed_page_does_carry_edges(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """issue athenaeum#1568, AC (counter-example fixture): the moment ONE
     pushed page carries a `related:` edge, a one-hop target is a breadcrumb
     and a page unrelated to anything pushed stays `pulled-cold` -- the
     softened state must not leak beyond sessions with zero edge data.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "pushed", name="Pushed", related="bbbbbbbb")
     _page(wiki, "bbbbbbbb", "crumb", name="Crumb")
     _page(wiki, "cccccccc", "unrelated", name="Unrelated")
@@ -450,7 +472,7 @@ def test_pulled_cold_survives_when_a_pushed_page_does_carry_edges(tmp_path: Path
             },
         ],
     )
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     states = {row["id"]: row["classification"] for row in enriched["pages"]}
 
     assert states["bbbbbbbb"] == _cmd_viewer.CLASSIFICATION_BREADCRUMB
@@ -474,8 +496,8 @@ def test_index_html_documents_the_no_edges_state() -> None:
     assert '"pulled-no-edges": "pulled, no edges to traverse"' in html
 
 
-def test_enriched_rows_carry_name_and_description(tmp_path: Path) -> None:
-    wiki = tmp_path / "knowledge" / "wiki"
+def test_enriched_rows_carry_name_and_description(tmp_path: Path, store: StorageFacade) -> None:
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "p", name="Orca Partner FAQ", desc="A brainstorm.")
     payload = _cmd_viewer.shape_viewer_payload(
         session_id="s",
@@ -488,7 +510,7 @@ def test_enriched_rows_carry_name_and_description(tmp_path: Path) -> None:
             }
         ],
     )
-    row = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)["pages"][0]
+    row = _cmd_viewer.enrich_payload(payload, store=store)["pages"][0]
     assert row["name"] == "Orca Partner FAQ"
     assert row["description"] == "A brainstorm."
     assert row["resolved"] is True
@@ -499,7 +521,9 @@ def test_enriched_rows_carry_name_and_description(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _pages_payload(wiki: Path, *, referenced_ids: list[str] | None) -> dict[str, bool | None]:
+def _pages_payload(
+    store: StorageFacade, *, referenced_ids: list[str] | None
+) -> dict[str, bool | None]:
     """Shape+enrich a two-page session and return ``{uid: referenced}``.
 
     ``referenced_ids=None`` means no ``reference`` record at all landed --
@@ -523,11 +547,11 @@ def _pages_payload(wiki: Path, *, referenced_ids: list[str] | None) -> dict[str,
             }
         )
     payload = _cmd_viewer.shape_viewer_payload(session_id="s", records=records)
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     return {row["id"]: row["referenced"] for row in enriched["pages"]}
 
 
-def test_pages_referenced_pins_yes_and_no_together(tmp_path: Path) -> None:
+def test_pages_referenced_pins_yes_and_no_together(tmp_path: Path, store: StorageFacade) -> None:
     """AC1/AC3: with a reference record naming ONE of two pushed pages, the
     named page renders `yes` and the other `no`.
 
@@ -536,31 +560,33 @@ def test_pages_referenced_pins_yes_and_no_together(tmp_path: Path) -> None:
     the athenaeum#1554 bug (which computed membership in a literal empty set,
     so every page read a confident, wrong `no`).
     """
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "used", name="Used Page")
     _page(wiki, "bbbbbbbb", "unused", name="Unused Page")
-    assert _pages_payload(wiki, referenced_ids=["aaaaaaaa"]) == {
+    assert _pages_payload(store, referenced_ids=["aaaaaaaa"]) == {
         "aaaaaaaa": True,
         "bbbbbbbb": False,
     }
 
 
-def test_pages_referenced_is_pending_before_any_reference_record(tmp_path: Path) -> None:
+def test_pages_referenced_is_pending_before_any_reference_record(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """AC2/AC3: pending is a real third state on the `pages` path too -- it
     must render as `None`, never collapse into `False`."""
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "one", name="One")
     _page(wiki, "bbbbbbbb", "two", name="Two")
-    assert _pages_payload(wiki, referenced_ids=None) == {
+    assert _pages_payload(store, referenced_ids=None) == {
         "aaaaaaaa": None,
         "bbbbbbbb": None,
     }
 
 
-def test_pages_referenced_matches_the_legacy_tables(tmp_path: Path) -> None:
+def test_pages_referenced_matches_the_legacy_tables(tmp_path: Path, store: StorageFacade) -> None:
     """The `pages` path and `_row()`'s three legacy tables must agree. They
     read the same ledger records; disagreeing means one of them is lying."""
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "used", name="Used Page")
     _page(wiki, "bbbbbbbb", "unused", name="Unused Page")
     payload = _cmd_viewer.shape_viewer_payload(
@@ -580,18 +606,18 @@ def test_pages_referenced_matches_the_legacy_tables(tmp_path: Path) -> None:
         ],
     )
     legacy = {row["id"]: row["referenced"] for row in payload["pushed_unbidden"]}
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     pages = {row["id"]: row["referenced"] for row in enriched["pages"]}
     assert pages == legacy == {"aaaaaaaa": True, "bbbbbbbb": False}
 
 
 def test_enrich_payload_does_not_leak_referenced_ids_into_the_served_json(
-    tmp_path: Path,
+    tmp_path: Path, store: StorageFacade,
 ) -> None:
     """`referenced_ids` is an internal hand-off between the two functions,
     consumed exactly like `pushed_ids`/`pulled_ids` -- the served payload is
     unchanged by athenaeum#1554."""
-    wiki = tmp_path / "knowledge" / "wiki"
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "used", name="Used Page")
     payload = _cmd_viewer.shape_viewer_payload(
         session_id="s",
@@ -610,7 +636,7 @@ def test_enrich_payload_does_not_leak_referenced_ids_into_the_served_json(
         ],
     )
     assert payload["referenced_ids"] == ["aaaaaaaa"]
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     assert "referenced_ids" not in enriched
 
 
@@ -619,8 +645,8 @@ def test_enrich_payload_does_not_leak_referenced_ids_into_the_served_json(
 # --------------------------------------------------------------------------
 
 
-def test_last_turn_is_the_newest_unbidden_push(tmp_path: Path) -> None:
-    wiki = tmp_path / "knowledge" / "wiki"
+def test_last_turn_is_the_newest_unbidden_push(tmp_path: Path, store: StorageFacade) -> None:
+    wiki = tmp_path / "wiki"
     _page(wiki, "aaaaaaaa", "old", name="Old")
     _page(wiki, "bbbbbbbb", "new", name="New")
     payload = _cmd_viewer.shape_viewer_payload(
@@ -641,20 +667,21 @@ def test_last_turn_is_the_newest_unbidden_push(tmp_path: Path) -> None:
             },
         ],
     )
-    turn = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)["last_turn"]
+    turn = _cmd_viewer.enrich_payload(payload, store=store)["last_turn"]
     assert turn["present"] is True
     assert turn["ts"] == "2026-09-09T11:00:00Z"
     assert turn["backend"] == "vector"
     assert [i["id"] for i in turn["items"]] == ["bbbbbbbb"]
 
 
-def test_last_turn_topics_are_explicitly_not_instrumented(tmp_path: Path) -> None:
+def test_last_turn_topics_are_explicitly_not_instrumented(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """Push records keep only a query hash (athenaeum#711).
 
     An empty topics box would read as 'the sidecar thought nothing', which is a
     different and wrong claim from 'we never recorded what it thought'.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
     payload = _cmd_viewer.shape_viewer_payload(
         session_id="s",
         records=[
@@ -666,20 +693,20 @@ def test_last_turn_topics_are_explicitly_not_instrumented(tmp_path: Path) -> Non
             }
         ],
     )
-    turn = _cmd_viewer.enrich_payload(payload, wiki_root=wiki)["last_turn"]
+    turn = _cmd_viewer.enrich_payload(payload, store=store)["last_turn"]
     assert turn["topics"] is None
     assert turn["topics_status"] == "not_instrumented"
 
 
-def test_last_turn_topics_render_when_trace_has_them(tmp_path: Path) -> None:
+def test_last_turn_topics_render_when_trace_has_them(tmp_path: Path, store: StorageFacade) -> None:
     """Issue athenaeum#1530 AC1/AC6: the sidecar hook writes the topics it
     extracted to a SEPARATE local trace (never to the ledger -- athenaeum#711
     stays intact), keyed by the same ``query_hash`` the push record carries.
     When that trace holds a matching row, the last-turn panel must render the
     real topics instead of the not-instrumented placeholder.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
-    cache_dir = tmp_path / "cache"
+    # Outside the store's root: a machine-local kind may not live inside a store (athenaeum#3486).
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
     cache_dir.mkdir(parents=True)
     (cache_dir / "_last_turn_topics.jsonl").write_text(
         json.dumps(
@@ -704,18 +731,20 @@ def test_last_turn_topics_render_when_trace_has_them(tmp_path: Path) -> None:
             }
         ],
     )
-    turn = _cmd_viewer.enrich_payload(payload, wiki_root=wiki, cache_dir=cache_dir)["last_turn"]
+    turn = _cmd_viewer.enrich_payload(payload, store=store, cache_dir=cache_dir)["last_turn"]
     assert turn["topics"] == ["customer development", "lean startup"]
     assert turn["topics_status"] == "ok"
 
 
-def test_last_turn_topics_not_instrumented_when_hash_does_not_match(tmp_path: Path) -> None:
+def test_last_turn_topics_not_instrumented_when_hash_does_not_match(
+    tmp_path: Path, store: StorageFacade
+) -> None:
     """A trace file that exists but holds no row for THIS push record's
     query_hash (e.g. rotated past by the ring buffer) must still degrade to
     the explicit not-instrumented state, never a stale or wrong topic set.
     """
-    wiki = tmp_path / "knowledge" / "wiki"
-    cache_dir = tmp_path / "cache"
+    # Outside the store's root: a machine-local kind may not live inside a store (athenaeum#3486).
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
     cache_dir.mkdir(parents=True)
     (cache_dir / "_last_turn_topics.jsonl").write_text(
         json.dumps(
@@ -740,12 +769,12 @@ def test_last_turn_topics_not_instrumented_when_hash_does_not_match(tmp_path: Pa
             }
         ],
     )
-    turn = _cmd_viewer.enrich_payload(payload, wiki_root=wiki, cache_dir=cache_dir)["last_turn"]
+    turn = _cmd_viewer.enrich_payload(payload, store=store, cache_dir=cache_dir)["last_turn"]
     assert turn["topics"] is None
     assert turn["topics_status"] == "not_instrumented"
 
 
-def test_last_turn_absent_when_only_deliberate_pulls(tmp_path: Path) -> None:
+def test_last_turn_absent_when_only_deliberate_pulls(tmp_path: Path, store: StorageFacade) -> None:
     payload = _cmd_viewer.shape_viewer_payload(
         session_id="s",
         # Post-cutover ts: since athenaeum#1542 a source-less record must be
@@ -755,11 +784,11 @@ def test_last_turn_absent_when_only_deliberate_pulls(tmp_path: Path) -> None:
             {"record_type": "push", "ts": "2026-09-09T10:00:00Z", "items": [{"id": "aaaaaaaa"}]}
         ],
     )
-    turn = _cmd_viewer.enrich_payload(payload, wiki_root=tmp_path / "wiki")["last_turn"]
+    turn = _cmd_viewer.enrich_payload(payload, store=store)["last_turn"]
     assert turn["present"] is False
 
 
-def test_legacy_payload_keys_survive(tmp_path: Path) -> None:
+def test_legacy_payload_keys_survive(tmp_path: Path, store: StorageFacade) -> None:
     """AC7: `athenaeum demo`'s row probe counts these three."""
     payload = _cmd_viewer.shape_viewer_payload(
         session_id="s",
@@ -772,7 +801,7 @@ def test_legacy_payload_keys_survive(tmp_path: Path) -> None:
             }
         ],
     )
-    enriched = _cmd_viewer.enrich_payload(payload, wiki_root=tmp_path / "wiki")
+    enriched = _cmd_viewer.enrich_payload(payload, store=store)
     for key in ("pushed_unbidden", "pulled_deliberately", "overlap"):
         assert key in enriched
 

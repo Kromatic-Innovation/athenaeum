@@ -166,9 +166,11 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
             print(f"error: --apply requires {', '.join(missing)}", file=sys.stderr)
             return 1
 
+    # athenaeum#3919: one store serves the report read, the lock and the page writes.
+    store = facade_for(knowledge_root)
     try:
         report = build_report(
-            wiki_root,
+            store,
             args.uid,
             subject_until=args.subject_until,
             split_clauses=args.split_clauses,
@@ -239,14 +241,13 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    facade_for(knowledge_root, cfg)  # the page writes run under an open store
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
         return lock
     try:
         result = apply_report(
             report,
-            wiki_root,
+            store,
             resolutions=resolutions,
             rewrite_body=rewrite_body,
             description=args.description,

@@ -20,13 +20,19 @@ from __future__ import annotations
 import argparse
 import io
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from athenaeum import corrections, identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall, cmd_resolve_handles
 from athenaeum.cli import build_parser
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -61,6 +67,27 @@ def _write_record(root: Path, filename: str, *, uid: str | None, fields: str) ->
     )
 
 
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root*, opened with the corpus's own routing config.
+
+    The store (the ``store`` fixture's recipe, for another root) is what the callers below
+    take; the config is the ``athenaeum.yaml`` the fixture writes, so a CLI run in the
+    same test that finds this store still sees the excluded surface (athenaeum#3919).
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade(EXCLUDED_CONFIG, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 @pytest.fixture
 def knowledge(tmp_path: Path) -> Path:
     """A corpus with one case of every lookup outcome."""
@@ -69,7 +96,8 @@ def knowledge(tmp_path: Path) -> Path:
     root = tmp_path / "knowledge"
     root.mkdir()
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(EXCLUDED_CONFIG), encoding="utf-8")
-    contacts = pii.contacts_surface_root(root, EXCLUDED_CONFIG)
+    with _store_over(root) as st:
+        contacts = pii.contacts_surface_root(st, EXCLUDED_CONFIG)
     wiki = root / "wiki"
 
     # Resolves: a person with one classified address.
@@ -209,18 +237,18 @@ class TestBatchMatchesSingleLookup:
         assert by_input["nowhere.example"] is None
 
     def test_library_generator_matches_resolve_handle_query(self, knowledge: Path) -> None:
-        wiki = knowledge / "wiki"
-        batch = list(
-            identity_resolution.resolve_handles(
-                knowledge, wiki, HANDLES, config=EXCLUDED_CONFIG, with_pii=True
+        with _store_over(knowledge) as st:
+            batch = list(
+                identity_resolution.resolve_handles(
+                    st, st, HANDLES, config=EXCLUDED_CONFIG, with_pii=True
+                )
             )
-        )
-        single = [
-            identity_resolution.resolve_handle_query(
-                knowledge, wiki, handle, config=EXCLUDED_CONFIG, with_pii=True
-            )
-            for handle in HANDLES
-        ]
+            single = [
+                identity_resolution.resolve_handle_query(
+                    st, st, handle, config=EXCLUDED_CONFIG, with_pii=True
+                )
+                for handle in HANDLES
+            ]
 
         assert [handle for handle, _ in batch] == HANDLES
         assert [resolution for _, resolution in batch] == single
