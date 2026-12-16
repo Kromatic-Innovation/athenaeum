@@ -339,3 +339,26 @@ def test_save_presentations_overwrites_an_unreadable_store(tmp_path: Path) -> No
     mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
     assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
     assert load_presentations(wiki) == {"mine": mine}
+
+
+# -- the store seam of athenaeum#3919 (wave 0) ----------------------------------------------
+
+
+def test_load_presentations_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    (wiki / PRESENTATIONS_FILENAME).write_text(
+        '{"id":"i1","state_digest":"d","presentation":{"job":"j"}}\n', encoding="utf-8"
+    )
+    expected = {"i1": {"state_digest": "d", "presentation": {"job": "j"}}}
+    assert load_presentations(store) == expected
+    assert load_presentations(wiki) == expected
+    assert load_presentations(wiki_root=wiki) == expected
+    # a path the seam refuses reads as a missing sidecar, as an unreadable one does
+    inside = wiki / "sub"
+    inside.mkdir()
+    assert load_presentations(inside) == {}
+    with pytest.raises(TypeError):
+        load_presentations()

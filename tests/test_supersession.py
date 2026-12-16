@@ -1339,3 +1339,34 @@ class TestPublicAPIShape:
 
     def test_not_enactable_is_an_exception(self) -> None:
         assert issubclass(SupersessionNotEnactable, Exception)
+
+
+# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+
+
+def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
+    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
+    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+
+
+@pytest.mark.parametrize("form", ["store", "path", "keyword"])
+def test_audit_ledger_append_accepts_a_store_a_path_or_the_old_keyword(
+    store: Any, tmp_path: Path, form: str
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    args, kw = _forms(store, wiki)[form]
+    path = supersession_mod.append_supersession_record(*args, record={"k": form}, **kw)
+    assert path.parent == wiki
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1]) == {"k": form}
+
+
+def test_audit_ledger_append_refuses_both_or_neither_and_a_missing_record(
+    store: Any, tmp_path: Path
+) -> None:
+    with pytest.raises(TypeError):
+        supersession_mod.append_supersession_record(store, {"k": 1}, wiki_root=tmp_path / "wiki")
+    with pytest.raises(TypeError):
+        supersession_mod.append_supersession_record(record={"k": 1})
+    with pytest.raises(TypeError):
+        supersession_mod.append_supersession_record(store)

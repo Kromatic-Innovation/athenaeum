@@ -44,6 +44,7 @@ from athenaeum.config import (
 from athenaeum.models import is_tombstone, parse_frontmatter, resolve_page_type, slugify
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
+    _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
     write_pending_merge,
@@ -801,6 +802,7 @@ def resolve_name_collisions(
             audit_counters=audit_counters,
             audit_freshness_hours=audit_freshness_hours,
             audit_now=audit_now,
+            store=_wiki_store_of(res),
         )
         merged_this_collision = False
         if verdict == "unambiguous":

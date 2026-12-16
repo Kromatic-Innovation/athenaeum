@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -271,14 +272,24 @@ def declared_rights(declaration: StoreDeclaration) -> dict[tuple[str, ...], froz
 
 def load_store_declaration(
     surface_root: Path,
+    *,
+    trust: Callable[[bytes | None], bytes | None] | None = None,
 ) -> StoreDeclaration | StoreDeclarationInvalid | None:
     """Read ``<surface_root>/_store/access.yaml``.
 
     ``None`` when the file is absent. A file that cannot be read or decoded is
     an invalid result, never an exception.
+
+    *trust*, when given, maps the file's bytes (``None`` when absent) to the bytes
+    that are parsed instead (``None`` for no declaration): the file in a shared store
+    is not authority, and the caller names which version is
+    (:func:`athenaeum.access.arrival.trusted_declaration`, athenaeum#3300).
     """
     try:
         text = local.read_store_declaration(surface_root, DECLARATION_RELPATH)
+        if trust is not None:
+            kept = trust(None if text is None else text.encode("utf-8"))
+            text = None if kept is None else kept.decode("utf-8")
         if text is None:
             return None
     except local.LocalRefusal:

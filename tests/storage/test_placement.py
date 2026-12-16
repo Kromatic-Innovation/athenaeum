@@ -1,4 +1,4 @@
-"""The placement table: one table, one destination per key, one resolution order (athenaeum#3526)."""
+"""The placement table: one destination per key, one resolution order (athenaeum#3526)."""
 
 from __future__ import annotations
 
@@ -336,7 +336,9 @@ def test_every_refusal_shape_fails_closed_in_both_screens(
 
     cfg = {**_SHAPES[shape], "sensitivity": {"routing": {"enabled": True}}}
     with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
-        screen_note_for_intake(_NOTES[note], raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path)
+        screen_note_for_intake(
+            _NOTES[note], raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path
+        )
     path = tmp_path / "x.md"
     path.write_text(_NOTES[note], encoding="utf-8")
     raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
@@ -358,7 +360,10 @@ def test_remember_refuses_an_untyped_conflict_and_writes_nothing(tmp_path: Path)
     from athenaeum.mcp_server import remember_write
 
     kb = init_knowledge_dir(tmp_path / "kb")
-    cfg = {**_cfg(mapping={"pii": "vault2"}, protect="vault"), "sensitivity": {"routing": {"enabled": True}}}
+    cfg = {
+        **_cfg(mapping={"pii": "vault2"}, protect="vault"),
+        "sensitivity": {"routing": {"enabled": True}},
+    }
     cfg["storage"]["adapters"] = {
         name: {**spec, "surface_root": str(tmp_path / name)}
         for name, spec in cfg["storage"]["adapters"].items()

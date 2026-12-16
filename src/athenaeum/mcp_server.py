@@ -3137,7 +3137,7 @@ def _refresh_extra_root_index(
     try:
         import math
 
-        from athenaeum.search import get_backend
+        from athenaeum.search import _wiki_build_arg, get_backend
         from athenaeum.storage import resolve_indexed_surfaces
 
         with _INDEX_REFRESH_LOCK:
@@ -3151,7 +3151,7 @@ def _refresh_extra_root_index(
             # freshly-indexed entries as REMOVED.
             indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
             get_backend(search_backend).build_index(
-                wiki_path,
+                _wiki_build_arg(res, wiki_path),
                 cache_dir,
                 indexed_roots=indexed_roots,
                 incremental=True,
