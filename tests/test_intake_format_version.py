@@ -87,12 +87,17 @@ def _put(root: Path, name: str, text: str) -> Path:
     return path
 
 
-def _run(root: Path, monkeypatch: pytest.MonkeyPatch, stats: dict[str, Any] | None = None) -> int:
+def _run(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    store_at,
+    stats: dict[str, Any] | None = None,
+) -> int:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     return run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=store_at(root),
+        wiki_store=store_at(root),
+        store=store_at(root),
         max_api_calls=100,
         out_run_stats=stats,
     )
@@ -103,14 +108,15 @@ def _pages(root: Path) -> list[Path]:
 
 
 def test_prose_with_and_without_intake_format_1_compile_identically(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    store_at,
 ) -> None:
     compiled = []
     for label, extra in (("plain", ""), ("declared", "intake_format: 1\n")):
         (tmp_path / label).mkdir()
         root = _seed_knowledge_root(tmp_path / label)
         _put(root, PROSE_NAME, _prose(extra))
-        assert _run(root, monkeypatch) == 0
+        assert _run(root, monkeypatch, store_at) == 0
         (page,) = _pages(root)
         compiled.append((page.name, page.read_text(encoding="utf-8")))
     assert compiled[0] == compiled[1]
@@ -174,11 +180,11 @@ def test_unaccepted_version_is_set_aside_and_reported(
     )
     assert set_aside == [f"sessions/{name}"]
     # Out of the backlog count `status` reports.
-    assert status(root)["raw_pending"] == 0
+    assert status(store_at(root))["raw_pending"] == 0
 
     caplog.set_level(logging.INFO, logger="athenaeum")
     stats: dict[str, Any] = {}
-    assert _run(root, monkeypatch, stats) == 0
+    assert _run(root, monkeypatch, store_at, stats) == 0
 
     # Never compiled (a batch is not compiled as prose either), never touched.
     assert _pages(root) == []
@@ -193,18 +199,19 @@ def test_unaccepted_version_is_set_aside_and_reported(
     assert stats["unsupported_format_files"] == [f"sessions/{name}"]
     # And again on the next run: nothing removed it.
     caplog.clear()
-    assert _run(root, monkeypatch) == 0
+    assert _run(root, monkeypatch, store_at) == 0
     assert "unsupported_format=1" in _summary_lines(caplog)[0]
 
 
 def test_a_clean_run_reports_no_unsupported_format(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    store_at,
 ) -> None:
     root = _seed_knowledge_root(tmp_path)
     _put(root, PROSE_NAME, _prose())
     caplog.set_level(logging.INFO, logger="athenaeum")
     stats: dict[str, Any] = {}
-    assert _run(root, monkeypatch, stats) == 0
+    assert _run(root, monkeypatch, store_at, stats) == 0
     assert "unsupported_format" not in _summary_lines(caplog)[0]
     assert stats["unsupported_format_files"] == []
 
