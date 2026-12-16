@@ -47,6 +47,7 @@ checks the layout it actually produced.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -81,6 +82,7 @@ from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     BackendKeyError,
     PageLocator,
+    StorageConfigError,
     StoreKey,
     available_adapters,
     load_config,
@@ -88,6 +90,8 @@ from athenaeum.storage import (
     open_store,
     read_file,
     resolve_locator_surfaces,
+    route_for,
+    route_for_sensitivity_class,
 )
 from athenaeum.store_access import StoreDeclaration, StoreDeclarationInvalid, load_store_declaration
 
@@ -687,6 +691,55 @@ def check_read_sets(
 # -- the plan --------------------------------------------------------------------
 
 
+def _vault_class_conflicts(config: dict[str, Any] | None) -> list[str]:
+    """One line per vault location holding classes whose read policies differ.
+
+    The removed ``serve.audience`` pin applied a class-level read check to vault values;
+    the new policy grants per storage location and has no such rule, so a location
+    holding classes the pin kept apart would become readable in full by whoever holds a
+    grant on it. A class with no read policy, a class that is discarded, and a class no
+    rule places are left out.
+    """
+    # athenaeum.sensitivity imports the storage package, so it is resolved at call time.
+    sensitivity = importlib.import_module("athenaeum.sensitivity")
+    try:
+        classes = sensitivity.available_classes(config)
+    except sensitivity.SensitivityConfigError:
+        return []  # a broken sensitivity block is reported where it is used, as today
+    by_vault: dict[str, dict[str, Any]] = {}
+    for name in sorted(classes):
+        policy = classes[name].read_policy
+        if policy is None:
+            continue
+        try:
+            decision = route_for_sensitivity_class(name, config) or route_for(
+                name, config=config
+            )
+        except StorageConfigError:
+            continue
+        if decision.rule is None:
+            continue
+        rule: Any = (
+            "open"
+            if policy.access.strip().lower() == "open"
+            else frozenset(_normalize_roles(list(policy.audience)))
+        )
+        for target in decision.targets:
+            by_vault.setdefault(target, {})[name] = rule
+
+    def _show(rule: Any) -> str:
+        return "open" if rule == "open" else "audience [" + ", ".join(sorted(rule)) + "]"
+
+    lines = []
+    for vault in sorted(by_vault):
+        members = by_vault[vault]
+        if len(set(members.values())) < 2:
+            continue
+        held = "; ".join(f"{n} ({_show(members[n])})" for n in sorted(members))
+        lines.append(f"vault {vault!r} holds classes with different read audiences: {held}")
+    return lines
+
+
 def _declaration_for(
     root: Path, name: str, notes: list[str]
 ) -> StoreDeclaration | StoreDeclarationInvalid | None:
@@ -782,6 +835,16 @@ def plan_migration(config: dict[str, Any] | None, knowledge_root: Path) -> Migra
             unmapped=(),
             notes=(),
             check=CheckResult(()),
+        )
+    conflicts = _vault_class_conflicts(config)
+    if conflicts:
+        raise MigrationRefused(
+            "the new policy grants per storage location and has no class-level read check, so "
+            "a per-class read_policy.audience cannot be carried over. "
+            + " | ".join(conflicts)
+            + ". Route classes with different audiences to separate vault locations "
+            "(storage.mapping / storage.routes) and run the migration again. Afterwards grant "
+            "each vault location only to the people its classes' audience allowed."
         )
     if audience == frozenset({"owner"}):
         notes.append(

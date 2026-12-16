@@ -160,6 +160,20 @@ A migration is not run twice: once the file has a versioned `access:` block,
   so a page compiled into `main` later is readable by no allow-listed identity until
   you route it to a location. An install with no audience serves the whole corpus
   today, so there identities keep their read on `main`; that is not a widening.
+- **A class's read audience is not carried; the vault location's grant is the
+  only gate.** A served process pinned to an audience used to apply a second,
+  class-level check to values in a vault: a caller read a class's values only if
+  the class's `read_policy` was `open` or its `audience` overlapped the pin. The
+  new policy grants per storage location and has no class-level rule, so a vault
+  location holding classes with different `read_policy.audience` values would
+  become readable in full by anyone granted that location. In an audience-using
+  install `access migrate` refuses while one vault location holds such classes,
+  and names the location and each class with its audience (`open` where the class
+  is open). Route the classes to separate vault locations (`storage.mapping` /
+  `storage.routes`) and run the migration again. Before you delete the pin, check
+  that each vault location is granted only to the people its classes' audience
+  allowed. An install with no pin and no audience-tagged pages is not affected:
+  it served every class to every caller before.
 - **New people are granted by name.** The policy names each mapped person, not a
   directory group, so someone added to a group later reads nothing new until you
   add a grant for them.
