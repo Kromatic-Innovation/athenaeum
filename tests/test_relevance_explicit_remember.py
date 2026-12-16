@@ -16,6 +16,7 @@ from athenaeum.relevance_policy import (
     load_relevance_policy,
 )
 from athenaeum.relevance_policy_edit import audit_path, read_audit
+from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 
 POLICY = (
     "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -40,7 +41,7 @@ def _remember(kb: Path, transport: str | None, **kwargs) -> str:
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
-    server = create_server(raw_root=kb / "raw", wiki_root=kb / "wiki", transport=transport)
+    server = create_server(_store_at(kb), transport=transport)
 
     async def _run():
         return (await server.get_tool("remember")).fn(**kwargs)
@@ -53,7 +54,7 @@ def _raws(kb: Path) -> list[Path]:
 
 
 def _gate(kb: Path, path: Path):
-    return gate_raw_content(load_relevance_policy(kb / "wiki"), path.read_text())
+    return gate_raw_content(load_relevance_policy(_store_at(kb)), path.read_text())
 
 
 TRANSPORTS = ["stdio", "http"]
@@ -70,7 +71,7 @@ class TestOverride:
         gate = _gate(kb, raw)
         assert gate.drops == () and not gate.fully_dropped
         assert len(gate.overrides) == 1
-        (rec,) = read_audit(kb / "wiki")
+        (rec,) = read_audit(_store_at(kb))
         assert rec["kind"] == "override"
         assert rec["transport"] == transport
         assert rec["rule"] == {"verdict": "never", "type": None, "tag": "personal", "subject": None}
@@ -85,11 +86,11 @@ class TestOverride:
         assert EXPLICIT_REMEMBER_KEY not in meta
         gate = _gate(kb, raw)
         assert gate.fully_dropped and gate.overrides == ()
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store_at(kb)) == []
 
     def test_flag_on_non_matching_fact_writes_no_audit(self, kb: Path, transport: str) -> None:
         _remember(kb, transport, content=WORK, explicit_request=True)
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store_at(kb)) == []
         assert _gate(kb, _raws(kb)[0]).overrides == ()
 
 
@@ -102,7 +103,7 @@ def test_stdio_and_http_agree_apart_from_transport(kb: Path, tmp_path_factory) -
     shutil.copytree(kb / "wiki" / "_schema", other / "wiki" / "_schema")
     for root, transport in ((kb, "stdio"), (other, "http")):
         _remember(root, transport, content=PERSONAL, explicit_request=True)
-    a, b = (read_audit(r / "wiki")[0] for r in (kb, other))
+    a, b = (read_audit(_store_at(r))[0] for r in (kb, other))
     assert {k: v for k, v in a.items() if k not in ("at", "transport")} == {
         k: v for k, v in b.items() if k not in ("at", "transport")
     }
@@ -111,17 +112,17 @@ def test_stdio_and_http_agree_apart_from_transport(kb: Path, tmp_path_factory) -
 
 def test_default_transport_is_audited_as_stdio(kb: Path) -> None:
     _remember(kb, None, content=PERSONAL, explicit_request=True)
-    assert read_audit(kb / "wiki")[0]["transport"] == "stdio"
+    assert read_audit(_store_at(kb))[0]["transport"] == "stdio"
 
 
 def test_no_policy_file_is_a_noop(kb: Path) -> None:
     (kb / "wiki" / "_schema" / "relevance-policy.md").unlink()
     assert _remember(kb, "stdio", content=PERSONAL, explicit_request=True).startswith("Saved to")
-    assert not audit_path(kb / "wiki").exists()
+    assert not audit_path(_store_at(kb)).exists()
 
 
 def test_unwritable_audit_log_refuses_the_write(kb: Path) -> None:
-    audit_path(kb / "wiki").mkdir()  # a directory where the ledger should be
+    audit_path(_store_at(kb)).mkdir()  # a directory where the ledger should be
     out = _remember(kb, "stdio", content=PERSONAL, explicit_request=True)
     assert out.startswith("Error:") and _raws(kb) == []
 
@@ -141,7 +142,7 @@ def test_flag_covers_every_item_of_a_multi_document_note(kb: Path, transport: st
     gate = _gate(kb, raw)
     assert gate.drops == () and len(gate.overrides) == 1
     assert "Likes oat milk." in gate.kept_content
-    (rec,) = read_audit(kb / "wiki")
+    (rec,) = read_audit(_store_at(kb))
     assert rec["kind"] == "override" and rec["transport"] == transport
 
 
@@ -151,13 +152,13 @@ def test_unflagged_multi_document_note_still_drops_the_covered_block(kb: Path) -
     assert len(gate.drops) == 1 and gate.overrides == ()
     assert "Likes oat milk." not in gate.kept_content
     assert "Runs the platform team." in gate.kept_content
-    assert read_audit(kb / "wiki") == []
+    assert read_audit(_store_at(kb)) == []
 
 
 def test_marker_in_content_frontmatter_is_audited_too(kb: Path) -> None:
     content = PERSONAL.replace("tags: [personal]", "tags: [personal]\nexplicit_remember: true")
     _remember(kb, "http", content=content)
-    (rec,) = read_audit(kb / "wiki")
+    (rec,) = read_audit(_store_at(kb))
     assert rec["kind"] == "override" and rec["transport"] == "http"
 
 
@@ -173,7 +174,7 @@ def test_tool_description_says_to_set_only_when_explicitly_asked(kb: Path) -> No
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
-    server = create_server(raw_root=kb / "raw", wiki_root=kb / "wiki")
+    server = create_server(_store_at(kb))
     tool = asyncio.run(server.get_tool("remember"))
     prop = tool.parameters["properties"]["explicit_request"]
     assert "ONLY when the user explicitly" in " ".join(prop["description"].split())

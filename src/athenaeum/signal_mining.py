@@ -162,14 +162,18 @@ def shape_key_for_entry(
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> ShapeKey:
     """Typed shape key for one underdetermined :class:`~athenaeum.verdicts.VerdictEntry` dict."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
     missing = tuple(sorted(str(m) for m in (entry.get("missing") or [])))
     pair = str(entry.get("pair") or "")
     id_a, _, id_b = pair.partition("+")
-    meta_a = _meta_for_page_id(wiki_dir, id_a, cache) if id_a else None
-    meta_b = _meta_for_page_id(wiki_dir, id_b, cache) if id_b else None
+    meta_a = _meta_for_page_id(wiki_arg, id_a, cache) if id_a else None
+    meta_b = _meta_for_page_id(wiki_arg, id_b, cache) if id_b else None
     mem_a = coordinate_value(MEMORY_CLASS, meta_a)
     mem_b = coordinate_value(MEMORY_CLASS, meta_b)
     scope_a = coordinate_value(SCOPE, meta_a)
@@ -201,8 +205,12 @@ def mine_underdetermined_shapes(
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
     caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
@@ -210,14 +218,14 @@ def mine_underdetermined_shapes(
 
     entries = [
         e
-        for e in list_by_verdict(wiki_dir, UNDERDETERMINED)
+        for e in list_by_verdict(wiki_arg, UNDERDETERMINED)
         if _within_window(e, now=now, window_days=window_days)
     ]
 
     cache: dict[str, dict[str, Any] | None] = {}
     grouped: dict[ShapeKey, list[dict[str, Any]]] = {}
     for entry in entries:
-        key = shape_key_for_entry(entry, store=wiki_dir, cache=cache)
+        key = shape_key_for_entry(entry, store=wiki_arg, cache=cache)
         grouped.setdefault(key, []).append(entry)
 
     shapes: list[MinedShape] = []
@@ -336,8 +344,12 @@ def mine_decision_shapes(
     without branching on which detector produced it (AC3: "mined by the same
     shape-clustering machinery ... feeding the same proposal drafter").
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
     )
     from athenaeum.resolution_claims import list_active_resolution_claims
 
@@ -347,7 +359,7 @@ def mine_decision_shapes(
 
     claims = [
         c
-        for c in list_active_resolution_claims(wiki_dir)
+        for c in list_active_resolution_claims(wiki_arg)
         if _within_claim_window(c, now=now, window_days=window_days)
     ]
 

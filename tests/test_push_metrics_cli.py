@@ -444,6 +444,8 @@ def test_coverage_audit_writes_worksheet_file(tmp_path: Path) -> None:
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",
@@ -476,6 +478,8 @@ def test_coverage_audit_json_stdout(tmp_path: Path) -> None:
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",
@@ -521,6 +525,8 @@ def test_coverage_audit_exclude_session_flag(tmp_path: Path) -> None:
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",
@@ -568,6 +574,8 @@ def test_coverage_audit_exclude_session_accepts_unambiguous_prefix(tmp_path: Pat
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",
@@ -609,6 +617,8 @@ def test_coverage_audit_exclude_session_no_match_is_a_loud_failure(tmp_path: Pat
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",
@@ -648,6 +658,8 @@ def test_coverage_audit_exclude_session_ambiguous_prefix_is_a_loud_failure(tmp_p
         [
             "push-metrics",
             "coverage-audit",
+            "--path",
+            str(tmp_path / "knowledge"),
             "--cache-dir",
             str(cache_dir),
             "--n",

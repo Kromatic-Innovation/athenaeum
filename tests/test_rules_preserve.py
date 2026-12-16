@@ -14,6 +14,7 @@ Each test class is annotated with the acceptance criterion it proves.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -99,13 +100,27 @@ def _bounce_correction() -> dict:
     }
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
 def _run(tmp_path: Path, *, config: dict | None = None, **kwargs):
     if config is None:
         config = {"librarian": {"preserved_log_dir": PRESERVED}}
     return run_shape_rule_phase(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
+        knowledge_store=_store(tmp_path),
         config=config,
         **kwargs,
     )
@@ -114,7 +129,7 @@ def _run(tmp_path: Path, *, config: dict | None = None, **kwargs):
 def _ledger_lines(tmp_path: Path) -> list[dict]:
     from athenaeum.rules import default_shape_rules_ledger_path
 
-    path = default_shape_rules_ledger_path(tmp_path / "wiki")
+    path = default_shape_rules_ledger_path(_store(tmp_path))
     if not path.is_file():
         return []
     return [
@@ -125,7 +140,7 @@ def _ledger_lines(tmp_path: Path) -> list[dict]:
 
 
 def _disposition_rows(tmp_path: Path) -> list[dict]:
-    path = default_shape_rule_dispositions_path(tmp_path / "wiki")
+    path = default_shape_rule_dispositions_path(_store(tmp_path))
     if not path.is_file():
         return []
     return [
@@ -269,7 +284,7 @@ class TestPreserveMovesTheFile:
 
         assert summary["dispositions"] == {"preserve-unconfigured": 1}
         assert raw_path.exists()
-        assert discover_raw_files(tmp_path / "raw", reader=content_reader) != []
+        assert discover_raw_files(_store(tmp_path), reader=content_reader) != []
 
     def test_observe_mode_moves_nothing(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule(mode="observe"))
@@ -461,9 +476,9 @@ class TestPreservedLogIsNotIntake:
         _write_raw_jsonl(
             tmp_path / "raw", "hestia-lanes", "20260815T000000Z-aa.jsonl", {"e": 1}
         )
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 1
         _run(tmp_path)
-        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
+        assert discover_raw_files(_store(tmp_path), reader=content_reader) == []
 
     def test_second_run_does_not_re_evaluate_it(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())
@@ -484,11 +499,11 @@ class TestPreservedLogIsNotIntake:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())
         _write_raw_jsonl(tmp_path / "raw", "hestia-lanes", "today.jsonl", {"day": 1})
         _run(tmp_path)
-        assert load_exempt(tmp_path) == set()
+        assert load_exempt(_store(tmp_path)) == set()
 
         # A NEW file reusing the name is still seen.
         _write_raw_jsonl(tmp_path / "raw", "hestia-lanes", "today.jsonl", {"day": 2})
-        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
+        assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 1
 
     def test_preserved_area_is_outside_the_wiki_so_it_is_not_indexed(
         self, tmp_path: Path
@@ -522,14 +537,14 @@ class TestFactCarriesSourcePointer:
         dest = tmp_path / PRESERVED / "hestia-lanes" / "a.jsonl"
         dest.parent.mkdir(parents=True)
         dest.write_text("{}\n", encoding="utf-8")
-        pointer = preserved_log_source_pointer(tmp_path, dest, fmt="jsonl")
+        pointer = preserved_log_source_pointer(_store(tmp_path), dest, fmt="jsonl")
         assert pointer == "preserved-log:logs/hestia-lanes/a.jsonl#L1"
 
     def test_markdown_locator_names_the_frontmatter_record(self, tmp_path: Path) -> None:
         dest = tmp_path / PRESERVED / "j" / "a.md"
         dest.parent.mkdir(parents=True)
         dest.write_text("---\nx: 1\n---\n", encoding="utf-8")
-        pointer = preserved_log_source_pointer(tmp_path, dest, fmt="md")
+        pointer = preserved_log_source_pointer(_store(tmp_path), dest, fmt="md")
         assert pointer == "preserved-log:logs/j/a.md#frontmatter"
 
     def test_preserve_without_a_correction_compiles_no_fact(
@@ -906,7 +921,7 @@ class TestPreservedLogAdapterRouting:
         dest.parent.mkdir(parents=True)
         dest.write_text("{}\n", encoding="utf-8")
 
-        pointer = preserved_log_source_pointer(tmp_path, dest, fmt="jsonl")
+        pointer = preserved_log_source_pointer(_store(tmp_path), dest, fmt="jsonl")
 
         assert pointer == f"{PRESERVED_LOG_SOURCE_SCHEME}:{dest.as_posix()}#L1"
         path_segment = pointer.split(":", 1)[1].split("#", 1)[0]
@@ -1202,6 +1217,22 @@ class TestPreserveRuleSchema:
                 )
 
 
+@contextlib.contextmanager
+def _store_over(root: Path):
+    """A store over *root*, a knowledge root other than ``tmp_path`` (athenaeum#3919)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 class TestRetireRefusals:
     """`_retire_raw_file` returns False and keeps the file when git cannot retire it."""
 
@@ -1223,7 +1254,8 @@ class TestRetireRefusals:
         outside.write_text('{"x": 2}\n', encoding="utf-8")
         head = _git(root, "rev-parse", "HEAD").stdout
 
-        assert retire_compiled_raw_file(root, outside, rule_tag="t@1") is False
+        with _store_over(root) as kstore:
+            assert retire_compiled_raw_file(kstore, outside, rule_tag="t@1") is False
 
         assert outside.exists()
         assert _git(root, "rev-parse", "HEAD").stdout == head
@@ -1241,7 +1273,8 @@ class TestRetireRefusals:
             # An explicit store: opening one from config re-registers the run's own hold.
             store = FilesystemStore(root, {})
             before = raw.read_bytes()
-            assert retire_compiled_raw_file(root, raw, rule_tag="t@1", store=store) is True
+            with _store_over(root) as kstore:
+                assert retire_compiled_raw_file(kstore, raw, rule_tag="t@1", store=store) is True
         finally:
             set_raw_hold(root, None)
 

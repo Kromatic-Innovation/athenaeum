@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -34,6 +35,9 @@ from athenaeum.search import _extract_frontmatter_fields
 from athenaeum.tiers import tier3_entity_from_text
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
+
 
 def _page(root: Path, name: str, frontmatter: str, body: str = "Body text.\n") -> Path:
     path = root / name
@@ -43,8 +47,9 @@ def _page(root: Path, name: str, frontmatter: str, body: str = "Body text.\n") -
 
 
 @pytest.fixture
-def wiki(tmp_path: Path) -> Path:
-    root = tmp_path / "knowledge" / "wiki"
+def wiki(tmp_path: Path, store: StorageFacade) -> Path:
+    # The wiki of the ``store`` fixture's store (athenaeum#3919).
+    root = tmp_path / "wiki"
     root.mkdir(parents=True)
     return root
 
@@ -204,34 +209,38 @@ class TestSplitAndDerive:
 
 
 class TestBackfill:
-    def test_mechanical_dry_run_writes_nothing(self, wiki: Path) -> None:
+    def test_mechanical_dry_run_writes_nothing(self, wiki: Path, store: StorageFacade) -> None:
         path = _page(wiki, "a.md", "uid: a\nname: A\ntype: tool", "# A\n\nA is a tool.\n")
         before = path.read_text()
-        report = build_description_report(wiki, mechanical=True)
+        report = build_description_report(store, mechanical=True)
         assert report.counts_by_reason() == {"mechanical": 1}
         assert report.assignments[0].description == "A is a tool."
         assert path.read_text() == before
 
-    def test_apply_inserts_one_line_and_is_idempotent(self, wiki: Path) -> None:
+    def test_apply_inserts_one_line_and_is_idempotent(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         path = _page(wiki, "a.md", "uid: a\nname: A\ntype: tool", "# A\n\nA is a tool.\n")
-        report = build_description_report(wiki, mechanical=True)
+        report = build_description_report(store, mechanical=True)
         assert apply_description_backfill(report) == 1
         first = path.read_text()
         assert 'description: "A is a tool."\n---\n' in first
         meta, _ = parse_frontmatter(first)
         assert meta["description"] == "A is a tool."
         # Second run: already-described, zero writes, zero bytes changed.
-        report2 = build_description_report(wiki, mechanical=True)
+        report2 = build_description_report(store, mechanical=True)
         assert report2.counts_by_reason() == {"already-described": 1}
         assert apply_description_backfill(report2) == 0
         assert path.read_text() == first
 
-    def test_never_overwrites_and_never_fabricates_frontmatter(self, wiki: Path) -> None:
+    def test_never_overwrites_and_never_fabricates_frontmatter(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         kept = _page(wiki, "k.md", 'uid: k\nname: K\ndescription: "Keep me"', "# K\n\nNew text.\n")
         bare = wiki / "bare.md"
         bare.write_text("# No frontmatter\n\nProse.\n")
         retired = _page(wiki, "r.md", "uid: r\nname: R\nretired: true", "# R\n\nOld.\n")
-        report = build_description_report(wiki, mechanical=True)
+        report = build_description_report(store, mechanical=True)
         assert report.counts_by_reason() == {
             "already-described": 1,
             "no-frontmatter": 1,
@@ -242,7 +251,9 @@ class TestBackfill:
         assert not bare.read_text().startswith("---")
         assert "description" not in retired.read_text()
 
-    def test_thin_body_is_skipped_before_any_llm_call(self, wiki: Path) -> None:
+    def test_thin_body_is_skipped_before_any_llm_call(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         """A heading plus a footnote (the CRM person-stub shape) has nothing to
         summarize; asking the model every pass would waste tokens and clog a
         ``limit`` window with stubs."""
@@ -250,22 +261,22 @@ class TestBackfill:
             wiki, "stub.md", "uid: s\nname: Dawn B\ntype: person", "# Dawn B\n\n[^1]: CRM export.\n"
         )
         client = FakeLLMClient(response=make_llm_response("[]", make_llm_usage(1, 1)))
-        report = build_description_report(wiki, client=client)
+        report = build_description_report(store, client=client)
         assert report.counts_by_reason() == {"thin-body": 1}
         assert client.calls == []
 
-    def test_limit_makes_successive_runs_drain(self, wiki: Path) -> None:
+    def test_limit_makes_successive_runs_drain(self, wiki: Path, store: StorageFacade) -> None:
         for i in range(3):
             _page(wiki, f"p{i}.md", f"uid: p{i}\nname: P{i}", f"# P{i}\n\nPage {i} prose.\n")
-        r1 = build_description_report(wiki, mechanical=True, limit=2)
+        r1 = build_description_report(store, mechanical=True, limit=2)
         assert r1.counts_by_reason() == {"mechanical": 2, "undecided": 1}
         assert apply_description_backfill(r1) == 2
-        r2 = build_description_report(wiki, mechanical=True, limit=2)
+        r2 = build_description_report(store, mechanical=True, limit=2)
         assert r2.counts_by_reason() == {"already-described": 2, "mechanical": 1}
         assert apply_description_backfill(r2) == 1
 
     def test_llm_mode_batches_records_spend_and_normalizes(
-        self, wiki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki: Path, store: StorageFacade, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         for i in range(3):
             _page(wiki, f"p{i}.md", f"uid: p{i}\nname: P{i}\ntype: tool", f"# P{i}\n\nTool {i}.\n")
@@ -288,7 +299,7 @@ class TestBackfill:
             [(p, {"name": p.stem}, "body") for p in sorted(wiki.glob("*.md"))],
             client=client,
             batch_size=20,
-            wiki_root=wiki,
+            store=store,
         )
         assert calls == 1
         assert len(client.calls) == 1
@@ -298,7 +309,7 @@ class TestBackfill:
         }
         assert len(recorded) == 1
         assert recorded[0]["run_type"] == spend.RUN_TYPE_DESCRIPTION_BACKFILL
-        assert recorded[0]["wiki_root"] == wiki
+        assert recorded[0]["store"] is store
 
     def test_llm_mode_stops_when_ceiling_trips(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
@@ -308,9 +319,11 @@ class TestBackfill:
         decisions, calls = describe_pages([(wiki / "x.md", {"name": "x"}, "body")], client=client)
         assert decisions == {} and calls == 0 and client.calls == []
 
-    def test_report_without_client_marks_llm_unavailable(self, wiki: Path) -> None:
+    def test_report_without_client_marks_llm_unavailable(
+        self, wiki: Path, store: StorageFacade
+    ) -> None:
         _page(wiki, "a.md", "uid: a\nname: A", "# A\n\nProse.\n")
-        report = build_description_report(wiki, mechanical=False, client=None)
+        report = build_description_report(store, mechanical=False, client=None)
         assert report.llm_available is False
         assert report.counts_by_reason() == {"undecided": 1}
 

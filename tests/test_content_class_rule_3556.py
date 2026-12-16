@@ -28,6 +28,7 @@ from athenaeum.storage import facade_for
 from athenaeum.tiers import _parse_relevance_category, render_relevance_category_section
 from tests import test_relevance_classify as trc
 from tests.test_decision_answers import _write_short_name_escalated_block
+from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 from tests.test_relevance_gate import _seed
 
 TYPES = {"person", "company"}
@@ -219,8 +220,8 @@ def test_set_capture_rule_appends_after_the_rules_not_into_a_trailing_class_tabl
     tmp_path: Path,
 ) -> None:
     kb = _kb(tmp_path, RULES.replace("class:agent-governance", "personal") + "\n" + CLASS_TABLE)
-    apply_rule_edit(kb / "wiki", "never", tag="class:agent-governance", transport="stdio")
-    policy = load_relevance_policy(kb / "wiki")
+    apply_rule_edit(_store_at(kb), "never", tag="class:agent-governance", transport="stdio")
+    policy = load_relevance_policy(_store_at(kb))
     assert [r.tag for r in policy.rules] == ["personal", "class:agent-governance"]
     assert [c.name for c in policy.classes] == ["agent-governance"]
 
@@ -228,7 +229,7 @@ def test_set_capture_rule_appends_after_the_rules_not_into_a_trailing_class_tabl
 def test_set_capture_rule_refuses_an_undeclared_class(tmp_path: Path) -> None:
     kb = _kb(tmp_path, RULES.replace("class:agent-governance", "personal"))
     with pytest.raises(RelevancePolicyError, match="unknown class"):
-        apply_rule_edit(kb / "wiki", "never", tag="class:nope", transport="stdio")
+        apply_rule_edit(_store_at(kb), "never", tag="class:nope", transport="stdio")
 
 
 def test_relevance_policy_tool_reads_the_class_rule_back(tmp_path: Path) -> None:
@@ -236,7 +237,7 @@ def test_relevance_policy_tool_reads_the_class_rule_back(tmp_path: Path) -> None
     from athenaeum.mcp_server import create_server
 
     kb = _kb(tmp_path, POLICY)
-    server = create_server(raw_root=kb / "raw", wiki_root=kb / "wiki")
+    server = create_server(_store_at(kb))
 
     async def _run():
         return (await server.get_tool("relevance_policy")).fn()
@@ -269,7 +270,7 @@ def test_schema_advertises_dismiss_for_a_short_name_notice() -> None:
 
 
 def test_dismiss_archives_the_parked_observation_without_attaching(
-    roots: tuple[Path, Path],
+    roots: tuple[Path, Path], store
 ) -> None:
     from athenaeum.answers import ingest_answers
 
@@ -281,14 +282,14 @@ def test_dismiss_archives_the_parked_observation_without_attaching(
     before = page.read_text()
 
     write_decision_answer(
-        raw,
+        store,
         decision_id=qid,
         decision_type="question",
         verdict="dismiss",
         note="agent governance",
         answerer={"kind": "human", "id": "operator"},
     )
-    report = apply_decision_answers(wiki, raw)
+    report = apply_decision_answers(store, store)
 
     assert report.applied == 1
     outcome = report.outcomes[0]

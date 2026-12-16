@@ -31,7 +31,10 @@ import hashlib
 import importlib.resources
 import logging
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,6 +47,22 @@ from athenaeum.prompt_registry import prompt_manifest, prompt_manifest_hash
 from athenaeum.status import format_status, status
 
 _ATTRIBUTED = ("observation-filter.md", "_entity-template.md")
+
+
+@contextmanager
+def _store_over(root: Path) -> Iterator[Any]:
+    """A files-backed store over *root*: the ``store`` fixture's recipe, for another root."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 
 def _bundled(fname: str) -> bytes:
@@ -192,12 +211,8 @@ class TestRunSummaryAttribution:
             "athenaeum.librarian.discover_auto_memory_files", lambda *_a, **_k: []
         )
         caplog.set_level(logging.INFO, logger="athenaeum")
-        rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
-            max_api_calls=100,
-        )
+        with _store_over(root) as store:
+            rc = run(raw_store=store, wiki_store=store, store=store, max_api_calls=100)
         assert rc == 0  # attribution is observability-only; exit code unaffected
         return _summary_line(caplog)
 
@@ -247,7 +262,8 @@ class TestRunSummaryAttribution:
 class TestStatusDivergenceLine:
     def test_status_reports_default_and_edited(self, tmp_path: Path) -> None:
         root = _seed_knowledge_root(tmp_path, edit_entity_template=True)
-        info = status(root)
+        with _store_over(root) as store:
+            info = status(store)
         assert set(info["schema_fragments"]) == set(_ATTRIBUTED)
         assert info["schema_fragments"]["observation-filter.md"][1] is True
         assert info["schema_fragments"]["_entity-template.md"][1] is False
@@ -262,7 +278,8 @@ class TestStatusDivergenceLine:
 
     def test_status_all_default(self, tmp_path: Path) -> None:
         root = _seed_knowledge_root(tmp_path)
-        text = format_status(status(root))
+        with _store_over(root) as store:
+            text = format_status(status(store))
         assert "observation-filter.md: default" in text
         assert "_entity-template.md: default" in text
         assert "edited (sha8" not in text

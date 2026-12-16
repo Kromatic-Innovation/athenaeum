@@ -1051,8 +1051,11 @@ def _resolve_parent_names(
     if (store is None and wiki_root is None) or not candidates:
         return
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_dir = storage.legacy_path(res, "wiki_root")
+        # athenaeum#3919: the store when it names the default wiki; a surface stays a path.
+        wiki_arg: storage.StoreArg = (
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
         )
     except TypeError:  # a root the store refuses reads as unreadable pages: no parent names
         log.debug("context: parent names skipped, wiki root refused", exc_info=True)
@@ -1077,7 +1080,7 @@ def _resolve_parent_names(
             continue
         parent_uid = rel.parent.uid
         if parent_uid not in parent_name_cache:
-            parent_meta = resolve_page_meta_by_uid(wiki_dir, parent_uid)
+            parent_meta = resolve_page_meta_by_uid(wiki_arg, parent_uid)
             name = parent_meta.get("name") if parent_meta else None
             parent_name_cache[parent_uid] = (
                 name.strip() if isinstance(name, str) and name.strip() else None
@@ -1163,8 +1166,11 @@ def _collect_neighbours(
     if limit <= 0 or not hits:
         return []
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_dir = storage.legacy_path(res, "wiki_root")
+        # athenaeum#3919: the store when it names the default wiki; a surface stays a path.
+        wiki_arg: storage.StoreArg = (
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
         )
     except TypeError:  # a root the store refuses reads as unreadable pages: no neighbours
         log.debug("context: neighbours skipped, wiki root refused", exc_info=True)
@@ -1210,7 +1216,7 @@ def _collect_neighbours(
         if uid in tried or _is_hit(uid):
             continue
         tried.add(uid)
-        target = resolve_page_meta_by_uid(wiki_dir, uid)
+        target = resolve_page_meta_by_uid(wiki_arg, uid)
         if not target or is_inactive_relation_target(target):
             continue
         name = target.get("name")

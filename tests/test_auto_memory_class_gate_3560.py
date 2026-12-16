@@ -20,6 +20,7 @@ from athenaeum.relevance_classify import CLASS_CACHE_NAME, gate_auto_memory_clas
 from athenaeum.relevance_policy import load_relevance_policy
 from athenaeum.storage import facade_for
 
+from .test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 from .test_relevance_gate import _cache, _seed
 
 CLASS_POLICY = (
@@ -109,7 +110,7 @@ def test_phase_drops_a_class_note_into_the_ledger_and_keeps_the_file(
 
 def test_answers_are_cached_so_a_second_run_asks_nothing(tmp_path: Path) -> None:
     root, note, other = _seeded(tmp_path, CLASS_POLICY)
-    policy = load_relevance_policy(root / "wiki")
+    policy = load_relevance_policy(_store_at(root))
     client = _client({"commit leftover": {"category": "class:coding-workflow",
                                           "confidence": "high"}})
     files = [MagicMock(path=note), MagicMock(path=other)]
@@ -129,7 +130,7 @@ def test_answers_are_cached_so_a_second_run_asks_nothing(tmp_path: Path) -> None
 def test_no_class_rule_means_no_call_and_nothing_refused(tmp_path: Path) -> None:
     plain = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
     root, note, other = _seeded(tmp_path, plain)
-    policy = load_relevance_policy(root / "wiki")
+    policy = load_relevance_policy(_store_at(root))
     client = _client({})
     files = [MagicMock(path=note), MagicMock(path=other)]
     kept, refused = gate_auto_memory_classes(files, policy, client=client)
@@ -139,7 +140,7 @@ def test_no_class_rule_means_no_call_and_nothing_refused(tmp_path: Path) -> None
 
 def test_unsure_answer_keeps_the_note(tmp_path: Path) -> None:
     root, note, _other = _seeded(tmp_path, CLASS_POLICY)
-    policy = load_relevance_policy(root / "wiki")
+    policy = load_relevance_policy(_store_at(root))
     client = _client({"commit leftover": {"category": "class:coding-workflow",
                                           "confidence": "low"}})
     kept, refused = gate_auto_memory_classes([MagicMock(path=note)], policy, client=client)
@@ -148,7 +149,7 @@ def test_unsure_answer_keeps_the_note(tmp_path: Path) -> None:
 
 def test_explicit_remember_and_declared_class_skip_the_call(tmp_path: Path) -> None:
     root, note, _other = _seeded(tmp_path, CLASS_POLICY)
-    policy = load_relevance_policy(root / "wiki")
+    policy = load_relevance_policy(_store_at(root))
     note.write_text(NOTE.replace("type: feedback", "type: feedback\nexplicit_remember: true"))
     client = _client({"commit leftover": {"category": "class:coding-workflow",
                                           "confidence": "high"}})
@@ -162,7 +163,7 @@ def test_explicit_remember_and_declared_class_skip_the_call(tmp_path: Path) -> N
 def test_a_later_always_rule_on_a_declared_tag_still_keeps_the_note(tmp_path: Path) -> None:
     policy_text = CLASS_POLICY + "| always | | personal | |\n"
     root, note, _other = _seeded(tmp_path, policy_text)
-    policy = load_relevance_policy(root / "wiki")
+    policy = load_relevance_policy(_store_at(root))
     client = _client({"commit leftover": {"category": "class:coding-workflow",
                                           "confidence": "high"}})
     kept, refused = gate_auto_memory_classes([MagicMock(path=note)], policy, client=client)

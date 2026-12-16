@@ -32,9 +32,11 @@ from __future__ import annotations
 import io
 import plistlib
 import shlex
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -181,7 +183,7 @@ class TestGenerators:
         knowledge_root = tmp_path / "knowledge"
         log_path = tmp_path / "log"
         key_source = schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": "sk-abc"})
-        content = schedule.generate_launchd_plist(
+        content = _generate(schedule.generate_launchd_plist,
             bin_path, knowledge_root, key_source, hour=3, minute=0, log_path=log_path
         )
         assert str(bin_path) in content
@@ -195,7 +197,7 @@ class TestGenerators:
         key_source = schedule.KeySource(
             kind="claude_cli", env={"ATHENAEUM_CLAUDE_CLI_BIN": "/abs/path/claude"}
         )
-        content = schedule.generate_launchd_plist(
+        content = _generate(schedule.generate_launchd_plist,
             tmp_path / "athenaeum", tmp_path / "knowledge", key_source, hour=3, minute=0,
             log_path=tmp_path / "log",
         )
@@ -207,7 +209,7 @@ class TestGenerators:
         bin_path = tmp_path / "bin" / "athenaeum"
         knowledge_root = tmp_path / "knowledge"
         key_source = schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": "sk-abc"})
-        content = schedule.generate_systemd_service(
+        content = _generate(schedule.generate_systemd_service,
             bin_path, knowledge_root, key_source, log_path=tmp_path / "log"
         )
         assert f"ExecStart={bin_path} run --path {knowledge_root}" in content
@@ -221,7 +223,7 @@ class TestGenerators:
         bin_path = tmp_path / "bin" / "athenaeum"
         knowledge_root = tmp_path / "knowledge"
         key_source = schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": "sk-abc"})
-        line = schedule.generate_cron_line(
+        line = _generate(schedule.generate_cron_line,
             bin_path, knowledge_root, key_source, hour=3, minute=0, log_path=tmp_path / "log"
         )
         assert line.startswith("0 3 * * * ANTHROPIC_API_KEY=sk-abc ")
@@ -245,7 +247,7 @@ class TestGenerators:
         key_source = schedule.KeySource(
             kind="api_key", env={"ANTHROPIC_API_KEY": "sk abc with space"}
         )
-        content = schedule.generate_systemd_service(
+        content = _generate(schedule.generate_systemd_service,
             bin_path, knowledge_root, key_source, log_path=tmp_path / "log"
         )
         # ExecStart=/Environment= are word-split by systemd's own "Command
@@ -264,7 +266,7 @@ class TestGenerators:
         it would instead put literal quote characters INTO the path."""
         log_path = tmp_path / "log dir" / "schedule-run.log"
         key_source = schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": "sk-abc"})
-        content = schedule.generate_systemd_service(
+        content = _generate(schedule.generate_systemd_service,
             tmp_path / "bin" / "athenaeum", tmp_path / "knowledge", key_source, log_path=log_path
         )
         assert f"StandardOutput=append:{log_path}\n" in content
@@ -277,7 +279,7 @@ class TestGenerators:
         key_source = schedule.KeySource(
             kind="api_key", env={"ANTHROPIC_API_KEY": "sk abc with space"}
         )
-        line = schedule.generate_cron_line(
+        line = _generate(schedule.generate_cron_line,
             bin_path, knowledge_root, key_source, hour=3, minute=0, log_path=log_path
         )
         # cron hands this whole line to `/bin/sh`, so POSIX shell quoting
@@ -308,7 +310,7 @@ class TestGenerators:
         bin_path = tmp_path / "ath env" / "bin" / "athenaeum"
         knowledge_root = tmp_path / "know ledge" / "root"
         key_source = schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": "sk-abc"})
-        content = schedule.generate_launchd_plist(
+        content = _generate(schedule.generate_launchd_plist,
             bin_path, knowledge_root, key_source, hour=3, minute=0, log_path=tmp_path / "log"
         )
         data = plistlib.loads(content.encode("utf-8"))
@@ -339,11 +341,43 @@ def home(tmp_path: Path) -> Path:
     return d
 
 
+@contextmanager
+def _store_over(root: Path) -> Iterator[Any]:
+    """A files-backed store over *root*: the ``store`` fixture's recipe, for another root."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    root.mkdir(parents=True, exist_ok=True)
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+def _generate(
+    generator: Any, bin_path: Path, knowledge_root: Path, key_source: Any, **kw: Any
+) -> str:
+    """Run *generator* over a store opened at *knowledge_root* (the generators take a store)."""
+    with _store_over(knowledge_root) as store:
+        return generator(bin_path, store, key_source, **kw)
+
+
 @pytest.fixture
 def knowledge_root(tmp_path: Path) -> Path:
     d = tmp_path / "knowledge"
     d.mkdir()
     return d
+
+
+@pytest.fixture
+def knowledge_store(knowledge_root: Path) -> Iterator[Any]:
+    """A store over :func:`knowledge_root` (athenaeum#3919: ``install`` takes a store)."""
+    with _store_over(knowledge_root) as facade:
+        yield facade
 
 
 @pytest.fixture
@@ -353,11 +387,11 @@ def api_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestInstallLaunchd:
     def test_install_writes_plist_and_loads(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
         result = schedule.install(
-            knowledge_root, home=home, loader=loader, platform_override="launchd"
+            knowledge_store, home=home, loader=loader, platform_override="launchd"
         )
         plist_path = home / "Library" / "LaunchAgents" / f"{schedule.LAUNCHD_LABEL}.plist"
         assert result.platform == "launchd"
@@ -368,19 +402,19 @@ class TestInstallLaunchd:
         assert result.loader_returncode == 0
 
     def test_the_plist_that_embeds_the_key_is_owner_only(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         schedule.install(
-            knowledge_root, home=home, loader=FakeLoader(), platform_override="launchd"
+            knowledge_store, home=home, loader=FakeLoader(), platform_override="launchd"
         )
         plist_path = home / "Library" / "LaunchAgents" / f"{schedule.LAUNCHD_LABEL}.plist"
         assert plist_path.stat().st_mode & 0o777 == 0o600
 
     def test_remove_unloads_and_deletes(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="launchd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="launchd")
         plist_path = home / "Library" / "LaunchAgents" / f"{schedule.LAUNCHD_LABEL}.plist"
         assert plist_path.is_file()
 
@@ -398,11 +432,11 @@ class TestInstallLaunchd:
         assert loader.calls == []
 
     def test_status_reflects_install_and_remove(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
         assert schedule.status(home=home, platform_override="launchd").scheduled is False
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="launchd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="launchd")
         assert schedule.status(home=home, platform_override="launchd").scheduled is True
         schedule.remove(home=home, loader=loader, platform_override="launchd")
         assert schedule.status(home=home, platform_override="launchd").scheduled is False
@@ -410,24 +444,24 @@ class TestInstallLaunchd:
 
 class TestInstallSystemd:
     def test_the_service_that_embeds_the_key_is_owner_only_and_a_looser_timer_keeps_its_mode(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         service_path, timer_path = _systemd_paths(home)
         timer_path.parent.mkdir(parents=True)
         timer_path.write_text("old", encoding="utf-8")
         timer_path.chmod(0o640)
         schedule.install(
-            knowledge_root, home=home, loader=FakeLoader(), platform_override="systemd"
+            knowledge_store, home=home, loader=FakeLoader(), platform_override="systemd"
         )
         assert service_path.stat().st_mode & 0o777 == 0o600
         assert timer_path.stat().st_mode & 0o777 == 0o640
 
     def test_install_writes_units_and_enables(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
         result = schedule.install(
-            knowledge_root, home=home, loader=loader, platform_override="systemd"
+            knowledge_store, home=home, loader=loader, platform_override="systemd"
         )
         service_path, timer_path = _systemd_paths(home)
         assert result.paths == (service_path, timer_path)
@@ -440,10 +474,10 @@ class TestInstallSystemd:
         ]
 
     def test_remove_disables_and_deletes_both_units(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         service_path, timer_path = _systemd_paths(home)
 
         result = schedule.remove(home=home, loader=loader, platform_override="systemd")
@@ -457,11 +491,11 @@ class TestInstallSystemd:
         ) in loader.calls
 
     def test_status_reflects_install_and_remove(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
         assert schedule.status(home=home, platform_override="systemd").scheduled is False
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         assert schedule.status(home=home, platform_override="systemd").scheduled is True
         schedule.remove(home=home, loader=loader, platform_override="systemd")
         assert schedule.status(home=home, platform_override="systemd").scheduled is False
@@ -502,10 +536,10 @@ class TestSystemdTimerStamp:
     TIMER = f"{schedule.SYSTEMD_UNIT_NAME}.timer"
 
     def test_clean_runs_after_disable_and_before_daemon_reload(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         loader.calls.clear()
         schedule.remove(home=home, loader=loader, platform_override="systemd")
         assert [argv for argv, _ in loader.calls] == [
@@ -515,11 +549,11 @@ class TestSystemdTimerStamp:
         ]
 
     def test_successful_clean_leaves_no_stamp(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         stamp = _stamp_path(home / ".local" / "share")
         loader = _CleanLoader(0, stamp)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         _write_stamp(stamp)  # one timer tick
         result = schedule.remove(home=home, loader=loader, platform_override="systemd")
         assert not stamp.exists()
@@ -527,11 +561,11 @@ class TestSystemdTimerStamp:
 
     @pytest.mark.parametrize("clean_rc", [1, 127])
     def test_failed_or_missing_clean_falls_back_to_unlink(
-        self, home: Path, knowledge_root: Path, api_key_env: None, clean_rc: int
+        self, home: Path, knowledge_store: Any, api_key_env: None, clean_rc: int
     ) -> None:
         stamp = _stamp_path(home / ".local" / "share")
         loader = _CleanLoader(clean_rc)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         _write_stamp(stamp)
         service_path, timer_path = _systemd_paths(home)
 
@@ -545,10 +579,10 @@ class TestSystemdTimerStamp:
         assert result.had_schedule is True
 
     def test_no_stamp_is_fine(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = _CleanLoader(1)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         result = schedule.remove(home=home, loader=loader, platform_override="systemd")
         assert set(result.removed_paths) == set(_systemd_paths(home))
         assert result.loader_returncode == 0
@@ -557,7 +591,7 @@ class TestSystemdTimerStamp:
         self,
         tmp_path: Path,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         api_key_env: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -567,7 +601,7 @@ class TestSystemdTimerStamp:
         stamp = _stamp_path(xdg)
         default_stamp = _stamp_path(home / ".local" / "share")
         loader = _CleanLoader(1)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         _write_stamp(stamp)
         _write_stamp(default_stamp)
 
@@ -581,7 +615,7 @@ class TestSystemdTimerStamp:
         self,
         tmp_path: Path,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         api_key_env: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -590,7 +624,7 @@ class TestSystemdTimerStamp:
         outside = _stamp_path(xdg)
         inside = _stamp_path(home / ".local" / "share")
         loader = _CleanLoader(1)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         _write_stamp(outside)
         _write_stamp(inside)
 
@@ -609,7 +643,7 @@ class TestInstallClearsOrphanedSystemdStamp:
     TIMER = f"{schedule.SYSTEMD_UNIT_NAME}.timer"
 
     def test_orphaned_stamp_is_deleted_before_the_timer_is_enabled(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         stamp = _stamp_path(home / ".local" / "share")
         _write_stamp(stamp)  # what a pre-0.26.0 `remove` left behind
@@ -627,7 +661,7 @@ class TestInstallClearsOrphanedSystemdStamp:
                 return super().__call__(argv, input_text)
 
         result = schedule.install(
-            knowledge_root, home=home, loader=_Recorder(), platform_override="systemd"
+            knowledge_store, home=home, loader=_Recorder(), platform_override="systemd"
         )
 
         assert not stamp.exists()
@@ -636,23 +670,23 @@ class TestInstallClearsOrphanedSystemdStamp:
         assert result.loader_returncode == 0
 
     def test_no_stamp_reports_nothing_cleared(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         result = schedule.install(
-            knowledge_root, home=home, loader=FakeLoader(), platform_override="systemd"
+            knowledge_store, home=home, loader=FakeLoader(), platform_override="systemd"
         )
         assert result.cleared_stamp is None
 
     def test_reinstall_over_a_live_schedule_keeps_its_stamp(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         stamp = _stamp_path(home / ".local" / "share")
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         _write_stamp(stamp)  # the live timer's own last-trigger state
 
         result = schedule.install(
-            knowledge_root, home=home, loader=loader, platform_override="systemd"
+            knowledge_store, home=home, loader=loader, platform_override="systemd"
         )
 
         assert stamp.exists()
@@ -662,7 +696,7 @@ class TestInstallClearsOrphanedSystemdStamp:
         self,
         tmp_path: Path,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         api_key_env: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -675,7 +709,7 @@ class TestInstallClearsOrphanedSystemdStamp:
         _write_stamp(default_stamp)
 
         result = schedule.install(
-            knowledge_root, loader=FakeLoader(), platform_override="systemd"
+            knowledge_store, loader=FakeLoader(), platform_override="systemd"
         )
 
         assert not stamp.exists()
@@ -687,7 +721,7 @@ class TestInstallClearsOrphanedSystemdStamp:
         self,
         tmp_path: Path,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         api_key_env: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -699,7 +733,7 @@ class TestInstallClearsOrphanedSystemdStamp:
         _write_stamp(inside)
 
         schedule.install(
-            knowledge_root, home=home, loader=FakeLoader(), platform_override="systemd"
+            knowledge_store, home=home, loader=FakeLoader(), platform_override="systemd"
         )
 
         assert not inside.exists()
@@ -707,12 +741,12 @@ class TestInstallClearsOrphanedSystemdStamp:
 
     @pytest.mark.parametrize("backend", ["launchd", "cron"])
     def test_other_backends_never_touch_the_stamp(
-        self, home: Path, knowledge_root: Path, api_key_env: None, backend: str
+        self, home: Path, knowledge_store: Any, api_key_env: None, backend: str
     ) -> None:
         stamp = _stamp_path(home / ".local" / "share")
         _write_stamp(stamp)
         result = schedule.install(
-            knowledge_root, home=home, loader=FakeLoader(), platform_override=backend
+            knowledge_store, home=home, loader=FakeLoader(), platform_override=backend
         )
         assert stamp.exists()
         assert result.cleared_stamp is None
@@ -748,11 +782,11 @@ class TestInstallClearsOrphanedSystemdStamp:
 
 class TestInstallCron:
     def test_install_writes_crontab_line(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="0 1 * * * /some/other/job\n")
         result = schedule.install(
-            knowledge_root, home=home, loader=loader, platform_override="cron"
+            knowledge_store, home=home, loader=loader, platform_override="cron"
         )
         assert result.platform == "cron"
         assert result.paths == ()
@@ -763,21 +797,21 @@ class TestInstallCron:
         assert "ANTHROPIC_API_KEY=sk-test-not-real" in loader.crontab_body
 
     def test_install_is_idempotent_on_the_cron_line(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         first_body = loader.crontab_body
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         # Re-running install must not duplicate the tagged line.
         assert first_body.count(schedule.CRON_TAG) == 1
         assert loader.crontab_body.count(schedule.CRON_TAG) == 1
 
     def test_remove_deletes_only_the_tagged_line(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="0 1 * * * /some/other/job\n")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         assert schedule.CRON_TAG in loader.crontab_body
 
         result = schedule.remove(home=home, loader=loader, platform_override="cron")
@@ -791,7 +825,7 @@ class TestInstallCron:
         assert result.had_schedule is False
 
     def test_status_reflects_install_and_remove(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="")
 
@@ -799,7 +833,7 @@ class TestInstallCron:
             return schedule.status(home=home, loader=loader, platform_override="cron").scheduled
 
         assert _scheduled() is False
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         assert _scheduled() is True
         schedule.remove(home=home, loader=loader, platform_override="cron")
         assert _scheduled() is False
@@ -815,24 +849,24 @@ class TestLogDirectoryLifecycle:
     it alone (see `remove`'s own docstring)."""
 
     def test_systemd_install_creates_the_log_directory(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         assert (home / ".local" / "state" / "athenaeum").is_dir()
 
     def test_cron_install_creates_the_log_directory(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         assert (home / ".local" / "state" / "athenaeum").is_dir()
 
     def test_remove_deletes_the_cron_log_and_its_empty_directory(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="0 1 * * * /some/other/job\n")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         log_dir = home / ".local" / "state" / "athenaeum"
         log_file = log_dir / "schedule-run.log"
         log_file.write_text("a previous run's output\n", encoding="utf-8")
@@ -847,10 +881,10 @@ class TestLogDirectoryLifecycle:
         assert log_file in result.removed_logs
 
     def test_remove_keeps_files_it_did_not_create(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="systemd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="systemd")
         log_dir = home / ".local" / "state" / "athenaeum"
         (log_dir / "schedule-run.log").write_text("x\n", encoding="utf-8")
         other = log_dir / "notes.txt"
@@ -863,10 +897,10 @@ class TestLogDirectoryLifecycle:
         assert log_dir.is_dir()
 
     def test_remove_keep_logs_leaves_log_and_directory(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body=None)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         log_dir = home / ".local" / "state" / "athenaeum"
         log_file = log_dir / "schedule-run.log"
         log_file.write_text("keep me\n", encoding="utf-8")
@@ -880,10 +914,10 @@ class TestLogDirectoryLifecycle:
         assert not (log_dir / "schedule-no-prior-crontab").exists()
 
     def test_launchd_remove_deletes_the_run_log_only(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="launchd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="launchd")
         logs_dir = home / "Library" / "Logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         log_file = logs_dir / "athenaeum-run.log"
@@ -897,10 +931,10 @@ class TestLogDirectoryLifecycle:
         assert sibling.is_file()
 
     def test_launchd_remove_keep_logs(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader()
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="launchd")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="launchd")
         log_file = home / "Library" / "Logs" / "athenaeum-run.log"
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text("out\n", encoding="utf-8")
@@ -912,10 +946,10 @@ class TestLogDirectoryLifecycle:
 
 class TestCrontabDeletion:
     def test_empty_crontab_athenaeum_created_is_deleted(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body=None)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         assert loader.crontab_body is not None
 
         result = schedule.remove(home=home, loader=loader, platform_override="cron")
@@ -925,21 +959,21 @@ class TestCrontabDeletion:
         assert ["crontab", "-r"] in [c[0] for c in loader.calls]
 
     def test_reinstall_keeps_the_no_prior_crontab_record(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body=None)
         for _ in range(2):
             schedule.install(
-                knowledge_root, home=home, loader=loader, platform_override="cron"
+                knowledge_store, home=home, loader=loader, platform_override="cron"
             )
         schedule.remove(home=home, loader=loader, platform_override="cron")
         assert loader.crontab_body is None
 
     def test_preexisting_empty_crontab_is_left_empty(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body="")
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         result = schedule.remove(home=home, loader=loader, platform_override="cron")
         assert loader.crontab_body == ""
         assert result.crontab_deleted is False
@@ -954,10 +988,10 @@ class TestCrontabDeletion:
         assert result.crontab_deleted is False
 
     def test_other_entries_are_preserved_exactly(
-        self, home: Path, knowledge_root: Path, api_key_env: None
+        self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:
         loader = FakeLoader(crontab_body=None)
-        schedule.install(knowledge_root, home=home, loader=loader, platform_override="cron")
+        schedule.install(knowledge_store, home=home, loader=loader, platform_override="cron")
         # The user adds entries after install.
         loader.crontab_body = "0 1 * * * /a\n" + loader.crontab_body + "5 2 * * * /b\n"
         schedule.remove(home=home, loader=loader, platform_override="cron")
@@ -970,11 +1004,11 @@ class TestInstallRefusesWithoutKeySource:
 
     @pytest.mark.parametrize("plat", ["launchd", "systemd", "cron"])
     def test_install_refuses_and_writes_nothing(
-        self, home: Path, knowledge_root: Path, plat: str
+        self, home: Path, knowledge_store: Any, plat: str
     ) -> None:
         loader = FakeLoader(crontab_body="")
         with pytest.raises(schedule.NoKeySourceError):
-            schedule.install(knowledge_root, home=home, loader=loader, platform_override=plat)
+            schedule.install(knowledge_store, home=home, loader=loader, platform_override=plat)
         # Nothing was written anywhere under `home`, and the loader was
         # never invoked -- the refusal happens before any I/O.
         assert not any(home.rglob("*"))
@@ -1169,12 +1203,12 @@ class TestCacheDirCarriedIntoUnit:
 
     @pytest.mark.parametrize("backend", ["launchd", "systemd", "cron"])
     def test_flag_sets_cache_dir_in_every_backend(
-        self, backend: str, tmp_path: Path, home: Path, knowledge_root: Path
+        self, backend: str, tmp_path: Path, home: Path, knowledge_store: Any
     ) -> None:
         cache = tmp_path / "other cache"
         loader = FakeLoader()
         schedule.install(
-            knowledge_root,
+            knowledge_store,
             cache_dir=cache,
             home=home,
             loader=loader,
@@ -1197,14 +1231,14 @@ class TestCacheDirCarriedIntoUnit:
         backend: str,
         tmp_path: Path,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         cache = tmp_path / "envcache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         loader = FakeLoader()
         schedule.install(
-            knowledge_root,
+            knowledge_store,
             home=home,
             loader=loader,
             platform_override=backend,  # type: ignore[arg-type]
@@ -1217,7 +1251,7 @@ class TestCacheDirCarriedIntoUnit:
         self,
         backend: str,
         home: Path,
-        knowledge_root: Path,
+        knowledge_store: Any,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         from athenaeum.config import DEFAULT_CACHE_DIR
@@ -1225,7 +1259,7 @@ class TestCacheDirCarriedIntoUnit:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(DEFAULT_CACHE_DIR.expanduser()))
         loader = FakeLoader()
         schedule.install(
-            knowledge_root,
+            knowledge_store,
             home=home,
             loader=loader,
             platform_override=backend,  # type: ignore[arg-type]

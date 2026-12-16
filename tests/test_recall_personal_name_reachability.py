@@ -21,12 +21,16 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter, render_frontmatter, stamp_tombstone
 from athenaeum.search import FTS5Backend, find_personal_page_by_exact_name
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 # Invented name used as the exact-match query throughout — never a real
 # person's name.
@@ -85,14 +89,16 @@ class TestAC1RootCauseIsRankingNotAFilter:
     owner caller — the FTS5 backend's own query path adds no audience
     predicate at all when ``caller_audience is None``."""
 
-    def test_fts5_query_has_no_audience_predicate_for_owner(self, tmp_path: Path) -> None:
+    def test_fts5_query_has_no_audience_predicate_for_owner(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         hits = FTS5Backend().query(_TARGET_NAME, cache, n=10, caller_audience=None)
         assert any(h[0] == "target.md" for h in hits), (
@@ -102,7 +108,9 @@ class TestAC1RootCauseIsRankingNotAFilter:
 
 
 class TestAC3ReachableByNameForOwner:
-    def test_buried_personal_page_is_rescued_for_owner(self, tmp_path: Path) -> None:
+    def test_buried_personal_page_is_rescued_for_owner(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
@@ -110,19 +118,26 @@ class TestAC3ReachableByNameForOwner:
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         # Control: prove the burial is real, not assumed. A page with the
         # SAME name but access: confidential (a level the ruling did NOT
         # name) must stay buried — confirming the noise setup genuinely
         # crowds the top_k, and that this issue's fix does not widen
         # reachability for any access level other than `personal`.
-        wiki_control = tmp_path / "wiki_control"
+        from athenaeum import storage
+
+        # Its own store, beside the first (athenaeum#3919): the control wiki is a wiki.
+        control_root = tmp_path.with_name(tmp_path.name + "-control")
+        control_store = storage.open_facade(
+            {"storage": {"history": "none"}}, control_root, create=True
+        )
+        wiki_control = control_root / "wiki"
         wiki_control.mkdir()
-        cache_control = tmp_path / "cache_control"
+        cache_control = tmp_path.with_name(tmp_path.name + "-cache-control")
         _confidential_page(wiki_control, "target.md", _TARGET_NAME)
         _noise_pages(wiki_control, around=_TARGET_NAME)
-        FTS5Backend().build_index(wiki_control, cache_control)
+        FTS5Backend().build_index(control_store, cache_control)
         control_hits = FTS5Backend().query(_TARGET_NAME, cache_control, n=3)
         assert not any(h[0] == "target.md" for h in control_hits), (
             "test setup invariant: the confidential control page must be "
@@ -131,7 +146,7 @@ class TestAC3ReachableByNameForOwner:
         )
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             3,
             search_backend="fts5",
@@ -140,7 +155,7 @@ class TestAC3ReachableByNameForOwner:
         )
         assert "target.md" in result
 
-    def test_confidential_access_is_not_widened(self, tmp_path: Path) -> None:
+    def test_confidential_access_is_not_widened(self, tmp_path: Path, store: StorageFacade) -> None:
         """The ruling names `access: personal` only — confidential pages
         buried by ranking stay buried for the owner, exactly as before this
         issue."""
@@ -151,10 +166,10 @@ class TestAC3ReachableByNameForOwner:
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _confidential_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             3,
             search_backend="fts5",
@@ -163,7 +178,9 @@ class TestAC3ReachableByNameForOwner:
         )
         assert _TARGET_NAME not in result
 
-    def test_restricted_caller_reachability_is_unchanged(self, tmp_path: Path) -> None:
+    def test_restricted_caller_reachability_is_unchanged(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         """A restricted caller's access to an `access: personal` page is NOT
         widened by this issue — still governed solely by an explicit
         `audience:` grant, same as before."""
@@ -173,10 +190,10 @@ class TestAC3ReachableByNameForOwner:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             10,
             search_backend="fts5",
@@ -195,7 +212,9 @@ class TestAC3ReachableByNameForOwner:
         # from a name that matches nothing at all.
         assert "withheld" not in result
 
-    def test_rescue_respects_an_explicit_type_filter(self, tmp_path: Path) -> None:
+    def test_rescue_respects_an_explicit_type_filter(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         """A caller who explicitly narrowed by `type=` must not have the
         rescue silently violate that filter."""
         wiki = tmp_path / "wiki"
@@ -205,10 +224,10 @@ class TestAC3ReachableByNameForOwner:
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             3,
             search_backend="fts5",
@@ -223,49 +242,47 @@ class TestFindPersonalPageByExactNameUnit:
     """Direct unit coverage of the helper itself (cheap SQL lookup, fresh
     on-disk re-check, access-level scoping)."""
 
-    def test_exact_match_only(self, tmp_path: Path) -> None:
+    def test_exact_match_only(self, tmp_path: Path, store: StorageFacade) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) == (
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) == (
             "target.md",
             _TARGET_NAME,
             "person",
         )
-        assert find_personal_page_by_exact_name("Avery", cache, wiki) is None
-        assert find_personal_page_by_exact_name("", cache, wiki) is None
+        assert find_personal_page_by_exact_name("Avery", cache, store) is None
+        assert find_personal_page_by_exact_name("", cache, store) is None
 
-    def test_case_insensitive(self, tmp_path: Path) -> None:
+    def test_case_insensitive(self, tmp_path: Path, store: StorageFacade) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
-        assert find_personal_page_by_exact_name(
-            _TARGET_NAME.upper(), cache, wiki
-        ) is not None
+        assert find_personal_page_by_exact_name(_TARGET_NAME.upper(), cache, store) is not None
 
-    def test_non_personal_access_returns_none(self, tmp_path: Path) -> None:
+    def test_non_personal_access_returns_none(self, tmp_path: Path, store: StorageFacade) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _confidential_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) is None
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) is None
 
     def test_stale_index_does_not_resurrect_a_fold_tombstone(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: StorageFacade
     ) -> None:
         """Issue athenaeum#716: a folded page must be invisible to recall
         UNCONDITIONALLY, including through this rescue.
@@ -285,11 +302,11 @@ class TestFindPersonalPageByExactNameUnit:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         # Positive control: reachable while live, so the assertion below is
         # about the tombstone and not about a broken fixture.
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) is not None
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) is not None
 
         # Fold it, leaving the index deliberately STALE (no rebuild) — the
         # exact state the corpus is in between a fold and the next reindex.
@@ -301,16 +318,16 @@ class TestFindPersonalPageByExactNameUnit:
             encoding="utf-8",
         )
 
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) is None
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) is None
 
-    def test_no_index_degrades_to_none(self, tmp_path: Path) -> None:
+    def test_no_index_degrades_to_none(self, tmp_path: Path, store: StorageFacade) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         cache = tmp_path / "cache"  # never built
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) is None
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) is None
 
     def test_stale_index_does_not_resurrect_a_changed_access_level(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: StorageFacade
     ) -> None:
         """Layer-C discipline: the SQL hit is a candidate, re-verified
         against FRESH on-disk frontmatter — a page the index still lists
@@ -322,11 +339,11 @@ class TestFindPersonalPageByExactNameUnit:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
         # Flip access on disk WITHOUT rebuilding the index.
         _confidential_page(wiki, "target.md", _TARGET_NAME)
 
-        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, wiki) is None
+        assert find_personal_page_by_exact_name(_TARGET_NAME, cache, store) is None
 
 
 class TestAC2AccessWithheldBreadcrumb:
@@ -334,7 +351,7 @@ class TestAC2AccessWithheldBreadcrumb:
     second guess), silent at zero, and distinguishes a short list from a
     miss for a restricted caller."""
 
-    def test_zero_withheld_is_silent(self, tmp_path: Path) -> None:
+    def test_zero_withheld_is_silent(self, tmp_path: Path, store: StorageFacade) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         # Outside the knowledge root: a machine-local kind may not live inside a store
@@ -344,10 +361,10 @@ class TestAC2AccessWithheldBreadcrumb:
             f"---\nname: {_CONTROL_NAME}\ntype: note\naccess: open\n---\n\n"
             "An open page everyone may read.\n"
         )
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         result = recall_search(
-            wiki,
+            store,
             _CONTROL_NAME,
             5,
             search_backend="fts5",
@@ -357,7 +374,7 @@ class TestAC2AccessWithheldBreadcrumb:
         assert "withheld" not in result
 
     def test_owner_sees_no_withheld_line_even_with_personal_pages(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: StorageFacade
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -365,10 +382,10 @@ class TestAC2AccessWithheldBreadcrumb:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             5,
             search_backend="fts5",
@@ -378,7 +395,9 @@ class TestAC2AccessWithheldBreadcrumb:
         assert "withheld" not in result
         assert _TARGET_NAME in result
 
-    def test_withheld_count_matches_the_actual_delta(self, tmp_path: Path) -> None:
+    def test_withheld_count_matches_the_actual_delta(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         """AC2's breadcrumb is specifically for a POST-RANKING removal —
         this codebase's own Layer A/B/C vocabulary (``search.py``'s module
         docstring) draws that line precisely at Layer C: Layer B's audience
@@ -412,7 +431,7 @@ class TestAC2AccessWithheldBreadcrumb:
             f"---\nname: {_TARGET_NAME} Open\ntype: note\naccess: open\n---\n\n"
             "An open page naming the same query terms.\n"
         )
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
 
         # Flip the two targets to access: personal, no grant — ON DISK only;
         # the FTS5 index still stamps them `open` (stale).
@@ -426,7 +445,7 @@ class TestAC2AccessWithheldBreadcrumb:
         )
 
         result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             10,
             search_backend="fts5",
@@ -438,7 +457,7 @@ class TestAC2AccessWithheldBreadcrumb:
         assert f"{_TARGET_NAME} Open" in result
 
     def test_all_withheld_still_distinguishes_from_a_genuine_miss(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: StorageFacade
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -449,7 +468,7 @@ class TestAC2AccessWithheldBreadcrumb:
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: open\n---\n\n"
             "An invented bio, initially open.\n"
         )
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(store, cache)
         # Stale-index flip, same shape as the test above.
         (wiki / "target.md").write_text(
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: personal\n---\n\n"
@@ -457,7 +476,7 @@ class TestAC2AccessWithheldBreadcrumb:
         )
 
         withheld_result = recall_search(
-            wiki,
+            store,
             _TARGET_NAME,
             5,
             search_backend="fts5",
@@ -465,7 +484,7 @@ class TestAC2AccessWithheldBreadcrumb:
             caller_audience={"no-grant-role"},
         )
         miss_result = recall_search(
-            wiki,
+            store,
             "ThisTermMatchesNothingAtAllXyz",
             5,
             search_backend="fts5",
@@ -476,6 +495,13 @@ class TestAC2AccessWithheldBreadcrumb:
         assert "withheld" in withheld_result
         assert "No wiki pages matched" in miss_result
         assert "withheld" not in miss_result
+
+
+def _knowledge_store(root: Path) -> StorageFacade:
+    """A store over *root*, the knowledge root a CLI test points ``--path`` at (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.open_facade({"storage": {"history": "none"}}, root, create=True)
 
 
 class TestCliRecallSurface:
@@ -517,7 +543,7 @@ class TestCliRecallSurface:
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(_knowledge_store(knowledge_root), cache)
 
         rc = cmd_recall(
             self._cli_args(
@@ -547,7 +573,7 @@ class TestCliRecallSurface:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(_knowledge_store(knowledge_root), cache)
 
         rc = cmd_recall(
             self._cli_args(
@@ -582,7 +608,7 @@ class TestCliRecallSurface:
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: open\n---\n\n"
             "An invented bio, initially open.\n"
         )
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(_knowledge_store(knowledge_root), cache)
         (wiki / "target.md").write_text(
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: personal\n---\n\n"
             "An invented bio, initially open.\n"

@@ -38,6 +38,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,22 @@ import pytest
 from athenaeum.cli import main as cli_main
 from tests.test_budget_deferred import _fake_process_one_factory
 from tests.test_session_end import _seed_knowledge_root, _write_tier0_raw
+
+
+@contextmanager
+def _store_over(root: Path) -> Iterator[Any]:
+    """A files-backed store over *root*: the ``store`` fixture's recipe, for another root."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
 
 # ---------------------------------------------------------------------------
 # Environment isolation
@@ -343,15 +361,16 @@ class TestSessionEndCapsUnderClaudeCli:
             )
         cache = tmp_path / "cache"
 
-        result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
-            incremental=True,
-            cache_dir=cache,
-            backend="fts5",
-            max_files=SESSION_END_MAX_FILES,
-        )
+        with _store_over(root) as store:
+            result = session_end(
+                raw_store=store,
+                wiki_store=store,
+                store=store,
+                incremental=True,
+                cache_dir=cache,
+                backend="fts5",
+                max_files=SESSION_END_MAX_FILES,
+            )
 
         assert result.exit_code == 0
         assert result.ingest.new_or_changed == n_files
@@ -395,13 +414,14 @@ class TestSessionEndCapsUnderClaudeCli:
             "athenaeum.librarian.process_one", _fake_process_one_factory(calls_per_file)
         )
 
-        rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
-            max_api_calls=SESSION_END_MAX_API_CALLS,
-            max_files=20,
-        )
+        with _store_over(root) as store:
+            rc = run(
+                raw_store=store,
+                wiki_store=store,
+                store=store,
+                max_api_calls=SESSION_END_MAX_API_CALLS,
+                max_files=20,
+            )
 
         assert rc == 0
         manifest = root / "wiki" / "_deferred_work.md"
@@ -444,20 +464,20 @@ class TestSessionEndUnderClaudeCliEndToEnd:
             "---\n\n"
             "Ada Lovelace wrote the first published algorithm.\n"
         )
-        msg = remember_write(
-            root / "raw", content, source="sess-2367", sources="user-stated:e2e"
-        )
+        with _store_over(root) as store:
+            msg = remember_write(store, content, source="sess-2367", sources="user-stated:e2e")
         assert msg.startswith("Saved to")
         assert not list((root / "wiki").glob("p-2367-*.md"))
 
-        result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
-            session="sess-2367",
-            cache_dir=cache,
-            backend="fts5",
-        )
+        with _store_over(root) as store:
+            result = session_end(
+                raw_store=store,
+                wiki_store=store,
+                store=store,
+                session="sess-2367",
+                cache_dir=cache,
+                backend="fts5",
+            )
         assert result.exit_code == 0
         assert result.ingest.compiled == 1
         assert result.reindexed is True
@@ -507,14 +527,14 @@ class TestMissingCredentialCounterExample:
         knowledge = tmp_path / "knowledge"
         init_knowledge_dir(knowledge)
         wiki = knowledge / "wiki"
-        raw = knowledge / "raw"
         cache = tmp_path / "cache"
 
-        result = remember_write(
-            raw,
-            "The vault combination for the backup drive is 7-14-29.",
-            sources="user-stated:test",
-        )
+        with _store_over(knowledge) as store:
+            result = remember_write(
+                store,
+                "The vault combination for the backup drive is 7-14-29.",
+                sources="user-stated:test",
+            )
         assert result.startswith("Saved to")
 
         _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)

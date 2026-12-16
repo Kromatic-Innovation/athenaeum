@@ -22,11 +22,10 @@ from athenaeum.librarian import run
 
 
 def _seed_root(tmp_path: Path) -> Path:
-    root = tmp_path / "knowledge"
-    root.mkdir()
-    (root / "wiki").mkdir()
+    root = tmp_path
+    (root / "wiki").mkdir(exist_ok=True)
     sessions = root / "raw" / "sessions"
-    sessions.mkdir(parents=True)
+    sessions.mkdir(parents=True, exist_ok=True)
     (sessions / ".gitkeep").write_text("")
     subprocess.run(["git", "init", "-q", "-b", "t"], cwd=root, check=True)
     subprocess.run(
@@ -44,8 +43,9 @@ class TestBatchCliConflict:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        store,
     ) -> None:
-        root = _seed_root(tmp_path)
+        _seed_root(tmp_path)
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         # Make the binary probe pass deterministically (CI has no `claude`), so
@@ -56,9 +56,9 @@ class TestBatchCliConflict:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             batch_mode=True,
         )
 
@@ -72,8 +72,9 @@ class TestClaudeCliWaivesApiKey:
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        store,
     ) -> None:
-        root = _seed_root(tmp_path)
+        _seed_root(tmp_path)
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         # Binary probe passes deterministically (CI has no `claude`); we are
@@ -85,9 +86,9 @@ class TestClaudeCliWaivesApiKey:
         # No raw files to process → the run completes cleanly (rc 0) WITHOUT
         # tripping the api-key guard that would fire for the ``api`` backend.
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
         )
         assert rc == 0
 
@@ -98,10 +99,11 @@ class TestClaudeCliMissingBinaryPreflight:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        store,
     ) -> None:
         # Issue athenaeum#330: a claude-cli run with no `claude` binary must fail loudly
         # (rc 1) at startup, not silently defer every file to an rc-0 no-op.
-        root = _seed_root(tmp_path)
+        _seed_root(tmp_path)
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as prov
@@ -111,9 +113,9 @@ class TestClaudeCliMissingBinaryPreflight:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
         )
         assert rc == 1
         assert any("not found" in r.getMessage().lower() for r in caplog.records)

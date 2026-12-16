@@ -657,10 +657,8 @@ def install(
     ``remove``) is deleted before the timer is enabled, so the fresh schedule
     does not fire a stale catch-up run. The deleted path is reported as
     :attr:`InstallResult.cleared_stamp`."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or _default_loader
@@ -677,13 +675,18 @@ def install(
     plat = platform_override or detect_platform()
     bin_path = athenaeum_bin or resolve_athenaeum_binary()
     resolved_knowledge_root = local.probe(Path(knowledge_dir).expanduser()).resolved
+    # athenaeum#3919: the generators take a store; the unit embeds the resolved root, so
+    # the store is handed over only when it names that same directory.
+    knowledge_arg: storage.StoreArg = (
+        res.store if resolved_knowledge_root == Path(knowledge_dir) else resolved_knowledge_root
+    )
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)
         log_path = _launchd_log_path(resolved_home)
         content = generate_launchd_plist(
             bin_path,
-            resolved_knowledge_root,
+            knowledge_arg,
             key_source,
             hour=hour,
             minute=minute,
@@ -716,7 +719,7 @@ def install(
         local.host_dir("schedule_state_dir", home=resolved_home).ensure()
         _host_file("schedule_systemd_service", resolved_home).write(
             generate_systemd_service(
-                bin_path, resolved_knowledge_root, key_source, log_path=log_path
+                bin_path, knowledge_arg, key_source, log_path=log_path
             )
         )
         _host_file("schedule_systemd_timer", resolved_home).write(
@@ -758,7 +761,7 @@ def install(
         if CRON_TAG not in line
     ]
     new_line = generate_cron_line(
-        bin_path, resolved_knowledge_root, key_source, hour=hour, minute=minute, log_path=log_path
+        bin_path, knowledge_arg, key_source, hour=hour, minute=minute, log_path=log_path
     )
     new_text = "\n".join([*existing, new_line]) + "\n"
     result = loader_fn(["crontab", "-"], new_text)

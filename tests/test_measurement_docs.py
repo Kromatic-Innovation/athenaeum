@@ -115,7 +115,7 @@ class TestGeneratorWriterReplacesOnlyItsOwnSection:
     never a sibling section, and never by duplicating its own heading."""
 
     def test_backlog_price_sheet_write_snapshot_preserves_sibling_section(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         from athenaeum import backlog_price_sheet as bps
 
@@ -129,14 +129,14 @@ class TestGeneratorWriterReplacesOnlyItsOwnSection:
         )
         before = docs_path.read_text(encoding="utf-8")
 
-        raw_dir = tmp_path / "knowledge" / "raw" / "s"
+        raw_dir = tmp_path / "raw" / "s"
         raw_dir.mkdir(parents=True)
         (raw_dir / "20260801T000000Z-aaaaaaaa.md").write_text("x")
 
         # Run the generator's OWN writer twice.
-        result1 = bps.build_price_sheet(tmp_path / "knowledge")
+        result1 = bps.build_price_sheet(store)
         bps.write_snapshot(result1, docs_path=docs_path)
-        result2 = bps.build_price_sheet(tmp_path / "knowledge")
+        result2 = bps.build_price_sheet(store)
         bps.write_snapshot(result2, docs_path=docs_path)
 
         after = docs_path.read_text(encoding="utf-8")

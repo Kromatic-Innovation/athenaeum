@@ -192,14 +192,12 @@ def _run_config_check(
     *,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     from athenaeum.config import _REMOVED_CONFIG_KEYS, format_removed_key_notice
 
     try:
-        result = check_live_config(knowledge_dir)
+        result = check_live_config(res.store)
     except VersionDriftError as exc:
         print(f"config-check: UNDETERMINED — {exc}", file=sys.stderr)
         return EXIT_UNDETERMINED
@@ -278,7 +276,16 @@ def main(argv: list[str] | None = None) -> int:
         from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
         root = Path(args.knowledge_root) if args.knowledge_root else DEFAULT_KNOWLEDGE_ROOT
-        return _run_config_check(root.expanduser())
+        # athenaeum#3919: the check takes a store, opened with an empty configuration because
+        # it reads the raw ``athenaeum.yaml`` itself (a config that does not load must not stop
+        # it reporting that); a root that opens no store stays a path.
+        config_root = root.expanduser()
+        config_store: storage.StoreArg
+        try:
+            config_store = storage.facade_for(config_root, {})
+        except Exception:  # noqa: BLE001 - the check reports on the file, whatever the store does
+            config_store = config_root
+        return _run_config_check(config_store)
 
     try:
         result = check_version_drift(Path(args.tree), dist=args.dist)

@@ -26,7 +26,10 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -35,6 +38,9 @@ from athenaeum import entity_index_cache as eic
 from athenaeum import identity_resolution, mcp_server, pii
 from athenaeum.models import EntityIndex
 from athenaeum.storage import content_reader_for, load_entity_index, loading
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -311,6 +317,29 @@ class TestCacheRobustness:
         assert leftovers == []
 
 
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root*, open for the test (the ``store`` fixture's recipe)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+def _store_of(root: Path) -> StorageFacade:
+    """The store :func:`_store_over` opened on *root* (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.facade_for(root)
+
+
 def _record(root: Path, filename: str, uid: str, email: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / filename).write_text(
@@ -320,10 +349,15 @@ def _record(root: Path, filename: str, uid: str, email: str) -> None:
 
 
 @pytest.fixture
-def knowledge(tmp_path: Path) -> Path:
+def knowledge(tmp_path: Path) -> Iterator[Path]:
     knowledge = tmp_path / "knowledge"
+    with _store_over(knowledge):
+        yield _build_knowledge(knowledge)
+
+
+def _build_knowledge(knowledge: Path) -> Path:
     wiki = knowledge / "wiki"
-    contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    contacts = pii.contacts_surface_root(_store_of(knowledge), EXCLUDED_CONFIG)
     _page(wiki, "aaaa1111-ada-quill.md", "uid: aaaa1111\nname: Ada Quill\ntype: person\n")
     _record(contacts, "aaaa1111-ada.md", "aaaa1111", "ada@example.org")
     # Filename does not carry the uid: the fast path must fall back.
@@ -359,8 +393,8 @@ class TestHandleResolutionFastPath:
     ) -> None:
         def run(**kw: object) -> dict[str, object]:
             result = identity_resolution.resolve_handle_query(
-                knowledge,
-                knowledge / "wiki",
+                _store_of(knowledge),
+                _store_of(knowledge),
                 query,
                 config=EXCLUDED_CONFIG,
                 with_pii=with_pii,
@@ -376,7 +410,11 @@ class TestHandleResolutionFastPath:
     def test_expected_dispositions(self, knowledge: Path, cache_dir: Path) -> None:
         got = {
             q: identity_resolution.resolve_handle_query(
-                knowledge, knowledge / "wiki", q, config=EXCLUDED_CONFIG, cache_dir=cache_dir
+                _store_of(knowledge),
+                _store_of(knowledge),
+                q,
+                config=EXCLUDED_CONFIG,
+                cache_dir=cache_dir,
             )
             for q in QUERIES
         }
@@ -397,8 +435,8 @@ class TestHandleResolutionFastPath:
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
+            _store_of(knowledge),
+            _store_of(knowledge),
             "ada@example.org",
             config=EXCLUDED_CONFIG,
             cache_dir=cache_dir,
@@ -413,8 +451,8 @@ class TestHandleResolutionFastPath:
             raise AssertionError("fresh full scan instead of the persisted cache")
 
         result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
+            _store_of(knowledge),
+            _store_of(knowledge),
             "bram@example.org",
             config=EXCLUDED_CONFIG,
             cache_dir=cache_dir,
@@ -424,8 +462,8 @@ class TestHandleResolutionFastPath:
         # Warm: served from the cache file, no page re-parsed.
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
+            _store_of(knowledge),
+            _store_of(knowledge),
             "bram@example.org",
             config=EXCLUDED_CONFIG,
             cache_dir=cache_dir,
@@ -439,10 +477,14 @@ class TestHandleResolutionFastPath:
         _page(wiki, "aaaa1111-ada-quill-copy.md", "uid: aaaa1111\nname: Ada Copy\ntype: person\n")
         assert eic.page_by_uid_filename(wiki, "aaaa1111", reader=content_reader) is None
         uncached = identity_resolution.resolve_handle_query(
-            knowledge, wiki, "ada@example.org", config=EXCLUDED_CONFIG
+            _store_of(knowledge), _store_of(knowledge), "ada@example.org", config=EXCLUDED_CONFIG
         )
         cached = identity_resolution.resolve_handle_query(
-            knowledge, wiki, "ada@example.org", config=EXCLUDED_CONFIG, cache_dir=cache_dir
+            _store_of(knowledge),
+            _store_of(knowledge),
+            "ada@example.org",
+            config=EXCLUDED_CONFIG,
+            cache_dir=cache_dir,
         )
         assert cached.to_dict() == uncached.to_dict()
 
@@ -465,20 +507,29 @@ class TestHandleResolutionFastPath:
 
         monkeypatch.setattr(pii, "iter_contact_records", _counting)
         result = identity_resolution.resolve_handle_query(
-            knowledge, knowledge / "wiki", "ada@example.org", config=EXCLUDED_CONFIG, with_pii=True
+            _store_of(knowledge),
+            _store_of(knowledge),
+            "ada@example.org",
+            config=EXCLUDED_CONFIG,
+            with_pii=True,
         )
         assert result is not None and result.contact_values
         assert calls == 1
 
 
 @pytest.fixture
-def single_uid_knowledge(tmp_path: Path) -> Path:
+def single_uid_knowledge(tmp_path: Path) -> Iterator[Path]:
+    knowledge = tmp_path / "single-uid-knowledge"
+    with _store_over(knowledge):
+        yield _build_single_uid_knowledge(knowledge)
+
+
+def _build_single_uid_knowledge(knowledge: Path) -> Path:
     """Issue athenaeum#2181's AC1 fixture: a uid-prefixed page, an unprefixed
     page, a uid with no page at all, and two pages claiming the same uid.
     """
-    knowledge = tmp_path / "single-uid-knowledge"
     wiki = knowledge / "wiki"
-    contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    contacts = pii.contacts_surface_root(_store_of(knowledge), EXCLUDED_CONFIG)
     # uid-prefixed page: the filename fast path's intended hit.
     _page(wiki, "aaaa1111-ada-quill.md", "uid: aaaa1111\nname: Ada Quill\ntype: person\n")
     _record(contacts, "aaaa1111-ada.md", "aaaa1111", "ada@example.org")
@@ -517,10 +568,10 @@ class TestSingleUidReadersFastPath:
         self, single_uid_knowledge: Path, cache_dir: Path, uid: str, found: bool
     ) -> None:
         uncached = mcp_server.entity_read(
-            single_uid_knowledge, uid, page_class="person", config=EXCLUDED_CONFIG
+            _store_of(single_uid_knowledge), uid, page_class="person", config=EXCLUDED_CONFIG
         )
         cached = mcp_server.entity_read(
-            single_uid_knowledge,
+            _store_of(single_uid_knowledge),
             uid,
             page_class="person",
             config=EXCLUDED_CONFIG,
@@ -538,7 +589,7 @@ class TestSingleUidReadersFastPath:
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = mcp_server.entity_read(
-            single_uid_knowledge,
+            _store_of(single_uid_knowledge),
             "aaaa1111",
             page_class="person",
             config=EXCLUDED_CONFIG,
@@ -551,11 +602,15 @@ class TestSingleUidReadersFastPath:
         self, single_uid_knowledge: Path, cache_dir: Path, uid: str, found: bool
     ) -> None:
         uncached = pii.read_entity(
-            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii",
+            _store_of(single_uid_knowledge), EXCLUDED_CONFIG, uid, surface_class="pii",
             reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         cached = pii.read_entity(
-            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii", cache_dir=cache_dir,
+            _store_of(single_uid_knowledge),
+            EXCLUDED_CONFIG,
+            uid,
+            surface_class="pii",
+            cache_dir=cache_dir,
             reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         assert (uncached is None) == (cached is None) == (not found)
@@ -571,7 +626,7 @@ class TestSingleUidReadersFastPath:
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = pii.read_entity(
-            single_uid_knowledge,
+            _store_of(single_uid_knowledge),
             EXCLUDED_CONFIG,
             "aaaa1111",
             surface_class="pii",
@@ -592,14 +647,14 @@ class TestSingleUidReadersFastPath:
         uncached = {
             k: v.to_dict()
             for k, v in pii.read_identifier_facts(
-                single_uid_knowledge, EXCLUDED_CONFIG, identifiers,
+                _store_of(single_uid_knowledge), EXCLUDED_CONFIG, identifiers,
                 reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
             )
         }
         cached = {
             k: v.to_dict()
             for k, v in pii.read_identifier_facts(
-                single_uid_knowledge, EXCLUDED_CONFIG, identifiers, cache_dir=cache_dir,
+                _store_of(single_uid_knowledge), EXCLUDED_CONFIG, identifiers, cache_dir=cache_dir,
                 reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
             )
         }
@@ -617,7 +672,10 @@ class TestSingleUidReadersFastPath:
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         (identifier, facts), = pii.read_identifier_facts(
-            single_uid_knowledge, EXCLUDED_CONFIG, ["ada@example.org"], cache_dir=cache_dir,
+            _store_of(single_uid_knowledge),
+            EXCLUDED_CONFIG,
+            ["ada@example.org"],
+            cache_dir=cache_dir,
             reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         assert identifier == "ada@example.org"

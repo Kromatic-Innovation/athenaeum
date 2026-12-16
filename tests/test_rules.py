@@ -115,16 +115,32 @@ def _record() -> dict:
 # ---------------------------------------------------------------------------
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
 class TestLoadRules:
     def test_loads_valid_rule(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _rule_dict())
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert len(rules) == 1
         assert errors == []
         assert rules[0].qualified_name == "test-rule@1"
 
     def test_no_rules_dir_is_empty_not_an_error(self, tmp_path: Path) -> None:
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert errors == []
 
@@ -132,14 +148,14 @@ class TestLoadRules:
         rules_dir = tmp_path / "rules"
         rules_dir.mkdir()
         (rules_dir / "notes.txt").write_text("not a rule", encoding="utf-8")
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert errors == []
 
     def test_sorted_by_filename(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "b.yaml", _rule_dict(name="rule-b"))
         _write_rule(tmp_path / "rules", "a.yaml", _rule_dict(name="rule-a"))
-        rules, _ = load_rules(tmp_path)
+        rules, _ = load_rules(_store(tmp_path))
         assert [r.name for r in rules] == ["rule-a", "rule-b"]
 
 
@@ -157,7 +173,7 @@ class TestMalformedRuleSkip:
         rules_dir.mkdir()
         (rules_dir / "broken.yaml").write_text("{not: valid: yaml: [", encoding="utf-8")
         with caplog.at_level(logging.ERROR, logger="athenaeum.rules"):
-            rules, errors = load_rules(tmp_path)
+            rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert len(errors) == 1
         assert isinstance(errors[0], RuleLoadError)
@@ -176,7 +192,7 @@ class TestMalformedRuleSkip:
         bad = _rule_dict(correction=bad_correction)
         _write_rule(tmp_path / "rules", "bad.yaml", bad)
         with caplog.at_level(logging.ERROR, logger="athenaeum.rules"):
-            rules, errors = load_rules(tmp_path)
+            rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert len(errors) == 1
         assert any(r.levelno >= logging.ERROR for r in caplog.records)
@@ -188,7 +204,7 @@ class TestMalformedRuleSkip:
         rules_dir.mkdir()
         (rules_dir / "list.yaml").write_text("- 1\n- 2\n", encoding="utf-8")
         with caplog.at_level(logging.ERROR, logger="athenaeum.rules"):
-            rules, errors = load_rules(tmp_path)
+            rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert len(errors) == 1
 
@@ -207,16 +223,14 @@ class TestMalformedRuleSkip:
         )
 
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert summary["rules_loaded"] == 0
         assert summary["rules_skipped_malformed"] == 1
         assert raw_path.exists()
         # Ordinary tiered ladder still sees it (untouched, unclaimed).
-        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
+        discovered = discover_raw_files(_store(tmp_path), reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
 
@@ -525,7 +539,7 @@ class TestMatchSpecUnclaimed:
             ),
             encoding="utf-8",
         )
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert len(errors) == 1
         assert isinstance(errors[0], RuleLoadError)
@@ -605,7 +619,7 @@ class TestIntendedHestiaLanesRuleExpressible:
             encoding="utf-8",
         )
 
-        candidates = discover_raw_files(raw_root, reader=content_reader)
+        candidates = discover_raw_files(_store(tmp_path), reader=content_reader)
         assert len(candidates) == 2  # AC2: both nested files are discovered
 
         rule_spec = MatchSpec.model_validate(
@@ -1006,9 +1020,7 @@ class TestEmitDisposition:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert summary["dispositions"] == {"emit": 1}
@@ -1034,7 +1046,7 @@ class TestEmitDisposition:
 
         # And the file is now INVISIBLE to ordinary discovery -- claimed by
         # the correction phase, exactly as any other conformant batch is.
-        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
+        assert discover_raw_files(_store(tmp_path), reader=content_reader) == []
 
     def test_emit_default_note_carries_rule_tag(self, tmp_path: Path) -> None:
         rule = _rule_dict(correction={k: v for k, v in _BASE_CORRECTION.items() if k != "note"})
@@ -1043,9 +1055,7 @@ class TestEmitDisposition:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         path, _source, _env = find_correction_batches(tmp_path / "raw")[0]
@@ -1078,9 +1088,7 @@ class TestEmitDisposition:
         # path's provenance-snapshot commit has something to snapshot.
 
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert not raw_path.exists()
@@ -1113,7 +1121,7 @@ class TestEmitDisposition:
 
         before = raw_path.read_bytes()
         ok = retire_compiled_raw_file(
-            tmp_path, raw_path, rule_tag="test-rule@1", store=NoRecoveryStore()
+            _store(tmp_path), raw_path, rule_tag="test-rule@1", store=NoRecoveryStore()
         )
         assert ok is True
         assert not raw_path.exists()
@@ -1133,9 +1141,7 @@ class TestEmitRetireUndo:
         )
         before = raw_path.read_bytes()
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
 
@@ -1160,14 +1166,12 @@ class TestFallthroughDisposition:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert summary["dispositions"] == {"fallthrough": 1}
         assert raw_path.exists()
-        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
+        discovered = discover_raw_files(_store(tmp_path), reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
         # No correction batch was ever written.
@@ -1186,14 +1190,12 @@ class TestFallthroughDisposition:
             {**_record(), "status_date": "not-a-date"},
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert summary["dispositions"] == {"transform-error": 1}
         assert raw_path.exists()
-        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
+        discovered = discover_raw_files(_store(tmp_path), reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
 
@@ -1217,9 +1219,7 @@ class TestVolumeBound:
             )
         config = {"librarian": {"shape_rules": {"max_records_per_run": 2}}}
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=config,
         )
         assert summary["files_evaluated"] == 2
@@ -1254,9 +1254,7 @@ class TestObserveModeAndLedger:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert summary["dispositions"] == {"observed-emit": 1}
@@ -1270,9 +1268,7 @@ class TestObserveModeAndLedger:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         ledger_path = tmp_path / "wiki" / "_shape_rules_applied.jsonl"
@@ -1293,9 +1289,7 @@ class TestObserveModeAndLedger:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         ledger_path = tmp_path / "wiki" / "_shape_rules_applied.jsonl"
@@ -1309,9 +1303,7 @@ class TestObserveModeAndLedger:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
             dry_run=True,
         )
@@ -1331,9 +1323,7 @@ class TestObserveModeAndLedger:
                 _record(),
             )
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         ledger_path = tmp_path / "wiki" / "_shape_rules_applied.jsonl"
@@ -1352,7 +1342,7 @@ class TestPackagedExamples:
     def test_engine_ships_zero_rules_by_default(self, tmp_path: Path) -> None:
         # A fresh knowledge root with no rules/ dir at all -- the engine's
         # own defaults never seed one.
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert rules == []
         assert errors == []
 
@@ -1387,7 +1377,7 @@ class TestPackagedExamples:
 
     def test_copied_examples_are_schema_valid_and_load(self, tmp_path: Path) -> None:
         copy_example_rules(tmp_path / "rules")
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(_store(tmp_path))
         assert errors == []
         assert len(rules) == len(_RULE_EXAMPLE_FILES)
         for rule in rules:
@@ -1410,9 +1400,7 @@ class TestPackagedExamples:
             },
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         assert find_correction_batches(tmp_path / "raw") == []
@@ -1435,9 +1423,7 @@ class TestFirstMatchWins:
             tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
         )
         summary = run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             config=None,
         )
         # rule-a (alphabetically first, and it matches too) wins over rule-b.
