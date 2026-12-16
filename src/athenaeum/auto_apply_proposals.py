@@ -147,13 +147,14 @@ REJECT_KIND = "reject"
 _WIDENING_TIER = "T1"
 
 
-def _wiki_arg(res: storage.Resolved) -> Any:
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
     """What a function that resolved its wiki to *res* hands the next store-taking function
     (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root stays a path, because the store alone would drop it."""
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
     if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
         return res.store
-    return storage.legacy_path(res, "wiki_root")
+    return wiki_dir
 
 
 def default_auto_apply_proposals_ledger_path(
@@ -319,7 +320,8 @@ def draft_auto_apply_threshold_proposal(
     already at or below it) — see module docstring's "Never narrows".
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = _wiki_arg(res)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     rate = disagreement_rate(wiki, tier=tier)
     trigger = resolve_auto_apply_proposals_disagreement_trigger(config)
     if rate is None or rate < trigger:
@@ -405,7 +407,8 @@ def run_auto_apply_proposal_detection(
     returned in the summary but NOT appended to the ledger.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = _wiki_arg(res)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     summary = AutoApplyProposalRunSummary()
     summary.actions_seen = len(actions)
     if not actions:
@@ -591,7 +594,8 @@ def draft_attribution_threshold_proposal(
     a distinct magnitude.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = _wiki_arg(res)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     if _attribution_threshold_is_pinned_by_config(question_class, config):
         return None
     rate = attribution_overturn_rate(wiki, question_class)
@@ -670,7 +674,8 @@ def run_attribution_threshold_proposal_detection(
     "the signal is structurally unactionable").
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = _wiki_arg(res)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     summary = AutoApplyProposalRunSummary()
     summary.actions_seen = len(question_classes)
     if not question_classes:

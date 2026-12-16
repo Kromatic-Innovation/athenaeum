@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,17 +30,18 @@ from athenaeum.storage import StorageConfigError, facade_for
 from athenaeum.storage import local as _local_storage
 
 
-def _read_store(root: Path, config: dict[str, Any] | None = None) -> Any:
-    """The store a read-only command hands its readers, or *root* when none opens.
+def _read_store(open_store: Callable[[], Any], fallback: Any) -> Any:
+    """The store a read-only command hands its readers (athenaeum#3919).
 
-    A read-only command never opened a store before, so a storage configuration that
-    does not open (or a root that is not there) must not stop it: *root* comes back,
-    and the readers resolve it as they did (athenaeum#3919).
+    *open_store* opens the knowledge root's store, ``lambda: facade_for(root, config)``.
+    When its storage configuration is invalid (``StorageConfigError``) *fallback* comes
+    back: the path the command handed its readers before, which they resolve as before. A
+    read-only command never opened a store, so an invalid configuration did not stop it.
     """
     try:
-        return facade_for(root, config)
-    except (StorageConfigError, OSError):
-        return root
+        return open_store()
+    except StorageConfigError:
+        return fallback
 
 
 def _resolved(path: Path) -> Path:
@@ -510,7 +512,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             file=stream,
         )
         return 1
-    info = status(_read_store(target))
+    info = status(_read_store(lambda: facade_for(target), target))
     if as_json:
         # ``default=str`` only so an unexpected non-JSON-native value a
         # future StatusInfo key introduces degrades to its repr instead of
@@ -601,8 +603,8 @@ def cmd_spend(args: argparse.Namespace) -> int:
     # an existing knowledge root, the path (as before) otherwise.
     wiki_kw: dict[str, Any] = {"wiki_root": target / "wiki"}
     if config is not None:
-        opened = _read_store(target, config)
-        if opened is not target:
+        opened = _read_store(lambda: facade_for(target, config), None)
+        if opened is not None:
             wiki_kw = {"store": opened}
 
     if args.ledger is not None:

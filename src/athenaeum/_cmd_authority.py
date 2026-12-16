@@ -30,7 +30,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_knowledge_root
@@ -55,17 +57,18 @@ from athenaeum.storage import local as _local_storage
 _CONVERT_ATTEMPTS = 5
 
 
-def _read_store(knowledge_root: Path) -> storage.StoreArg:
-    """The store a read-only command hands its readers, or *knowledge_root* when none opens.
+def _read_store(open_store: Callable[[], Any], fallback: Any) -> Any:
+    """The store a read-only command hands its readers (athenaeum#3919).
 
-    A read-only command never opened a store before, so a storage configuration that does
-    not open must not stop it: the path comes back and the readers resolve it as they did
-    (athenaeum#3919).
+    *open_store* opens the knowledge root's store, ``lambda: facade_for(root)``. When its
+    storage configuration is invalid (``StorageConfigError``) *fallback* comes back: the
+    path the command handed its readers before, which they resolve as before. A read-only
+    command never opened a store, so an invalid configuration did not stop it.
     """
     try:
-        return facade_for(knowledge_root)
-    except (StorageConfigError, OSError):
-        return knowledge_root
+        return open_store()
+    except StorageConfigError:
+        return fallback
 
 
 def _load_manifest_or_exit(
@@ -108,7 +111,7 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
     """
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    store = _read_store(knowledge_root)
+    store = _read_store(lambda: facade_for(knowledge_root), knowledge_root)
     manifest = _load_manifest_or_exit(store)
     if manifest is None:
         return 1
@@ -155,7 +158,9 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
     live corpus is operator task athenaeum#437, out of scope here).
     """
     knowledge_root = _resolve_knowledge_root(args)
-    manifest = _load_manifest_or_exit(_read_store(knowledge_root))
+    manifest = _load_manifest_or_exit(
+        _read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    )
     if manifest is None:
         return 1
 

@@ -100,8 +100,11 @@ def test_calibration_review_and_close_not_applicable_are_bound(
     monkeypatch.setenv("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", "1")
     root = tmp_path / "knowledge"
     root.mkdir()
-    audit_id = _seed_audit(root, tier="T2", verdict="approve", pid="p2")
-    da_id = _seed_default_acceptance_audit(root / "wiki", "merge-1")
+    from athenaeum import storage
+
+    seeded = storage.facade_for(root)
+    audit_id = _seed_audit(seeded, tier="T2", verdict="approve", pid="p2")
+    da_id = _seed_default_acceptance_audit(seeded, "merge-1")
     with record_unbound_writes() as writes:
         assert main(
             ["calibration", "review", "--path", str(root), "--id", audit_id, "--verdict", "reject"]

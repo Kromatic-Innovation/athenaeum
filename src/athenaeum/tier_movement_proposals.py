@@ -96,13 +96,14 @@ PROPOSED_ACTION_ADVISORY_REVIEW = "advisory-review"
 _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refused"})
 
 
-def _wiki_arg(res: storage.Resolved) -> Any:
+def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
     """What a function that resolved its wiki to *res* hands the next store-taking function
     (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root stays a path, because the store alone would drop it."""
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
     if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
         return res.store
-    return storage.legacy_path(res, "wiki_root")
+    return wiki_dir
 
 
 def default_tier_movement_proposals_ledger_path(
@@ -303,7 +304,8 @@ def run_tier_movement_proposal_drafting(
     summary but NOT appended to the ledger.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = _wiki_arg(res)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki = _wiki_arg(res, wiki_dir)
     from athenaeum.config import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
