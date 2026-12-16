@@ -341,7 +341,6 @@ class BatchRequest:
 _CHARS_PER_TOKEN = 4.0
 
 
-
 def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
     """What a function that resolved its wiki to *res* hands the next store-taking function
     (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
@@ -352,23 +351,11 @@ def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
     return wiki_dir
 
 
-def _root_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
-    """The knowledge root's store when *res* is the default wiki of a store whose root is
-    the wiki's parent, else the parent path (athenaeum#3919).
+def _same_dir(left: Path, right: Path) -> bool:
+    """Whether two paths name one directory (athenaeum#3919), however each is spelled."""
+    probe = storage.local.probe
+    return probe(left).resolved == probe(right).resolved
 
-    A wiki given as a bare path is a detached store rooted at the wiki itself: its
-    ``directory()`` is not the wiki's parent, so the parent stays a path and nothing is
-    read from the wrong directory.
-    """
-    parent = Path(wiki_dir).parent
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        probe = storage.local.probe
-        if (
-            probe(res.store.directory()).resolved == probe(parent).resolved
-            and probe(res.store.directory("wiki")).resolved == probe(wiki_dir).resolved
-        ):
-            return res.store
-    return parent
 
 @dataclass
 class _SpendReservation:
@@ -1371,7 +1358,16 @@ def process_batch_run(
     wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
     wiki_arg = _wiki_arg(wiki_res, wiki_dir)
-    root_arg = _root_arg(wiki_res, wiki_dir)
+    # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
+    # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
+    # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
+    root_arg: storage.StoreArg = wiki_dir.parent
+    if (
+        wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and _same_dir(wiki_res.store.directory(), wiki_dir.parent)
+        and _same_dir(wiki_res.store.directory("wiki"), wiki_dir)
+    ):
+        root_arg = wiki_res.store
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -3294,7 +3290,16 @@ def collect_pending_batches(
     wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
     wiki_arg = _wiki_arg(wiki_res, wiki_dir)
-    root_arg = _root_arg(wiki_res, wiki_dir)
+    # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
+    # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
+    # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
+    root_arg: storage.StoreArg = wiki_dir.parent
+    if (
+        wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and _same_dir(wiki_res.store.directory(), wiki_dir.parent)
+        and _same_dir(wiki_res.store.directory("wiki"), wiki_dir)
+    ):
+        root_arg = wiki_res.store
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
