@@ -958,7 +958,7 @@ def build_viewer_data(
     payload = shape_viewer_payload(session_id=session_id, records=records)
     # athenaeum#3919: the corpus join reads through the store of the knowledge root.
     if store is None:
-        store = read_store(lambda: facade_for(Path(path)), path)
+        store = read_store(lambda: facade_for(Path(path)), Path(path) / "wiki")
     payload = enrich_payload(payload, store=store, cache_dir=cache_dir)
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary
@@ -1098,7 +1098,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
         cls = type(self)
         if cls._knowledge_store is None:
             cls._knowledge_store = read_store(
-                lambda: facade_for(self.knowledge_path), self.knowledge_path
+                lambda: facade_for(self.knowledge_path), Path(self.knowledge_path) / "wiki"
             )
         return cls._knowledge_store
 

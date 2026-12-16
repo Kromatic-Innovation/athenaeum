@@ -245,6 +245,9 @@ def _cfg_root(tmp_path: Path, variant: str) -> Path:
         "Alpha is a page with a long enough opening paragraph to describe it.\n",
         encoding="utf-8",
     )
+    (root / "raw" / "stray.md").write_text(
+        "---\nuid: stray001\ntype: person\nname: Stray\n---\nNot a wiki page.\n", encoding="utf-8"
+    )
     (root / "athenaeum.yaml").write_text(
         _INVALID_CONFIGS[variant].format(surface=tmp_path / "surface"), encoding="utf-8"
     )
@@ -261,7 +264,7 @@ def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
     manifest = tmp_path / "manifest.json"
     manifest.write_text("[]", encoding="utf-8")
     return {
-        "description": ["description", "backfill", "--mechanical", "--path", str(root)],
+        "description": ["description", "backfill", "--mechanical", "--json", "--path", str(root)],
         "recover-parked": [
             "recover-parked",
             "restore",
@@ -270,8 +273,8 @@ def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
             "--path",
             str(root),
         ],
-        "convergence": ["convergence", "--path", str(root)],
-        "coordinate-coverage": ["measure", "coordinate-coverage", "--path", str(root)],
+        "convergence": ["convergence", "--json", "--path", str(root)],
+        "coordinate-coverage": ["measure", "coordinate-coverage", "--json", "--path", str(root)],
         "viewer": ["viewer", "--json", "--path", str(root)],
     }[command]
 
@@ -281,14 +284,27 @@ def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
     "command", ["description", "recover-parked", "convergence", "coordinate-coverage", "viewer"]
 )
 def test_read_only_command_exits_zero_and_writes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, variant: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str, variant: str
 ) -> None:
+    """Exit 0, nothing written, and the same output as with no storage config at all."""
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     root = _cfg_root(tmp_path, variant)
     argv = _cfg_argv(command, root, tmp_path)
     before = _cfg_tree(root)
+    capsys.readouterr()
     assert main(argv) == 0
+    invalid_out = capsys.readouterr().out
     assert _cfg_tree(root) == before
+    # The same root without a storage config: the readers see the same pages.
+    (root / "athenaeum.yaml").unlink()
+    assert main(argv) == 0
+    assert invalid_out == capsys.readouterr().out
+    # The page under wiki/ is read; the lookalike under raw/ is not (a root scanned as the
+    # wiki would count it).
+    if command == "description":
+        assert '"scanned": 1' in invalid_out
+    if command == "coordinate-coverage":
+        assert "concept" in invalid_out and "person" not in invalid_out
 
 
 @pytest.mark.parametrize("variant", ["shadows-a-builtin", "unknown-backing-store"])

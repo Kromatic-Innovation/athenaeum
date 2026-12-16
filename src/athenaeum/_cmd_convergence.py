@@ -36,7 +36,7 @@ def cmd_convergence(args: argparse.Namespace) -> int:
     knowledge_root = _local_storage.probe(chosen).resolved
     config = load_config(knowledge_root)
     # athenaeum#3919: hand the report the store, not a path to its wiki.
-    store = read_store(lambda: facade_for(knowledge_root, config), knowledge_root)
+    store = read_store(lambda: facade_for(knowledge_root, config), knowledge_root / "wiki")
     report = compute_convergence_report(store, config=config)
 
     if args.json:

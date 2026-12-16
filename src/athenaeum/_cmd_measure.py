@@ -165,9 +165,7 @@ def cmd_shadow_linkage(args: argparse.Namespace) -> int:
     from athenaeum import shadow_linkage
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    result = shadow_linkage.run_shadow_linkage(
-        read_store(lambda: facade_for(knowledge_root), knowledge_root)
-    )
+    result = shadow_linkage.run_shadow_linkage(facade_for(knowledge_root))
 
     docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     written = False
@@ -423,13 +421,16 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    store = read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    # An invalid storage config opened no store before: hand each reader the path it got.
+    opened = read_store(lambda: facade_for(knowledge_root), None)
+    wiki_arg = knowledge_root / "wiki" if opened is None else opened
+    root_arg = knowledge_root if opened is None else opened
 
-    report = measure_coordinate_coverage(store)
+    report = measure_coordinate_coverage(wiki_arg)
 
     if args.pairs_from_report is not None:
         report.pair_relation_counts = subject_relation_counts_from_report(
-            store, _local_storage.probe(args.pairs_from_report.expanduser()).resolved
+            wiki_arg, _local_storage.probe(args.pairs_from_report.expanduser()).resolved
         )
 
     if args.clusters is not False:
@@ -439,12 +440,12 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
             else None
         )
         report.cluster_relation_counts = subject_relation_counts_from_clusters(
-            store, clusters_path
+            root_arg, clusters_path
         )
         # Issue athenaeum#1946 AC1: raw-member subject coverage (present/
         # undeterminable/absent), the same --clusters flag.
         report.raw_member_subject_coverage = raw_member_subject_coverage_from_clusters(
-            store, clusters_path
+            root_arg, clusters_path
         )
 
     if args.json:

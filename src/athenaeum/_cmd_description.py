@@ -82,7 +82,7 @@ def cmd_description(args: argparse.Namespace) -> int:
     store = (
         facade_for(knowledge_root, config)
         if should_write
-        else read_store(lambda: facade_for(knowledge_root, config), knowledge_root)
+        else read_store(lambda: facade_for(knowledge_root, config), wiki_root)
     )
     report = build_description_report(
         store,
