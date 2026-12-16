@@ -139,7 +139,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   and `athenaeum.config.resolve_authority_grant_implications`. None of them was in
   `athenaeum.__all__` (athenaeum#3305).
 - Access: a setting from before the access policy now refuses to run instead of being
-  ignored. `athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` exit non-zero,
+  ignored. `athenaeum serve`, `athenaeum run`, `athenaeum ingest-answers`, `athenaeum recall`,
+  `athenaeum resolve-handles` and `athenaeum enumerate` exit non-zero (the last three read
+  the audience pin before, so ignoring it would have widened what they return),
   naming the setting and `docs/guides/access-migration.md`, while `serve.audience`,
   `librarian.writer_identity_enforced` or `librarian.authority_grant_implications` is set
   in `athenaeum.yaml`, or `ATHENAEUM_AUDIENCE` or `ATHENAEUM_WRITER_IDENTITY_ENFORCED` is

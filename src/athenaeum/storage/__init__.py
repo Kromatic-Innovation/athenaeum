@@ -299,7 +299,7 @@ __all__ = [
 _LOADING_NAMES = frozenset(
     {
         "PageLocator",
-                "load_config",
+        "load_config",
         "load_entity_index",
         "load_schema_list",
     }

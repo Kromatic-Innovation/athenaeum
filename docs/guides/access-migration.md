@@ -195,7 +195,8 @@ A migration is not run twice: once the file has a versioned `access:` block,
   right a declaration gives on it is dropped, and the plan says so.
 - **Delete the audience pin.** The migration leaves `serve.audience` in
   `athenaeum.yaml` (it is how it knew what to migrate), but `athenaeum serve`,
-  `athenaeum run` and `athenaeum ingest-answers` refuse to run while it is set, as
+  `athenaeum run`, `athenaeum ingest-answers`, `athenaeum recall`,
+  `athenaeum resolve-handles` and `athenaeum enumerate` refuse to run while it is set, as
   they do for the other settings listed under "Settings that are removed" below.
   Delete it once the policy is applied. The allow-lists are left in place.
 

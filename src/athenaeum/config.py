@@ -411,13 +411,16 @@ _REFUSING_REMOVED_CONFIG_KEYS: dict[str, str] = {
     ),
     "serve.excluded_fields": "`athenaeum serve` refuses to start",
     "serve.audience": (
-        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+        "`athenaeum serve`, `run`, `ingest-answers`, `recall`, `resolve-handles` and "
+        "`enumerate` refuse to run"
     ),
     "librarian.writer_identity_enforced": (
-        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+        "`athenaeum serve`, `run`, `ingest-answers`, `recall`, `resolve-handles` and "
+        "`enumerate` refuse to run"
     ),
     "librarian.authority_grant_implications": (
-        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+        "`athenaeum serve`, `run`, `ingest-answers`, `recall`, `resolve-handles` and "
+        "`enumerate` refuse to run"
     ),
 }
 

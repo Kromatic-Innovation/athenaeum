@@ -169,6 +169,14 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # athenaeum#3305: this command used to honour the audience pin; a removed
+    # access setting still set refuses it instead of widening the read.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(format_removed_access_refusal(removed_access), file=sys.stderr)
+        return 1
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 

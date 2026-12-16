@@ -5,7 +5,8 @@
 ``librarian.authority_grant_implications`` and the environment variables
 ``ATHENAEUM_AUDIENCE`` and ``ATHENAEUM_WRITER_IDENTITY_ENFORCED`` used to change
 who could read what or which writer won. Ignoring a stale copy would change that
-silently, so ``athenaeum serve``, ``athenaeum run`` and ``athenaeum ingest-answers``
+silently, so ``athenaeum serve``, ``athenaeum run``, ``athenaeum ingest-answers``,
+``athenaeum recall``, ``athenaeum resolve-handles`` and ``athenaeum enumerate``
 refuse to run while one is set; ``athenaeum access migrate`` reads the audience pin to
 write the policy and does not refuse.
 """
@@ -38,6 +39,7 @@ YAML_SETTINGS: dict[str, dict[str, Any]] = {
         "librarian": {"authority_grant_implications": {"admin": ["editor"]}}
     },
 }
+PAGE_MARKER = "CONFIDENTIAL-PAGE-MARKER"
 ENV_SETTINGS = {
     "ATHENAEUM_AUDIENCE": "ops",
     "ATHENAEUM_WRITER_IDENTITY_ENFORCED": "1",
@@ -55,6 +57,12 @@ def _root(tmp_path: Path, config: dict[str, Any] | None = None) -> Path:
     for sub in ("wiki", "raw"):
         (root / sub).mkdir(parents=True)
     (root / "wiki" / "_pending_questions.md").write_text("# Pending\n", encoding="utf-8")
+    # A page the removed audience pin used to withhold from a restricted caller.
+    (root / "wiki" / "secret-page.md").write_text(
+        "---\nname: Secret Page\ntype: person\naccess: confidential\n---\n"
+        f"{PAGE_MARKER} zebrafish\n",
+        encoding="utf-8",
+    )
     if config is not None:
         (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
     return root
@@ -72,10 +80,29 @@ def _ingest(root: Path) -> list[str]:
     return ["ingest-answers", "--path", str(root)]
 
 
+def _recall(root: Path) -> list[str]:
+    return ["recall", "zebrafish", "--path", str(root)]
+
+
+def _resolve_handles(root: Path) -> list[str]:
+    handles = root.parent / "handles.txt"
+    handles.write_text("someone@example.com\n", encoding="utf-8")
+    return ["resolve-handles", "--path", str(root), "--file", str(handles)]
+
+
+def _enumerate(root: Path) -> list[str]:
+    return ["enumerate", "--type", "person", "--path", str(root)]
+
+
 COMMANDS: list[tuple[str, Callable[[Path], list[str]]]] = [
     ("serve", _serve),
     ("run", _run),
     ("ingest-answers", _ingest),
+    # The read commands that resolved the audience pin before athenaeum#3305: with the
+    # filter gone they would otherwise return the pages the pin withheld.
+    ("recall", _recall),
+    ("resolve-handles", _resolve_handles),
+    ("enumerate", _enumerate),
 ]
 
 
@@ -133,9 +160,11 @@ class TestCommandsRefuse:
     ) -> None:
         root = _root(tmp_path, YAML_SETTINGS[key])
         assert main(argv(root)) == 1
-        err = capsys.readouterr().err
-        assert f"`{key}`" in err
-        assert GUIDE in err
+        captured = capsys.readouterr()
+        assert f"`{key}`" in captured.err
+        assert GUIDE in captured.err
+        assert captured.out == ""
+        assert PAGE_MARKER not in captured.out + captured.err
 
     @pytest.mark.parametrize("name", sorted(ENV_SETTINGS))
     def test_a_removed_env_var_refuses(
@@ -150,9 +179,11 @@ class TestCommandsRefuse:
         root = _root(tmp_path, {})
         monkeypatch.setenv(name, ENV_SETTINGS[name])
         assert main(argv(root)) == 1
-        err = capsys.readouterr().err
-        assert f"`{name}`" in err
-        assert GUIDE in err
+        captured = capsys.readouterr()
+        assert f"`{name}`" in captured.err
+        assert GUIDE in captured.err
+        assert captured.out == ""
+        assert PAGE_MARKER not in captured.out + captured.err
 
     def test_a_refusal_writes_nothing(
         self,
