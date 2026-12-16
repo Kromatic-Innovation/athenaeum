@@ -1395,7 +1395,7 @@ class TestMigratePiiSearchIndex:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
 
         # Baseline: build the index, confirm the alias email IS reachable.
-        reindex(root, config=load_config(root))
+        reindex(_store(root, load_config(root)), config=load_config(root))
         assert query_fts5_index("zzuniquehandle", cache, n=5)  # reachable
 
         # Migrate + reindex in one shot.

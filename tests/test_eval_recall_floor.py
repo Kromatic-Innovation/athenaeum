@@ -233,6 +233,19 @@ def _is_explicitly_empty(output: str) -> bool:
     return output.startswith("No wiki pages matched query:")
 
 
+def _store_of(wiki_root: Path):
+    """The store over the knowledge root that holds *wiki_root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(wiki_root.parent)
+
+
+def _cache_of(wiki_root: Path) -> Path:
+    """The index cache directory, beside the store root: a cache may not sit inside one."""
+    root = wiki_root.parent
+    return root.with_name(root.name + "-cache")
+
+
 @pytest.fixture(scope="module")
 def abstention_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Materialize the synthetic corpus once and build its FTS5 index once.
@@ -249,7 +262,7 @@ def abstention_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
     corpus = build_corpus(scale=_CORPUS_SCALE)
     root = tmp_path_factory.mktemp("athenaeum-1492-corpus")
     wiki_root = corpus.materialize(root)
-    get_backend("fts5").build_index(wiki_root, root / "cache")
+    get_backend("fts5").build_index(_store_of(wiki_root), _cache_of(wiki_root))
     return wiki_root
 
 
@@ -264,18 +277,18 @@ def _ensure_vector_index(wiki_root: Path) -> None:
     module-scoped ``wiki_root`` free, the same idempotency the fixture
     above gets from ``scope="module"``.
     """
-    get_backend("vector").build_index(wiki_root, wiki_root.parent / "cache")
+    get_backend("vector").build_index(_store_of(wiki_root), _cache_of(wiki_root))
 
 
 def _run(wiki_root: Path, query: str, backend: str, config: dict[str, object] | None) -> str:
     if backend == "vector":
         _ensure_vector_index(wiki_root)
     return recall_search(
-        wiki_root,
+        _store_of(wiki_root),
         query,
         top_k=5,
         search_backend=backend,
-        cache_dir=wiki_root.parent / "cache",
+        cache_dir=_cache_of(wiki_root),
         config=config,
     )
 

@@ -325,14 +325,14 @@ class TestWritersRefuse:
 
 class TestRefusalMessage:
     def test_prints_the_contact_fields_for_pii(self, tmp_path: Path) -> None:
-        message = refusal_message(OLD_PII_CONFIG, tmp_path)
+        message = refusal_message(OLD_PII_CONFIG, _store(tmp_path))
         assert "storage.mapping.pii -> excluded" in message
         routes = suggested_routes(OLD_PII_CONFIG, _store(tmp_path))
         assert suggested_routes_text(routes) in message
         assert "fields: [emails, phones, former_emails, alt_emails]" in message
 
     def test_says_how_to_choose_otherwise(self, tmp_path: Path) -> None:
-        message = refusal_message(OLD_PII_CONFIG, tmp_path)
+        message = refusal_message(OLD_PII_CONFIG, _store(tmp_path))
         assert "delete a field from a printed rule to keep it on the page" in message
         assert "to: []" in message
         assert "does not edit athenaeum.yaml" in message
@@ -365,7 +365,7 @@ class TestRefusalMessage:
             ),
         ]
         assert "remove these keys, which the rules replace: storage.mapping.vendor" in (
-            refusal_message(config, tmp_path)
+            refusal_message(config, _store(tmp_path, config))
         )
         # The printed rules are a valid configuration once the mapping is removed.
         pasted = _pasted(config, suggested_routes_text(routes))

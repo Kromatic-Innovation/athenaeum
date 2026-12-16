@@ -328,7 +328,7 @@ def test_the_boundary_reuses_the_oversize_gate_constant():
     assert not merged_body_within_page_size_threshold(["a" * 20, "b" * 21], config=config)
 
 
-def test_the_shipped_scan_over_proposes_on_the_long_family(tmp_path):
+def test_the_shipped_scan_over_proposes_on_the_long_family(tmp_path, store):
     """athenaeum#1577's scan and this eval CONTRADICT each other today.
 
     The scan is default-ON and reads name shape alone, so it proposes
@@ -349,7 +349,7 @@ def test_the_shipped_scan_over_proposes_on_the_long_family(tmp_path):
     bare.write(wiki)
     qualified.write(wiki)
 
-    splits = scan_qualified_name_splits(wiki)
+    splits = scan_qualified_name_splits(store)
     assert [s.qualified_name for s in splits] == [qualified.name], (
         "athenaeum#1577's scan no longer proposes the long family -- if it has "
         "learned the size boundary, update the baseline doc and retire this "
@@ -362,7 +362,7 @@ def test_the_shipped_scan_over_proposes_on_the_long_family(tmp_path):
     # (`fold_target_resolves`, the slugify 60-char cap). Asserting only the
     # scan would let the contradiction be reported as reaching a reviewer
     # when it might never have. It does reach one.
-    assert propose_qualified_name_merges(wiki) == {
+    assert propose_qualified_name_merges(store) == {
         "splits": 1,
         "queued": 1,
         "unfoldable": 0,
