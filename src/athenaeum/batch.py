@@ -341,6 +341,35 @@ class BatchRequest:
 _CHARS_PER_TOKEN = 4.0
 
 
+
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
+    """What a function that resolved its wiki to *res* hands the next store-taking function
+    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
+    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
+    drop it."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
+def _root_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
+    """The knowledge root's store when *res* is the default wiki of a store whose root is
+    the wiki's parent, else the parent path (athenaeum#3919).
+
+    A wiki given as a bare path is a detached store rooted at the wiki itself: its
+    ``directory()`` is not the wiki's parent, so the parent stays a path and nothing is
+    read from the wrong directory.
+    """
+    parent = Path(wiki_dir).parent
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        root = res.store.directory()
+        if (
+            root.resolve() == parent.resolve()
+            and res.store.directory("wiki").resolve() == Path(wiki_dir).resolve()
+        ):
+            return res.store
+    return parent
+
 @dataclass
 class _SpendReservation:
     """Records a batch's committed-but-unbilled cost (issue athenaeum#1147).
@@ -357,7 +386,7 @@ class _SpendReservation:
     the third.
     """
 
-    wiki_root: Path
+    store: storage.StoreArg
     config: dict[str, object] | None
     cache_dir: Path | None = None
 
@@ -369,7 +398,7 @@ class _SpendReservation:
         est_in, est_out, model = _estimate_batch_tokens(
             requests,
             config=self.config,
-            wiki_root=self.wiki_root,
+            store=self.store,
             cache_dir=self.cache_dir,
         )
         # AC5: priced at the 50%-DISCOUNTED batch rate. Pricing a batch
@@ -382,7 +411,7 @@ class _SpendReservation:
         priced = TokenUsage()
         priced.add_batch_tokens(est_in, est_out, model=model, knob=knob)
         spend.record_reservation(
-            self.wiki_root,
+            self.store,
             batch_id=batch_id,
             knob=knob,
             est_input_tokens=est_in,
@@ -455,7 +484,7 @@ class _SpendReservation:
 
     def _outstanding(self, batch_id: str) -> dict[str, Any] | None:
         for record in spend.outstanding_reservations(
-            self.wiki_root, cache_dir=self.cache_dir
+            self.store, cache_dir=self.cache_dir
         ):
             if record.get("batch_id") == batch_id:
                 return record
@@ -480,7 +509,7 @@ class _SpendReservation:
             # reader, so this is a deliberate no-op.
             return
         spend.record_settlement(
-            self.wiki_root,
+            self.store,
             batch_id=batch_id,
             knob=knob,
             actual_input_tokens=max(0, actual_in),
@@ -1339,9 +1368,10 @@ def process_batch_run(
     ``None`` (every pre-athenaeum#2363 caller) is a complete no-op, matching
     :func:`athenaeum.librarian.process_one`'s own default.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+    wiki_arg = _wiki_arg(wiki_res, wiki_dir)
+    root_arg = _root_arg(wiki_res, wiki_dir)
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -1349,7 +1379,7 @@ def process_batch_run(
     # Issue athenaeum#1147: one reservation recorder for the whole run, shared by
     # both phase submits and by the collect path.
     reservation = _SpendReservation(
-        wiki_root=wiki_dir, config=config, cache_dir=effective_cache_dir
+        store=wiki_arg, config=config, cache_dir=effective_cache_dir
     )
     from athenaeum.config import resolve_owner
     from athenaeum.storage import load_config
@@ -1477,7 +1507,7 @@ def process_batch_run(
                         continue
                     raw._content = _rp_gate.kept_content
 
-            passthrough = tier0_passthrough(raw, index, wiki_dir, valid_types)
+            passthrough = tier0_passthrough(raw, index, wiki_arg, valid_types)
             if passthrough is not None:
                 log.info(
                     "  T0 passthrough: %s → %s",
@@ -1492,7 +1522,7 @@ def process_batch_run(
             # same deterministic step the synchronous path runs after
             # passthrough. Without it a uid-bound update would silently
             # degrade to name matching here. A refusal leaves the raw on disk.
-            su_outcome = tier0_structured_upsert(raw, index, wiki_dir, valid_types, config=config)
+            su_outcome = tier0_structured_upsert(raw, index, wiki_arg, valid_types, config=config)
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
                     st.skipped.append(su_outcome.skipped_label)
@@ -1505,7 +1535,7 @@ def process_batch_run(
                         # misfit signal.
                         record_field_group_misfits(
                             su_outcome.field_group_misfits,
-                            wiki_root=wiki_dir,
+                            store=wiki_arg,
                             uid=su_outcome.uid,
                         )
                 elif su_outcome.status == STATUS_APPLIED:
@@ -1516,7 +1546,7 @@ def process_batch_run(
             # Issue athenaeum#2653: person-hint candidates (literal registry hits
             # plus the owner's reserved slot) from the SAME helper the sync
             # transport uses, so both decide identically on the same input.
-            st.hint_set = build_person_hints(raw, wiki_dir, index, person_registry, config)
+            st.hint_set = build_person_hints(raw, wiki_arg, index, person_registry, config)
             # Issue athenaeum#662: filter junk-name matches before they cost a tier-3 call.
             st.matched = tier1_programmatic_match(raw, index, config=config)
             # Issue athenaeum#1866: a uid that is a hint candidate must not ALSO
@@ -1559,7 +1589,7 @@ def process_batch_run(
                         valid_tags,
                         valid_access,
                         AnthropicBatchClientBackend(client),
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                         usage=usage,
                         config=config,
                         stats=sync_stats,
@@ -1583,7 +1613,7 @@ def process_batch_run(
                                 valid_types,
                                 valid_tags,
                                 valid_access,
-                                wiki_root=wiki_dir,
+                                store=wiki_arg,
                                 config=config,
                                 person_candidates=st.hint_set.candidates or None,
                                 relevance_policy=relevance_policy,
@@ -1599,9 +1629,9 @@ def process_batch_run(
         # refusal -- and load (not overwrite) first, so a never-ingest raw
         # the SYNCHRONOUS transport recorded on a prior run is not clobbered
         # by this transport's own write.
-        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_dir)
+        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_arg)
         _ni_ledger.update(ni_holdout_updates)
-        stuck_ledger_mod.write_never_ingest_holdouts(wiki_dir, _ni_ledger)
+        stuck_ledger_mod.write_never_ingest_holdouts(wiki_arg, _ni_ledger)
 
     # --- Phase 1: tier-2 classification batch ---
     # Issue athenaeum#483: enforce the spend ceiling BEFORE submitting tier-2. Any
@@ -1628,7 +1658,7 @@ def process_batch_run(
             # Issue athenaeum#1147 AC4/AC7: the athenaeum#483 pre-submit check is
             # PRESERVED, not replaced — it simply now counts committed
             # in-flight cost as well as this run's own accrual.
-            wiki_root=wiki_dir,
+            store=wiki_arg,
             cache_dir=effective_cache_dir,
         )
     )
@@ -1688,7 +1718,7 @@ def process_batch_run(
         if st.hint_set is None:
             # A state rebuilt from a resume handle: recompute (deterministic on
             # the same raw + corpus) so the parse sees the same candidate set.
-            st.hint_set = build_person_hints(st.raw, wiki_dir, index, person_registry, config)
+            st.hint_set = build_person_hints(st.raw, wiki_arg, index, person_registry, config)
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already
@@ -1730,7 +1760,7 @@ def process_batch_run(
                 owner=owner,
                 stats=t2_stats,
                 stop_reason=getattr(msg, "stop_reason", None),
-                wiki_root=wiki_dir,
+                store=wiki_arg,
                 person_candidates=_hint_candidates,
             )
             # athenaeum#476: a batch response TRUNCATED at max_tokens dropped every
@@ -1750,7 +1780,7 @@ def process_batch_run(
                     valid_tags,
                     valid_access,
                     AnthropicBatchClientBackend(client),
-                    wiki_root=wiki_dir,
+                    store=wiki_arg,
                     usage=usage,
                     config=config,
                     owner=owner,
@@ -1802,10 +1832,16 @@ def process_batch_run(
         # entity_index=index threading (e.g. pii_attribution.
         # build_attribution_context above) — see
         # docs/design/librarian-email-gate-index-coherence.md.
+        # athenaeum#3919: one store names both the knowledge root and its wiki when the wiki is
+        # the default one of a store rooted at the wiki's parent; any other shape stays paths.
+        address_scope: dict[str, Any] = (
+            {"store": root_arg}
+            if isinstance(root_arg, storage.StorageFacade)
+            else {"knowledge_root": wiki_dir.parent, "wiki_root": wiki_dir}
+        )
         address_outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=wiki_dir.parent,
-            wiki_root=wiki_dir,
+            **address_scope,
             config=config,
             excluded_index=None,
             entity_index=index,
@@ -2034,7 +2070,7 @@ def process_batch_run(
                             params=tier3_create_params(
                                 action,
                                 st.raw.ref,
-                                wiki_root=wiki_dir,
+                                store=wiki_arg,
                                 config=config,
                             ),
                         )
@@ -2088,7 +2124,7 @@ def process_batch_run(
                         config,
                         existing_path=existing_path,
                         existing_meta=meta,
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                     )
                     if oversize_escalation is not None:
                         st.address_escalations.append(oversize_escalation)
@@ -2128,7 +2164,7 @@ def process_batch_run(
                                 # Issue athenaeum#2590: same per-type guidance
                                 # keying as the sync transport — the TARGET
                                 # page's type, never action.entity_type.
-                                wiki_root=wiki_dir,
+                                store=wiki_arg,
                                 target_type=resolve_page_type(meta) or None,
                             ),
                         )
@@ -2171,7 +2207,7 @@ def process_batch_run(
             usage,
             provider=provider,
             config=config,
-            wiki_root=wiki_dir,
+            store=wiki_arg,
             cache_dir=effective_cache_dir,
         )
     )
@@ -2250,7 +2286,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     attribution_context = build_attribution_context(
-        wiki_dir.parent, resolved_config, entity_index=index
+        root_arg, resolved_config, entity_index=index
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -2394,7 +2430,7 @@ def process_batch_run(
                     st.raw.ref,
                     existing_body,
                     stop_reason=merge_stop_reason,
-                    wiki_root=wiki_dir,
+                    store=wiki_arg,
                     # Issue athenaeum#1463: same shared ``usage`` instance the
                     # synchronous transport threads through — accumulates
                     # citation_only_merges/full_merges identically on both
@@ -2413,7 +2449,7 @@ def process_batch_run(
                         config=config,
                         attribution_context=attribution_context,
                         target_type=merge_target_type,
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                     )
                 if esc:
                     # Issue athenaeum#2519: same durable write-back stamp as
@@ -2428,7 +2464,7 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=page_path,
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -2453,7 +2489,7 @@ def process_batch_run(
                         action,
                         st.raw.ref,
                         AnthropicBatchClientBackend(effective_write_client),
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                         usage=usage,
                         config=config,
                         attribution_context=attribution_context,
@@ -2501,7 +2537,7 @@ def process_batch_run(
                     config,
                     existing_path=existing_path,
                     existing_meta=meta,
-                    wiki_root=wiki_dir,
+                    store=wiki_arg,
                 )
                 if oversize_escalation is not None:
                     escalations.append(oversize_escalation)
@@ -2521,7 +2557,7 @@ def process_batch_run(
                     AnthropicBatchClientBackend(effective_write_client),
                     usage=usage,
                     config=config,
-                    wiki_root=wiki_dir,
+                    store=wiki_arg,
                     # Issue athenaeum#1289: this loop (``st.sync_merges``) is
                     # reached for THREE reasons (see the append sites above:
                     # ``not batch_write``, a same-page multi-merge group, or
@@ -2553,7 +2589,7 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=existing_path,
-                        wiki_root=wiki_dir,
+                        store=wiki_arg,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -2582,7 +2618,7 @@ def process_batch_run(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
                     index=index,
-                    wiki_root=wiki_dir,
+                    store=wiki_arg,
                     config=resolved_config,
                     excluded_index=None,
                 ),
@@ -2640,7 +2676,7 @@ def process_batch_run(
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_dir,
+                    wiki_arg,
                     path,
                     content,
                     index=index,
@@ -2660,7 +2696,7 @@ def process_batch_run(
             # ``TestBatchSyncEquivalence::test_wiki_output_identical`` is that
             # contract -- so a write-boundary behaviour added to one belongs on
             # both or on neither.
-            stamp_related_edges(new_entities, relatedness_run_index(wiki_dir))
+            stamp_related_edges(new_entities, relatedness_run_index(wiki_arg))
             written_entities: list[WikiEntity] = []
             # Per-type target surface (athenaeum#2618), resolved up front so a
             # class mapped to a non-indexed surface raises before any write.
@@ -2670,7 +2706,7 @@ def process_batch_run(
             _create_vaults: list[str | None] = []
             for _e in new_entities:
                 try:
-                    _dest = destination_for_new_entity(_e, resolved_config, wiki_dir.parent)
+                    _dest = destination_for_new_entity(_e, resolved_config, root_arg)
                     _create_roots.append(_dest.root)
                     # athenaeum#3174: a name already held in the vault is an
                     # update there, not a second page; keep the raw.
@@ -2705,7 +2741,7 @@ def process_batch_run(
                 # type outside declared ∪ KNOWN_TYPES regardless of whether
                 # an upstream clamp already should have caught it.
                 if not guard_entity_write_type(
-                    wiki_dir,
+                    wiki_arg,
                     entity.filename,
                     rendered,
                     rendered_meta,
@@ -2724,7 +2760,7 @@ def process_batch_run(
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_dir,
+                    wiki_arg,
                     _create_root / entity.filename,
                     rendered,
                     index=index,
@@ -3255,14 +3291,15 @@ def collect_pending_batches(
     within the same run is supported and is the point: the resumed run reaches
     the normal tier-3 assembly, spend ceiling, and submit.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+    wiki_arg = _wiki_arg(wiki_res, wiki_dir)
+    root_arg = _root_arg(wiki_res, wiki_dir)
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
     reservation = _SpendReservation(
-        wiki_root=wiki_dir, config=config, cache_dir=effective_cache_dir
+        store=wiki_arg, config=config, cache_dir=effective_cache_dir
     )
     out = BatchCollectResult()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
@@ -3289,7 +3326,7 @@ def collect_pending_batches(
         if age is not None and age > BATCH_RETENTION_DAYS:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_dir,
+                wiki_arg,
                 handle,
                 reason="retention-expired",
                 out=out,
@@ -3309,7 +3346,7 @@ def collect_pending_batches(
             if _is_not_found(exc):
                 _retire_uncollected(
                     effective_cache_dir,
-                    wiki_dir,
+                    wiki_arg,
                     handle,
                     reason="unretrievable",
                     out=out,
@@ -3358,7 +3395,7 @@ def collect_pending_batches(
             if relevance_policy is None:
                 # Loaded once per collect pass, only when a classify handle
                 # needs it; an invalid policy raises (fail closed), as at submit.
-                relevance_policy = load_relevance_policy(wiki_dir)
+                relevance_policy = load_relevance_policy(wiki_arg)
             states, dropped = _states_for_classify_handle(
                 handle,
                 index,
@@ -3366,7 +3403,7 @@ def collect_pending_batches(
                 out=out,
                 reader=reader,
                 relevance_policy=relevance_policy,
-                store=wiki_dir.parent,
+                store=root_arg,
             )
         elif knob == "write":
             states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
@@ -3376,7 +3413,7 @@ def collect_pending_batches(
             )
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_dir,
+                wiki_arg,
                 handle,
                 reason="unknown-knob",
                 out=out,
@@ -3388,7 +3425,7 @@ def collect_pending_batches(
         if not states:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_dir,
+                wiki_arg,
                 handle,
                 reason="no-context",
                 out=out,
@@ -3454,7 +3491,7 @@ def collect_pending_batches(
         applied = process_batch_run(
             [],
             index,
-            wiki_dir,
+            wiki_arg,
             client,
             valid_types,
             valid_tags,
