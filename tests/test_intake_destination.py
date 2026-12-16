@@ -8,11 +8,13 @@ root comes from the decision's store, in both pipeline transports.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.intake_decision import (
     PERSONAL,
     REASON_EXPLICIT,
@@ -25,12 +27,32 @@ from athenaeum.intake_destination import (
 )
 from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
+from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageConfigError,
     load_entity_index,
     page_write_root_for_class,
 )
+
+
+@pytest.fixture
+def store_at() -> Iterator[Callable[[Path], Any]]:
+    """Open a files-backed store over a root of the test's own (athenaeum#3919)."""
+    opened: list[Any] = []
+    with storage.acting_as(RequestContext.system("cli")):
+
+        def _open(root: Path) -> Any:
+            facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+            opened.append(facade)
+            return facade
+
+        yield _open
+        for facade in opened:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
 
 CFG: dict[str, Any] = {
     "storage": {
@@ -71,49 +93,54 @@ class TestMappingIsTheDefault:
         assert decide_destination(None, (), CFG).store == PERSONAL
         assert decide_destination("company", (), None).store == PERSONAL
 
-    def test_parity_with_type_derived_root_over_several_types(self, tmp_path: Path) -> None:
+    def test_parity_with_type_derived_root_over_several_types(self, tmp_path: Path, store) -> None:
         for etype in ("concept", "recipe", "project", "company", "person", None):
             for cfg in (CFG, None):
-                got = destination_for_entity(etype, cfg, tmp_path).root
+                got = destination_for_entity(etype, cfg, store).root
                 assert got == page_write_root_for_class(etype, cfg, tmp_path), (etype, cfg)
 
-    def test_mapping_to_read_only_surface_still_refuses_as_before(self, tmp_path: Path) -> None:
+
+    def test_mapping_to_read_only_surface_still_refuses_as_before(
+        self, tmp_path: Path, store
+    ) -> None:
         cfg = {"storage": {**CFG["storage"], "mapping": {"x": "archive"}}}
         with pytest.raises(ReadOnlySurfaceError):
-            destination_for_entity("x", cfg, tmp_path)
+            destination_for_entity("x", cfg, store)
 
-    def test_mapping_to_unknown_adapter_still_raises(self, tmp_path: Path) -> None:
+    def test_mapping_to_unknown_adapter_still_raises(self, tmp_path: Path, store) -> None:
         cfg = {"storage": {**CFG["storage"], "mapping": {"x": "ghost"}}}
         with pytest.raises(StorageConfigError):
-            destination_for_entity("x", cfg, tmp_path)
+            destination_for_entity("x", cfg, store)
 
 
 class TestDecisionDrivesTheRoot:
     def test_decision_naming_another_store_wins_over_the_type_mapping(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        store,
     ) -> None:
         # "concept" maps to recipes; the decision says notes.
-        dest = destination_for_entity("concept", CFG, tmp_path, _decision("notes"))
+        dest = destination_for_entity("concept", CFG, store, _decision("notes"))
         assert dest.root == tmp_path / "notes"
         assert dest.fallback is None
         assert dest.root != page_write_root_for_class("concept", CFG, tmp_path)
 
-    def test_decision_naming_personal_writes_the_wiki(self, tmp_path: Path) -> None:
-        dest = destination_for_entity("concept", CFG, tmp_path, _decision(PERSONAL))
+    def test_decision_naming_personal_writes_the_wiki(self, tmp_path: Path, store) -> None:
+        dest = destination_for_entity("concept", CFG, store, _decision(PERSONAL))
         assert dest.root == tmp_path / "wiki"
 
     def test_unheld_store_fails_closed_to_personal_and_reports(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        store,
     ) -> None:
         with caplog.at_level("WARNING"):
-            dest = destination_for_entity("concept", CFG, tmp_path, _decision("ghost"))
+            dest = destination_for_entity("concept", CFG, store, _decision("ghost"))
         assert dest.root == tmp_path / "wiki"
         assert dest.store == PERSONAL
         assert dest.fallback and "ghost" in dest.fallback
         assert "fail-closed" in caplog.text
 
-    def test_read_only_store_fails_closed_never_writes_there(self, tmp_path: Path) -> None:
-        dest = destination_for_entity("concept", CFG, tmp_path, _decision("archive"))
+    def test_read_only_store_fails_closed_never_writes_there(self, tmp_path: Path, store) -> None:
+        dest = destination_for_entity("concept", CFG, store, _decision("archive"))
         assert dest.root == tmp_path / "wiki"
         assert dest.fallback and "archive" in dest.fallback
 
@@ -190,7 +217,7 @@ class TestBothTransports:
         assert any(p.startswith("wiki/") for p in paths)
 
     def test_batch_transport_matches_sync_transport_destinations(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store_at
     ) -> None:
         from tests.test_per_type_write_routing import TestBatchApply
 
@@ -202,14 +229,15 @@ class TestBothTransports:
         cfg = {"storage": {"adapters": {"notes": {"backing_store": "markdown",
                "surface_root": "notes", "corpus_policy": {"embedded": True}}},
                "mapping": {"concept": "notes"}}}
-        assert destination_for_entity("concept", cfg, batch_root).root == batch_root / "notes"
+        batch_store = store_at(batch_root)
+        assert destination_for_entity("concept", cfg, batch_store).root == batch_root / "notes"
 
 
 
 class TestReservedPersonalWord:
     """Seer review on PR athenaeum#3023: an adapter named ``personal`` must not alias the wiki."""
 
-    def test_adapter_named_personal_is_refused_loudly(self, tmp_path: Path) -> None:
+    def test_adapter_named_personal_is_refused_loudly(self, tmp_path: Path, store) -> None:
         cfg = {
             "storage": {
                 "adapters": {
@@ -224,6 +252,6 @@ class TestReservedPersonalWord:
             }
         }
         with pytest.raises(StorageConfigError, match="reserved"):
-            destination_for_entity("concept", cfg, tmp_path)
+            destination_for_entity("concept", cfg, store)
         with pytest.raises(StorageConfigError, match="reserved"):
-            destination_for_entity("concept", cfg, tmp_path, _decision("personal"))
+            destination_for_entity("concept", cfg, store, _decision("personal"))
