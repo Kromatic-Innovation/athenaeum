@@ -311,13 +311,24 @@ class TestProtectRoutesContactDetails:
         assert decision.rule == CONTACT_DETAILS_PROTECT_RULE
         assert decision.sensitive is True
 
-    def test_protect_wins_over_a_storage_routes_rule(self) -> None:
+    def test_protect_and_a_storage_routes_rule_for_one_class_may_not_disagree(self) -> None:
+        # Two settings placing the contact class apart are refused (athenaeum#3526);
+        # protect used to win silently over the discard rule.
         config = {
             **_protect(),
             "storage": {"routes": [{"sensitivity_class": "pii", "to": []}]},
         }
+        with pytest.raises(StorageConfigError, match="Nothing was moved"):
+            route_for_sensitivity_class(CONTACT_DETAILS_CLASS, config)
+
+    def test_protect_with_a_storage_routes_rule_at_the_same_location_loads(self) -> None:
+        config = {
+            **_protect(),
+            "storage": {"routes": [{"sensitivity_class": "pii", "to": ["excluded"]}]},
+        }
         decision = route_for_sensitivity_class(CONTACT_DETAILS_CLASS, config)
         assert decision is not None and decision.targets == ("excluded",)
+        assert decision.rule == CONTACT_DETAILS_PROTECT_RULE
 
     def test_an_unknown_location_fails_closed(self) -> None:
         with pytest.raises(StorageConfigError):

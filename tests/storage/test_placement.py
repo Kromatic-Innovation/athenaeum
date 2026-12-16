@@ -1,0 +1,504 @@
+"""The placement table: one destination per key, one resolution order (athenaeum#3526)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import config as athenaeum_config
+from athenaeum import pii
+from athenaeum.config import CONTACT_DETAILS_PROTECT_RULE
+from athenaeum.storage import (
+    PlacementConflictError,
+    StorageConfigError,
+    compile_placement,
+    configured_routes,
+    placement_for,
+    resolve_adapter_for_class,
+    route_for,
+    routed_storage_mapping,
+    surface_root_for_class,
+    target_root,
+)
+
+OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
+CONTACT_FIELDS = ("emails", "phones", "former_emails", "alt_emails")
+#: Every page type of a deployment with records in several types, and a uid with no page.
+TYPE_MIX = ("person", "company", "concept", "tool", "project", "reference", "principle", "source")
+
+
+def _adapters() -> dict[str, Any]:
+    def vault(root: str, *, sensitive: bool = True) -> dict[str, Any]:
+        return {
+            "backing_store": "markdown",
+            "surface_root": root,
+            "corpus_policy": OFF,
+            "sensitive": sensitive,
+        }
+
+    return {
+        "vault": vault("vault"),
+        "vault2": vault("vault2"),
+        "archive": vault("archive", sensitive=False),
+    }
+
+
+def _cfg(
+    routes: Any = None,
+    *,
+    mapping: dict[str, str] | None = None,
+    protect: str | None = None,
+    off_corpus: str | None = None,
+) -> dict[str, Any]:
+    storage: dict[str, Any] = {"adapters": _adapters()}
+    if mapping is not None:
+        storage["mapping"] = mapping
+    if routes is not None:
+        storage["routes"] = routes
+    cfg: dict[str, Any] = {"storage": storage}
+    if protect is not None:
+        cfg["access"] = {"version": 2, "contact_details": {"protect": protect}}
+    if off_corpus is not None:
+        cfg["off_corpus"] = {"enabled": True, "adapter": off_corpus}
+    return cfg
+
+
+def _operator_config(*, protect: str | None = None) -> dict[str, Any]:
+    """The shape of a deployment that keeps contact data out: a mapping, one type's field rule."""
+    return _cfg(
+        [{"page_type": "person", "fields": list(CONTACT_FIELDS), "to": ["excluded"]}],
+        mapping={"pii": "excluded"},
+        protect=protect,
+    )
+
+
+# --- the shorthands compile into the table ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cfg", "ask", "location", "rule", "origin"),
+    [
+        pytest.param(
+            _cfg(mapping={"recipe": "archive"}),
+            {"page_type": "recipe"},
+            "archive",
+            "storage.mapping.recipe",
+            "record",
+            id="mapping-type",
+        ),
+        pytest.param(
+            _cfg(mapping={"secret": "archive"}),
+            {"value_class": "secret"},
+            "archive",
+            "storage.mapping.secret",
+            "value_class",
+            id="mapping-value-class",
+        ),
+        pytest.param(
+            _cfg(mapping={"pii": "excluded"}),
+            {"page_type": "company", "field": "emails"},
+            "excluded",
+            "storage.mapping.pii",
+            "all-types field",
+            id="mapping-pii-default-rule",
+        ),
+        pytest.param(
+            _cfg(protect="vault"),
+            {"value_class": "pii"},
+            "vault",
+            CONTACT_DETAILS_PROTECT_RULE,
+            "value_class",
+            id="contact_details",
+        ),
+        pytest.param(
+            _cfg(off_corpus="archive"),
+            {"erasure": True},
+            "archive",
+            "off_corpus.adapter",
+            "erasure",
+            id="off_corpus",
+        ),
+        pytest.param(
+            _cfg([{"sensitivity_class": "secret", "to": "vault"}]),
+            {"value_class": "secret"},
+            "vault",
+            "storage.routes[0]",
+            "value_class",
+            id="route-value-class",
+        ),
+        pytest.param(
+            _cfg([{"page_type": "hr", "to": "archive"}]),
+            {"page_type": "hr", "field": "salary"},
+            "archive",
+            "storage.routes[0]",
+            "record",
+            id="route-whole-type-places-its-fields",
+        ),
+    ],
+)
+def test_shorthands_compile(
+    cfg: dict[str, Any], ask: dict[str, Any], location: str, rule: str, origin: str
+) -> None:
+    placement = placement_for(cfg, **ask)
+    assert (placement.location, placement.rule, placement.origin) == (location, rule, origin)
+
+
+def test_a_discard_rule_is_a_placement_with_no_location() -> None:
+    cfg = _cfg([{"page_type": "person", "fields": ["salary"], "to": []}])
+    placement = placement_for(cfg, page_type="person", field="salary")
+    assert placement.discarded and placement.location is None
+    assert placement.rule == "storage.routes[0]"
+
+
+def test_nothing_places_it_so_it_stays_on_the_page() -> None:
+    placement = placement_for(_cfg(), page_type="person", field="nickname")
+    assert placement.stays_on_page and placement.location is None and placement.rule is None
+    assert compile_placement({}).entries == ()
+
+
+# --- resolution order -------------------------------------------------------
+
+
+def test_field_rule_overrides_page_type_rule_for_that_field() -> None:
+    cfg = _cfg(
+        [
+            {"page_type": "person", "to": "archive"},
+            {"page_type": "person", "fields": ["salary"], "to": "vault"},
+        ]
+    )
+    assert placement_for(cfg, page_type="person", field="salary").location == "vault"
+    assert placement_for(cfg, page_type="person", field="nickname").location == "archive"
+    assert placement_for(cfg, page_type="person").location == "archive"
+
+
+def test_type_field_rule_beats_wildcard_beats_whole_type() -> None:
+    cfg = _cfg(
+        [
+            {"page_type": "company", "to": "archive"},
+            {"page_type": "company", "fields": ["salary"], "to": "vault"},
+            {"page_type": "*", "fields": ["salary", "badge"], "to": "vault2"},
+        ]
+    )
+    where = {
+        (page, field): placement_for(cfg, page_type=page, field=field).location
+        for page, field in [
+            ("company", "salary"),
+            ("person", "salary"),
+            ("company", "badge"),
+            ("company", "nickname"),
+            ("person", "nickname"),
+            (None, "salary"),
+            (None, "nickname"),
+        ]
+    }
+    assert where == {
+        ("company", "salary"): "vault",
+        ("person", "salary"): "vault2",
+        ("company", "badge"): "vault2",
+        ("company", "nickname"): "archive",
+        ("person", "nickname"): None,
+        (None, "salary"): "vault2",
+        (None, "nickname"): None,
+    }
+
+
+def test_a_rule_for_every_page_type_must_name_fields() -> None:
+    with pytest.raises(StorageConfigError, match="must name the fields"):
+        compile_placement(_cfg([{"page_type": "*", "to": "vault"}]))
+
+
+# --- two settings, one thing, two places ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cfg", "settings", "locations"),
+    [
+        pytest.param(
+            _cfg(
+                [{"sensitivity_class": "secret", "to": "vault"}],
+                mapping={"secret": "archive"},
+            ),
+            ("storage.mapping.secret", "storage.routes[0]"),
+            ("'archive'", "'vault'"),
+            id="mapping-vs-route-class",
+        ),
+        pytest.param(
+            _cfg([{"sensitivity_class": "pii", "to": "archive"}], protect="vault"),
+            ("storage.routes[0]", CONTACT_DETAILS_PROTECT_RULE),
+            ("'archive'", "'vault'"),
+            id="contact_details-vs-value-class",
+        ),
+        pytest.param(
+            _cfg(mapping={"pii": "excluded"}, protect="vault"),
+            ("storage.mapping.pii", CONTACT_DETAILS_PROTECT_RULE),
+            ("'excluded'", "'vault'"),
+            id="mapping-pii-vs-contact_details",
+        ),
+        pytest.param(
+            _cfg(
+                [{"page_type": "*", "fields": ["emails"], "to": "vault"}],
+                mapping={"pii": "excluded"},
+            ),
+            ("storage.routes[0]", "storage.mapping.pii"),
+            ("'vault'", "'excluded'"),
+            id="two-wildcards",
+        ),
+        pytest.param(
+            _cfg(
+                [{"sensitivity_class": "secret", "to": []}],
+                mapping={"secret": "archive"},
+            ),
+            ("storage.mapping.secret", "storage.routes[0]"),
+            ("'archive'", "nowhere"),
+            id="discard-vs-mapping",
+        ),
+    ],
+)
+def test_conflict_refused(
+    cfg: dict[str, Any], settings: tuple[str, str], locations: tuple[str, str]
+) -> None:
+    with pytest.raises(PlacementConflictError) as caught:
+        configured_routes(cfg)
+    message = str(caught.value)
+    for text in (*settings, *locations):
+        assert text in message
+    assert "Nothing was moved" in message
+
+
+@pytest.mark.parametrize("id_", ["mapping-vs-route-class", "two-wildcards", "contact_details"])
+def test_the_refusal_is_the_placement_error_and_names_nothing_moved(id_: str) -> None:
+    cfgs = {
+        "mapping-vs-route-class": _cfg(
+            [{"sensitivity_class": "secret", "to": "vault"}], mapping={"secret": "archive"}
+        ),
+        "two-wildcards": _cfg(
+            [{"page_type": "*", "fields": ["emails"], "to": "vault"}], mapping={"pii": "excluded"}
+        ),
+        "contact_details": _cfg(mapping={"pii": "excluded"}, protect="vault"),
+    }
+    with pytest.raises(PlacementConflictError, match="Nothing was moved"):
+        configured_routes(cfgs[id_])
+    with pytest.raises(PlacementConflictError):
+        compile_placement(cfgs[id_])
+    with pytest.raises(PlacementConflictError):
+        route_for("person", "emails", config=cfgs[id_])
+
+
+def test_two_rules_for_one_field_stay_refused() -> None:
+    cfg = _cfg(
+        [
+            {"page_type": "*", "fields": ["badge"], "to": "vault"},
+            {"page_type": "*", "fields": ["badge"], "to": "vault2"},
+        ]
+    )
+    with pytest.raises(StorageConfigError, match="more than once"):
+        configured_routes(cfg)
+
+
+# --- a placement conflict fails closed in the readers that read the rules ----
+
+# Every refusal shape, through the readers, for a typed and an untyped note.
+_SHAPES = {
+    "mapping-vs-route-class": _cfg(
+        [{"sensitivity_class": "secret", "to": "vault"}], mapping={"secret": "archive"}
+    ),
+    "contact_details-vs-value-class": _cfg(
+        [{"sensitivity_class": "pii", "to": "archive"}], protect="vault"
+    ),
+    "mapping-pii-vs-contact_details": _cfg(mapping={"pii": "vault2"}, protect="vault"),
+    "two-wildcards": _cfg(
+        [{"page_type": "*", "fields": ["emails"], "to": "vault"}], mapping={"pii": "vault2"}
+    ),
+    "discard-vs-mapping": _cfg(
+        [{"sensitivity_class": "secret", "to": []}], mapping={"secret": "archive"}
+    ),
+}
+_NOTES = {
+    "typed": "---\ntype: person\nemails: [a@example.com]\n---\nbody\n",
+    "untyped": "---\nname: Alex\n---\nreach me at a@example.com\n",
+}
+
+
+@pytest.mark.parametrize("note", sorted(_NOTES))
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_every_refusal_shape_fails_closed_in_both_screens(
+    shape: str, note: str, tmp_path: Path
+) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
+    from athenaeum.storage.value_routing import screen_note_for_intake, screen_raw_for_read
+    from tests.reader_support import reader_over
+
+    cfg = {**_SHAPES[shape], "sensitivity": {"routing": {"enabled": True}}}
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_note_for_intake(
+            _NOTES[note], raw_ref="raw:x.md", config=cfg, knowledge_root=tmp_path
+        )
+    path = tmp_path / "x.md"
+    path.write_text(_NOTES[note], encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_raw_for_read(raw, config=cfg, knowledge_root=tmp_path)
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_class_route_lookup_refuses_every_shape(shape: str) -> None:
+    from athenaeum.storage import route_for_sensitivity_class
+
+    for cls in ("pii", "secret"):
+        with pytest.raises(PlacementConflictError):
+            route_for_sensitivity_class(cls, _SHAPES[shape])
+
+
+def test_remember_refuses_an_untyped_conflict_and_writes_nothing(tmp_path: Path) -> None:
+    from athenaeum.init import init_knowledge_dir
+    from athenaeum.mcp_server import remember_write
+
+    kb = init_knowledge_dir(tmp_path / "kb")
+    cfg = {
+        **_cfg(mapping={"pii": "vault2"}, protect="vault"),
+        "sensitivity": {"routing": {"enabled": True}},
+    }
+    cfg["storage"]["adapters"] = {
+        name: {**spec, "surface_root": str(tmp_path / name)}
+        for name, spec in cfg["storage"]["adapters"].items()
+    }
+    before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
+    result = remember_write(
+        kb / "raw", _NOTES["untyped"], "sessions", wiki_root=kb / "wiki",
+        sources="user-stated:test", config=cfg, knowledge_root=kb,
+    )  # fmt: skip
+    assert not result.startswith("Saved to") and "Nothing was moved" in result
+    assert "a@example.com" not in result
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
+
+
+_CONFLICT = _cfg(
+    [
+        {"page_type": "person", "fields": ["emails"], "to": "vault"},
+        {"sensitivity_class": "secret", "to": "vault"},
+    ],
+    mapping={"secret": "archive"},
+)
+_NOTE = "---\ntype: person\nemails: [a@example.com]\n---\nbody\n"
+
+
+def test_intake_screen_refuses_a_placement_conflict(tmp_path: Path) -> None:
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
+    from athenaeum.storage.value_routing import screen_note_for_intake
+
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_note_for_intake(_NOTE, raw_ref="raw:x.md", config=_CONFLICT, knowledge_root=tmp_path)
+
+
+def test_compile_read_screen_refuses_a_placement_conflict(tmp_path: Path) -> None:
+    from athenaeum.models import RawFile
+    from athenaeum.sensitivity_routing import SensitivityRoutingError
+    from athenaeum.storage.value_routing import screen_raw_for_read
+    from tests.reader_support import reader_over
+
+    path = tmp_path / "x.md"
+    path.write_text(_NOTE, encoding="utf-8")
+    raw = RawFile(path=path, source="src", timestamp="", uuid8="", reader=reader_over(tmp_path))
+    with pytest.raises(SensitivityRoutingError, match="Nothing was moved"):
+        screen_raw_for_read(raw, config=_CONFLICT, knowledge_root=tmp_path)
+
+
+def test_raw_screening_whole_page_types_holds_everything_on_a_placement_conflict() -> None:
+    from athenaeum.raw_screening import whole_page_types
+
+    assert whole_page_types(_CONFLICT) == frozenset({"*"})
+
+
+def test_store_screen_whole_page_types_holds_everything_on_a_placement_conflict() -> None:
+    from athenaeum.storage.screen import HOLD_ALL, whole_page_types
+
+    assert whole_page_types(_CONFLICT) == frozenset({HOLD_ALL})
+
+
+def test_the_same_destination_from_two_settings_is_not_a_conflict() -> None:
+    cfg = _cfg(
+        [{"sensitivity_class": "secret", "to": "archive"}],
+        mapping={"secret": "archive", "pii": "vault"},
+        protect="vault",
+    )
+    configured_routes(cfg)
+    assert placement_for(cfg, value_class="pii").location == "vault"
+    assert placement_for(cfg, value_class="secret").location == "archive"
+
+
+def test_unrelated_keys_do_not_conflict() -> None:
+    cfg = _cfg(
+        [
+            {"page_type": "person", "fields": ["emails"], "to": "vault"},
+            {"sensitivity_class": "secret", "to": "archive"},
+        ],
+        mapping={"pii": "excluded", "recipe": "archive"},
+    )
+    # A field rule on a type beats the default rule on every type; they place different keys.
+    assert placement_for(cfg, page_type="person", field="emails").location == "vault"
+    assert placement_for(cfg, page_type="company", field="emails").location == "excluded"
+
+
+# --- the live shape of config: nothing regresses ----------------------------
+
+
+def test_default_rule_places_the_live_type_mix_where_it_is(tmp_path: Path) -> None:
+    cfg = _operator_config()
+    where_pii_goes = resolve_adapter_for_class("pii", cfg).name
+    assert where_pii_goes == "excluded"
+    for page_type in (*TYPE_MIX, None):
+        for field in CONTACT_FIELDS:
+            placement = placement_for(cfg, page_type=page_type, field=field)
+            assert placement.location == where_pii_goes, (page_type, field)
+            assert target_root(placement.location or "", cfg, tmp_path) == surface_root_for_class(
+                "pii", cfg, tmp_path
+            )
+        # What is not a contact field stays on the page, whatever the type.
+        assert placement_for(cfg, page_type=page_type, field="nickname").stays_on_page
+    # A person's own fields: the table says what route_for says.
+    for field in CONTACT_FIELDS:
+        assert route_for("person", field, config=cfg).targets == ("excluded",)
+        assert placement_for(cfg, page_type="person", field=field).rule == "storage.routes[0]"
+
+
+def test_live_config_compiles_unchanged() -> None:
+    for protect in (None, "excluded"):
+        cfg = _operator_config(protect=protect)
+        routes = configured_routes(cfg)
+        assert [(r.page_type, r.fields, r.to, r.index) for r in routes] == [
+            ("person", CONTACT_FIELDS, ("excluded",), 0)
+        ]
+        assert routed_storage_mapping(cfg) == {"pii": "excluded"}
+        assert route_for("person", "emails", config=cfg).targets == ("excluded",)
+        assert route_for("company", "emails", config=cfg).targets == ()
+        assert route_for("person", "nickname", config=cfg).targets == ()
+        assert resolve_adapter_for_class("pii", cfg).name == "excluded"
+        assert placement_for(cfg, value_class="pii").location == "excluded"
+
+
+def test_a_config_with_no_placement_setting_has_an_empty_table() -> None:
+    assert compile_placement(_cfg()).entries == ()
+    assert compile_placement(None).entries == ()
+
+
+def test_a_malformed_contact_choice_is_not_reported_by_every_route_read() -> None:
+    cfg = _cfg(mapping={"recipe": "archive"})
+    cfg["access"] = {"version": 2, "contact_details": "banana"}
+    assert placement_for(cfg, page_type="recipe").location == "archive"
+
+
+# --- the contact names live in config, not in storage -----------------------
+
+
+def test_no_contact_name_in_storage_policy() -> None:
+    source = (Path(__file__).parents[2] / "src/athenaeum/storage/placement.py").read_text()
+    assert not re.findall(r"pii|emails|phones", source, flags=re.IGNORECASE)
+
+
+def test_the_default_field_list_is_the_one_the_writers_use() -> None:
+    assert athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS == pii.BUILTIN_CONTACT_FIELDS
+    assert set(pii.RECORDABLE_CONTACT_FIELDS) <= set(athenaeum_config.DEFAULT_CONTACT_RULE_FIELDS)
