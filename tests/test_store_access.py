@@ -512,14 +512,20 @@ class TestUnderscoreDirectoryExclusion:
     def test_index_build_skips_underscore_directory(self, tmp_path: Path) -> None:
         wiki, root = _surface(tmp_path)
         names = {
-            n for n, *_ in _scan_indexed_records(_wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)])
+            n
+            for n, *_ in _scan_indexed_records(
+                _wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)]
+            )
         }
         assert names == {"pages/ordinary.md", "pages/topics/sub.md"}
 
     def test_ordinary_subdirectory_still_indexed(self, tmp_path: Path) -> None:
         wiki, root = _surface(tmp_path)
         names = {
-            n for n, *_ in _scan_indexed_records(_wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)])
+            n
+            for n, *_ in _scan_indexed_records(
+                _wiki_store(wiki), [IndexedSurface(prefix="pages", root=root)]
+            )
         }
         assert "pages/topics/sub.md" in names
 

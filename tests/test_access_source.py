@@ -83,9 +83,7 @@ def test_a_remember_write_through_the_facade_carries_the_label(tmp_path: Path) -
     kb = tmp_path / "kb"
     (kb / "raw").mkdir(parents=True)
     with acting_as(access.context.stdio("Test Client")), access.authorizing():
-        reply = remember_write(
-            _open_kb(kb), "A fact.\n", "sessions", sources="user-stated:test"
-        )
+        reply = remember_write(_open_kb(kb), "A fact.\n", "sessions", sources="user-stated:test")
     written = Path(reply.splitlines()[0].removeprefix("Saved to "))
     label = label_of(written.read_bytes())
     assert CORE_KEYS <= set(label)

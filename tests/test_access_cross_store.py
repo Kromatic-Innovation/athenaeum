@@ -478,6 +478,8 @@ def test_surface_ref_is_relative_to_the_pages_own_surface(tmp_path: Path) -> Non
     (kroot / "recipes").mkdir(exist_ok=True)
     page = kroot / "recipes" / "soup.md"
     page.write_text("---\nname: soup\ntype: concept\n---\nbody\n", encoding="utf-8")
-    locator = locator_for(storage.facade_for(kroot, {"storage": {"history": "none"}}), _surface_config(None))
+    locator = locator_for(
+        storage.facade_for(kroot, {"storage": {"history": "none"}}), _surface_config(None)
+    )
     assert _surface_ref(locator, page) == ("recipes", "soup.md")
     assert _surface_ref(locator, kroot / "wiki" / "venture-a.md") == ("wiki", "venture-a.md")

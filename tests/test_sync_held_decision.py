@@ -277,9 +277,7 @@ def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(en
 
 def test_a_deferred_page_is_not_filed(env: Env) -> None:
     seen: list[HeldItem] = []
-    filer = make_held_filer(
-        env.h.second.root, (PageRoot("wiki"),), store=env.store, store_id=STORE
-    )
+    filer = make_held_filer(env.h.second.root, (PageRoot("wiki"),), store=env.store, store_id=STORE)
 
     def spy(item: HeldItem, title: str, gist: str) -> str | None:
         seen.append(item)
