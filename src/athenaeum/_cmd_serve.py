@@ -603,6 +603,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 "[audience] owner — every page is readable by authenticated remote callers",
                 file=sys.stderr,
             )
+    # Issue athenaeum#3305: a removed access setting still set (the audience pin, the
+    # writer-identity flag, the authority-grant map) refuses to start -- ignoring it
+    # would silently change who can read what. Before binding.
+    from athenaeum.config import format_removed_access_refusal, removed_access_settings
+
+    removed_access = removed_access_settings(cfg)
+    if removed_access:
+        print(f"[access] {format_removed_access_refusal(removed_access)}", file=sys.stderr)
+        return 1
     # Issue athenaeum#3304: a deployment that can admit more than one principal
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.

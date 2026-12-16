@@ -307,7 +307,7 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
         "athenaeum.store_rights",
         "athenaeum.store_access",
         "athenaeum.serve_auth",
-        "athenaeum.identity_provider",
+        "athenaeum.access.providers.request",
     }
     for relative in ("storage/authz.py", "storage/facade.py", "request_context.py"):
         imports = _imports(SRC / relative)

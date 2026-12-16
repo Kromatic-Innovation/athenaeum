@@ -24,10 +24,8 @@ over B`` and ``B over C`` never implies anything about ``A`` vs ``C``
 (explicit scope cut, no closure computation anywhere in this module).
 
 **Contradictory edges never silently pick a winner.** This mirrors the
-"undeclared is incomparable, never lesser" rule at
-`src/athenaeum/asserter_authority.py:34-41` (`asserter_authority.
-AUTHORITY_RELATIONS` has the same four-outcome shape this module's
-:data:`COMPARISON_RELATIONS` mirrors): if the configured edges assert BOTH
+"undeclared is incomparable, never lesser" rule (the asserter-grant ranking
+that first stated it was removed in athenaeum#3305): if the configured edges assert BOTH
 ``A over B`` and ``B over A`` for overlapping domains, the result is
 ``incomparable`` — never a coin-flip, never "last edge wins".
 
@@ -91,8 +89,7 @@ __all__ = [
     "parse_edge",
 ]
 
-#: Outcomes `compare_sources` can return -- mirrors the shape of
-#: `asserter_authority.AUTHORITY_RELATIONS` (four outcomes, not three):
+#: Outcomes `compare_sources` can return (four outcomes, not three):
 #: an operator-declared pairwise edge can make one source strictly outrank
 #: another, the two can be declared equal only via a tie in the fallback
 #: ladder (edges never assert equality directly), or a contradiction can

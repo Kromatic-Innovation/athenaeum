@@ -264,7 +264,6 @@ class TestPhase2StaysDark:
         "comparator",
         "verdict_effects",
         "supersession",
-        "asserter_authority",
         "recompare",
         # Issue athenaeum#716: the composition module that executes an
         # authorized duplicate-verdict auto-fold (imports verdict_effects +
@@ -364,7 +363,6 @@ class TestCoordinateAnswerLoopIsANarrowAuthorizedException:
 
     _STILL_DARK = (
         "supersession",
-        "asserter_authority",
         "recompare",
         "auto_apply",
     )

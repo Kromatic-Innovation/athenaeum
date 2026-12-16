@@ -262,6 +262,5 @@ wiki_write_guard,wb14-intake
 witness_anchor,wb20-raise-witness
 witness_attestation,wb20-raise-witness
 witness_readout,wb20-raise-witness
-writer_registry,wb21-storage-ops
 yesno,wb07-decisions-verdicts
 zero_yield,wb23-spend-batch

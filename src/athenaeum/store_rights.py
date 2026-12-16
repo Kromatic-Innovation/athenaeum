@@ -54,7 +54,6 @@ __all__ = [
     "READER_ONLY",
     "resolve_rights",
     "resolve_surface_rights",
-    "held_identity_rights",
     "record_run_start_rights",
     "declared_surface_rights",
     "reset_run_rights",
@@ -200,8 +199,8 @@ def resolve_surface_rights(
     *asserter* names; it takes precedence over *asserter*.
 
     A narrowed answer (invalid declaration, or a directory that cannot answer)
-    is the :data:`READER_ONLY` object itself; :func:`held_identity_rights` tells
-    it from a granted read by that identity.
+    is the :data:`READER_ONLY` object itself; the held-rights lookup tells it from a
+    granted read by that identity.
     """
     declaration = load_store_declaration(surface_root)
     if declaration is None:
@@ -214,11 +213,14 @@ def resolve_surface_rights(
     return READER_ONLY if narrowed else rights
 
 
-def held_identity_rights(
+def _held_rights(
     surface_root: Path,
     identity: tuple[str, ...] | None,
 ) -> tuple[frozenset[str] | None, bool]:
     """``(rights, narrowed)`` held for *identity* on *surface_root*: resolved once.
+
+    The access package asks this through ``athenaeum.access.predicate``; the
+    storage write guard asks it, for the owner, through :func:`declared_surface_rights`.
 
     ``rights`` is ``None`` when the surface has no declaration. ``narrowed`` is
     true when the declaration is invalid, the directory cannot answer, or
@@ -248,7 +250,7 @@ def declared_surface_rights(
     raises is held as :data:`READER_ONLY`, so the write guard refuses and a bad
     declaration never widens anything.
     """
-    return held_identity_rights(
+    return _held_rights(
         surface_root, asserter_identity_key(dict(asserter) if asserter else None)
     )[0]
 

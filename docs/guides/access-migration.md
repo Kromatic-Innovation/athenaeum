@@ -191,8 +191,11 @@ A migration is not run twice: once the file has a versioned `access:` block,
   `corpus_policy.recallable: false` is dropped from every served recall: it is
   granted to no identity, its pages are not counted as readable today, a `read`
   right a declaration gives on it is dropped, and the plan says so.
-- **Old settings stay.** The audience pin and the allow-lists are left in
-  `athenaeum.yaml`; the migration does not remove them.
+- **Delete the audience pin.** The migration leaves `serve.audience` in
+  `athenaeum.yaml` (it is how it knew what to migrate), but `athenaeum serve`,
+  `athenaeum run` and `athenaeum ingest-answers` refuse to run while it is set, as
+  they do for the other settings listed under "Settings that are removed" below.
+  Delete it once the policy is applied. The allow-lists are left in place.
 
 ## Undoing it
 
@@ -200,3 +203,26 @@ Restore the saved `athenaeum.yaml.before` over `athenaeum.yaml`, then move the
 pages back out of `locations/<name>/` into `wiki/`. If the store is under git,
 reset to the snapshot commit the apply took first. Page bytes are never changed,
 so their uids and content are the same after the move.
+
+## Settings that are removed
+
+These settings no longer do anything. A command that used to honour one refuses
+to run while it is set, names the setting and points here, because ignoring a
+stale copy would silently change who can see or decide what. `athenaeum doctor`
+and the deploy check report a removed key in `athenaeum.yaml` as a failure and a
+removed environment variable as a warning. `athenaeum access migrate` is the
+one command that still reads the audience pin, so that it can turn it into
+grants.
+
+| Removed setting | What replaces it |
+|---|---|
+| `serve.audience` in `athenaeum.yaml`, the `ATHENAEUM_AUDIENCE` environment variable | The `access:` policy. Run `athenaeum access migrate` to turn the pin into grants on locations, then delete the setting |
+| `librarian.writer_identity_enforced`, the `ATHENAEUM_WRITER_IDENTITY_ENFORCED` environment variable | Nothing to switch on. A memory's own `asserter` block never ranks one writer above another, and an answer given through `ingest-answers` is recorded as `human`, as it was with the flag off |
+| `librarian.authority_grant_implications` | Nothing. The `grants` a memory lists in its own `asserter` block are accepted and ignored: two different asserters are equal authority, and a contradiction between them is queued unless an independent third claim corroborates. Who may act is decided by the `access:` policy |
+
+Removing the grant ranking is more conservative than before: a memory can no
+longer win an automatic supersession by listing a grant it gave itself.
+
+To clear a refusal, delete the key from `athenaeum.yaml` and unset the
+environment variable where the command runs (a service unit or shell profile),
+then run the command again.

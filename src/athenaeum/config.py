@@ -263,6 +263,26 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "`ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED` env var) is no longer read "
         "and has no effect"
     ),
+    "serve.audience": (
+        "removed in athenaeum#3305; who may read what is decided by the "
+        "`access:` policy now, not by an audience pin on the server. Run "
+        "`athenaeum access migrate` to turn the pin into grants, then delete "
+        "this key; see docs/guides/access-migration.md"
+    ),
+    "librarian.writer_identity_enforced": (
+        "removed in athenaeum#3305; self-declared identity never confers "
+        "authority now, so there is nothing left to switch on. Delete this key "
+        "(and the `ATHENAEUM_WRITER_IDENTITY_ENFORCED` env var); see "
+        "docs/guides/access-migration.md"
+    ),
+    "librarian.authority_grant_implications": (
+        "removed in athenaeum#3305; a memory's own `asserter.grants` no longer "
+        "ranks one writer above another, so the map that ordered those grants "
+        "is gone. Two different asserters are equal authority, and a "
+        "contradiction between them is queued unless an independent third "
+        "claim corroborates. Delete this key; who may act is decided by the "
+        "`access:` policy, see docs/guides/access-migration.md"
+    ),
 }
 
 # The release that removed each key of :data:`_REMOVED_CONFIG_KEYS`. A notice
@@ -276,6 +296,9 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "storage.excluded_read_mapping": "0.32.0",
     "serve.excluded_fields": "0.31.0",
     "librarian.scope_aware_recall_enabled": "0.34.0",
+    "serve.audience": "0.36.0",
+    "librarian.writer_identity_enforced": "0.36.0",
+    "librarian.authority_grant_implications": "0.36.0",
 }
 
 # Removed keys whose notice never expires: a stale copy of each one silently
@@ -287,6 +310,9 @@ _NEVER_EXPIRING_REMOVED_CONFIG_KEYS: frozenset[str] = frozenset(
         "storage.excluded_fields",
         "storage.excluded_read_mapping",
         "librarian.corrections.sensitive_fields",
+        "serve.audience",
+        "librarian.writer_identity_enforced",
+        "librarian.authority_grant_implications",
     }
 )
 
@@ -334,6 +360,16 @@ _REMOVED_ENV_VARS: dict[str, str] = {
         "removed in athenaeum#3742; scope-aware recall filtering is gone and "
         "recall relies on search ranking alone"
     ),
+    "ATHENAEUM_AUDIENCE": (
+        "removed in athenaeum#3305; who may read what is decided by the "
+        "`access:` policy now, not by an audience pin. Run `athenaeum access "
+        "migrate`; see docs/guides/access-migration.md"
+    ),
+    "ATHENAEUM_WRITER_IDENTITY_ENFORCED": (
+        "removed in athenaeum#3305; self-declared identity never confers "
+        "authority now, so there is nothing left to switch on; see "
+        "docs/guides/access-migration.md"
+    ),
 }
 
 
@@ -374,7 +410,70 @@ _REFUSING_REMOVED_CONFIG_KEYS: dict[str, str] = {
         "the first command that reads or writes a routed field refuses to run"
     ),
     "serve.excluded_fields": "`athenaeum serve` refuses to start",
+    "serve.audience": (
+        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+    ),
+    "librarian.writer_identity_enforced": (
+        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+    ),
+    "librarian.authority_grant_implications": (
+        "`athenaeum serve`, `athenaeum run` and `athenaeum ingest-answers` refuse to run"
+    ),
 }
+
+#: The access-vocabulary settings :func:`removed_access_settings` refuses on
+#: (athenaeum#3305): yaml keys, then environment variables. ``athenaeum access
+#: migrate`` reads the old pin to write the policy and is the one command that
+#: never calls it.
+_REMOVED_ACCESS_YAML_KEYS: tuple[str, ...] = (
+    "serve.audience",
+    "librarian.writer_identity_enforced",
+    "librarian.authority_grant_implications",
+)
+_REMOVED_ACCESS_ENV_VARS: tuple[str, ...] = (
+    "ATHENAEUM_AUDIENCE",
+    "ATHENAEUM_WRITER_IDENTITY_ENFORCED",
+)
+
+ACCESS_MIGRATION_GUIDE = "docs/guides/access-migration.md"
+
+
+def removed_access_settings(
+    config: dict[str, Any] | None, environ: Mapping[str, str] | None = None
+) -> list[tuple[str, str]]:
+    """``(setting, reason)`` for each removed access setting still set.
+
+    The yaml keys ``serve.audience``, ``librarian.writer_identity_enforced`` and
+    ``librarian.authority_grant_implications``, and the environment variables
+    ``ATHENAEUM_AUDIENCE`` and ``ATHENAEUM_WRITER_IDENTITY_ENFORCED``. A setting
+    counts as set when it is present at all, whatever its value (an empty
+    ``ATHENAEUM_AUDIENCE=`` counts). Every reason names
+    ``docs/guides/access-migration.md``. A command that would have honoured the
+    setting refuses to run while this is non-empty
+    (:func:`format_removed_access_refusal`): ignoring a stale copy would silently
+    change who can see or decide what. Reads nothing and logs nothing.
+    """
+    found: list[tuple[str, str]] = []
+    if isinstance(config, dict):
+        found.extend(
+            (key, reason)
+            for key, reason in find_removed_config_keys(config)
+            if key in _REMOVED_ACCESS_YAML_KEYS
+        )
+    found.extend(
+        (name, reason)
+        for name, reason in find_removed_env_vars(environ)
+        if name in _REMOVED_ACCESS_ENV_VARS
+    )
+    return found
+
+
+def format_removed_access_refusal(found: list[tuple[str, str]]) -> str:
+    """The refusal text for :func:`removed_access_settings`: every setting, then the guide."""
+    lines = [f"refusing to run: removed access setting(s) still set ({len(found)}):"]
+    lines.extend(f"  - `{name}`: {reason}" for name, reason in found)
+    lines.append(f"Remove them; the replacement is in {ACCESS_MIGRATION_GUIDE}.")
+    return "\n".join(lines)
 
 
 def find_refusing_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
@@ -8837,53 +8936,13 @@ def resolve_receipt_signing_public_key_openssh(config: dict[str, Any] | None) ->
     return None
 
 
-def resolve_writer_identity_enforced(config: dict[str, Any] | None) -> bool:
-    """Resolve the writer-identity enforcement opt-in (issue athenaeum#2041). DEFAULT OFF.
-
-    **Off (the default)**: behaviour is byte-identical to before this flag
-    existed. Auto-supersession still honours a memory's self-declared
-    ``asserter`` block and its grants list, and the ``ingest-answers``
-    path still records ``resolved_by="human"`` for an escalation answer
-    (the channel-implied label), which ``tier4_escalate`` then auto-applies
-    to a re-surfaced fingerprint.
-
-    **On**: self-declared identity grants no authority. the asserter grants
-    count as "none declared" in :func:`athenaeum.asserter_authority.compare_authority`;
-    supersession's asserter comparisons answer ``"unknown"`` so route (a)
-    never fires and route (c) finds no corroboration; and ``ingest-answers``
-    records ``resolved_by="human-unverified"``, which ``tier4_escalate``
-    does not auto-apply and which decays like ``"auto"``. Records already on
-    disk as ``"human"`` keep their treatment. The ``correct_*`` transcript
-    gate already derives authority and is the same in both states.
-
-    Nothing here VERIFIES a writer; see ``docs/design/writer-identity.md``.
-
-    Mirrors :func:`resolve_transcript_receipts_enabled`'s shape exactly: env
-    ``ATHENAEUM_WRITER_IDENTITY_ENFORCED`` (``1``/``true``/``yes``/``on``,
-    case-insensitive) > yaml ``librarian.writer_identity_enforced`` >
-    default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
-    source.
-    """
-    env_value = env_bool("ATHENAEUM_WRITER_IDENTITY_ENFORCED", None)
-    if env_value is not None:
-        return env_value
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("writer_identity_enforced")
-            if isinstance(raw, bool):
-                return raw
-    return False
-
-
 def resolve_writer_registry_path(
     knowledge_dir: Path,
     config: dict[str, Any] | None = None,
 ) -> Path:
     """Resolve the writer registry path (issue athenaeum#2041).
 
-    The writer registry (:mod:`athenaeum.writer_registry`) LABELS named
+    The writer registry (:func:`athenaeum.access.load_writer_registry`) LABELS named
     writers; it does not verify them and never confers authority. Mirrors
     :func:`resolve_authority_manifest_path`:
 
@@ -9669,54 +9728,6 @@ def resolve_supersession_asserter_weekly_max(config: dict[str, Any] | None) -> i
     )
 
 
-def resolve_authority_grant_implications(
-    config: dict[str, Any] | None,
-) -> dict[str, frozenset[str]]:
-    """Resolve the grant-implication map used to order asserter authority (athenaeum#715).
-
-    Authority in athenaeum#715 is a PARTIAL ORDER over the grants an asserter
-    declares, never a chain of ranks. This map is what makes the order
-    non-trivial: it declares which grants IMPLY which others, so that an
-    asserter holding ``admin`` compares as strictly greater than one holding
-    only ``reader`` without either having to enumerate the other's grants.
-
-    .. code-block:: yaml
-
-        librarian:
-          authority_grant_implications:
-            admin: [editor]
-            editor: [reader]
-
-    Yaml only -- an implication graph is not an emergency override and has no
-    sane env-var encoding. Default ``{}``: with no declared implications the
-    order degenerates to plain set inclusion over declared grants, which is
-    still a correct partial order (just a flatter one). Non-string keys,
-    non-list values, and non-string members are dropped defensively;
-    :func:`athenaeum.asserter_authority.grant_closure` is cycle-safe, so a
-    malformed cyclic map cannot hang a run.
-    """
-    if not isinstance(config, dict):
-        return {}
-    cfg = config.get("librarian")
-    if not isinstance(cfg, dict):
-        return {}
-    raw = cfg.get("authority_grant_implications")
-    if not isinstance(raw, dict):
-        return {}
-    implications: dict[str, frozenset[str]] = {}
-    for grant, implied in raw.items():
-        if not isinstance(grant, str) or not grant.strip():
-            continue
-        if not isinstance(implied, (list, tuple)):
-            continue
-        members = frozenset(
-            member.strip() for member in implied if isinstance(member, str) and member.strip()
-        )
-        if members:
-            implications[grant.strip()] = members
-    return implications
-
-
 def resolve_person_registry_root(knowledge_dir: Path, config: dict[str, Any] | None) -> Path:
     """Resolve the on-disk root :class:`athenaeum.person_registry.PersonRegistry`
     scans for ``type: person`` pages (issue athenaeum#1183).
@@ -9737,8 +9748,7 @@ def resolve_person_registry_root(knowledge_dir: Path, config: dict[str, Any] | N
 
     No env override: unlike a run-level budget knob, this is a structural
     corpus-layout fact an operator sets once (if ever), not a per-invocation
-    dial — mirrors :func:`resolve_authority_grant_implications`'s yaml-only
-    posture for the same reason.
+    dial — so it is yaml-only.
     """
     if isinstance(config, dict):
         cfg = config.get("person_registry")
@@ -10250,8 +10260,7 @@ def resolve_witness_keys(config: dict[str, Any] | None) -> dict[str, dict[str, A
     signed by it claims -- see :meth:`athenaeum.witness_attestation.
     AttestationIndex.verified_strength`.
 
-    Yaml only -- a signing-key registry is not an emergency override, same
-    reasoning as :func:`resolve_authority_grant_implications` -- and
+    Yaml only -- a signing-key registry is not an emergency override -- and
     strictly defensive, per-entry: a ``key_id`` that is not a non-empty
     string, a value that is not a mapping, a ``public_key`` that is
     missing / not a string / not valid base64 (leading/trailing whitespace

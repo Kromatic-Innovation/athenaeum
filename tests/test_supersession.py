@@ -427,38 +427,65 @@ class TestConditionAsserterRouteA:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_a_same_asserter"] is False
-        # No grants on either side -> EQUAL authority -> route (b) also fails,
-        # and no live_claims -> route (c) also fails -> the whole precondition
+        # No live_claims -> route (c) also fails -> the whole precondition
         # (AC8) fails, isolated from every other precondition.
         _assert_only_blocked(decision, "asserter_route")
 
 
-class TestConditionAsserterRouteB:
-    def test_strictly_greater_authority_passes_route_b(self, tmp_path: Path, store: Any) -> None:
+class TestSelfDeclaredGrantsConferNoAuthority:
+    """athenaeum#3305: an asserter's own ``grants`` never rank it above another.
+
+    Route (b), "strictly greater authority", is gone; the grants key is still
+    accepted in frontmatter and is ignored.
+    """
+
+    def test_there_is_no_route_b_condition(self, tmp_path: Path, store: Any) -> None:
+        winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
+        decision = _decide(winner, loser, store=store)
+        assert "route_b_greater_authority" not in decision.conditions
+
+    def test_greater_grants_do_not_apply_the_supersession(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         winner_asserter = {**ALICE, "grants": ["reader", "editor"]}
         loser_asserter = {**BOB, "grants": ["reader"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
         decision = _decide(winner, loser, store=store)
         assert decision.conditions["route_a_same_asserter"] is False
-        assert decision.conditions["route_b_greater_authority"] is True
-        assert decision.action == SUPERSESSION_APPLIED
-        assert "route (b)" in decision.reason
+        _assert_only_blocked(decision, "asserter_route")
 
-    def test_lesser_authority_does_not_grant_route_b(self, tmp_path: Path, store: Any) -> None:
+    def test_lesser_grants_do_not_change_the_outcome(self, tmp_path: Path, store: Any) -> None:
         winner_asserter = {**ALICE, "grants": ["reader"]}
         loser_asserter = {**BOB, "grants": ["reader", "editor"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
         decision = _decide(winner, loser, store=store)
-        assert decision.conditions["route_b_greater_authority"] is False
         _assert_only_blocked(decision, "asserter_route")
 
-    def test_incomparable_grants_do_not_grant_route_b(self, tmp_path: Path, store: Any) -> None:
-        winner_asserter = {**ALICE, "grants": ["billing"]}
-        loser_asserter = {**BOB, "grants": ["deploy"]}
-        winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
+    def test_grants_do_not_block_or_open_route_c(self, tmp_path: Path, store: Any) -> None:
+        """With corroboration the same pair applies by route (c), grants or none."""
+        corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
+        for winner_grants, loser_grants in (
+            (["reader", "editor"], ["reader"]),
+            (["reader"], ["reader", "editor"]),
+            (["billing"], ["deploy"]),
+        ):
+            winner, loser = _golden_pair(
+                winner_asserter={**ALICE, "grants": winner_grants},
+                loser_asserter={**BOB, "grants": loser_grants},
+            )
+            decision = _decide(winner, loser, store=store, live_claims=(corroborator,))
+            assert decision.action == SUPERSESSION_APPLIED
+            assert "route (c)" in decision.reason
+
+    def test_forged_matching_asserter_block_is_still_route_a(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        """Same identity key, with or without a forged grant: route (a), as before."""
+        winner, loser = _golden_pair(
+            winner_asserter={**ALICE, "grants": ["admin"]}, loser_asserter=ALICE
+        )
         decision = _decide(winner, loser, store=store)
-        assert decision.conditions["route_b_greater_authority"] is False
-        _assert_only_blocked(decision, "asserter_route")
+        assert decision.conditions["route_a_same_asserter"] is True
 
 
 class TestConditionAsserterRouteC:
@@ -469,22 +496,10 @@ class TestConditionAsserterRouteC:
         corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
         decision = _decide(winner, loser, store=store, live_claims=(corroborator,))
         assert decision.conditions["route_a_same_asserter"] is False
-        assert decision.conditions["route_b_greater_authority"] is False
         assert decision.conditions["route_c_corroborated"] is True
         assert decision.conditions["no_third_conflicting_live_claim"] is True
         assert decision.action == SUPERSESSION_APPLIED
         assert "route (c)" in decision.reason
-
-    def test_incomparable_authority_with_corroboration_also_passes_route_c(
-        self, tmp_path: Path, store: Any
-    ) -> None:
-        winner_asserter = {**ALICE, "grants": ["billing"]}
-        loser_asserter = {**BOB, "grants": ["deploy"]}
-        winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
-        corroborator = _page("third-page", _meta(name="third-page", asserter=CAROL))
-        decision = _decide(winner, loser, store=store, live_claims=(corroborator,))
-        assert decision.conditions["route_c_corroborated"] is True
-        assert decision.action == SUPERSESSION_APPLIED
 
     def test_no_corroborating_claim_fails_route_c(self, tmp_path: Path, store: Any) -> None:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
@@ -837,7 +852,6 @@ class TestConditionsAlwaysFullyPopulated:
             "rate_limit_per_claim",
             "rate_limit_per_asserter",
             "route_a_same_asserter",
-            "route_b_greater_authority",
             "route_c_corroborated",
         }
     )
@@ -902,7 +916,6 @@ class TestBlockedByAndReason:
         winner, loser = _golden_pair(winner_asserter=ALICE, loser_asserter=BOB)
         decision = _decide(winner, loser, store=store)
         assert "route_a_same_asserter" not in decision.blocked_by
-        assert "route_b_greater_authority" not in decision.blocked_by
         assert "route_c_corroborated" not in decision.blocked_by
         assert "asserter_route" in decision.blocked_by
 

@@ -120,6 +120,7 @@ access.providers 3 access
 access.providers.base 3 access
 access.providers.local 3 access
 access.providers.oidc 3 access
+access.providers.request 3 access
 access.signing 3 access
 access.source 3 access
 access.vocab 0 foundation
@@ -127,7 +128,6 @@ access.writers 3 access
 access.xqueue 3 access
 adapter_provenance 4 records
 answers 4 records
-asserter_authority 2 policy
 audit 6 routines
 audit_log 3 access
 audit_on_touch 6 routines
@@ -210,7 +210,6 @@ footnote_markers 0 foundation
 frontmatter_edit 0 foundation
 generic_headings 2 policy
 hook_status 4 records
-identity_provider 3 access
 identity_resolution 5 recall
 index_rebuild_marker 2 policy
 inference_blocks 0 foundation
@@ -439,6 +438,5 @@ wiki_write_guard 4 records
 witness_anchor 6 routines
 witness_attestation 4 records
 witness_readout 7 orchestration
-writer_registry 3 access
 yesno 3 provider
 zero_yield 4 records

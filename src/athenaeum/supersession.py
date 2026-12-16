@@ -45,12 +45,16 @@ retired even though the retirement mechanism (``superseded_by`` on the whole
 file) is page-granular. Agreeing content elsewhere on the same page is not
 retired and is not implied to be.
 
-**Authority is a partial order, asserter comparison is three-valued.** This
-module is a pure consumer of :mod:`athenaeum.asserter_authority` (routes (b)
-and (c) below) and :func:`athenaeum.models.compare_asserters` (route (a)) --
-see those modules' docstrings for why authority never collapses to a total
-order and why an unknown asserter identity is never silently treated as
-"same." Nothing here re-derives or second-guesses those verdicts.
+**No asserter outranks another, and asserter comparison is three-valued.** A
+memory's own ``asserter`` block, ``grants`` included, is whatever its writer
+typed, so it never ranks one writer above another: any two asserters that are
+not the same one are EQUAL authority (athenaeum#3305 removed the grant
+ranking). Route (b), "strictly greater authority", therefore does not exist; a
+pair of different asserters is applied only by route (c), with an independent
+corroborating live claim, and is queued otherwise. This module is a pure
+consumer of :func:`athenaeum.models.compare_asserters` (route (a)) -- see that
+function for why an unknown asserter identity is never silently treated as
+"same." Nothing here re-derives or second-guesses that verdict.
 
 **No block-level content model means "corroborates" and "conflicts" collapse
 onto one structural signal without an LLM call.** AC9's "no third conflicting
@@ -145,11 +149,6 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
-from athenaeum.asserter_authority import (
-    compare_authority,
-    strictly_greater_authority,
-    treated_as_equal_authority,
-)
 from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     ComparatorPage,
@@ -162,7 +161,6 @@ from athenaeum.config import (
     resolve_supersession_asserter_weekly_max,
     resolve_supersession_claim_window_max,
     resolve_supersession_self_revision_window_days,
-    resolve_writer_identity_enforced,
 )
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
@@ -228,7 +226,7 @@ _DRIVING_CONDITIONS: tuple[str, ...] = (
 #: Every condition name eligible to appear in ``blocked_by`` -- the driving
 #: set plus the two rate-limit knobs (informational: a caller can see a rate
 #: limit tripped even on a decision that ultimately applied via a different
-#: route). The three ``route_*`` sub-booleans are deliberately excluded --
+#: route). The two ``route_*`` sub-booleans are deliberately excluded --
 #: they are detail on how ``asserter_route`` was decided, not independent
 #: preconditions in their own right.
 _BLOCKABLE_CONDITIONS: tuple[str, ...] = _DRIVING_CONDITIONS + (
@@ -258,7 +256,7 @@ class SupersessionDecision:
     """The result of one :func:`decide_supersession` call.
 
     ``conditions`` is ALWAYS fully populated (every name in
-    :data:`_BLOCKABLE_CONDITIONS` plus the three ``route_*`` detail keys) --
+    :data:`_BLOCKABLE_CONDITIONS` plus the two ``route_*`` detail keys) --
     a caller/test can read exactly which precondition(s) failed without
     re-deriving them. ``blocked_by`` is the sorted subset of
     :data:`_BLOCKABLE_CONDITIONS` that evaluated ``False``; empty exactly
@@ -378,24 +376,6 @@ def _same_coordinates(
     return True
 
 
-def _compare_asserters(
-    a: dict[str, Any] | None,
-    b: dict[str, Any] | None,
-    writer_identity_enforced: bool,
-) -> str:
-    """:func:`athenaeum.models.compare_asserters`, gated by athenaeum#2041.
-
-    With ``librarian.writer_identity_enforced`` on, an ``asserter`` block is
-    self-declared by whoever wrote the memory and proves nothing, so the
-    answer is always ``"unknown"`` -- route (a) never fires and route (c)
-    finds no corroboration. Off (the default), this is exactly
-    ``compare_asserters``.
-    """
-    if writer_identity_enforced:
-        return "unknown"
-    return compare_asserters(a, b)
-
-
 def _third_party_signals(
     *,
     registry: DimensionRegistry,
@@ -403,13 +383,12 @@ def _third_party_signals(
     loser: ComparatorPage,
     live_claims: tuple[ComparatorPage, ...],
     exclude_ids: frozenset[str],
-    writer_identity_enforced: bool,
 ) -> tuple[bool, bool]:
     """Return ``(no_third_conflicting_live_claim, route_c_corroborated_signal)``.
 
     ``route_c_corroborated_signal`` is JUST the "an independent corroborating
-    live claim exists" half of route (c) -- the caller still ANDs it with
-    ``treated_as_equal_authority(...)`` per AC8's route (c) definition.
+    live claim exists" half of route (c); with no authority ranking it is the
+    whole of route (c).
     """
     asserter_winner = parse_asserter(winner.meta)
     asserter_loser = parse_asserter(loser.meta)
@@ -424,12 +403,8 @@ def _third_party_signals(
         if not _same_coordinates(registry, winner.meta, candidate.meta):
             continue
         asserter_candidate = parse_asserter(candidate.meta)
-        loser_cmp = _compare_asserters(
-            asserter_loser, asserter_candidate, writer_identity_enforced
-        )
-        winner_cmp = _compare_asserters(
-            asserter_winner, asserter_candidate, writer_identity_enforced
-        )
+        loser_cmp = compare_asserters(asserter_loser, asserter_candidate)
+        winner_cmp = compare_asserters(asserter_winner, asserter_candidate)
         # AC9: queue on doubt -- "same" AND "unknown" both count as NOT
         # confirmed different from the loser.
         if loser_cmp != "different":
@@ -481,8 +456,6 @@ def decide_supersession(
 
     # --- AC1/AC2/AC3: cheap, winner-independent preconditions ---
     cond_enabled = resolve_auto_supersession_enabled(config)
-    # athenaeum#2041: read ONCE here and passed down; helpers never re-read env.
-    enforced = resolve_writer_identity_enforced(config)
     cond_contradiction = outcome.verdict == VERDICT_CONTRADICTION
     located_passages = list(outcome.conflicting_passages)
     cond_located = bool(located_passages)
@@ -534,22 +507,7 @@ def decide_supersession(
     # --- AC8: asserter route (a) / (b) / (c) ---
     asserter_put_winner = parse_asserter(put_winner.meta)
     asserter_put_loser = parse_asserter(put_loser.meta)
-    route_a_same_asserter = (
-        _compare_asserters(asserter_put_winner, asserter_put_loser, enforced) == "same"
-    )
-    route_b_greater_authority = strictly_greater_authority(
-        put_winner.meta,
-        put_loser.meta,
-        config=config,
-        writer_identity_enforced=enforced,
-    )
-    authority_relation = compare_authority(
-        put_winner.meta,
-        put_loser.meta,
-        config=config,
-        writer_identity_enforced=enforced,
-    )
-    equal_or_incomparable = treated_as_equal_authority(authority_relation)
+    route_a_same_asserter = compare_asserters(asserter_put_winner, asserter_put_loser) == "same"
 
     cond_no_third_conflicting, corroboration_signal = _third_party_signals(
         registry=registry,
@@ -557,9 +515,10 @@ def decide_supersession(
         loser=put_loser,
         live_claims=live_claims_tuple,
         exclude_ids=exclude_ids,
-        writer_identity_enforced=enforced,
     )
-    route_c_corroborated = equal_or_incomparable and corroboration_signal
+    # No asserter outranks another (athenaeum#3305), so a different asserter is
+    # always equal authority and corroboration alone opens route (c).
+    route_c_corroborated = corroboration_signal
 
     # --- AC10: rate limits, route (a) only ---
     rate_limit_per_claim = True
@@ -603,7 +562,7 @@ def decide_supersession(
             rate_limited = "per-asserter"
 
     route_a_effective = route_a_same_asserter and rate_limit_per_claim and rate_limit_per_asserter
-    cond_asserter_route = route_a_effective or route_b_greater_authority or route_c_corroborated
+    cond_asserter_route = route_a_effective or route_c_corroborated
 
     conditions: dict[str, bool] = {
         "auto_supersession_enabled": cond_enabled,
@@ -618,7 +577,6 @@ def decide_supersession(
         "rate_limit_per_claim": rate_limit_per_claim,
         "rate_limit_per_asserter": rate_limit_per_asserter,
         "route_a_same_asserter": route_a_same_asserter,
-        "route_b_greater_authority": route_b_greater_authority,
         "route_c_corroborated": route_c_corroborated,
     }
 
@@ -632,13 +590,8 @@ def decide_supersession(
     if action == SUPERSESSION_APPLIED:
         if route_a_effective:
             reason = "applied: route (a) -- same asserter revising its own claim"
-        elif route_b_greater_authority:
-            reason = "applied: route (b) -- winner has strictly greater authority"
         else:
-            reason = (
-                "applied: route (c) -- equal/incomparable authority with an "
-                "independent corroborating live claim"
-            )
+            reason = "applied: route (c) -- an independent corroborating live claim"
     else:
         reason = "queued: blocked by " + ", ".join(blocked_by)
 

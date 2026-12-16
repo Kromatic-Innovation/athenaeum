@@ -4714,22 +4714,18 @@ def create_server(
     # `oidc` is only ever asked about the access token FastMCP's verifier
     # returned for the request; a token that failed verification leaves
     # `get_access_token()` empty, so no provider sees its claims.
-    from athenaeum.identity_provider import (
-        get_identity_provider,
-        request_principal,
-        startup_provider_name,
-    )
-
-    _identity_provider_name = startup_provider_name(
+    _identity_provider_name = _access.startup_provider_name(
         resource_server=serve_auth is not None, config=_store_config
     )
-    _identity_provider = get_identity_provider(_identity_provider_name)
+    _identity_provider = _access.get_identity_provider(_identity_provider_name)
+    # Bound here, once per server, as the import it replaces was.
+    _request_principal = _access.request_principal
 
     def _resolve_principal() -> tuple[str, ...] | None:
         from fastmcp.server.dependencies import get_access_token
 
-        access = get_access_token() if serve_auth is not None else None
-        return request_principal(_identity_provider, access, config=_store_config)
+        token = get_access_token() if serve_auth is not None else None
+        return _request_principal(_identity_provider, token, config=_store_config)
 
     def _current_principal() -> tuple[str, ...] | None:
         """The identity key of the request being served, or ``None``.
