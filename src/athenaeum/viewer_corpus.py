@@ -266,10 +266,8 @@ def _auto_memory_file(
     - without a symlink the scope directory must stay inside the knowledge
       root's ``raw/auto-memory``.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     parts = _auto_memory_parts(rid)
     if parts is None:
         return None
@@ -286,7 +284,7 @@ def _auto_memory_file(
     if not (base_probe.exists and scope_probe.exists and scope_probe.is_dir):
         return None
     if base_probe.is_symlink or scope_probe.is_symlink:
-        declared = _declared_auto_memory_links(knowledge_dir)
+        declared = _declared_auto_memory_links(res.store)  # athenaeum#3919
         if base_probe.is_symlink and "raw/auto-memory" not in declared:
             return None
         if scope_probe.is_symlink and f"raw/auto-memory/{scope}" not in declared:
@@ -337,17 +335,10 @@ def _load_auto_memory_info(
     Unresolved (never an error) when the root is unknown or the file is absent
     or refused. ``name`` falls back to the file stem.
     """
-    knowledge_dir = (
-        None
-        if store is None and knowledge_root is None
-        else storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
-    )
-    if knowledge_dir is None:
+    if store is None and knowledge_root is None:
         return PageInfo(uid=uid)
-    path = _auto_memory_file(uid, Path(knowledge_dir))
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    path = _auto_memory_file(uid, res.store)  # athenaeum#3919: the store, not its path
     if path is None:
         return PageInfo(uid=uid)
     lines = _read_frontmatter_block(path)
@@ -376,18 +367,15 @@ def load_page_info(
     exotic. Falling back through frontmatter name -> first heading -> filename
     stem means a resolved page is never rendered as if it did not exist.
     """
-    knowledge_dir = (
+    knowledge_store = (
         None
         if store is None and knowledge_root is None
-        else storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
+        else storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root).store
     )
     if not is_recorded_id(uid):
         return PageInfo(uid=uid or "")
     if _auto_memory_parts(uid) is not None:
-        return _load_auto_memory_info(uid, knowledge_dir)
+        return _load_auto_memory_info(uid, knowledge_store)
     candidates = index.get(uid) or []
     if not candidates:
         return PageInfo(uid=uid)
@@ -436,15 +424,23 @@ def resolve_path(
       the corpus pointing at ``/etc/passwd`` fails the check rather than
       passing it, which a purely textual prefix test would not catch.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store when it names the default wiki (and its root is the wiki's
+    # parent); a surface, or a bare wiki directory, stays a path.
+    on_default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+    wiki_arg: storage.StoreArg = res.store if on_default else wiki_dir
+    knowledge_arg: storage.StoreArg = (
+        res.store
+        if on_default and res.store.directory() == Path(wiki_dir).parent
+        else Path(wiki_dir).parent
     )
     if not is_recorded_id(uid):
         return None
     if _auto_memory_parts(uid) is not None:
         # The id fully determines the path; no index, no walk (athenaeum#3730).
-        return _auto_memory_file(uid, Path(wiki_dir).parent)
-    lookup = build_uid_index(wiki_dir) if index is None else index
+        return _auto_memory_file(uid, knowledge_arg)
+    lookup = build_uid_index(wiki_arg) if index is None else index
     # Resolve through the same preference order the display uses, so clicking a
     # row opens the page whose name is on that row rather than a prefix-sharing
     # sibling.

@@ -140,12 +140,13 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     raw_root = knowledge_root / "raw"
     config = load_config(knowledge_root)
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    store = facade_for(knowledge_root, config)
+    lock: "RunLock | int" = _acquire_or_exit(store, args, config)
     if isinstance(lock, int):
         return lock
     try:
         dest = restore_drop(
-            facade_for(knowledge_root, config),
+            store,
             raw_root,
             args.ref,
             cache_dir=getattr(args, "cache_dir", None),

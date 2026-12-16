@@ -7,13 +7,16 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from athenaeum import push_metrics
 from athenaeum._cmd_viewer import enrich_payload, shape_viewer_payload
 from athenaeum.context import build_context, record_context_push
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 PROMPT = "zebrafish migration"
 
@@ -22,7 +25,11 @@ PROMPT = "zebrafish migration"
 def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("ATHENAEUM_PUSH_RECORD_QUERY_TERMS", raising=False)
     monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
-    conn = sqlite3.connect(tmp_path / "wiki-index.db")
+    # Outside the store's root: a machine-local kind may not live inside a store location
+    # (athenaeum#3486).
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
+    cache_dir.mkdir()
+    conn = sqlite3.connect(cache_dir / "wiki-index.db")
     conn.execute(
         "CREATE VIRTUAL TABLE wiki USING fts5(filename, name, tags, aliases, "
         "description, audience UNINDEXED, type UNINDEXED, "
@@ -41,7 +48,7 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         )
     conn.commit()
     conn.close()
-    return tmp_path
+    return cache_dir
 
 
 def _push(cache: Path, **kw: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -141,11 +148,11 @@ def test_tail_passes_new_keys_through(cache: Path) -> None:
     assert shaped["items"][0]["rank"] == 1 and "score" in shaped["items"][0]
 
 
-def test_viewer_exposes_last_turn_and_push_turns(cache: Path) -> None:
+def test_viewer_exposes_last_turn_and_push_turns(cache: Path, store: StorageFacade) -> None:
     _push(cache, n=2)
     records = list(push_metrics.tail_records(cache_dir=cache))
     payload = shape_viewer_payload(session_id="sess-w", records=records)
-    payload = enrich_payload(payload, wiki_root=cache / "wiki", cache_dir=cache)
+    payload = enrich_payload(payload, store=store, cache_dir=cache)
     turn = payload["last_turn"]
     assert turn["withheld_total"] == 2 and len(turn["withheld"]) == 2
     assert [i["rank"] for i in turn["items"]] == [1, 2]
@@ -154,13 +161,13 @@ def test_viewer_exposes_last_turn_and_push_turns(cache: Path) -> None:
     assert set(pt) == {"ts", "score", "rank", "matched_terms"} and pt["rank"] == 1
 
 
-def test_viewer_legacy_record_has_null_push_turn_fields(cache: Path) -> None:
+def test_viewer_legacy_record_has_null_push_turn_fields(cache: Path, store: StorageFacade) -> None:
     old = {
         "record_type": "push", "ts": "2026-01-01T00:00:00Z", "source": "sidecar",
         "items": [{"id": "x1", "tier": "internal", "scope": "open", "token_cost": 5}],
     }
     payload = shape_viewer_payload(session_id="s", records=[old])
-    payload = enrich_payload(payload, wiki_root=cache / "wiki", cache_dir=cache)
+    payload = enrich_payload(payload, store=store, cache_dir=cache)
     assert "withheld" not in payload["last_turn"]
     (page,) = payload["pages"]
     assert page["push_turns"] == [

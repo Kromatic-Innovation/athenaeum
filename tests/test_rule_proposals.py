@@ -72,7 +72,6 @@ def _seed_deferred_rows(
     Returns the shape's `key_fingerprint`. When *write_raw* the backing raw
     file is written too, so the row's `source_ref` is a readable exemplar.
     """
-    wiki_root = tmp_path / "wiki"
     raw_root = tmp_path / "raw"
     rec = record if record is not None else {"widget_id": "w", "status": "new"}
     fp = record_key_fingerprint(rec)
@@ -83,7 +82,7 @@ def _seed_deferred_rows(
         if write_raw:
             _write_raw(raw_root, source, filename, rec)
         append_shape_rule_disposition_row(
-            wiki_root,
+            _store(tmp_path),
             {
                 "schema_version": 1,
                 "at": at_str,
@@ -119,10 +118,31 @@ def _fake_client(payload: dict | None = None, **client_kwargs) -> FakeLLMClient:
 # ---------------------------------------------------------------------------
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    """The registered store for *tmp_path*, else its wiki path (develop's form).
+
+    Other modules import the seed helpers without this module's autouse fixture; their
+    callers hand over a path and the callee resolves it to a store.
+    """
+    return _STORES.get(tmp_path, tmp_path / "wiki")
+
+
 class TestDetector:
     def test_tier_zero_rows_never_counted(self, tmp_path: Path) -> None:
         fp = _seed_deferred_rows(tmp_path, source="s", count=5, tier=0)
-        freq = detect_shape_frequency(tmp_path / "wiki", config=_SMALL_CONFIG, now=_NOW)
+        freq = detect_shape_frequency(_store(tmp_path), config=_SMALL_CONFIG, now=_NOW)
         assert freq[("s", fp)] == 0
 
     def test_deferred_rows_counted_by_source_and_fingerprint(self, tmp_path: Path) -> None:
@@ -132,7 +152,7 @@ class TestDetector:
         fp_b = _seed_deferred_rows(
             tmp_path, source="s1", count=2, record={"b": 1}, tier=None
         )
-        freq = detect_shape_frequency(tmp_path / "wiki", config=_SMALL_CONFIG, now=_NOW)
+        freq = detect_shape_frequency(_store(tmp_path), config=_SMALL_CONFIG, now=_NOW)
         assert freq[("s1", fp_a)] == 3
         assert freq[("s1", fp_b)] == 2
 
@@ -140,8 +160,7 @@ class TestDetector:
         """threshold=3: 2 deferred rows must not trigger; a 3rd must."""
         _seed_deferred_rows(tmp_path, source="s", count=2, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
@@ -151,8 +170,7 @@ class TestDetector:
 
         _seed_deferred_rows(tmp_path, source="s", count=1, tier=None, start_index=2)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
@@ -163,12 +181,11 @@ class TestDetector:
     def test_window_excludes_old_rows(self, tmp_path: Path) -> None:
         old = _NOW - timedelta(days=30)
         _seed_deferred_rows(tmp_path, source="s", count=5, tier=None, at=old)
-        freq = detect_shape_frequency(tmp_path / "wiki", config=_SMALL_CONFIG, now=_NOW)
+        freq = detect_shape_frequency(_store(tmp_path), config=_SMALL_CONFIG, now=_NOW)
         assert sum(freq.values()) == 0
 
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
@@ -194,7 +211,6 @@ def _seed_reevaluated_record(
 
     Returns the record's ``key_fingerprint``.
     """
-    wiki_root = tmp_path / "wiki"
     raw_root = tmp_path / "raw"
     rec = record if record is not None else {"widget_id": "w", "status": "new"}
     fp = record_key_fingerprint(rec)
@@ -203,7 +219,7 @@ def _seed_reevaluated_record(
     at_str = (at or _NOW).strftime("%Y-%m-%dT%H:%M:%SZ")
     for _ in range(times):
         append_shape_rule_disposition_row(
-            wiki_root,
+            _store(tmp_path),
             {
                 "schema_version": 1,
                 "at": at_str,
@@ -230,7 +246,7 @@ def _seed_reevaluated_record(
 class TestDetectorCountsDistinctRecordsNotRows:
     def test_reevaluating_one_record_is_counted_once(self, tmp_path: Path) -> None:
         fp = _seed_reevaluated_record(tmp_path, source="s", times=50)
-        freq = detect_shape_frequency(tmp_path / "wiki", config=_SMALL_CONFIG, now=_NOW)
+        freq = detect_shape_frequency(_store(tmp_path), config=_SMALL_CONFIG, now=_NOW)
         assert freq[("s", fp)] == 1
 
     def test_reevaluating_one_record_never_crosses_threshold(self, tmp_path: Path) -> None:
@@ -239,8 +255,7 @@ class TestDetectorCountsDistinctRecordsNotRows:
         # count. This is the regression test the AC asks for.
         _seed_reevaluated_record(tmp_path, source="s", times=50)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
@@ -257,8 +272,7 @@ class TestDetectorCountsDistinctRecordsNotRows:
         # anything at all.
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
@@ -276,22 +290,21 @@ class TestProposalShape:
     def test_proposal_yaml_validates_via_load_rules(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="delivery-monitor", count=3, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
         assert summary["proposed"] == 1
 
-        proposals = list_pending_rule_proposals(tmp_path / "wiki")
+        proposals = list_pending_rule_proposals(_store(tmp_path))
         assert len(proposals) == 1
         rule_yaml = proposals[0]["rule_yaml"]
 
-        rules_dir = tmp_path / "knowledge" / "rules"
+        rules_dir = tmp_path / "rules"
         rules_dir.mkdir(parents=True)
         (rules_dir / "candidate.yaml").write_text(rule_yaml, encoding="utf-8")
-        rules, errors = load_rules(tmp_path / "knowledge")
+        rules, errors = load_rules(_store(tmp_path))
         assert errors == []
         assert len(rules) == 1
         assert rules[0].mode == "observe"
@@ -299,15 +312,14 @@ class TestProposalShape:
     def test_projected_impact_present(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(
                 {"projected_impact": "Roughly 12 records/week would resolve."}
             ),
             now=_NOW,
         )
-        proposal = list_pending_rule_proposals(tmp_path / "wiki")[0]
+        proposal = list_pending_rule_proposals(_store(tmp_path))[0]
         assert "12 records/week" in proposal["projected_impact"]
 
     def test_disposition_outside_allowed_vocabulary_skips_draft(self, tmp_path: Path) -> None:
@@ -316,21 +328,19 @@ class TestProposalShape:
         stored proposal."""
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client({"disposition": "rollup"}),
             now=_NOW,
         )
         assert summary["skipped_draft_invalid"] == 1
         assert summary["proposed"] == 0
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
     def test_emit_without_correction_skips_draft(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client({"disposition": "emit", "correction": None}),
             now=_NOW,
@@ -397,8 +407,7 @@ class TestFencing:
     def test_no_llm_call_without_client_leaves_no_proposal(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=None,
             now=_NOW,
@@ -440,13 +449,12 @@ class TestMapper:
         (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
-        decisions = list_pending_decisions(tmp_path / "wiki")
+        decisions = list_pending_decisions(_store(tmp_path))
         types = {d["type"] for d in decisions}
         assert "proposed-rule" in types
 
@@ -456,13 +464,12 @@ class TestMapper:
         (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
-        decisions = list_pending_decisions(tmp_path / "wiki", caller_audience={"someone"})
+        decisions = list_pending_decisions(_store(tmp_path), caller_audience={"someone"})
         assert all(d["type"] != "proposed-rule" for d in decisions)
 
 
@@ -475,30 +482,29 @@ class TestApprove:
     def _proposed(self, tmp_path: Path) -> dict:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
-        return list_pending_rule_proposals(tmp_path / "wiki")[0]
+        return list_pending_rule_proposals(_store(tmp_path))[0]
 
     def test_approve_writes_observe_mode_rule_load_rules_loads(self, tmp_path: Path) -> None:
         proposal = self._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         record = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
         rule_path = knowledge_root / record["rule_path"]
         assert rule_path.is_file()
 
-        rules, errors = load_rules(knowledge_root)
+        rules, errors = load_rules(_store(tmp_path))
         assert errors == []
         assert len(rules) == 1
         assert rules[0].mode == "observe"
         assert rules[0].mode != "live"
 
-        ledger = read_rule_proposals_ledger(tmp_path / "wiki")
+        ledger = read_rule_proposals_ledger(_store(tmp_path))
         assert any(r["kind"] == APPROVE_KIND and r["id"] == proposal["id"] for r in ledger)
 
     def test_approve_forces_observe_even_when_stored_yaml_says_live(
@@ -514,16 +520,16 @@ class TestApprove:
             "disposition: drop\n"
         )
         _write_proposal_record(
-            tmp_path / "wiki",
+            _store(tmp_path),
             item_id=item_id,
             source="s",
             key_fingerprint="a" * 16,
             rule_yaml=rule_yaml,
             rule_name="proposed-s-deadbeef",
         )
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         record = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=item_id, now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=item_id, now=_NOW
         )
         rule_path = knowledge_root / record["rule_path"]
         written = yaml.safe_load(rule_path.read_text(encoding="utf-8"))
@@ -533,23 +539,22 @@ class TestApprove:
         (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
         with pytest.raises(ValueError):
             approve_rule_proposal(
-                tmp_path / "knowledge", tmp_path / "wiki", proposal_id="nope"
+                _store(tmp_path), _store(tmp_path), proposal_id="nope"
             )
 
     def test_approve_already_resolved_raises(self, tmp_path: Path) -> None:
         proposal = self._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
         approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
         with pytest.raises(ValueError):
             approve_rule_proposal(
-                knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+                _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
             )
 
 
 def _write_proposal_record(
-    wiki_root: Path,
+    store,
     *,
     item_id: str,
     source: str,
@@ -579,7 +584,7 @@ def _write_proposal_record(
         "model": "test-model",
     }
     _append_jsonl_line(
-        default_rule_proposals_ledger_path(wiki_root), json.dumps(record) + "\n"
+        default_rule_proposals_ledger_path(store), json.dumps(record) + "\n"
     )
 
 
@@ -595,8 +600,7 @@ class TestReject:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         client = _fake_client()
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -604,9 +608,9 @@ class TestReject:
         assert summary["proposed"] == 1
         assert len(client.calls) == 1
 
-        proposal = list_pending_rule_proposals(tmp_path / "wiki")[0]
-        reject_rule_proposal(tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW)
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        proposal = list_pending_rule_proposals(_store(tmp_path))[0]
+        reject_rule_proposal(_store(tmp_path), proposal_id=proposal["id"], now=_NOW)
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
         # More deferred records of the SAME shape arrive; a second run must
         # neither re-propose nor spend another drafting call.
@@ -614,8 +618,7 @@ class TestReject:
             tmp_path, source="s", count=5, tier=None, start_index=100
         )
         summary2 = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -623,26 +626,25 @@ class TestReject:
         assert summary2["skipped_suppressed"] == 1
         assert summary2["proposed"] == 0
         assert len(client.calls) == 1  # unchanged -- no new LLM call
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
     def test_reject_unknown_id_raises(self, tmp_path: Path) -> None:
         (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
         with pytest.raises(ValueError):
-            reject_rule_proposal(tmp_path / "wiki", proposal_id="nope")
+            reject_rule_proposal(_store(tmp_path), proposal_id="nope")
 
     def test_reject_already_resolved_raises(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
-        proposal = list_pending_rule_proposals(tmp_path / "wiki")[0]
-        reject_rule_proposal(tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW)
+        proposal = list_pending_rule_proposals(_store(tmp_path))[0]
+        reject_rule_proposal(_store(tmp_path), proposal_id=proposal["id"], now=_NOW)
         with pytest.raises(ValueError):
-            reject_rule_proposal(tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW)
+            reject_rule_proposal(_store(tmp_path), proposal_id=proposal["id"], now=_NOW)
 
 
 # ---------------------------------------------------------------------------
@@ -655,18 +657,16 @@ class TestIdempotence:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         client = _fake_client()
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
         )
         assert len(client.calls) == 1
-        assert len(list_pending_rule_proposals(tmp_path / "wiki")) == 1
+        assert len(list_pending_rule_proposals(_store(tmp_path))) == 1
 
         summary2 = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -674,7 +674,7 @@ class TestIdempotence:
         assert summary2["skipped_pending"] == 1
         assert summary2["proposed"] == 0
         assert len(client.calls) == 1  # no second drafting call
-        assert len(list_pending_rule_proposals(tmp_path / "wiki")) == 1
+        assert len(list_pending_rule_proposals(_store(tmp_path))) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -690,8 +690,7 @@ class TestDeadlineParticipation:
         _seed_deferred_rows(tmp_path, source="s2", count=3, tier=None, start_index=100)
         client = _fake_client()
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -701,7 +700,7 @@ class TestDeadlineParticipation:
         assert summary["threshold_crossed"] == 0
         assert summary["proposed"] == 0
         assert len(client.calls) == 0  # the model was never invoked
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
     def test_deadline_tripping_mid_run_stops_remaining_shapes(
         self, tmp_path: Path
@@ -724,8 +723,7 @@ class TestDeadlineParticipation:
             return calls_before_second_shape["seen"] > 1
 
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -748,8 +746,7 @@ class TestNoReadableExemplar:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None, write_raw=False)
         client = _fake_client()
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -758,7 +755,7 @@ class TestNoReadableExemplar:
         assert summary["skipped_no_exemplars"] == 1
         assert summary["proposed"] == 0
         assert len(client.calls) == 0  # never even attempted the drafting call
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -770,19 +767,18 @@ class TestTier3Join:
     def test_join_helper_always_empty_against_current_ledger_schema(
         self, tmp_path: Path
     ) -> None:
-        result = _tier3_outputs_for_exemplars(tmp_path / "wiki", ["s/f.jsonl"])
+        result = _tier3_outputs_for_exemplars(_store(tmp_path), ["s/f.jsonl"])
         assert result == {}
 
     def test_proposal_records_degrade_explicitly(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client(),
             now=_NOW,
         )
-        proposal = list_pending_rule_proposals(tmp_path / "wiki")[0]
+        proposal = list_pending_rule_proposals(_store(tmp_path))[0]
         assert proposal["tier3_linked"] is False
         assert "not linkable" in proposal["tier3_note"].lower()
 
@@ -817,9 +813,7 @@ class TestEndToEndWithShapeRulePhase:
         for i in range(3):
             _write_raw(tmp_path / "raw", "orphan-export", f"f{i}.jsonl", widget)
         run_shape_rule_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            knowledge_store=_store(tmp_path),
             # Issue athenaeum#1274 made `no-match` rows opt-in (default OFF).
             # This detector is exactly their consumer, so an operator running
             # it turns the flag on -- which is the configuration this
@@ -828,7 +822,7 @@ class TestEndToEndWithShapeRulePhase:
             # dependency is documented rather than wired as a derived default.
             config={"librarian": {"shape_rules": {"log_no_match": True}}},
         )
-        freq = detect_shape_frequency(tmp_path / "wiki", config=_SMALL_CONFIG, now=None)
+        freq = detect_shape_frequency(_store(tmp_path), config=_SMALL_CONFIG, now=None)
         key = ("orphan-export", record_key_fingerprint(widget))
         assert freq[key] == 3
 
@@ -844,8 +838,7 @@ class TestMiscBranches:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         client = _fake_client()
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -854,26 +847,24 @@ class TestMiscBranches:
         assert summary["threshold_crossed"] == 1
         assert summary["proposed"] == 0
         assert len(client.calls) == 0
-        assert list_pending_rule_proposals(tmp_path / "wiki") == []
+        assert list_pending_rule_proposals(_store(tmp_path)) == []
 
     def test_missing_projected_impact_gets_default_text(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=_fake_client({"projected_impact": ""}),
             now=_NOW,
         )
-        proposal = list_pending_rule_proposals(tmp_path / "wiki")[0]
+        proposal = list_pending_rule_proposals(_store(tmp_path))[0]
         assert "exemplar(s) observed" in proposal["projected_impact"]
 
     def test_unparseable_llm_response_skips_draft(self, tmp_path: Path) -> None:
         _seed_deferred_rows(tmp_path, source="s", count=3, tier=None)
         client = FakeLLMClient(text="not json at all")
         summary = run_rule_proposal_detection(
-            wiki_root=tmp_path / "wiki",
-            raw_root=tmp_path / "raw",
+            store=_store(tmp_path),
             config=_SMALL_CONFIG,
             client=client,
             now=_NOW,
@@ -895,7 +886,7 @@ class TestMiscBranches:
 
     def test_approve_name_collision_disambiguates(self, tmp_path: Path) -> None:
         proposal = TestApprove()._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         rules_dir = knowledge_root / "rules"
         rules_dir.mkdir(parents=True)
         (rules_dir / f"{proposal['rule_name']}.yaml").write_text(
@@ -904,7 +895,7 @@ class TestMiscBranches:
             encoding="utf-8",
         )
         record = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
         assert record["rule_path"] != f"rules/{proposal['rule_name']}.yaml"
         assert proposal["id"] in record["rule_path"]
@@ -921,7 +912,7 @@ class TestApproveCreateOnly:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         proposal = TestApprove()._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         rules_dir = knowledge_root / "rules"
         taken = rules_dir / f"{proposal['rule_name']}.yaml"
         real_put = _Files.put
@@ -937,7 +928,7 @@ class TestApproveCreateOnly:
         monkeypatch.setattr(_Files, "put", racing_put)
 
         record = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
 
         assert proposal["id"] in record["rule_path"]
@@ -950,14 +941,14 @@ class TestApproveCrashRetry:
         self, tmp_path: Path
     ) -> None:
         proposal = TestApprove()._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         rules_dir = knowledge_root / "rules"
         rules_dir.mkdir(parents=True)
         (rules_dir / f"{proposal['rule_name']}.yaml").write_text(
             "version: 1\nname: hand-authored\n", encoding="utf-8"
         )
         first = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
         # Crash between the rule write and the ledger append: drop the approve record.
         ledger = tmp_path / "wiki" / "_rule_proposals.jsonl"
@@ -965,7 +956,7 @@ class TestApproveCrashRetry:
         ledger.write_text("\n".join(kept) + "\n")
 
         second = approve_rule_proposal(
-            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
         )
 
         assert second["rule_path"] == first["rule_path"]
@@ -977,7 +968,7 @@ class TestApproveCrashRetry:
         from athenaeum.storage import ConflictError
 
         proposal = TestApprove()._proposed(tmp_path)
-        knowledge_root = tmp_path / "knowledge"
+        knowledge_root = tmp_path
         rules_dir = knowledge_root / "rules"
         rules_dir.mkdir(parents=True)
         stem = proposal["rule_name"]
@@ -986,7 +977,7 @@ class TestApproveCrashRetry:
 
         with pytest.raises(ConflictError):
             approve_rule_proposal(
-                knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+                _store(tmp_path), _store(tmp_path), proposal_id=proposal["id"], now=_NOW
             )
 
 

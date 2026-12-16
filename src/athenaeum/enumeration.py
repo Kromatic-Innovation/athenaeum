@@ -477,6 +477,8 @@ def enumerate_entities(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_dir = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store when it names the default wiki, a surface root otherwise.
+    wiki_arg = _wiki_build_arg(res, wiki_dir)
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -490,7 +492,7 @@ def enumerate_entities(
 
     if known_classes is None:
         known_classes = {
-            c.name for c in resolve_entity_classes(wiki_dir, caller_audience=caller_audience)
+            c.name for c in resolve_entity_classes(wiki_arg, caller_audience=caller_audience)
         }
     if entity_type not in known_classes:
         return EnumerationResult(
@@ -507,7 +509,7 @@ def enumerate_entities(
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
     backend.build_index(
-        _wiki_build_arg(res, wiki_dir),
+        wiki_arg,
         cache_dir,
         indexed_roots=indexed_roots_list,
         config=config,
@@ -523,7 +525,7 @@ def enumerate_entities(
     candidate_filenames = candidate_filenames + [
         name
         for name in backend.expired_candidates_by_type(
-            wiki_dir,
+            wiki_arg,
             cache_dir,
             entity_type,
             indexed_roots=indexed_roots_list,
@@ -534,7 +536,7 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        located = _resolve_candidate_path(filename, wiki_dir, indexed_roots_list)
+        located = _resolve_candidate_path(filename, wiki_arg, indexed_roots_list)
         if located is None:
             continue
         try:

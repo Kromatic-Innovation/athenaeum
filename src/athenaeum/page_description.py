@@ -407,10 +407,10 @@ def describe_pages(
         response_text,
     )
 
-    wiki_path: Path | None = None
+    spend_store: storage.StoreArg | None = None
     if store is not None or wiki_root is not None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(res, "wiki_root")
+        # athenaeum#3919: the ledger write is handed the store, not a wiki path.
+        spend_store = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root).store
     decisions: dict[Path, str] = {}
     calls = 0
     if not candidates:
@@ -481,7 +481,7 @@ def describe_pages(
                 provider=provider,
                 session_id=session_id,
                 config=config,
-                wiki_root=wiki_path,
+                store=spend_store,
             )
 
         parsed = extract_json_array(response_text(response)) or []
@@ -522,11 +522,15 @@ def build_description_report(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store when it names the default wiki, a surface root otherwise.
+    wiki_arg: storage.StoreArg = (
+        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    )
     report = DescriptionReport()
     candidates: list[tuple[Path, dict[str, Any], str]] = []
     overflow: list[Path] = []
 
-    for path in discover_wiki_pages(wiki_path):
+    for path in discover_wiki_pages(wiki_arg):
         text = _read(path)
         if text is None:
             continue
@@ -560,7 +564,7 @@ def build_description_report(
         return report
 
     decisions, calls = describe_pages(
-        candidates, client=client, config=config, batch_size=batch_size, store=wiki_path
+        candidates, client=client, config=config, batch_size=batch_size, store=wiki_arg
     )
     report.llm_calls = calls
     for path, _meta, _body in candidates:

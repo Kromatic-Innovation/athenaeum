@@ -168,7 +168,7 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     """Print one JSON document: ``{hits, next_cursor, known_classes}``."""
     from athenaeum.config import resolve_audience
     from athenaeum.enumeration import enumerate_entities
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -185,9 +185,11 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
 
 
     include_sensitive = bool(getattr(args, "include_sensitive", False))
+    # athenaeum#3919: the store, not the wiki path, is what enumeration reads.
+    store = facade_for(knowledge_root, cfg)
     try:
         result = enumerate_entities(
-            wiki_root,
+            store,
             cache_dir,
             entity_type=args.entity_type,
             predicates=args.where,

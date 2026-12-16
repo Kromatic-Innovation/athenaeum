@@ -378,7 +378,17 @@ def run_drain(
 
         new_backlog = backlog_fn(raw_root)
         if new_backlog >= backlog:
-            day_note = per_day_limit_stop_note(config, ledger_path, wiki_root)
+            # athenaeum#3919: the stop note's lookup takes a store. The knowledge root's own
+            # store stands for its own wiki; any other wiki stays a path for the seam. The
+            # note is a hint that must never break the drain, so a store that will not open
+            # falls back to the path.
+            note_store: storage.StoreArg = wiki_root
+            if wiki_root == knowledge_root / "wiki":
+                try:
+                    note_store = storage.facade_for(knowledge_root, config)
+                except Exception:  # noqa: BLE001 - a hint must never break the drain
+                    note_store = wiki_root
+            day_note = per_day_limit_stop_note(config, ledger_path, note_store)
             log.error(
                 "athenaeum drain: window %d made ZERO progress (backlog %d → "
                 "%d) — stopping loudly to avoid a spin. %s",

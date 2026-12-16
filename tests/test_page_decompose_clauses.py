@@ -40,7 +40,10 @@ import hashlib
 import json
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -64,6 +67,9 @@ from athenaeum.page_decompose import (
     write_report,
 )
 from athenaeum.storage import runlock
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 V1_DIR = Path(__file__).parent / "fixtures" / "page_decompose"
 V1_SOURCE_UID = "src00001"
@@ -116,6 +122,36 @@ def workspace(tmp_path: Path) -> Path:
     (_op(root) / "rewrite_body.md").write_bytes((CLAUSE_DIR / "rewrite_body.md").read_bytes())
     (_op(root) / "resolutions.json").write_bytes((CLAUSE_DIR / "resolutions.json").read_bytes())
     return root
+
+
+
+@contextmanager
+def _store_over(root: Path) -> Iterator[StorageFacade]:
+    """A files-backed store over *root* (the ``store`` fixture's recipe, for another root)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+@pytest.fixture
+def workspace_store(workspace: Path) -> Iterator[StorageFacade]:
+    """The store over the fixture knowledge root, with the ambient caller the CLI gives."""
+    with _store_over(workspace) as st:
+        yield st
+
+
+@pytest.fixture
+def v1_workspace_store(v1_workspace: Path) -> Iterator[StorageFacade]:
+    with _store_over(v1_workspace) as st:
+        yield st
 
 
 def _op(root: Path) -> Path:
@@ -178,9 +214,9 @@ class TestDefaultPathBackwardsCompatibility:
     """Without --split-clauses, nothing changes (issue athenaeum#1947 AC)."""
 
     def test_v1_fixture_report_is_byte_identical_to_the_golden_report(
-        self, v1_workspace: Path
+        self, v1_workspace: Path, v1_workspace_store: StorageFacade
     ) -> None:
-        report = build_report(v1_workspace / "wiki", V1_SOURCE_UID, subject_until=V1_SUBJECT_UNTIL)
+        report = build_report(v1_workspace_store, V1_SOURCE_UID, subject_until=V1_SUBJECT_UNTIL)
         payload = json.dumps(report.to_dict(), indent=2, sort_keys=False) + "\n"
         golden = (V1_DIR / "golden_report_v1.json").read_text()
         assert payload == golden, (
@@ -339,10 +375,10 @@ class TestNewFixtureSplitting:
         assert "." in clause["id"].split("-")[0]
 
     def test_a_uid_ruling_on_the_malformed_clause_is_refused_but_drop_is_accepted(
-        self, workspace: Path
+        self, workspace: Path, workspace_store: StorageFacade
     ) -> None:
         report = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         malformed = next(b for b in report.bullets if b.clause_shape == "malformed")
         uid_problems = check_resolutions(report, {malformed.id: "tgt00101"})
@@ -468,10 +504,10 @@ class TestVersion2ReportShape:
                 assert head == f"{bullet['item_ordinal']}.{bullet['clause_index']}"
 
     def test_editing_one_character_of_a_clause_invalidates_its_ruling(
-        self, workspace: Path
+        self, workspace: Path, workspace_store: StorageFacade
     ) -> None:
         report = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         sable = next(b for b in report.bullets if b.subject == "Sable Orchard")
         stale_ruling = {sable.id: "tgt00103"}
@@ -479,7 +515,7 @@ class TestVersion2ReportShape:
         page = workspace / "wiki" / SOURCE_PAGE
         page.write_text(page.read_text().replace("a renewal note", "a renewal notes"))
         report2 = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         problems = check_resolutions(report2, stale_ruling)
         assert any("does not match any bullet" in p or "text changed" in p for p in problems)
@@ -651,9 +687,11 @@ class TestFixtureIntegrity:
     fixture page without regenerating it fails every apply test for a
     reason that has nothing to do with the code."""
 
-    def test_committed_resolutions_still_match_the_fixture_page(self, workspace: Path) -> None:
+    def test_committed_resolutions_still_match_the_fixture_page(
+        self, workspace: Path, workspace_store: StorageFacade
+    ) -> None:
         report = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         ruled = set(load_resolutions(CLAUSE_DIR / "resolutions.json"))
         blocking = {b.id for b in report.bullets if b.disposition in BLOCKING_DISPOSITIONS}
@@ -665,25 +703,27 @@ class TestFixtureIntegrity:
 
 
 class TestDomainErrors:
-    def test_write_report_still_works_under_split_clauses(self, workspace: Path) -> None:
+    def test_write_report_still_works_under_split_clauses(
+        self, workspace: Path, workspace_store: StorageFacade
+    ) -> None:
         report = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         out = _op(workspace) / "r.json"
         write_report(report, out)
         assert json.loads(out.read_text())["version"] == 2
 
     def test_apply_report_raises_before_any_write_when_resolutions_are_missing(
-        self, workspace: Path
+        self, workspace: Path, workspace_store: StorageFacade
     ) -> None:
         report = build_report(
-            workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
+            workspace_store, SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
         before = _digests(workspace / "wiki")
         with pytest.raises(DecomposeError):
             apply_report(
                 report,
-                workspace / "wiki",
+                workspace_store,
                 resolutions={},
                 rewrite_body=(_op(workspace) / "rewrite_body.md").read_text(),
                 description=DESCRIPTION,

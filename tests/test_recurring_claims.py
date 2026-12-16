@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,7 +29,7 @@ from athenaeum.recurring_claims import (
 
 
 def _find_recurring_claims(
-    wiki_root: Path,
+    store: Any,
     threshold: float,
     embedding_provider: EmbeddingProvider,
 ) -> list[Group]:
@@ -39,7 +40,7 @@ def _find_recurring_claims(
     refs and 0 src callers, so these tests now exercise the real dispatch path
     rather than a test-only wrapper.
     """
-    occurrences = extract_claim_occurrences(wiki_root)
+    occurrences = extract_claim_occurrences(store)
     return group_recurring_claims(occurrences, threshold, embedding_provider)
 
 # ---------------------------------------------------------------------------
@@ -96,9 +97,9 @@ def _write(path: Path, content: str) -> None:
 
 
 @pytest.fixture
-def wiki_root(tmp_path: Path) -> Path:
+def wiki_root(tmp_path: Path, store: Any) -> Path:
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
 
     # Three DISTINCT entities (different uids/files) each restate the SAME
     # venture claim as a footnote claim (slice C / athenaeum#262 source claim).
@@ -195,8 +196,8 @@ def wiki_root(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_extract_claim_occurrences_reads_footnote_and_sentence(wiki_root: Path):
-    occ = extract_claim_occurrences(wiki_root)
+def test_extract_claim_occurrences_reads_footnote_and_sentence(wiki_root: Path, store: Any):
+    occ = extract_claim_occurrences(store)
     texts = {o.claim_text for o in occ}
     assert "Kromatic is Tristan's primary venture" in texts
     assert "Tristan enjoys rock climbing on weekends" in texts  # body fallback
@@ -214,9 +215,9 @@ def test_extract_claim_occurrences_reads_footnote_and_sentence(wiki_root: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_restatements_group_as_one_recurring_claim(wiki_root: Path):
+def test_restatements_group_as_one_recurring_claim(wiki_root: Path, store: Any):
     groups = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
     # Exactly one recurring claim: the venture restatement.
     assert len(groups) == 1
@@ -232,9 +233,9 @@ def test_restatements_group_as_one_recurring_claim(wiki_root: Path):
     assert len({o.entity_id for o in g.occurrences}) == 3
 
 
-def test_distinct_claims_are_not_grouped(wiki_root: Path):
+def test_distinct_claims_are_not_grouped(wiki_root: Path, store: Any):
     groups = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
     grouped_texts = {o.claim_text for g in groups for o in g.occurrences}
     # The two Python claims share vocabulary but are distinct — never grouped.
@@ -243,21 +244,21 @@ def test_distinct_claims_are_not_grouped(wiki_root: Path):
     assert "Tristan enjoys rock climbing on weekends" not in grouped_texts
 
 
-def test_group_key_is_stable(wiki_root: Path):
+def test_group_key_is_stable(wiki_root: Path, store: Any):
     g1 = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
     g2 = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
     assert [g.key for g in g1] == [g.key for g in g2]
     assert g1[0].key  # non-empty
 
 
-def test_same_entity_repeats_do_not_group(tmp_path: Path):
+def test_same_entity_repeats_do_not_group(tmp_path: Path, store: Any):
     """Two restatements within ONE entity are not a cross-entity recurrence."""
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     _write(
         root / "aaaa1111-one.md",
         "---\n"
@@ -272,24 +273,24 @@ def test_same_entity_repeats_do_not_group(tmp_path: Path):
         "---\n"
         "Body.\n",
     )
-    groups = _find_recurring_claims(root, threshold=0.85, embedding_provider=_fake_embed)
+    groups = _find_recurring_claims(store, threshold=0.85, embedding_provider=_fake_embed)
     assert groups == []
 
 
-def test_memory_index_file_is_excluded(wiki_root: Path):
+def test_memory_index_file_is_excluded(wiki_root: Path, store: Any):
     """MEMORY.md is a TOC index, not an entity — it must yield no occurrences."""
-    occ = extract_claim_occurrences(wiki_root)
+    occ = extract_claim_occurrences(store)
     assert all(o.entity_id != "MEMORY" for o in occ)
     # Its TOC line duplicates a venture claim verbatim; if MEMORY.md were
     # scanned the venture group would gain a 4th (bogus) occurrence.
     groups = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
     assert len(groups) == 1
     assert groups[0].entity_count == 3
 
 
-def test_complete_linkage_does_not_chain_distinct_claims(tmp_path: Path):
+def test_complete_linkage_does_not_chain_distinct_claims(tmp_path: Path, store: Any):
     """A~B and B~C but A≪C must NOT fuse A and C (single-linkage bug guard).
 
     Vectors (padded to 4 dims): cos(A,B)=cos(B,C)=cos(25°)≈0.906 ≥ 0.85, but
@@ -311,7 +312,7 @@ def test_complete_linkage_does_not_chain_distinct_claims(tmp_path: Path):
         return [list(vecs[t.strip()]) for t in texts]
 
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     for uid, name, claim in (
         ("aaaa1111", "alpha", text_a),
         ("bbbb2222", "beta", text_b),
@@ -330,7 +331,7 @@ def test_complete_linkage_does_not_chain_distinct_claims(tmp_path: Path):
             "Body.\n",
         )
 
-    groups = _find_recurring_claims(root, threshold=0.85, embedding_provider=_embed)
+    groups = _find_recurring_claims(store, threshold=0.85, embedding_provider=_embed)
     # No group may contain BOTH the A and C claims.
     for g in groups:
         member_texts = {o.claim_text for o in g.occurrences}
@@ -340,16 +341,16 @@ def test_complete_linkage_does_not_chain_distinct_claims(tmp_path: Path):
     assert {o.claim_text for o in groups[0].occurrences} == {text_a, text_b}
 
 
-def test_sentence_fallback_handles_abbreviations_and_decimals(tmp_path: Path):
+def test_sentence_fallback_handles_abbreviations_and_decimals(tmp_path: Path, store: Any):
     """The body splitter must not break on ``U.S.`` or a decimal like ``3.5``."""
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     _write(
         root / "aaaa1111-bio.md",
         "---\nuid: aaaa1111\ntype: entity\nname: bio\n---\n"
         "Tristan visited the U.S. Government office. He earned 3.5 stars.\n",
     )
-    occ = extract_claim_occurrences(root)
+    occ = extract_claim_occurrences(store)
     texts = {o.claim_text for o in occ}
     assert texts == {
         "Tristan visited the U.S. Government office",
@@ -358,7 +359,7 @@ def test_sentence_fallback_handles_abbreviations_and_decimals(tmp_path: Path):
     assert all(o.granularity == "sentence" for o in occ)
 
 
-def test_inactive_entities_are_skipped(wiki_root: Path):
+def test_inactive_entities_are_skipped(wiki_root: Path, store: Any):
     """A superseded entity must not contribute claim occurrences."""
     _write(
         wiki_root / "gggg7777-retired.md",
@@ -373,7 +374,7 @@ def test_inactive_entities_are_skipped(wiki_root: Path):
         "---\n"
         "Retired body.\n",
     )
-    occ = extract_claim_occurrences(wiki_root)
+    occ = extract_claim_occurrences(store)
     assert all(not o.entity_id.startswith("gggg7777") for o in occ)
 
 
@@ -382,13 +383,13 @@ def test_inactive_entities_are_skipped(wiki_root: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_no_wiki_files_are_mutated(wiki_root: Path):
+def test_no_wiki_files_are_mutated(wiki_root: Path, store: Any):
     before = {
         p.name: (p.stat().st_mtime_ns, p.read_bytes())
         for p in wiki_root.iterdir()
         if p.is_file()
     }
-    _find_recurring_claims(wiki_root, threshold=0.85, embedding_provider=_fake_embed)
+    _find_recurring_claims(store, threshold=0.85, embedding_provider=_fake_embed)
     after = {
         p.name: (p.stat().st_mtime_ns, p.read_bytes())
         for p in wiki_root.iterdir()
@@ -404,13 +405,13 @@ def test_no_wiki_files_are_mutated(wiki_root: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_render_report_is_valid_yaml_with_group(wiki_root: Path):
+def test_render_report_is_valid_yaml_with_group(wiki_root: Path, store: Any):
     import yaml
 
     groups = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=_fake_embed
+        store, threshold=0.85, embedding_provider=_fake_embed
     )
-    occ = extract_claim_occurrences(wiki_root)
+    occ = extract_claim_occurrences(store)
     entities = len({o.entity_id for o in occ})
     report = render_report(groups, threshold=0.85, entities_scanned=entities)
     parsed = yaml.safe_load(report)
@@ -428,16 +429,16 @@ def test_render_report_is_valid_yaml_with_group(wiki_root: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_no_embeddings_returns_empty(wiki_root: Path):
+def test_no_embeddings_returns_empty(wiki_root: Path, store: Any):
     groups = _find_recurring_claims(
-        wiki_root, threshold=0.85, embedding_provider=lambda texts: None
+        store, threshold=0.85, embedding_provider=lambda texts: None
     )
     assert groups == []
 
 
-def test_fewer_than_two_claims_short_circuits(tmp_path: Path):
+def test_fewer_than_two_claims_short_circuits(tmp_path: Path, store: Any):
     root = tmp_path / "wiki"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     _write(
         root / "aaaa1111-solo.md",
         "---\nuid: aaaa1111\ntype: auto-memory\nname: solo\n"
@@ -448,6 +449,6 @@ def test_fewer_than_two_claims_short_circuits(tmp_path: Path):
         raise AssertionError("embedder should not be invoked for <2 claims")
 
     groups = group_recurring_claims(
-        extract_claim_occurrences(root), threshold=0.85, embedding_provider=_boom
+        extract_claim_occurrences(store), threshold=0.85, embedding_provider=_boom
     )
     assert groups == []

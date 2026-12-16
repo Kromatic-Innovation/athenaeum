@@ -10,8 +10,9 @@ visible, and a uid on two surfaces is a loud, named error.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -25,6 +26,9 @@ from athenaeum.mcp_server import _LinkNameIndex, entity_read, recall_search
 from athenaeum.models import AmbiguousPageUidError, RawFile, parse_frontmatter
 from athenaeum.search import get_backend
 from athenaeum.storage import PageLocator, load_entity_index, resolve_locator_surfaces
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 CONFIG: dict[str, Any] = {
     "storage": {
@@ -63,7 +67,27 @@ def _write(path: Path, uid: str, name: str, body: str = "body", typ: str = "reci
 
 
 @pytest.fixture
-def kb(tmp_path: Path) -> Path:
+def store(tmp_path: Path) -> Iterator[StorageFacade]:
+    """The ``store`` fixture's recipe with this module's surfaces declared (athenaeum#3919).
+
+    Overrides ``tests/conftest.py``'s ``store``: the surface pages live in ``recipes/``, a
+    location only a store opened with :data:`CONFIG` has.
+    """
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade(CONFIG, tmp_path, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
+@pytest.fixture
+def kb(tmp_path: Path, store: StorageFacade) -> Path:
     (tmp_path / "wiki").mkdir()
     return tmp_path
 
@@ -110,7 +134,7 @@ class TestLocator:
             locate_entity_page(
                 kb / "wiki",
                 "recipe-dup",
-                cache_dir=kb / "cache",
+                cache_dir=kb.with_name(kb.name + "-cache"),
                 surfaces=surfaces,
                 reader=content_reader,
             )
@@ -126,7 +150,10 @@ class TestLocator:
         assert hit is not None and hit.path == wiki
         assert idx.get_by_uid("recipe-r") is not None  # still reachable by uid
         cached = load_cached_entity_index(
-            kb / "wiki", cache_dir=kb / "cache", surfaces=surfaces, reader=content_reader
+            kb / "wiki",
+            cache_dir=kb.with_name(kb.name + "-cache"),
+            surfaces=surfaces,
+            reader=content_reader,
         )
         hit = cached.lookup("shared name")
         assert hit is not None and hit.path == wiki
@@ -143,7 +170,7 @@ class TestLocator:
     def test_cached_index_covers_surfaces(self, kb: Path, content_reader) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        cache = kb / "cache"
+        cache = kb.with_name(kb.name + "-cache")
         for _ in range(2):  # cold, then warm
             idx = load_cached_entity_index(kb / "wiki", cache, surfaces, reader=content_reader)
             assert idx.get_by_uid("recipe-loaf") == page.resolve()
@@ -158,25 +185,29 @@ class TestLocator:
 
 
 class TestReadPath:
-    def test_read_entity_finds_a_surface_page(self, kb: Path) -> None:
+    def test_read_entity_finds_a_surface_page(self, kb: Path, store: StorageFacade) -> None:
         _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
-        out = json.loads(entity_read(kb, "recipe-loaf", page_class="recipe", config=CONFIG))
+        out = json.loads(entity_read(store, "recipe-loaf", page_class="recipe", config=CONFIG))
         assert out.get("ok") is not False, out
         assert out["frontmatter"]["name"] == "Pistachio Loaf"
 
-    def test_read_entity_ignores_a_non_indexed_surface(self, kb: Path) -> None:
+    def test_read_entity_ignores_a_non_indexed_surface(
+        self, kb: Path, store: StorageFacade
+    ) -> None:
         _write(kb / "vault" / "secret.md", "recipe-secret", "Secret Sauce")
-        out = json.loads(entity_read(kb, "recipe-secret", page_class="recipe", config=CONFIG))
+        out = json.loads(entity_read(store, "recipe-secret", page_class="recipe", config=CONFIG))
         assert out["ok"] is False
 
-    def test_read_entity_names_a_cross_surface_uid(self, kb: Path) -> None:
+    def test_read_entity_names_a_cross_surface_uid(self, kb: Path, store: StorageFacade) -> None:
         _write(kb / "wiki" / "a.md", "recipe-dup", "Dup One")
         _write(kb / "recipes" / "b.md", "recipe-dup", "Dup Two")
-        out = json.loads(entity_read(kb, "recipe-dup", page_class="recipe", config=CONFIG))
+        out = json.loads(entity_read(store, "recipe-dup", page_class="recipe", config=CONFIG))
         assert out["ok"] is False and "recipe-dup" in out["error"]
         assert "more than one indexed surface" in out["error"]
 
-    def test_type_filtered_recall_returns_a_surface_page(self, kb: Path) -> None:
+    def test_type_filtered_recall_returns_a_surface_page(
+        self, kb: Path, store: StorageFacade
+    ) -> None:
         _write(
             kb / "recipes" / "loaf.md",
             "project-loaf",
@@ -189,9 +220,9 @@ class TestReadPath:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = kb.with_name(kb.name + "-cache")
-        get_backend("fts5").build_index(kb / "wiki", cache, indexed_roots=surfaces)
+        get_backend("fts5").build_index(store, cache, indexed_roots=surfaces)
         rendered = recall_search(
-            kb / "wiki",
+            store,
             "zephyrloaf",
             top_k=5,
             search_backend="fts5",
@@ -203,15 +234,17 @@ class TestReadPath:
         assert "Zephyrloaf Pistachio" in rendered
         assert "Zephyrloaf Other" not in rendered
 
-    def test_link_names_resolve_a_surface_target(self, kb: Path) -> None:
+    def test_link_names_resolve_a_surface_target(self, kb: Path, store: StorageFacade) -> None:
         _write(kb / "recipes" / "recipe-loaf-pistachio.md", "recipe-loaf", "Pistachio Loaf")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        assert _LinkNameIndex(kb / "wiki", surfaces).name_for("recipe-loaf") == "Pistachio Loaf"
-        assert _LinkNameIndex(kb / "wiki").name_for("recipe-loaf") is None
+        assert _LinkNameIndex(store, surfaces).name_for("recipe-loaf") == "Pistachio Loaf"
+        assert _LinkNameIndex(store).name_for("recipe-loaf") is None
 
 
 class TestStructuredUpsert:
-    def test_upsert_finds_and_updates_a_surface_page(self, kb: Path, content_reader) -> None:
+    def test_upsert_finds_and_updates_a_surface_page(
+        self, kb: Path, store: StorageFacade, content_reader
+    ) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         raw_path = kb / "raw" / "r.md"
         raw_path.parent.mkdir(parents=True)
@@ -224,7 +257,7 @@ class TestStructuredUpsert:
         index = load_entity_index(
             kb / "wiki", resolve_locator_surfaces(kb, CONFIG), reader=content_reader
         )
-        out = tier0_structured_upsert(raw, index, kb / "wiki", ["recipe", "concept"], config=CONFIG)
+        out = tier0_structured_upsert(raw, index, store, ["recipe", "concept"], config=CONFIG)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert meta["tags"] == ["base", "new"]

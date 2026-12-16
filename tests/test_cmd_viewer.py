@@ -613,7 +613,15 @@ def test_make_server_binds_loopback_only_on_os_assigned_port(tmp_path: Path) -> 
 class _RunningServer:
     def __init__(self, server) -> None:
         self.server = server
-        self.thread = threading.Thread(target=server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self) -> None:
+        # athenaeum#3919: the handler reads the corpus through the store it opens, so the
+        # serving thread needs the ambient caller `cli.main` gives the real command.
+        from athenaeum.request_context import RequestContext, acting_as
+
+        with acting_as(RequestContext.system("cli")):
+            self.server.serve_forever()
 
     def __enter__(self):
         self.thread.start()

@@ -125,7 +125,11 @@ def test_auto_apply_phase_appends_its_attribution_proposals_bound(
 
 def test_signal_mining_phase_appends_its_dimension_proposals_bound(tmp_path: Path) -> None:
     wiki_root = tmp_path / "knowledge" / "wiki"
-    ctx = _signal_ctx(tmp_path, config=_signal_mining_config(enabled=True, dry_run=False))
+    ctx = _signal_ctx(
+        tmp_path,
+        knowledge_root=tmp_path / "knowledge",
+        config=_signal_mining_config(enabled=True, dry_run=False),
+    )
     _seed_underdetermined(ctx.wiki_root, id_a="a1", id_b="b1", missing=["jurisdiction"])
     _settle(tmp_path)
     with record_unbound_writes() as writes:

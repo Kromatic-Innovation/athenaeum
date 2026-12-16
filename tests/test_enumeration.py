@@ -11,6 +11,7 @@ used by ``tests/test_type_filter.py`` / ``tests/test_entity_schema.py``.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,6 +23,9 @@ from athenaeum.enumeration import (
     is_pii_gated_field,
 )
 from athenaeum.search import FTS5Backend
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 
 def _write_page(
@@ -41,7 +45,7 @@ def _write_page(
 
 
 @pytest.fixture
-def enum_wiki(tmp_path: Path) -> Path:
+def enum_wiki(store: StorageFacade, tmp_path: Path) -> Path:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     (wiki / "_schema").mkdir()
@@ -106,15 +110,15 @@ def _cache(tmp_path: Path) -> Path:
 
 class TestBaseEnumeration:
     def test_no_predicates_returns_every_page_of_type(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", limit=0
+            store, _cache(tmp_path), entity_type="person", limit=0
         )
         assert {h["uid"] for h in result.hits} == {"u-alice", "u-bob", "u-carol"}
 
     def test_does_not_route_through_query_text_ranking(
-        self, enum_wiki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Enumeration has no query-string parameter at all, and must never
         # call the ranked `.query()` path — the exact path that returns `[]`
@@ -124,32 +128,34 @@ class TestBaseEnumeration:
 
         monkeypatch.setattr(FTS5Backend, "query", _boom)
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", limit=0
+            store, _cache(tmp_path), entity_type="person", limit=0
         )
         assert len(result.hits) == 3
 
     def test_custom_declared_class_absent_from_source_is_enumerable(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # "widget" is declared in this deployment's types.md but is not one
         # of athenaeum's own KNOWN_TYPES — proves types/fields are derived
         # from the deployment's schema, not hardcoded.
-        result = enumerate_entities(enum_wiki, _cache(tmp_path), entity_type="widget")
+        result = enumerate_entities(store, _cache(tmp_path), entity_type="widget")
         assert [h["uid"] for h in result.hits] == ["u-w1"]
 
     def test_unrecognized_type_does_not_raise_and_names_known_classes(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="not-a-real-class"
+            store, _cache(tmp_path), entity_type="not-a-real-class"
         )
         assert result.hits == ()
         assert "person" in result.known_classes
         assert "widget" in result.known_classes
 
-    def test_hits_carry_uid_type_name(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_hits_carry_uid_type_name(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="widget"
+            store, _cache(tmp_path), entity_type="widget"
         )
         assert result.hits[0]["uid"] == "u-w1"
         assert result.hits[0]["type"] == "widget"
@@ -157,36 +163,38 @@ class TestBaseEnumeration:
 
 
 class TestFieldPredicates:
-    def test_exact_match(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_exact_match(self, enum_wiki: Path, store: StorageFacade, tmp_path: Path) -> None:
         pred = FieldPredicate(fields=("current_title",), kind="eq", value="Manager")
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", predicates=[pred]
+            store, _cache(tmp_path), entity_type="person", predicates=[pred]
         )
         assert [h["uid"] for h in result.hits] == ["u-bob"]
 
     def test_substring_match_case_insensitive(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         pred = FieldPredicate(
             fields=("current_title",), kind="substring", value="engineer"
         )
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", predicates=[pred]
+            store, _cache(tmp_path), entity_type="person", predicates=[pred]
         )
         # Matches both "Staff Engineer" and "Director of Engineering".
         assert {h["uid"] for h in result.hits} == {"u-alice", "u-carol"}
 
-    def test_regex_match_case_insensitive(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_regex_match_case_insensitive(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         pred = FieldPredicate(
             fields=("current_title",), kind="regex", value=r"^director\b"
         )
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", predicates=[pred]
+            store, _cache(tmp_path), entity_type="person", predicates=[pred]
         )
         assert [h["uid"] for h in result.hits] == ["u-carol"]
 
     def test_repeated_predicates_combine_with_and(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         preds = [
             FieldPredicate(
@@ -195,13 +203,13 @@ class TestFieldPredicates:
             FieldPredicate(fields=("current_company",), kind="eq", value="Acme Corp"),
         ]
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", predicates=preds
+            store, _cache(tmp_path), entity_type="person", predicates=preds
         )
         # Carol also matches "engineer" but not "current_company: Acme Corp".
         assert [h["uid"] for h in result.hits] == ["u-alice"]
 
     def test_fallback_field_matches_via_second_field(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # Bob's `current_company` is "Other Co" — only the fallback field
         # `linkedin_company_at_connect` carries "Acme".
@@ -211,28 +219,30 @@ class TestFieldPredicates:
             value="acme",
         )
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", predicates=[pred]
+            store, _cache(tmp_path), entity_type="person", predicates=[pred]
         )
         assert {h["uid"] for h in result.hits} == {"u-alice", "u-bob"}
 
 
 class TestSortingAndTiebreak:
-    def test_descending_by_default(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_descending_by_default(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", sort_key="warm_score"
+            store, _cache(tmp_path), entity_type="person", sort_key="warm_score"
         )
         scores = [h["uid"] for h in result.hits]
         # Alice (10) first; Bob/Carol tie at 5, broken by uid ascending.
         assert scores == ["u-alice", "u-bob", "u-carol"]
 
     def test_equal_sort_values_are_stable_across_calls(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         first = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", sort_key="warm_score"
+            store, _cache(tmp_path), entity_type="person", sort_key="warm_score"
         )
         second = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", sort_key="warm_score"
+            store, _cache(tmp_path), entity_type="person", sort_key="warm_score"
         )
         assert [h["uid"] for h in first.hits] == [h["uid"] for h in second.hits]
         # Bob and Carol are tied at warm_score=5; documented tiebreak is
@@ -242,20 +252,26 @@ class TestSortingAndTiebreak:
 
 
 class TestLimitAndUnlimited:
-    def test_default_limit_applied(self, enum_wiki: Path, tmp_path: Path) -> None:
-        result = enumerate_entities(enum_wiki, _cache(tmp_path), entity_type="person")
+    def test_default_limit_applied(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
+        result = enumerate_entities(store, _cache(tmp_path), entity_type="person")
         assert len(result.hits) <= DEFAULT_LIMIT
 
-    def test_explicit_limit_honoured(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_explicit_limit_honoured(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", limit=1
+            store, _cache(tmp_path), entity_type="person", limit=1
         )
         assert len(result.hits) == 1
         assert result.next_cursor is not None
 
-    def test_limit_zero_is_unlimited(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_limit_zero_is_unlimited(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         result = enumerate_entities(
-            enum_wiki, _cache(tmp_path), entity_type="person", limit=0
+            store, _cache(tmp_path), entity_type="person", limit=0
         )
         assert len(result.hits) == 3
         assert result.next_cursor is None
@@ -263,14 +279,14 @@ class TestLimitAndUnlimited:
 
 class TestAudienceScoping:
     def test_restricted_caller_never_sees_unauthorized_page(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # Carol is scoped to `audience: [ops]`; Alice/Bob carry no audience
         # grant at all, so a restricted caller without the `ops` role must
         # see NEITHER of them either (fail-closed default: untagged pages
         # are owner-only).
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             caller_audience={"someone-else"},
@@ -278,10 +294,10 @@ class TestAudienceScoping:
         assert result.hits == ()
 
     def test_restricted_caller_with_matching_role_sees_that_page(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             caller_audience={"ops"},
@@ -301,10 +317,10 @@ class TestPiiGatedFields:
         assert is_pii_gated_field("current_company") is False
 
     def test_do_not_email_as_output_field_does_not_require_with_pii(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             fields=["do_not_email"],
@@ -316,35 +332,35 @@ class TestPiiGatedFields:
         assert by_uid["u-carol"]["do_not_email"] is None
 
     def test_pii_field_as_output_field_requires_with_pii(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         with pytest.raises(ValueError, match="include_sensitive"):
             enumerate_entities(
-                enum_wiki,
+                store,
                 _cache(tmp_path),
                 entity_type="person",
                 fields=["google_contact_kromatic"],
             )
 
     def test_pii_field_as_predicate_requires_with_pii(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         pred = FieldPredicate(fields=("google_contact_kromatic",), kind="eq", value="x")
         with pytest.raises(ValueError, match="include_sensitive"):
             enumerate_entities(
-                enum_wiki,
+                store,
                 _cache(tmp_path),
                 entity_type="person",
                 predicates=[pred],
             )
 
     def test_with_pii_true_still_allows_do_not_email_output_field(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # with_pii=True must remain harmless for an ungated field — it is
         # simply no longer required for this one.
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             fields=["do_not_email"],
@@ -356,7 +372,7 @@ class TestPiiGatedFields:
         assert by_uid["u-carol"]["do_not_email"] is None
 
     def test_do_not_email_not_equal_true_predicate_without_with_pii(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # AC: the ne-predicate's own motivating example
         # (`do_not_email != true`) must succeed WITHOUT with_pii=True and
@@ -365,7 +381,7 @@ class TestPiiGatedFields:
             fields=("do_not_email",), kind="eq", value="true", negate=True
         )
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             predicates=[pred],
@@ -374,20 +390,22 @@ class TestPiiGatedFields:
         assert "u-alice" not in uids  # do_not_email: true — excluded
         assert {"u-bob", "u-carol"} <= uids
 
-    def test_google_contact_prefix_gating_unwidened(self, enum_wiki: Path, tmp_path: Path) -> None:
+    def test_google_contact_prefix_gating_unwidened(
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         # Pin that athenaeum#1122 did not touch the prefix set: both the bare
         # prefix and a concrete google_contact_* field stay gated.
         assert is_pii_gated_field("google_contact") is True
         assert is_pii_gated_field("google_contact_kromatic") is True
         with pytest.raises(ValueError, match="include_sensitive"):
             enumerate_entities(
-                enum_wiki,
+                store,
                 _cache(tmp_path),
                 entity_type="person",
                 fields=["google_contact_kromatic"],
             )
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             fields=["google_contact_kromatic"],
@@ -397,7 +415,7 @@ class TestPiiGatedFields:
         assert by_uid["u-alice"]["google_contact_kromatic"] == "gc-alice"
 
     def test_do_not_email_predicate_still_respects_audience_scoping(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # AC: audience scoping (athenaeum#538, fail-closed) is unaffected by
         # ungating do_not_email — a restricted caller_audience must never
@@ -406,7 +424,7 @@ class TestPiiGatedFields:
             fields=("do_not_email",), kind="eq", value="true", negate=True
         )
         result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             predicates=[pred],
@@ -424,7 +442,7 @@ class TestPiiGatedFields:
         # the empty result above came from audience scoping, not the
         # predicate.
         scoped_result = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             predicates=[pred],
@@ -435,13 +453,13 @@ class TestPiiGatedFields:
 
 class TestPagination:
     def test_pagination_covers_every_page_exactly_once(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         seen: list[str] = []
         cursor = None
         for _ in range(10):
             result = enumerate_entities(
-                enum_wiki,
+                store,
                 _cache(tmp_path),
                 entity_type="person",
                 sort_key="warm_score",
@@ -455,10 +473,10 @@ class TestPagination:
         assert seen == ["u-alice", "u-bob", "u-carol"]
 
     def test_cursor_mismatched_query_shape_raises(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         first = enumerate_entities(
-            enum_wiki,
+            store,
             _cache(tmp_path),
             entity_type="person",
             sort_key="warm_score",
@@ -467,7 +485,7 @@ class TestPagination:
         assert first.next_cursor is not None
         with pytest.raises(ValueError, match="does not match"):
             enumerate_entities(
-                enum_wiki,
+                store,
                 _cache(tmp_path),
                 entity_type="person",
                 sort_key="name",  # different sort key than the cursor was minted under
@@ -478,9 +496,9 @@ class TestPagination:
 
 class TestEnumerationResultShape:
     def test_known_classes_empty_on_ordinary_call(
-        self, enum_wiki: Path, tmp_path: Path
+        self, enum_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
-        result = enumerate_entities(enum_wiki, _cache(tmp_path), entity_type="person")
+        result = enumerate_entities(store, _cache(tmp_path), entity_type="person")
         assert isinstance(result, EnumerationResult)
         assert result.known_classes == ()
 
@@ -491,7 +509,7 @@ class TestSplitChildrenHiddenByDefault:
     ``split`` via is hidden -- attach/fold/manual stay listed."""
 
     @pytest.fixture
-    def split_wiki(self, tmp_path: Path) -> Path:
+    def split_wiki(self, store: StorageFacade, tmp_path: Path) -> Path:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "_schema").mkdir()
@@ -549,10 +567,10 @@ class TestSplitChildrenHiddenByDefault:
         return wiki
 
     def test_split_child_excluded_by_default(
-        self, split_wiki: Path, tmp_path: Path
+        self, split_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            split_wiki, _cache(tmp_path), entity_type="company", limit=0
+            store, _cache(tmp_path), entity_type="company", limit=0
         )
         uids = {h["uid"] for h in result.hits}
         assert "company-acme-split" not in uids
@@ -565,10 +583,10 @@ class TestSplitChildrenHiddenByDefault:
         }
 
     def test_include_split_flag_includes_it(
-        self, split_wiki: Path, tmp_path: Path
+        self, split_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            split_wiki,
+            store,
             _cache(tmp_path),
             entity_type="company",
             limit=0,
@@ -591,7 +609,7 @@ class TestPastValidUntilIsListed:
     out."""
 
     @pytest.fixture
-    def ended_wiki(self, tmp_path: Path) -> Path:
+    def ended_wiki(self, store: StorageFacade, tmp_path: Path) -> Path:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "_schema").mkdir()
@@ -672,16 +690,16 @@ class TestPastValidUntilIsListed:
         )
         return wiki
 
-    def _uids(self, wiki: Path, tmp_path: Path, **kwargs: object) -> set[str]:
+    def _uids(self, store: StorageFacade, tmp_path: Path, **kwargs: object) -> set[str]:
         result = enumerate_entities(
-            wiki, _cache(tmp_path), entity_type="company", limit=0, **kwargs
+            store, _cache(tmp_path), entity_type="company", limit=0, **kwargs
         )
         return {h["uid"] for h in result.hits}
 
     def test_past_valid_until_company_listed_by_default(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
-        assert self._uids(ended_wiki, tmp_path) == {
+        assert self._uids(store, tmp_path) == {
             "company-current",
             "company-ended",
             "company-ended-other",
@@ -690,11 +708,11 @@ class TestPastValidUntilIsListed:
         }
 
     def test_field_predicate_reaches_ended_relationship(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # The issue's own failing query: `--where former_client:eq:true`.
         uids = self._uids(
-            ended_wiki,
+            store,
             tmp_path,
             predicates=[FieldPredicate(("former_client",), "eq", "true")],
         )
@@ -705,18 +723,18 @@ class TestPastValidUntilIsListed:
         [("uid", "company-ended"), ("name", "Ended Client Co")],
     )
     def test_exact_lookup_of_ended_page_hits(
-        self, ended_wiki: Path, tmp_path: Path, field: str, value: str
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path, field: str, value: str
     ) -> None:
         uids = self._uids(
-            ended_wiki, tmp_path, predicates=[FieldPredicate((field,), "eq", value)]
+            store, tmp_path, predicates=[FieldPredicate((field,), "eq", value)]
         )
         assert uids == {"company-ended"}
 
     def test_ended_page_carries_requested_fields(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         result = enumerate_entities(
-            ended_wiki,
+            store,
             _cache(tmp_path),
             entity_type="company",
             limit=0,
@@ -734,34 +752,34 @@ class TestPastValidUntilIsListed:
         )
 
     def test_recall_index_still_leaves_ended_page_out(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # athenaeum#308's recall window is unchanged: the page is listed by
         # the side pass, not because the index started holding it.
         cache = _cache(tmp_path)
-        enumerate_entities(ended_wiki, cache, entity_type="company", limit=0)
+        enumerate_entities(store, cache, entity_type="company", limit=0)
         indexed = set(FTS5Backend().candidates_by_type(cache, "company"))
         assert "ended-client.md" not in indexed
         assert "ended-other.md" not in indexed
         assert "current-client.md" in indexed
 
     def test_daily_bucket_page_behaviour_unchanged(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # athenaeum#904: an expired `bucket: daily` page was already indexed
         # (recall deprioritizes it rather than dropping it), so it was
         # already listed. It still comes from the index, not the side pass.
         cache = _cache(tmp_path)
-        uids = self._uids(ended_wiki, tmp_path)
+        uids = self._uids(store, tmp_path)
         assert "company-daily" in uids
         backend = FTS5Backend()
         assert "daily-status.md" in backend.candidates_by_type(cache, "company")
         assert "daily-status.md" not in backend.expired_candidates_by_type(
-            ended_wiki, cache, "company"
+            store, cache, "company"
         )
 
     def test_daily_page_missing_from_index_is_still_listed(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # The incremental build's stat fast-path can drop a daily page whose
         # `valid_until` just passed until the next full rebuild. Simulate that
@@ -772,33 +790,35 @@ class TestPastValidUntilIsListed:
 
         cache = _cache(tmp_path)
         backend = FTS5Backend()
-        backend.build_index(ended_wiki, cache)
+        backend.build_index(store, cache)
         conn = sqlite3.connect(str(cache / _DB_NAME))
         conn.execute("DELETE FROM wiki WHERE filename = ?", ("daily-status.md",))
         conn.commit()
         conn.close()
         assert "daily-status.md" in backend.expired_candidates_by_type(
-            ended_wiki, cache, "company"
+            store, cache, "company"
         )
 
     def test_deprecated_pii_and_not_embedded_stay_out(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
-        uids = self._uids(ended_wiki, tmp_path)
+        uids = self._uids(store, tmp_path)
         assert not uids & {
             "company-deprecated",
             "company-pii",
             "company-not-embedded",
         }
 
-    def test_other_type_not_leaked(self, ended_wiki: Path, tmp_path: Path) -> None:
+    def test_other_type_not_leaked(
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         result = enumerate_entities(
-            ended_wiki, _cache(tmp_path), entity_type="person", limit=0
+            store, _cache(tmp_path), entity_type="person", limit=0
         )
         assert {h["uid"] for h in result.hits} == {"person-ended"}
 
     def test_audience_scoping_applies_to_ended_page(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         _write_page(
             ended_wiki,
@@ -808,13 +828,13 @@ class TestPastValidUntilIsListed:
             name="Restricted Co",
             extra_lines=["valid_until: '2018-12-31'", "audience: [finance]"],
         )
-        owner = self._uids(ended_wiki, tmp_path)
+        owner = self._uids(store, tmp_path)
         assert "company-restricted" in owner
-        restricted = self._uids(ended_wiki, tmp_path, caller_audience={"public"})
+        restricted = self._uids(store, tmp_path, caller_audience={"public"})
         assert "company-restricted" not in restricted
 
     def test_ended_split_child_hidden_by_default(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         _write_page(
             ended_wiki,
@@ -829,13 +849,13 @@ class TestPastValidUntilIsListed:
                 "    role: split-from",
             ],
         )
-        assert "company-ended-split" not in self._uids(ended_wiki, tmp_path)
+        assert "company-ended-split" not in self._uids(store, tmp_path)
         assert "company-ended-split" in self._uids(
-            ended_wiki, tmp_path, include_split=True
+            store, tmp_path, include_split=True
         )
 
     def test_ended_page_in_extra_root_listed(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         extra = tmp_path / "intake"
         extra.mkdir()
@@ -848,28 +868,30 @@ class TestPastValidUntilIsListed:
             extra_lines=["valid_until: '2018-12-31'"],
         )
         assert "company-ended-extra" in self._uids(
-            ended_wiki, tmp_path, indexed_roots=[extra]
+            store, tmp_path, indexed_roots=[extra]
         )
 
     def test_index_globs_scope_the_side_pass(
-        self, ended_wiki: Path, tmp_path: Path
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
     ) -> None:
         # A page the operator scoped out of the index (athenaeum#348) is not
         # listed through the side pass.
         cache = _cache(tmp_path)
         backend = FTS5Backend()
         config = {"recall": {"exclude_globs": ["ended-other.md"]}}
-        backend.build_index(ended_wiki, cache)
+        backend.build_index(store, cache)
         found = backend.expired_candidates_by_type(
-            ended_wiki, cache, "company", config=config
+            store, cache, "company", config=config
         )
         assert "ended-other.md" not in found
         assert "ended-client.md" in found
 
-    def test_missing_index_returns_nothing(self, ended_wiki: Path, tmp_path: Path) -> None:
+    def test_missing_index_returns_nothing(
+        self, ended_wiki: Path, store: StorageFacade, tmp_path: Path
+    ) -> None:
         assert (
             FTS5Backend().expired_candidates_by_type(
-                ended_wiki, _cache(tmp_path), "company"
+                store, _cache(tmp_path), "company"
             )
             == []
         )

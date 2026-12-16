@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -36,6 +37,12 @@ def _wiki(tmp_path: Path, policy: str | None = None) -> Path:
     return wiki
 
 
+def _seeded(tmp_path: Path, policy: str | None = None):
+    """Write the wiki, then hand back the store over it (athenaeum#3919)."""
+    _wiki(tmp_path, policy)
+    return _store(tmp_path)
+
+
 def _table(*rows: str) -> str:
     return (
         "# Relevance policy\n\nprose is ignored.\n\n"
@@ -47,8 +54,40 @@ def _table(*rows: str) -> str:
 EXAMPLE = _table("| never | | personal | |", "| always | | personal/travel | |")
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
+@contextlib.contextmanager
+def _store_over(root: Path):
+    """A store over *root*, a knowledge root other than ``tmp_path`` (athenaeum#3919)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        facade = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            yield facade
+        finally:
+            close = getattr(facade, "close", None)
+            if callable(close):
+                close()
+
+
 def test_exception_after_general_rule_wins(tmp_path):
-    pol = load_relevance_policy(_wiki(tmp_path, EXAMPLE))
+    pol = load_relevance_policy(_seeded(tmp_path, EXAMPLE))
     assert pol.resolve(tags=["personal/travel"]) == "always"
     assert pol.resolve(tags=["personal"]) == "never"
     assert pol.resolve(tags=["personal", "personal/travel"]) == "always"
@@ -58,13 +97,13 @@ def test_exception_after_general_rule_wins(tmp_path):
 
 def test_order_is_decisive(tmp_path):
     reversed_ = _table("| always | | personal/travel | |", "| never | | personal | |")
-    pol = load_relevance_policy(_wiki(tmp_path, reversed_))
+    pol = load_relevance_policy(_seeded(tmp_path, reversed_))
     assert pol.resolve(tags=["personal/travel"]) == "never"
 
 
 def test_type_and_subject_keys_all_must_match(tmp_path):
     pol = load_relevance_policy(
-        _wiki(
+        _seeded(
             tmp_path,
             _table(
                 "| never | preference | food | |",
@@ -90,46 +129,48 @@ def test_type_and_subject_keys_all_must_match(tmp_path):
 )
 def test_validation_errors_name_the_rule(tmp_path, row, needle):
     with pytest.raises(RelevancePolicyError) as exc:
-        load_relevance_policy(_wiki(tmp_path, _table(row)))
+        load_relevance_policy(_seeded(tmp_path, _table(row)))
     assert needle in str(exc.value)
 
 
 def test_all_bad_rules_are_reported(tmp_path):
     text = _table("| never | | food | |", "| never | | nope | |", "| always | x | | |")
     with pytest.raises(RelevancePolicyError) as exc:
-        load_relevance_policy(_wiki(tmp_path, text))
+        load_relevance_policy(_seeded(tmp_path, text))
     msg = str(exc.value)
     assert "rule 2" in msg and "rule 3" in msg and "rule 1" not in msg
 
 
 def test_wrong_header_is_an_error(tmp_path):
     with pytest.raises(RelevancePolicyError, match="header"):
-        load_relevance_policy(_wiki(tmp_path, "| A | B |\n|---|---|\n| x | y |\n"))
+        load_relevance_policy(_seeded(tmp_path, "| A | B |\n|---|---|\n| x | y |\n"))
 
 
 def test_missing_file_is_a_noop(tmp_path):
-    wiki = _wiki(tmp_path)
-    pol = load_relevance_policy(wiki)
+    _wiki(tmp_path)
+    pol = load_relevance_policy(_store(tmp_path))
     assert not pol.present and pol.rules == ()
     assert pol.resolve("person", ["personal"], "x") is None
-    assert policy_hash_token(wiki) is None
+    assert policy_hash_token(_store(tmp_path)) is None
     assert "relevance_policy" not in _render_run_summary(
-        [("entity", 1.0, {})], relevance_policy_hash=policy_hash_token(wiki)
+        [("entity", 1.0, {})], relevance_policy_hash=policy_hash_token(_store(tmp_path))
     )
     # no wiki/_schema dir at all
-    assert not load_relevance_policy(tmp_path / "nowhere").present
+    assert not load_relevance_policy(_store(tmp_path)).present
+    # no such directory at all (outside the store's root: a detached store over it)
+    assert not load_relevance_policy(tmp_path.parent / f"{tmp_path.name}-nowhere").present
 
 
 def test_vocabulary_falls_back_when_schema_files_absent(tmp_path):
     wiki = tmp_path / "wiki"
     (wiki / "_schema").mkdir(parents=True)
     (wiki / "_schema" / POLICY_FILENAME).write_text(_table("| never | person | active | |"))
-    assert load_relevance_policy(wiki).resolve("person", ["active"]) == "never"
+    assert load_relevance_policy(_store(tmp_path)).resolve("person", ["active"]) == "never"
 
 
 def test_run_summary_reports_hash_next_to_schema_fragments(tmp_path):
     wiki = _wiki(tmp_path, EXAMPLE)
-    token = policy_hash_token(wiki)
+    token = policy_hash_token(_store(tmp_path))
     assert token and len(token) == 8
     line = _render_run_summary(
         [("entity", 1.0, {})],
@@ -139,20 +180,21 @@ def test_run_summary_reports_hash_next_to_schema_fragments(tmp_path):
     assert f"schema_fragments=observation-filter:default relevance_policy={token}" in line
     # comment/whitespace edits do not change the hash; a rule change does
     (wiki / "_schema" / POLICY_FILENAME).write_text("note\n" + EXAMPLE + "\nmore prose\n")
-    assert policy_hash_token(wiki) == token
+    assert policy_hash_token(_store(tmp_path)) == token
     (wiki / "_schema" / POLICY_FILENAME).write_text(_table("| never | | personal | |"))
-    assert policy_hash_token(wiki) != token
+    assert policy_hash_token(_store(tmp_path)) != token
 
 
 def test_invalid_file_hash_token_does_not_raise(tmp_path):
-    assert policy_hash_token(_wiki(tmp_path, _table("| never | | nope | |"))) == "invalid"
+    assert policy_hash_token(_seeded(tmp_path, _table("| never | | nope | |"))) == "invalid"
 
 
 def test_read_back_text_lists_rules_in_order(tmp_path):
-    out = render_policy(load_relevance_policy(_wiki(tmp_path, EXAMPLE)))
+    out = render_policy(load_relevance_policy(_seeded(tmp_path, EXAMPLE)))
     assert out.index("1. never tag=personal") < out.index("2. always tag=personal/travel")
     assert "last match wins" in out
-    assert "No relevance policy" in render_policy(load_relevance_policy(tmp_path / "x"))
+    with _store_over(tmp_path / "x") as empty:
+        assert "No relevance policy" in render_policy(load_relevance_policy(empty))
 
 
 def test_cli_read_back(tmp_path, capsys):
@@ -181,15 +223,13 @@ def test_mcp_tool_read_back(tmp_path):
     from athenaeum.mcp_server import create_server
 
     wiki = _wiki(tmp_path, EXAMPLE)
-    raw = tmp_path / "raw"
-    raw.mkdir()
-    server = create_server(raw_root=raw, wiki_root=wiki)
+    server = create_server(_store(tmp_path))
     import asyncio
 
     tool = asyncio.run(server.get_tool("relevance_policy"))
     result = tool.fn()
     assert [r["verdict"] for r in result["rules"]] == ["never", "always"]
-    assert result["hash"] == policy_hash_token(wiki)
+    assert result["hash"] == policy_hash_token(_store(tmp_path))
     assert tool.annotations is not None
     (wiki / "_schema" / POLICY_FILENAME).write_text(_table("| never | | nope | |"))
     assert "rule 1" in tool.fn()["error"]

@@ -65,7 +65,7 @@ def _server(kb: Path, **kw):
     pytest.importorskip("fastmcp")
     from athenaeum.mcp_server import create_server
 
-    return create_server(raw_root=kb / "raw", wiki_root=kb / "wiki", **kw)
+    return create_server(_store(kb), **kw)
 
 
 def _call(server, name: str, **kwargs):
@@ -79,13 +79,29 @@ def _policy_file(kb: Path) -> Path:
     return kb / "wiki" / "_schema" / POLICY_FILENAME
 
 
+#: One store per test, over ``tmp_path`` (athenaeum#3919): the helpers below are keyed by
+#: ``tmp_path``, so the autouse fixture registers the ``store`` fixture against it.
+_STORES: dict[Path, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bind_store(store, tmp_path: Path):
+    _STORES[tmp_path] = store
+    yield
+    _STORES.pop(tmp_path, None)
+
+
+def _store(tmp_path: Path):
+    return _STORES[tmp_path]
+
+
 class TestLocalEdit:
     def test_tool_changes_policy_file_not_corpus(self, kb: Path) -> None:
         server = _server(kb)  # default transport: stdio
         out = _call(server, "set_capture_rule", verdict="always", tag="personal/travel")
         assert out["ok"] and out["mode"] == "applied" and out["changed"] is True
         # S1 read-back sees it, through both the loader and the MCP read tool.
-        policy = load_relevance_policy(kb / "wiki")
+        policy = load_relevance_policy(_store(kb))
         assert policy.resolve(tags=["personal/travel"]) == "always"
         rb = _call(server, "relevance_policy")
         assert [r["verdict"] for r in rb["rules"]] == ["always"]
@@ -95,10 +111,10 @@ class TestLocalEdit:
 
     def test_appends_after_existing_rules_and_keeps_operator_text(self, kb: Path) -> None:
         _policy_file(kb).write_text(EXISTING)
-        apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+        apply_rule_edit(_store(kb), "always", tag="personal/travel", transport="stdio")
         text = _policy_file(kb).read_text()
         assert "Operator note kept verbatim." in text
-        policy = load_relevance_policy(kb / "wiki")
+        policy = load_relevance_policy(_store(kb))
         assert [(r.verdict, r.tag) for r in policy.rules] == [
             ("never", "personal"),
             ("always", "personal/travel"),
@@ -110,7 +126,7 @@ class TestLocalEdit:
     def test_subject_uid_parameter_scopes_the_rule(self, kb: Path) -> None:
         out = _call(_server(kb), "set_capture_rule", verdict="never", subject_uid="ada-example")
         assert out["ok"] and out["rule"]["subject"] == "ada-example"
-        policy = load_relevance_policy(kb / "wiki")
+        policy = load_relevance_policy(_store(kb))
         assert policy.resolve(subject="ada-example") == "never"
         assert policy.resolve(subject="someone-else") is None
 
@@ -125,19 +141,19 @@ class TestLocalEdit:
             out = _call(server, "set_capture_rule", **kwargs)
             assert out["ok"] is False and out["error_code"] == "invalid_rule"
         assert not _policy_file(kb).exists()
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store(kb)) == []
 
     def test_refuses_to_edit_an_already_invalid_file(self, kb: Path) -> None:
         _policy_file(kb).write_text(EXISTING.replace("personal", "bogus-tag"))
         with pytest.raises(RelevancePolicyError):
-            apply_rule_edit(kb / "wiki", "always", tag="personal", transport="stdio")
+            apply_rule_edit(_store(kb), "always", tag="personal", transport="stdio")
 
     def test_repeating_the_last_rule_is_a_noop(self, kb: Path) -> None:
-        apply_rule_edit(kb / "wiki", "always", tag="personal", transport="stdio")
-        again = apply_rule_edit(kb / "wiki", "always", tag="personal", transport="stdio")
+        apply_rule_edit(_store(kb), "always", tag="personal", transport="stdio")
+        again = apply_rule_edit(_store(kb), "always", tag="personal", transport="stdio")
         assert again.changed is False
-        assert len(load_relevance_policy(kb / "wiki").rules) == 1
-        assert len(read_audit(kb / "wiki")) == 1
+        assert len(load_relevance_policy(_store(kb)).rules) == 1
+        assert len(read_audit(_store(kb))) == 1
 
     def test_restricted_caller_is_forbidden(self, kb: Path) -> None:
         server = _server(kb, caller_audience={"team"})
@@ -149,9 +165,9 @@ class TestLocalEdit:
 class TestAudit:
     def test_direct_edit_appends_audit_record(self, kb: Path) -> None:
         _policy_file(kb).write_text(EXISTING)
-        before = load_relevance_policy(kb / "wiki").canonical_hash()[:8]
+        before = load_relevance_policy(_store(kb)).canonical_hash()[:8]
         _call(_server(kb), "set_capture_rule", verdict="always", tag="personal/travel")
-        (rec,) = read_audit(kb / "wiki")
+        (rec,) = read_audit(_store(kb))
         assert rec["transport"] == "stdio"
         assert rec["at"]
         assert rec["rule"] == {
@@ -167,12 +183,12 @@ class TestAudit:
             ["never", None, "personal", None, None],
             ["always", None, "personal/travel", None, None],
         ]
-        assert rec["after"]["hash"] == load_relevance_policy(kb / "wiki").canonical_hash()[:8]
+        assert rec["after"]["hash"] == load_relevance_policy(_store(kb)).canonical_hash()[:8]
         assert rec["proposal_id"] is None
 
     def test_audit_is_jsonl_one_line_per_edit(self, kb: Path) -> None:
-        apply_rule_edit(kb / "wiki", "never", tag="personal", transport="stdio")
-        apply_rule_edit(kb / "wiki", "always", type_="preference", transport="stdio")
+        apply_rule_edit(_store(kb), "never", tag="personal", transport="stdio")
+        apply_rule_edit(_store(kb), "always", type_="preference", transport="stdio")
         lines = (kb / "wiki" / "_relevance_policy_audit.jsonl").read_text().splitlines()
         assert [json.loads(x)["rule"]["verdict"] for x in lines] == ["never", "always"]
 
@@ -189,20 +205,20 @@ class TestRemoteProposal:
         )
         assert out["ok"] and out["mode"] == "proposed" and out["proposal_id"]
         assert not _policy_file(kb).exists()
-        assert read_audit(kb / "wiki") == []
-        (pending,) = list_pending_proposals(kb / "wiki")
+        assert read_audit(_store(kb)) == []
+        (pending,) = list_pending_proposals(_store(kb))
         assert pending["id"] == out["proposal_id"]
 
     def test_duplicate_pending_proposal_is_not_refiled(self, kb: Path) -> None:
-        a, created_a = file_rule_edit_proposal(kb / "wiki", "always", tag="personal")
-        b, created_b = file_rule_edit_proposal(kb / "wiki", "always", tag="personal")
+        a, created_a = file_rule_edit_proposal(_store(kb), "always", tag="personal")
+        b, created_b = file_rule_edit_proposal(_store(kb), "always", tag="personal")
         assert created_a and not created_b and a["id"] == b["id"]
-        assert len(list_pending_proposals(kb / "wiki")) == 1
+        assert len(list_pending_proposals(_store(kb))) == 1
 
     def test_noop_rule_files_no_proposal(self, kb: Path) -> None:
         # Seer review on PR athenaeum#2675: a rule identical to the policy's
         # current last rule changes nothing, so no approval is queued for it.
-        apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+        apply_rule_edit(_store(kb), "always", tag="personal/travel", transport="stdio")
         out = _call(
             _server(kb, transport="http"),
             "set_capture_rule",
@@ -210,19 +226,19 @@ class TestRemoteProposal:
             tag="personal/travel",
         )
         assert out["ok"] is True and out["mode"] == "unchanged"
-        assert list_pending_proposals(kb / "wiki") == []
+        assert list_pending_proposals(_store(kb)) == []
 
     def test_invalid_proposal_is_never_queued(self, kb: Path) -> None:
         out = _call(
             _server(kb, transport="http"), "set_capture_rule", verdict="always", tag="nope"
         )
         assert out["ok"] is False and out["error_code"] == "invalid_rule"
-        assert list_pending_proposals(kb / "wiki") == []
+        assert list_pending_proposals(_store(kb)) == []
 
     def test_proposal_appears_in_decision_queue_framed_and_answerable(self, kb: Path) -> None:
         _call(_server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal")
         items = [
-            d for d in list_pending_decisions(kb / "wiki") if d["type"] == "relevance-policy-edit"
+            d for d in list_pending_decisions(_store(kb)) if d["type"] == "relevance-policy-edit"
         ]
         assert len(items) == 1
         item = items[0]
@@ -231,17 +247,17 @@ class TestRemoteProposal:
         assert framed["answerable"] is True
         assert framed["reversibility"] == "reversible"
         # Owner-only: a restricted caller never sees it.
-        restricted = list_pending_decisions(kb / "wiki", caller_audience={"team"})
+        restricted = list_pending_decisions(_store(kb), caller_audience={"team"})
         assert all(d["type"] != "relevance-policy-edit" for d in restricted)
 
     def _answer(self, kb: Path, proposal_id: str, verdict: str) -> None:
         write_decision_answer(
-            kb / "raw",
+            _store(kb),
             decision_id=proposal_id,
             decision_type="relevance-policy-edit",
-            shown_fingerprint=_shown(kb / "wiki", "relevance-policy-edit", proposal_id),
+            shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", proposal_id),
             verdict=verdict,
-            wiki_root=kb / "wiki",
+            wiki_store=_store(kb),
         )
 
     def test_approval_applies_the_edit_with_audit(self, kb: Path) -> None:
@@ -252,14 +268,14 @@ class TestRemoteProposal:
             tag="personal/travel",
         )
         self._answer(kb, out["proposal_id"], "approve")
-        report = apply_decision_answers(kb / "wiki", kb / "raw")
+        report = apply_decision_answers(_store(kb), _store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
-        assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
-        (rec,) = read_audit(kb / "wiki")
+        assert load_relevance_policy(_store(kb)).resolve(tags=["personal/travel"]) == "always"
+        (rec,) = read_audit(_store(kb))
         assert rec["transport"] == "http" and rec["proposal_id"] == out["proposal_id"]
-        assert list_pending_proposals(kb / "wiki") == []
+        assert list_pending_proposals(_store(kb)) == []
         assert all(
-            d["type"] != "relevance-policy-edit" for d in list_pending_decisions(kb / "wiki")
+            d["type"] != "relevance-policy-edit" for d in list_pending_decisions(_store(kb))
         )
 
     def test_rejection_leaves_policy_unchanged(self, kb: Path) -> None:
@@ -267,11 +283,11 @@ class TestRemoteProposal:
             _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
         )
         self._answer(kb, out["proposal_id"], "reject")
-        report = apply_decision_answers(kb / "wiki", kb / "raw")
+        report = apply_decision_answers(_store(kb), _store(kb))
         assert [o.applied for o in report.outcomes] == [True]
         assert not _policy_file(kb).exists()
-        assert read_audit(kb / "wiki") == []
-        assert list_pending_proposals(kb / "wiki") == []
+        assert read_audit(_store(kb)) == []
+        assert list_pending_proposals(_store(kb)) == []
 
     def test_approval_refused_when_vocabulary_no_longer_allows_rule(self, kb: Path) -> None:
         out = _call(
@@ -279,7 +295,7 @@ class TestRemoteProposal:
         )
         (kb / "wiki" / "_schema" / "tags.md").write_text("| Tag | U |\n|---|---|\n| active | x |\n")
         self._answer(kb, out["proposal_id"], "approve")
-        report = apply_decision_answers(kb / "wiki", kb / "raw")
+        report = apply_decision_answers(_store(kb), _store(kb))
         assert [o.applied for o in report.outcomes] == [False]
         assert report.outcomes[0].error_code == "invalid_rule"
         assert not _policy_file(kb).exists()
@@ -312,15 +328,15 @@ class TestRouteRule:
             ln for ln in before_lines if not ln.startswith(("| Verdict", "|---"))
         ]
         assert lines[-1] == f"| route |  | hr |  | {STORE} |"
-        policy = load_relevance_policy(kb / "wiki")
+        policy = load_relevance_policy(_store(kb))
         assert policy.match_route(tags=["hr"]).store == STORE
         assert policy.resolve(tags=["personal"]) == "never"
-        (rec,) = read_audit(kb / "wiki")
+        (rec,) = read_audit(_store(kb))
         assert rec["rule"]["store"] == STORE
         assert rec["after"]["rules"][-1] == ["route", None, "hr", None, STORE]
         again = _call(server, "set_capture_rule", **args)
         assert again["ok"] and again["changed"] is False
-        assert len(read_audit(kb / "wiki")) == 1
+        assert len(read_audit(_store(kb))) == 1
 
     def test_stdio_creates_a_five_column_table_when_there_is_no_file(self, kb: Path) -> None:
         _call(_server(kb), "set_capture_rule", verdict="route", tag="hr", store="personal")
@@ -341,25 +357,25 @@ class TestRouteRule:
         )
         assert out["ok"] and out["mode"] == "proposed" and out["rule"]["store"] == STORE
         assert _policy_file(kb).read_text() == original
-        (pending,) = list_pending_proposals(kb / "wiki")
+        (pending,) = list_pending_proposals(_store(kb))
         assert pending["rule"]["store"] == STORE
         assert pending["rule_key"] == ["route", None, "hr", None, STORE]
         (item,) = [
-            d for d in list_pending_decisions(kb / "wiki") if d["type"] == "relevance-policy-edit"
+            d for d in list_pending_decisions(_store(kb)) if d["type"] == "relevance-policy-edit"
         ]
         assert f"route to store {STORE}" in item["summary"]
         write_decision_answer(
-            kb / "raw",
+            _store(kb),
             decision_id=out["proposal_id"],
             decision_type="relevance-policy-edit",
-            shown_fingerprint=_shown(kb / "wiki", "relevance-policy-edit", out["proposal_id"]),
+            shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", out["proposal_id"]),
             verdict="approve",
-            wiki_root=kb / "wiki",
+            wiki_store=_store(kb),
         )
-        report = apply_decision_answers(kb / "wiki", kb / "raw")
+        report = apply_decision_answers(_store(kb), _store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
-        assert load_relevance_policy(kb / "wiki").match_route(tags=["hr"]).store == STORE
-        (rec,) = read_audit(kb / "wiki")
+        assert load_relevance_policy(_store(kb)).match_route(tags=["hr"]).store == STORE
+        (rec,) = read_audit(_store(kb))
         assert rec["rule"]["store"] == STORE and rec["proposal_id"] == out["proposal_id"]
 
     def test_bad_input_is_rejected_without_writing(self, kb: Path) -> None:
@@ -373,12 +389,12 @@ class TestRouteRule:
             out = _call(server, "set_capture_rule", **kwargs)
             assert out["ok"] is False and out["error_code"] == "invalid_rule", kwargs
         assert _policy_file(kb).read_text() == EXISTING
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store(kb)) == []
         http = _call(
             _server(kb, transport="http"), "set_capture_rule", verdict="route", tag="hr"
         )
         assert http["error_code"] == "invalid_rule"
-        assert list_pending_proposals(kb / "wiki") == []
+        assert list_pending_proposals(_store(kb)) == []
 
 
 class TestRouteRuleOverStrayCells:
@@ -391,13 +407,13 @@ class TestRouteRuleOverStrayCells:
 
     def test_widening_is_refused_clearly_and_nothing_is_written(self, kb: Path) -> None:
         _policy_file(kb).write_text(self.STRAY)
-        assert load_relevance_policy(kb / "wiki").resolve(tags=["personal"]) == "never"
+        assert load_relevance_policy(_store(kb)).resolve(tags=["personal"]) == "never"
         out = _call(_server(kb), "set_capture_rule", verdict="route", tag="hr", store=STORE)
         assert out["ok"] is False and out["error_code"] == "invalid_rule"
         assert "line 3" in out["message"] and "old note" in out["message"]
         assert "must leave Store blank" not in out["message"]
         assert _policy_file(kb).read_text() == self.STRAY
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store(kb)) == []
 
     def test_a_non_route_edit_over_stray_cells_is_unaffected(self, kb: Path) -> None:
         _policy_file(kb).write_text(self.STRAY)
@@ -424,16 +440,16 @@ class TestEditConflicts:
 
         monkeypatch.setattr(_Files, "put", racing_put)
 
-        result = apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+        result = apply_rule_edit(_store(kb), "always", tag="personal/travel", transport="stdio")
 
         assert result.changed is True
-        policy = load_relevance_policy(kb / "wiki")
+        policy = load_relevance_policy(_store(kb))
         assert [(r.verdict, r.tag) for r in policy.rules] == [
             ("never", "personal"),
             ("never", "hr"),
             ("always", "personal/travel"),
         ]
-        assert [a["kind"] for a in read_audit(kb / "wiki")] == ["edit"]
+        assert [a["kind"] for a in read_audit(_store(kb))] == ["edit"]
 
     def test_a_policy_that_never_settles_raises_and_audits_nothing(
         self, kb: Path, monkeypatch: pytest.MonkeyPatch
@@ -450,11 +466,11 @@ class TestEditConflicts:
         monkeypatch.setattr(_Files, "put", racing_put)
 
         with pytest.raises(ConflictError):
-            apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+            apply_rule_edit(_store(kb), "always", tag="personal/travel", transport="stdio")
 
         assert len(attempts) == 5
         assert "personal/travel" not in _policy_file(kb).read_text()
-        assert read_audit(kb / "wiki") == []
+        assert read_audit(_store(kb)) == []
 
 
 class TestSurfaceRootAsTheWikiSide:
