@@ -203,6 +203,42 @@ def _write_contact_record(
     return path
 
 
+#: Facades the tests of this file opened over their knowledge roots (athenaeum#3919):
+#: closed after each test, under the ``cli`` caller a store's writes need.
+_OPENED: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _cli_caller():
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        yield
+        while _OPENED:
+            close = getattr(_OPENED.pop(), "close", None)
+            if callable(close):
+                close()
+
+
+def _store_over(root: Path, config: dict[str, Any] | None = None) -> Any:
+    """An open store over the knowledge root *root*, with *config*'s storage mapping."""
+    from athenaeum import storage
+
+    base = dict((config or {}).get("storage") or {})
+    facade = storage.open_facade({"storage": {**base, "history": "none"}}, root, create=True)
+    _OPENED.append(facade)
+    return facade
+
+
+def _wiki_store(context: pii_attribution.AttributionContext) -> Any:
+    """The store ``_context`` opened over *context*'s knowledge root."""
+    from athenaeum import storage
+
+    assert context.wiki_root is not None
+    return storage.facade_for(context.wiki_root.parent)
+
+
 def _context(
     tmp_path: Path, *, pages: bool = True
 ) -> pii_attribution.AttributionContext:
@@ -212,7 +248,9 @@ def _context(
     if pages:
         _write_page(wiki, uid=_TARGET_UID, name=_TARGET_NAME)
         _write_page(wiki, uid=_HOLDER_UID, name=_HOLDER_NAME, aliases=["H. Person"])
-    return pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+    return pii_attribution.build_attribution_context(
+        _store_over(knowledge, EXCLUDED_CONFIG), EXCLUDED_CONFIG
+    )
 
 
 def _suspect_verdict(
@@ -1198,7 +1236,9 @@ class TestHumanQueueTriggers:
         # owner fires D2 and D4 and answers `suspect`.
         _write_contact_record(contacts, "holder.md", uid=_HOLDER_UID, emails=[_VALUE])
         _write_contact_record(contacts, "third.md", uid="uid-third", emails=[_VALUE])
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            _store_over(knowledge, EXCLUDED_CONFIG), EXCLUDED_CONFIG
+        )
         verdict = _suspect_verdict(context)
         outcome = _escalate(
             context,
@@ -2938,11 +2978,12 @@ class TestAutoModePreflight:
         # context this "run" builds.
         idx = pii.ExcludedRecordIndex(contacts_root)
         with caplog.at_level(logging.WARNING, logger="athenaeum.pii_attribution"):
+            store = _store_over(knowledge, config)
             context1 = pii_attribution.build_attribution_context(
-                knowledge, config, excluded_index=idx, contacts_root=contacts_root
+                store, config, excluded_index=idx, contacts_root=contacts_root
             )
             context2 = pii_attribution.build_attribution_context(
-                knowledge, config, excluded_index=idx, contacts_root=contacts_root
+                store, config, excluded_index=idx, contacts_root=contacts_root
             )
 
         assert context1.enforced_classes == context2.enforced_classes == frozenset()
@@ -3011,7 +3052,9 @@ class TestLibrarianShadowPhase:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
         _write_page(knowledge / "wiki", uid=_TARGET_UID, name=_TARGET_NAME)
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            _store_over(knowledge, EXCLUDED_CONFIG), EXCLUDED_CONFIG
+        )
         record = _write_contact_record(
             context.contacts_root, "target.md", uid=_TARGET_UID, emails=["old@example.com"]
         )
@@ -3074,7 +3117,9 @@ class TestLibrarianShadowPhase:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
         _write_page(knowledge / "wiki", uid=_TARGET_UID, name=_TARGET_NAME)
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            _store_over(knowledge, EXCLUDED_CONFIG), EXCLUDED_CONFIG
+        )
         record = _write_contact_record(
             context.contacts_root, "target.md", uid=_TARGET_UID, emails=["old@example.com"]
         )
@@ -3254,7 +3299,7 @@ class TestAttributionCalibrationAuditSampling:
         assert outcome.placement is not None
         assert outcome.placement.outcome == pii.PLACEMENT_FILED
 
-        ledger = read_calibration_ledger(context.wiki_root)
+        ledger = read_calibration_ledger(_wiki_store(context))
         audits = [r for r in ledger if r.get("kind") == "audit"]
         assert len(audits) == 1
         rec = audits[0]
@@ -3284,7 +3329,7 @@ class TestAttributionCalibrationAuditSampling:
         )
         assert outcome.placement is not None
         assert outcome.placement.outcome == pii.PLACEMENT_PROPOSED
-        assert read_calibration_ledger(context.wiki_root) == []
+        assert read_calibration_ledger(_wiki_store(context)) == []
 
     def test_unwatched_verdict_same_entity_is_never_sampled(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3299,7 +3344,7 @@ class TestAttributionCalibrationAuditSampling:
             config=_FULL_SAMPLE_ATTRIBUTION_CONFIG,
             propose_merge=lambda **_kw: None,
         )
-        assert read_calibration_ledger(context.wiki_root) == []
+        assert read_calibration_ledger(_wiki_store(context)) == []
 
     def test_sampled_item_surfaces_in_decisions_with_masked_values_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3322,7 +3367,7 @@ class TestAttributionCalibrationAuditSampling:
         assert _VALUE not in ledger_text
         assert pii.mask_contact_address(_VALUE) in ledger_text
 
-        decisions = list_pending_decisions(context.wiki_root)
+        decisions = list_pending_decisions(_wiki_store(context))
         audits = [d for d in decisions if d["type"] == "audit"]
         assert len(audits) == 1
         audit = audits[0]
@@ -3366,7 +3411,7 @@ class TestAttributionAuditReview:
     def _audit_id_for(self, context: pii_attribution.AttributionContext, suspect_id: str) -> str:
         rec = next(
             r
-            for r in read_calibration_ledger(context.wiki_root)
+            for r in read_calibration_ledger(_wiki_store(context))
             if r.get("kind") == "audit" and r.get("proposal_id") == suspect_id
         )
         return rec["id"]
@@ -3437,7 +3482,7 @@ class TestAttributionAuditReview:
             human_verdict="alias",
             alias_relation="role-inbox",
         )
-        summary = calibration_summary(context.wiki_root)
+        summary = calibration_summary(_wiki_store(context))
         bucket = summary[ATTRIBUTION_TIER_NAME]["by_class"][
             pii_attribution.QUESTION_CLASS_HELD_ELSEWHERE
         ]
@@ -3459,7 +3504,7 @@ class TestAttributionAuditReview:
 
         context = _context(tmp_path)
         rec = sample_tier_decision(
-            context.wiki_root,
+            _wiki_store(context),
             tier="T1",
             verdict="reject",
             proposal_id="p1",
@@ -3509,7 +3554,7 @@ class TestAttributionAuditReview:
         # The calibration signal IS a fact on disk, despite the failed re-file.
         review = next(
             r
-            for r in read_calibration_ledger(context.wiki_root)
+            for r in read_calibration_ledger(_wiki_store(context))
             if r.get("kind") == "review" and r.get("id") == audit_id
         )
         assert review["overturned"] is True
@@ -3530,7 +3575,7 @@ class TestAttributionAuditReview:
         assert len(
             [
                 r
-                for r in read_calibration_ledger(context.wiki_root)
+                for r in read_calibration_ledger(_wiki_store(context))
                 if r.get("kind") == "review" and r.get("id") == audit_id
             ]
         ) == 1
@@ -3561,7 +3606,7 @@ class TestAttributionAuditReview:
 
         review = next(
             r
-            for r in read_calibration_ledger(context.wiki_root)
+            for r in read_calibration_ledger(_wiki_store(context))
             if r.get("kind") == "review" and r.get("id") == audit_id
         )
         assert review["overturned"] is True
