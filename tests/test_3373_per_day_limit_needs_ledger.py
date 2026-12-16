@@ -148,11 +148,12 @@ class TestDoctor:
         _write(tmp_path, {"max_usd_per_day": 5, "ledger_enabled": False})
         results = doctor.run_checks(
             facade_for(tmp_path, {}),
-            # A cache may not sit inside a store location, so it is beside the root.
+            # Machine-local folders (the cache, the home holding the scheduler's timer
+            # files) may not sit inside a store location, so they are beside the root.
             cache_dir=tmp_path_factory.mktemp("doctor-cache"),
-            claude_config_dir=tmp_path / "claude",
+            claude_config_dir=tmp_path_factory.mktemp("doctor-claude"),
             fetch=lambda: None,
-            home=tmp_path / "home",
+            home=tmp_path_factory.mktemp("doctor-home"),
         )
         by_name = {r.name: r for r in results}
         assert by_name["spend_limits"].status == "fail"
