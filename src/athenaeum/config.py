@@ -7423,12 +7423,14 @@ def resolve_storage_routes(config: dict[str, Any] | None) -> Any:
     type's rule for that field.** The order for field ``F`` of page type ``T`` is the
     ``(T, F)`` rule, the rule for ``F`` on every page type, the rule for the whole of
     ``T``, then the value stays on the page. With the contact class mapped in
-    ``storage.mapping``, the contact writers' fields are placed at that location for
-    every page type by a default rule, as they have been; the field list is in
-    ``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. This release compiles and
-    validates the table and its order (``athenaeum doctor`` reports a conflict); the
-    writers and readers adopt it in a follow-up change, so an all-types field rule is
-    checked for conflicts but not yet acted on.
+    ``storage.mapping``, the values the engine writes for the contact fields are placed
+    at that location for every page type, and for a uid with no page, by a default
+    rule, as they have been; a value already on a page stays there unless a rule names
+    it, so a company page's own ``emails`` are not moved. The field list is in
+    ``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
+    conflict. Readers follow the table: a rule for a field on every page type moves
+    that field's value on every page, and ``athenaeum.storage.field_destination``,
+    ``record_destination`` and ``value_class_destination`` answer where a write goes.
 
     **A class with no rule is refused.** With ``sensitivity.routing.enabled`` on,
     every sensitivity class that has a recogniser and is not switched ``off``
@@ -7633,18 +7635,37 @@ DEFAULT_CONTACT_RULE_FIELDS: tuple[str, ...] = (
 #: The page-type key of a rule that covers every page type (and a uid with no page).
 ALL_PAGE_TYPES = "*"
 
+#: The scope of a rule that places the values the engine writes for an owner, and
+#: does not move a value already on a page: the page keeps it unless a rule names the
+#: field of that page type (or every page type, written by the user). The default
+#: contact rule has this scope, so a company page's own ``emails`` stay on the page
+#: while a contact value written for the same company is placed (athenaeum#3526).
+SCOPE_WRITTEN = "written"
+
+#: The scope of a rule that places a field wherever it is found, on a page or written.
+SCOPE_ANY = "any"
+
+#: The read mapping the removed ``storage.excluded_read_mapping`` shipped with: a
+#: ``person`` page's record was held under the ``pii`` class. Kept only to translate a
+#: configuration that still sets the removed keys, and by
+#: :mod:`athenaeum.vault_declaration`, which prints rules for a configuration that
+#: never named it. Re-exported by :mod:`athenaeum.storage`.
+PREVIOUS_READ_MAPPING: dict[str, str] = {"person": "pii"}
+
 
 def default_field_rules(
     config: dict[str, Any] | None,
-) -> tuple[tuple[tuple[str, ...], str, str], ...]:
-    """The default all-types field rules: ``(fields, location, setting)`` each (athenaeum#3526).
+) -> tuple[tuple[tuple[str, ...], str, str, str], ...]:
+    """The default all-types field rules: ``(fields, location, setting, scope)`` (athenaeum#3526).
 
     Today's contact handling kept as an explicit rule: with the contact class
     (:data:`CONTACT_DETAILS_CLASS`) mapped in ``storage.mapping``, the contact
     writers put the contact fields of every page type, and of a uid with no page,
     at that location. This returns that as a rule for the placement table, so the
-    table says what the writers do. Empty when the class is not mapped (the
-    values stay where they are written). *setting* names the key it comes from.
+    table says what the writers do. Its scope is :data:`SCOPE_WRITTEN`: a value
+    already in a page's frontmatter stays on the page, as it does today. Empty when
+    the class is not mapped (the values stay where they are written). *setting*
+    names the key it comes from.
     """
     location = resolve_storage_mapping(config).get(CONTACT_DETAILS_CLASS)
     if location is None:
@@ -7654,8 +7675,29 @@ def default_field_rules(
             DEFAULT_CONTACT_RULE_FIELDS,
             location,
             f"storage.mapping.{CONTACT_DETAILS_CLASS}",
+            SCOPE_WRITTEN,
         ),
     )
+
+
+def class_shorthand_rules(
+    config: dict[str, Any] | None,
+) -> tuple[tuple[str, str, str], ...]:
+    """The settings that are shorthands for a class-of-value route: ``(class, location, setting)``.
+
+    ``access.contact_details: {protect: <location>}`` is the route
+    ``{sensitivity_class: pii, to: <location>}`` under another name; it is compiled
+    here so the storage layer holds no setting of its own for it (athenaeum#3526).
+    ``readable`` and no choice at all yield nothing.
+
+    Raises:
+        ValueError: ``access.contact_details`` is malformed (see
+            :func:`resolve_contact_details`).
+    """
+    choice = resolve_contact_details(config)
+    if choice is not None and choice[0] == "protect" and choice[1] is not None:
+        return ((CONTACT_DETAILS_CLASS, choice[1], CONTACT_DETAILS_PROTECT_RULE),)
+    return ()
 
 
 def resolve_contact_details(config: dict[str, Any] | None) -> tuple[str, str | None] | None:

@@ -6535,12 +6535,14 @@ location from two settings is fine, except a page type named in both
 type's rule for that field.** The order for field ``F`` of page type ``T`` is the
 ``(T, F)`` rule, the rule for ``F`` on every page type, the rule for the whole of
 ``T``, then the value stays on the page. With the contact class mapped in
-``storage.mapping``, the contact writers' fields are placed at that location for
-every page type by a default rule, as they have been; the field list is in
-``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. This release compiles and
-validates the table and its order (``athenaeum doctor`` reports a conflict); the
-writers and readers adopt it in a follow-up change, so an all-types field rule is
-checked for conflicts but not yet acted on.
+``storage.mapping``, the values the engine writes for the contact fields are placed
+at that location for every page type, and for a uid with no page, by a default
+rule, as they have been; a value already on a page stays there unless a rule names
+it, so a company page's own ``emails`` are not moved. The field list is in
+``athenaeum.config.DEFAULT_CONTACT_RULE_FIELDS``. ``athenaeum doctor`` reports a
+conflict. Readers follow the table: a rule for a field on every page type moves
+that field's value on every page, and ``athenaeum.storage.field_destination``,
+``record_destination`` and ``value_class_destination`` answer where a write goes.
 
 **A class with no rule is refused.** With ``sensitivity.routing.enabled`` on,
 every sensitivity class that has a recogniser and is not switched ``off``
