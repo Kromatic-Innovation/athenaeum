@@ -21,6 +21,7 @@ All Anthropic traffic is faked; no live API, no network.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import logging
@@ -38,7 +39,7 @@ import httpx
 import pytest
 
 import athenaeum.models as models_mod
-from athenaeum import batch_state, spend
+from athenaeum import batch_state, spend, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.batch import (
     BATCH_MAX_REQUESTS,
@@ -66,6 +67,7 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
+from athenaeum.request_context import RequestContext
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier1_programmatic_match
@@ -305,6 +307,46 @@ def _scripted_responder(params: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Stores over the seeded roots (athenaeum#3919)
+# ---------------------------------------------------------------------------
+
+_STORE_CONFIG: dict[str, Any] = {"storage": {"history": "none"}}
+
+
+@pytest.fixture(autouse=True)
+def _open_stores() -> Any:
+    """Closes the stores a test opened with :func:`_store_over` and leaves its caller."""
+    with contextlib.ExitStack() as stack:
+        _STACKS.append((stack, {}))
+        try:
+            yield
+        finally:
+            _STACKS.pop()
+
+
+_STACKS: list[tuple[contextlib.ExitStack, dict[str, Any]]] = []
+
+
+def _store_over(root: Path) -> Any:
+    """The one files-backed store a test opens over a seeded *root* (``wiki/``, ``raw/``).
+
+    Opened inside ``acting_as(RequestContext.system("cli"))``, the caller the ``store``
+    fixture uses; both end with the test.
+    """
+    stack, opened = _STACKS[-1]
+    key = str(Path(root).resolve())
+    if key not in opened:
+        if not opened:
+            stack.enter_context(storage.acting_as(RequestContext.system("cli")))
+        facade = storage.open_facade(_STORE_CONFIG, root, create=True)
+        close = getattr(facade, "close", None)
+        if callable(close):
+            stack.callback(close)
+        opened[key] = facade
+    return opened[key]
+
+
 def _seed_root(
     tmp_path: Path,
     name: str,
@@ -530,9 +572,9 @@ class TestBatchModeCLI:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=False,
         )
         assert rc == 0
@@ -563,7 +605,7 @@ class TestProcessBatchRunPerKnobClientRouting:
             "Standalone fact about WidgetRoute gadget.\n",
         ]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
 
         classify_client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -572,7 +614,7 @@ class TestProcessBatchRunPerKnobClientRouting:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -608,7 +650,7 @@ class TestProcessBatchRunPerKnobClientRouting:
         BOTH batches off that ONE client, byte-identical to before."""
         contents = ["Standalone fact about WidgetSame gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
 
         client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -616,7 +658,7 @@ class TestProcessBatchRunPerKnobClientRouting:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -667,9 +709,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_sync / "raw",
-                wiki_root=root_sync / "wiki",
-                knowledge_root=root_sync,
+                raw_store=_store_over(root_sync),
+                wiki_store=_store_over(root_sync),
+                store=_store_over(root_sync),
                 now=frozen_now,
             )
             == 0
@@ -687,9 +729,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_batch / "raw",
-                wiki_root=root_batch / "wiki",
-                knowledge_root=root_batch,
+                raw_store=_store_over(root_batch),
+                wiki_store=_store_over(root_batch),
+                store=_store_over(root_batch),
                 batch_mode=True,
                 now=frozen_now,
             )
@@ -808,9 +850,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root / "raw",
-                wiki_root=wiki,
-                knowledge_root=root,
+                raw_store=_store_over(root),
+                wiki_store=_store_over(root),
+                store=_store_over(root),
                 batch_mode=True,
                 now=datetime(2026, 1, 1, tzinfo=timezone.utc),
             )
@@ -849,9 +891,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_sync / "raw",
-                wiki_root=root_sync / "wiki",
-                knowledge_root=root_sync,
+                raw_store=_store_over(root_sync),
+                wiki_store=_store_over(root_sync),
+                store=_store_over(root_sync),
                 now=frozen_now,
             )
             == 0
@@ -862,9 +904,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_batch / "raw",
-                wiki_root=root_batch / "wiki",
-                knowledge_root=root_batch,
+                raw_store=_store_over(root_batch),
+                wiki_store=_store_over(root_batch),
+                store=_store_over(root_batch),
                 batch_mode=True,
                 now=frozen_now,
             )
@@ -934,18 +976,18 @@ class TestBatchSyncEquivalence:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: sync_client)
         _patch_uids(monkeypatch)
         rc_sync = run(
-            raw_root=root_sync / "raw",
-            wiki_root=root_sync / "wiki",
-            knowledge_root=root_sync,
+            raw_store=_store_over(root_sync),
+            wiki_store=_store_over(root_sync),
+            store=_store_over(root_sync),
         )
 
         batch_client = _FakeClient(responder, allow_sync=False)
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: batch_client)
         _patch_uids(monkeypatch)
         rc_batch = run(
-            raw_root=root_batch / "raw",
-            wiki_root=root_batch / "wiki",
-            knowledge_root=root_batch,
+            raw_store=_store_over(root_batch),
+            wiki_store=_store_over(root_batch),
+            store=_store_over(root_batch),
             batch_mode=True,
         )
 
@@ -985,9 +1027,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_sync / "raw",
-                wiki_root=root_sync / "wiki",
-                knowledge_root=root_sync,
+                raw_store=_store_over(root_sync),
+                wiki_store=_store_over(root_sync),
+                store=_store_over(root_sync),
             )
             == 0
         )
@@ -997,9 +1039,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_batch / "raw",
-                wiki_root=root_batch / "wiki",
-                knowledge_root=root_batch,
+                raw_store=_store_over(root_batch),
+                wiki_store=_store_over(root_batch),
+                store=_store_over(root_batch),
                 batch_mode=True,
             )
             == 0
@@ -1052,9 +1094,9 @@ class TestBatchSyncEquivalence:
         _patch_uids(monkeypatch)
         assert (
             run(
-                raw_root=root_batch / "raw",
-                wiki_root=root_batch / "wiki",
-                knowledge_root=root_batch,
+                raw_store=_store_over(root_batch),
+                wiki_store=_store_over(root_batch),
+                store=_store_over(root_batch),
                 batch_mode=True,
             )
             == 0
@@ -1131,14 +1173,14 @@ class TestBatchResultPathScrub:
     ) -> None:
         contents = ["Standalone fact about WidgetLeaky gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_address_leaking_create_responder, allow_sync=False)
 
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -1178,9 +1220,9 @@ class TestBatchSelfResolvingGuard:
         _patch_uids(monkeypatch)
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
 
@@ -1213,9 +1255,9 @@ class TestBatchBudget:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=1,
             batch_mode=True,
         )
@@ -1251,9 +1293,9 @@ class TestBatchBudget:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=0,
             batch_mode=True,
         )
@@ -1277,9 +1319,9 @@ class TestBatchBudget:
 class TestPhase2BudgetGate:
     def _run(self, root: Path, cap: int) -> int:
         return run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=cap,
             batch_mode=True,
         )
@@ -1400,9 +1442,9 @@ class TestBatchSpendCeiling:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -1449,9 +1491,9 @@ class TestBatchSpendCeiling:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             batch_mode=True,
         )
@@ -1507,9 +1549,9 @@ class TestNonTransientBatchErrors:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1557,9 +1599,9 @@ class TestBatchFailures:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         # Failure accounting matches the sync path: failed files → exit 1.
@@ -1597,9 +1639,9 @@ class TestBatchFailures:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1630,9 +1672,9 @@ class TestSamePageMerges:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -1670,7 +1712,7 @@ class TestSamePageMerges:
             "Acme Corp update two.\n",
         ]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
@@ -1678,7 +1720,7 @@ class TestSamePageMerges:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -1705,7 +1747,7 @@ class TestSamePageMerges:
         merge in this mode must stay unattributed."""
         contents = ["Acme Corp update one.\n"]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
@@ -1713,7 +1755,7 @@ class TestSamePageMerges:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -1757,9 +1799,9 @@ class TestBatchDedupDivergence:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -1805,9 +1847,9 @@ class TestMidAssemblyFailure:
         monkeypatch.setattr(batch_mod, "tier3_merge_params", boom)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 1
@@ -1894,9 +1936,9 @@ class TestSectionScopedMergeBothTransports:
         monkeypatch.setattr(batch_mod, "tier3_merge_params", spy)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -2079,9 +2121,9 @@ class TestBatchDryRun:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             dry_run=True,
             batch_mode=True,
         )
@@ -2114,9 +2156,9 @@ class TestBatchTruncationRetry:
         _patch_uids(monkeypatch)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
         assert rc == 0
@@ -2316,7 +2358,7 @@ class TestProcessBatchRunDeadlineSpill:
     ) -> None:
         contents = ["Standalone fact about WidgetSpill gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -2325,7 +2367,7 @@ class TestProcessBatchRunDeadlineSpill:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2367,7 +2409,7 @@ class TestProcessBatchRunDeadlineSpill:
         """The tier-3 batch spills on its own: classify landed, write did not."""
         contents = ["Standalone fact about WidgetWrite gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -2379,7 +2421,7 @@ class TestProcessBatchRunDeadlineSpill:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2410,7 +2452,7 @@ class TestProcessBatchRunDeadlineSpill:
         """AC1: ``deadline=None`` records no handle and books no in-flight refs."""
         contents = ["Standalone fact about WidgetPlain gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -2419,7 +2461,7 @@ class TestProcessBatchRunDeadlineSpill:
         result = process_batch_run(
             raw_files,
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2464,9 +2506,9 @@ class TestLibrarianDeadlineThreading:
 
         stats: dict[str, Any] = {}
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -2574,13 +2616,13 @@ def _spill_a_classify_batch(
     cache_dir = tmp_path / f"{name}-cache"
     cache_dir.mkdir()
     client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
-    raw_files = discover_raw_files(root / "raw", reader=content_reader)
+    raw_files = discover_raw_files(_store_over(root), reader=content_reader)
     usage = TokenUsage()
 
     spilled = process_batch_run(
         raw_files,
         load_entity_index(root / "wiki", reader=content_reader),
-        root / "wiki",
+        _store_over(root),
         client,
         FALLBACK_TYPES,
         FALLBACK_TAGS,
@@ -2612,7 +2654,7 @@ def _collect(
     """Run one collect pass over *cache_dir*'s handles against *root*."""
     return collect_pending_batches(
         load_entity_index(root / "wiki", reader=content_reader),
-        root / "wiki",
+        _store_over(root),
         client,
         FALLBACK_TYPES,
         FALLBACK_TAGS,
@@ -2643,7 +2685,7 @@ class TestCollectPendingBatches:
 
         out = collect_pending_batches(
             index,
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2697,7 +2739,7 @@ class TestCollectPendingBatches:
         monkeypatch.setattr("athenaeum.batch.process_batch_run", _spy)
         collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2757,7 +2799,7 @@ class TestCollectPendingBatches:
         usage = TokenUsage()
         collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2793,13 +2835,13 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _scripted_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         usage = TokenUsage()
 
         spilled = process_batch_run(
             raw_files,
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2820,7 +2862,7 @@ class TestCollectPendingBatches:
         write_client.batches._never_end = False
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2856,14 +2898,14 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _scripted_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         usage = TokenUsage()
         page = root / "wiki" / "acme1234-acme-corp.md"
 
         process_batch_run(
             raw_files,
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2884,7 +2926,7 @@ class TestCollectPendingBatches:
         write_client.batches._never_end = False
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2945,14 +2987,14 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _citation_only_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
         usage = TokenUsage()
         page = root / "wiki" / "acme1234-acme-corp.md"
 
         process_batch_run(
             raw_files,
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -2968,7 +3010,7 @@ class TestCollectPendingBatches:
         write_client.batches._never_end = False
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3008,7 +3050,7 @@ class TestCollectPendingBatches:
 
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3043,7 +3085,7 @@ class TestCollectPendingBatches:
 
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3069,7 +3111,7 @@ class TestCollectPendingBatches:
 
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3104,7 +3146,7 @@ class TestCollectOrderingAndIndexFreshness:
         )
         collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3122,7 +3164,7 @@ class TestCollectOrderingAndIndexFreshness:
         # ...and a newly-claimed file naming it tier-1 matches, rather than
         # paying for a tier-2 classify to rediscover it.
         later = _seed_root(tmp_path, "o1-later", ["More on WidgetFresh gadget.\n"])
-        later_raw = discover_raw_files(later / "raw", reader=content_reader)[0]
+        later_raw = discover_raw_files(_store_over(later), reader=content_reader)[0]
         matched = tier1_programmatic_match(later_raw, fresh_index, config=None)
         assert [name for name, _uid, _path in matched] == ["widgetfresh"]
 
@@ -3186,9 +3228,9 @@ class TestCollectOrderingAndIndexFreshness:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
         )
 
@@ -3217,9 +3259,9 @@ class TestCollectOrderingAndIndexFreshness:
 
         stats: dict[str, Any] = {}
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -3248,9 +3290,9 @@ class TestCollectOrderingAndIndexFreshness:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
             dry_run=True,
         )
@@ -3283,12 +3325,12 @@ class TestCollectOrderingAndIndexFreshness:
             never_end=True,
             fail_marker="WidgetBad",
         )
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
 
         process_batch_run(
             raw_files,
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3305,7 +3347,7 @@ class TestCollectOrderingAndIndexFreshness:
 
         out = collect_pending_batches(
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             classify_client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3395,12 +3437,12 @@ class TestHandleReconciliation:
             never_end=True,
             expire_marker="WidgetExpired",
         )
-        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        raw_files = discover_raw_files(_store_over(root), reader=content_reader)
 
         process_batch_run(
             raw_files,
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3455,7 +3497,7 @@ class TestHandleReconciliation:
         # The raw file survives and becomes claimable again.
         assert raw_files[0].path.exists()
         # AC8: the wasted spend is visible after the fact.
-        ledger = batch_state.read_reconcile_ledger(root / "wiki", cache_dir=cache_dir)
+        ledger = batch_state.read_reconcile_ledger(_store_over(root), cache_dir=cache_dir)
         assert [r["reason"] for r in ledger] == ["unretrievable"]
         assert ledger[0]["refs"] == [raw_files[0].ref]
         assert ledger[0]["knob"] == "classify"
@@ -3490,7 +3532,7 @@ class TestHandleReconciliation:
         assert out.kept_handles and out.retired_handles == []
         assert list(batch_state.load(cache_dir)) == out.kept_handles
         assert batch_state.read_reconcile_ledger(
-            root / "wiki", cache_dir=cache_dir
+            _store_over(root), cache_dir=cache_dir
         ) == []
 
     def test_a_handle_past_the_retention_window_retires_without_a_retrieve(
@@ -3526,7 +3568,7 @@ class TestHandleReconciliation:
         assert retrieves == [], "an expired handle must not need the network"
         assert batch_state.load(cache_dir) == {}
         assert raw_files[0].path.exists()
-        ledger = batch_state.read_reconcile_ledger(root / "wiki", cache_dir=cache_dir)
+        ledger = batch_state.read_reconcile_ledger(_store_over(root), cache_dir=cache_dir)
         assert [r["reason"] for r in ledger] == ["retention-expired"]
 
     def test_a_mutated_raw_file_never_has_a_stale_result_applied(
@@ -3638,7 +3680,7 @@ class TestHandleReconciliation:
         assert out.reconciliation == {"no-context": 1}
         assert batch_state.load(cache_dir) == {}
         assert raw_files[0].path.exists()
-        ledger = batch_state.read_reconcile_ledger(root / "wiki", cache_dir=cache_dir)
+        ledger = batch_state.read_reconcile_ledger(_store_over(root), cache_dir=cache_dir)
         assert [r["reason"] for r in ledger] == ["no-context"]
 
     def test_reconciliation_reaches_the_run_summary(
@@ -3664,9 +3706,9 @@ class TestHandleReconciliation:
 
         stats: dict[str, Any] = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             batch_mode=True,
             out_run_stats=stats,
         )
@@ -3739,9 +3781,9 @@ class TestPerKnobBatchTransport:
         root = _seed_root(tmp_path, name, [content])
         client = _FakeClient(_scripted_responder, allow_sync=True)
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3840,9 +3882,9 @@ class TestPerKnobBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=True)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3879,9 +3921,9 @@ class TestPerKnobBatchTransport:
         usage = TokenUsage()
 
         process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3908,9 +3950,9 @@ class TestPerKnobBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3938,9 +3980,9 @@ class TestPerKnobBatchTransport:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         assert rc == 0
@@ -3981,9 +4023,9 @@ class TestBatchSpendReservation:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -3995,13 +4037,13 @@ class TestBatchSpendReservation:
             cache_dir=cache_dir,
         )
 
-        ledger = spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+        ledger = spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
         states = [r["state"] for r in ledger]
         # Both phases reserved, and both settled within the run.
         assert states.count("reserved") == 2
         assert states.count("settled") == 2
         # Nothing left outstanding: the batches were collected.
-        assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
+        assert spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir) == []
 
         reserved = [r for r in ledger if r["state"] == "reserved"]
         assert {r["knob"] for r in reserved} == {"classify", "write"}
@@ -4031,12 +4073,12 @@ class TestBatchSpendReservation:
         )
 
         outstanding = spend.outstanding_reservations(
-            root / "wiki", cache_dir=cache_dir
+            _store_over(root), cache_dir=cache_dir
         )
         assert [r["batch_id"] for r in outstanding] == ["msgbatch_1"]
         assert outstanding[0]["knob"] == "classify"
         assert spend.outstanding_reservation_usd(
-            root / "wiki", cache_dir=cache_dir
+            _store_over(root), cache_dir=cache_dir
         ) == pytest.approx(outstanding[0]["est_usd"])
 
     def test_the_collect_settles_a_reservation_from_an_earlier_run(
@@ -4050,14 +4092,14 @@ class TestBatchSpendReservation:
             ["Standalone fact about WidgetSettle gadget.\n"],
             content_reader=content_reader,
         )
-        assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)
+        assert spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir)
 
         _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
-        assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
+        assert spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir) == []
         settled = [
             r
-            for r in spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+            for r in spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
             if r["state"] == "settled" and r["batch_id"] == "msgbatch_1"
         ]
         assert len(settled) == 1
@@ -4080,7 +4122,7 @@ class TestBatchSpendReservation:
             ["Standalone fact about WidgetPrice gadget.\n"],
             content_reader=content_reader,
         )
-        record = spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)[0]
+        record = spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir)[0]
 
         batched = TokenUsage()
         batched.add_batch_tokens(
@@ -4124,14 +4166,14 @@ class TestBatchSpendReservation:
                 TokenUsage(),
                 provider="api",
                 config=config,
-                wiki_root=root / "wiki",
+                store=_store_over(root),
                 cache_dir=cache_dir,
             )
             is None
         )
 
         spend.record_reservation(
-            root / "wiki",
+            _store_over(root),
             batch_id="msgbatch_big",
             knob="write",
             est_input_tokens=1_000_000,
@@ -4147,7 +4189,7 @@ class TestBatchSpendReservation:
             TokenUsage(),
             provider="api",
             config=config,
-            wiki_root=root / "wiki",
+            store=_store_over(root),
             cache_dir=cache_dir,
         )
         assert tripped is not None
@@ -4157,9 +4199,9 @@ class TestBatchSpendReservation:
         # pre-submit gate is unchanged, it just sees more.
         client = _FakeClient(_scripted_responder, allow_sync=False)
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4185,7 +4227,7 @@ class TestBatchSpendReservation:
         cache_dir = tmp_path / "s6-cache"
         cache_dir.mkdir()
         spend.record_reservation(
-            root / "wiki",
+            _store_over(root),
             batch_id="msgbatch_ignored",
             knob="write",
             est_input_tokens=1_000_000,
@@ -4219,9 +4261,9 @@ class TestBatchSpendReservation:
         )
 
         process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4235,13 +4277,13 @@ class TestBatchSpendReservation:
 
         settled = [
             r
-            for r in spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+            for r in spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
             if r["state"] == "settled"
         ]
         assert settled
         assert settled[0]["actual_source"] == "expired"
         assert settled[0]["actual_usd"] == 0.0
-        assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
+        assert spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir) == []
 
     def test_a_handle_retired_uncollected_settles_at_the_estimate(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
@@ -4259,7 +4301,7 @@ class TestBatchSpendReservation:
             ["Standalone fact about WidgetPhantom gadget.\n"],
             content_reader=content_reader,
         )
-        reserved = spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)[0]
+        reserved = spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir)[0]
 
         out = _collect(
             root,
@@ -4271,10 +4313,10 @@ class TestBatchSpendReservation:
         )
         assert out.reconciliation == {"retention-expired": 1}
 
-        assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
+        assert spend.outstanding_reservations(_store_over(root), cache_dir=cache_dir) == []
         settled = [
             r
-            for r in spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+            for r in spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
             if r["state"] == "settled"
         ]
         assert len(settled) == 1
@@ -4289,7 +4331,7 @@ class TestBatchSpendReservation:
         cache_dir = tmp_path / "s9-cache"
         cache_dir.mkdir()
         spend.record_reservation(
-            root / "wiki",
+            _store_over(root),
             batch_id="msgbatch_ok",
             knob="write",
             est_input_tokens=10,
@@ -4298,11 +4340,11 @@ class TestBatchSpendReservation:
             config=None,
             cache_dir=cache_dir,
         )
-        path = spend.reservation_ledger_path(root / "wiki", cache_dir=cache_dir)
+        path = spend.reservation_ledger_path(_store_over(root), cache_dir=cache_dir)
         with path.open("a", encoding="utf-8") as fh:
             fh.write('{"v": 1, "state": "reser')
 
-        records = spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+        records = spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
         assert [r["batch_id"] for r in records] == ["msgbatch_ok"]
 
     def test_the_ledger_path_always_resolves_into_the_cache_dir(
@@ -4321,14 +4363,14 @@ class TestBatchSpendReservation:
         cache_dir.mkdir()
         # Fresh store: the cache dir, with nothing at the legacy location.
         assert spend.reservation_ledger_path(
-            root / "wiki", cache_dir=cache_dir
+            _store_over(root), cache_dir=cache_dir
         ) == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         # A populated cache-dir ledger keeps resolving to the same place.
         (cache_dir / spend.RESERVATION_LEDGER_FILENAME).write_text(
             '{"batch_id":"msgbatch_existing"}\n', encoding="utf-8"
         )
         assert spend.reservation_ledger_path(
-            root / "wiki", cache_dir=cache_dir
+            _store_over(root), cache_dir=cache_dir
         ) == cache_dir / spend.RESERVATION_LEDGER_FILENAME
 
     def test_a_legacy_wiki_root_ledger_is_migrated_and_removed(
@@ -4352,11 +4394,11 @@ class TestBatchSpendReservation:
             encoding="utf-8",
         )
 
-        resolved = spend.reservation_ledger_path(root / "wiki", cache_dir=cache_dir)
+        resolved = spend.reservation_ledger_path(_store_over(root), cache_dir=cache_dir)
 
         assert resolved == cache_dir / spend.RESERVATION_LEDGER_FILENAME
         assert not legacy.exists()
-        records = spend.read_reservation_ledger(root / "wiki", cache_dir=cache_dir)
+        records = spend.read_reservation_ledger(_store_over(root), cache_dir=cache_dir)
         assert [r["batch_id"] for r in records] == ["msgbatch_legacy"]
 
 
@@ -4417,9 +4459,9 @@ class TestPageSizeGateBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4452,9 +4494,9 @@ class TestPageSizeGateBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=True)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4487,9 +4529,9 @@ class TestPageSizeGateBatchTransport:
         )
         client_batched = _FakeClient(_scripted_responder, allow_sync=False)
         result_batched = process_batch_run(
-            discover_raw_files(root_batched / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root_batched), reader=content_reader),
             load_entity_index(root_batched / "wiki", reader=content_reader),
-            root_batched / "wiki",
+            _store_over(root_batched),
             client_batched,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4512,9 +4554,9 @@ class TestPageSizeGateBatchTransport:
         )
         client_sync = _FakeClient(_scripted_responder, allow_sync=True)
         result_sync = process_batch_run(
-            discover_raw_files(root_sync / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root_sync), reader=content_reader),
             load_entity_index(root_sync / "wiki", reader=content_reader),
-            root_sync / "wiki",
+            _store_over(root_sync),
             client_sync,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4569,9 +4611,9 @@ class TestThinkingOnlyTruncationBatchTransport:
         client.messages.create = create
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4617,9 +4659,9 @@ class TestThinkingOnlyTruncationBatchTransport:
         client.messages.create = create
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
@@ -4664,9 +4706,9 @@ class TestThinkingOnlyTruncationBatchTransport:
         )
 
         result = process_batch_run(
-            discover_raw_files(root / "raw", reader=content_reader),
+            discover_raw_files(_store_over(root), reader=content_reader),
             load_entity_index(root / "wiki", reader=content_reader),
-            root / "wiki",
+            _store_over(root),
             client,
             FALLBACK_TYPES,
             FALLBACK_TAGS,
