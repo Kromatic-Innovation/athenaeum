@@ -1106,7 +1106,7 @@ def maybe_flip_to_enforced(
             reasons = select_stale_for_dimension_change(
                 entries, dim.name, changed_ids=changed_ids
             )
-            return mark_pairs_stale(wiki_root, reasons, lock=lock) if reasons else 0
+            return mark_pairs_stale(store, reasons, lock=lock) if reasons else 0
 
         flipped, marked = maybe_flip_to_enforced(dimension, coverage=cov, on_flip=on_flip)
 

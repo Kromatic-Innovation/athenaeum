@@ -22,9 +22,24 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import StorageConfigError, facade_for
 from athenaeum.storage import local as _local_storage
+
+
+def _read_store(root: Path, config: dict[str, Any] | None = None) -> Any:
+    """The store a read-only command hands its readers, or *root* when none opens.
+
+    A read-only command never opened a store before, so a storage configuration that
+    does not open (or a root that is not there) must not stop it: *root* comes back,
+    and the readers resolve it as they did (athenaeum#3919).
+    """
+    try:
+        return facade_for(root, config)
+    except (StorageConfigError, OSError):
+        return root
 
 
 def _resolved(path: Path) -> Path:
@@ -495,7 +510,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             file=stream,
         )
         return 1
-    info = status(target)
+    info = status(_read_store(target))
     if as_json:
         # ``default=str`` only so an unexpected non-JSON-native value a
         # future StatusInfo key introduces degrades to its repr instead of
@@ -582,6 +597,13 @@ def cmd_spend(args: argparse.Namespace) -> int:
 
     target = _resolved(args.path.expanduser())
     config = load_config(target) if _local_storage.probe(target).exists else None
+    # The wiki the reservation and ledger readers take: the store when one opens over
+    # an existing knowledge root, the path (as before) otherwise.
+    wiki_kw: dict[str, Any] = {"wiki_root": target / "wiki"}
+    if config is not None:
+        opened = _read_store(target, config)
+        if opened is not target:
+            wiki_kw = {"store": opened}
 
     if args.ledger is not None:
         ledger_path = _resolved(args.ledger.expanduser())
@@ -589,7 +611,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
         ledger_path = spend.resolve_ledger_path(
             config,
             cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
-            wiki_root=target / "wiki",
+            **wiki_kw,
         )
 
     try:
@@ -693,8 +715,8 @@ def cmd_spend(args: argparse.Namespace) -> int:
     # ledger. Additive and best-effort, exactly like the budget window above.
     try:
         outstanding = spend.outstanding_reservations(
-            target / "wiki",
             cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
+            **wiki_kw,
         )
     except Exception:  # noqa: BLE001 — additive section, never breaks the report
         outstanding = []

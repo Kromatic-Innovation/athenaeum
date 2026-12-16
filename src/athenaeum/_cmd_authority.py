@@ -41,12 +41,31 @@ from athenaeum.authority import (
     load_authority_manifest,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
-from athenaeum.storage import ConflictError, dir_view, facade_for, load_config
+from athenaeum.storage import (
+    ConflictError,
+    StorageConfigError,
+    dir_view,
+    facade_for,
+    load_config,
+)
 from athenaeum.storage import local as _local_storage
 
 #: Attempts the convert write makes (each re-reads and re-converts the page) before
 #: a conflicting writer is reported.
 _CONVERT_ATTEMPTS = 5
+
+
+def _read_store(knowledge_root: Path) -> storage.StoreArg:
+    """The store a read-only command hands its readers, or *knowledge_root* when none opens.
+
+    A read-only command never opened a store before, so a storage configuration that does
+    not open must not stop it: the path comes back and the readers resolve it as they did
+    (athenaeum#3919).
+    """
+    try:
+        return facade_for(knowledge_root)
+    except (StorageConfigError, OSError):
+        return knowledge_root
 
 
 def _load_manifest_or_exit(
@@ -89,14 +108,17 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
     """
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    manifest = _load_manifest_or_exit(knowledge_root)
+    store = _read_store(knowledge_root)
+    manifest = _load_manifest_or_exit(store)
     if manifest is None:
         return 1
     if not _local_storage.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
-    matches = find_duplicates_in_wiki(wiki_root, manifest)
+    matches = find_duplicates_in_wiki(
+        wiki_root if store is knowledge_root else store, manifest
+    )
 
     if args.json:
         payload = [
@@ -133,7 +155,7 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
     live corpus is operator task athenaeum#437, out of scope here).
     """
     knowledge_root = _resolve_knowledge_root(args)
-    manifest = _load_manifest_or_exit(knowledge_root)
+    manifest = _load_manifest_or_exit(_read_store(knowledge_root))
     if manifest is None:
         return 1
 
