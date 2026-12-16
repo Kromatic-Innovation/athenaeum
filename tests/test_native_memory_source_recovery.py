@@ -645,7 +645,7 @@ class TestMergeIgnoresProjectsRootWhenMembersSupplied:
             store_at(knowledge_root), projects_root=no_transcripts, reader=content_reader
         )
         (entry,) = merge_clusters_to_wiki(
-            knowledge_root,
+            store_at(knowledge_root),
             auto_memory_files=unrecovered,
             projects_root=projects_root,
         )

@@ -441,7 +441,7 @@ class TestResolutionClearsTheFlag:
         decision_id = list_unanswered(pending)[0]["id"]
         resolve_by_id(pending, decision_id, "Ignore -- pipeline logs.")
 
-        ingested = ingest_answers(pending, raw)
+        ingested = ingest_answers(pending, store)
         assert ingested == 1
         assert list_unanswered(pending) == []
         assert _archive(tmp_path).exists()

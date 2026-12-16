@@ -383,7 +383,7 @@ class TestCandidateSetsAreDisjoint:
         unclaimed = {
             r.path
             for r in discover_unclaimed_shape_rule_candidates(
-                tmp_path / "raw", tmp_path, reader=content_reader
+                tmp_path / "raw", tmp_path, reader=content_reader, store=store
             )
         }
         assert ordinary & unclaimed == set()
