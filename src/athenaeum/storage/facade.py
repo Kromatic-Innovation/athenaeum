@@ -1612,6 +1612,16 @@ class VaultSpace:
         authorized: Callable[[str], bool] | None = None,
         owner: _screen.PageOwner | None = None,
     ) -> str:
+        """Replace each resolvable pointer in *text* with its value (see :meth:`_reveal_pointers`)."""
+        return self._reveal_pointers(text, authorized=authorized, owner=owner)
+
+    def _reveal_pointers(
+        self,
+        text: str,
+        *,
+        authorized: Callable[[str], bool] | None = None,
+        owner: _screen.PageOwner | None = None,
+    ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
@@ -1647,7 +1657,9 @@ class VaultSpace:
         """
         if not unredacted:
             return body
-        return self.resolve(body, authorized=authorized, owner=_screen.owner_of(frontmatter))
+        return self._reveal_pointers(
+            body, authorized=authorized, owner=_screen.owner_of(frontmatter)
+        )
 
 
 class VaultReadAsked:
