@@ -3344,7 +3344,12 @@ def remember_write(
         screened_access=screened_access,
     )
     if wiki_path is not None:
-        override_error = _audit_relevance_override(wiki_path, final_content, audit_transport)
+        # A store given alone names its default wiki, so the audit reads it from the
+        # store (athenaeum#3919); a wiki given by its own keyword stays a path.
+        wiki_arg: Any = (
+            store if isinstance(store, StorageFacade) and wiki_root is None else wiki_path
+        )
+        override_error = _audit_relevance_override(wiki_arg, final_content, audit_transport)
         if override_error:
             return override_error
     filepath = write_raw_intake(target_dir, final_content)
@@ -3399,7 +3404,9 @@ def _audit_relevance_override(
     from athenaeum.relevance_policy_edit import record_override
 
     try:
-        policy = load_relevance_policy(wiki_path)
+        policy = load_relevance_policy(
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+        )
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -4066,6 +4073,15 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
+    # athenaeum#3919: the tools hand their readers and writers this server store
+    # where the path they held is its default wiki or raw folder; a path resolves to
+    # this live store anyway, so the call no longer crosses the path seam. Any other
+    # folder (a surface, or a raw tree outside the root) stays a path.
+    _wiki_store_arg: Any = (
+        _server_store if _server_store.directory("wiki") == wiki_path else wiki_path
+    )
+    _raw_store_arg: Any = _server_store if _server_store.directory("raw") == raw_path else raw_path
+    _one_store = _wiki_store_arg is _server_store and _raw_store_arg is _server_store
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -4096,7 +4112,7 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(declared_entity_classes(wiki_path))
+    _declared_class_names = sorted(declared_entity_classes(_wiki_store_arg))
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4108,7 +4124,7 @@ def create_server(
         per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        return resolve_entity_classes_cached(wiki_path)
+        return resolve_entity_classes_cached(_wiki_store_arg)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
@@ -4755,7 +4771,7 @@ def create_server(
             _new_vault_gate("recall") if include_sensitive_value and not withheld else None
         )
         rendered = recall_search(
-            wiki_path,
+            _wiki_store_arg,
             query,
             top_k,
             search_backend=search_backend,
@@ -4888,7 +4904,7 @@ def create_server(
         )
 
         try:
-            return load_relevance_policy(wiki_path).to_dict()
+            return load_relevance_policy(_wiki_store_arg).to_dict()
         except RelevancePolicyError as exc:
             return {"present": True, "hash": None, "rules": [], "error": str(exc)}
 
@@ -5070,7 +5086,7 @@ def create_server(
                         f"{SENSITIVE_READS_WITHHELD_REASON}."
                     )
             result = _enumerate_entities(
-                wiki_path,
+                _wiki_store_arg,
                 _enumerate_cache_dir,
                 entity_type=entity_type,
                 predicates=parsed_predicates,
@@ -5269,7 +5285,7 @@ def create_server(
         from athenaeum.storage import load_config
 
         result = remember_write(
-            raw_path,
+            _server_store if _one_store else raw_path,
             content,
             # An explicit `None` check, NOT `source or <default>`: under
             # stdio an empty-string `source` must keep returning
@@ -5279,7 +5295,7 @@ def create_server(
             # a successful write to the default subdirectory. Stdio stays
             # byte-identical down to the error strings.
             _remember_session_dir(source, _transport_defaults.session_subdir),
-            wiki_root=wiki_path,
+            wiki_root=None if _one_store else wiki_path,
             sources=sources,
             screening=screening,
             bucket=bucket,
@@ -5289,12 +5305,12 @@ def create_server(
             explicit_request=explicit_request,
             audit_transport="http" if transport == "http" else "stdio",
             config=config if config is not None else load_config(wiki_path.parent),
-            knowledge_root=wiki_path.parent,
+            knowledge_root=None if _one_store else wiki_path.parent,
         )
         if result.startswith("Saved to") and cache_dir is not None:
             _refresh_extra_root_index(
                 search_backend,
-                wiki_root=wiki_path,
+                _wiki_store_arg,
                 cache_dir=cache_dir,
                 config=config,
             )
@@ -5502,8 +5518,8 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_path,
-                wiki_path,
+                _raw_store_arg,
+                _wiki_store_arg,
                 apply=apply,
                 wait=wait,
                 config=load_config(wiki_path.parent),
@@ -5830,7 +5846,7 @@ def create_server(
         )
         return mark_decision_items(
             list_pending_decisions_page(
-                wiki_path,
+                _wiki_store_arg,
                 max_sources_per_merge=max_sources_per_merge,
                 max_item_context_tokens=max_item_context_tokens,
                 offset=offset,
@@ -5869,7 +5885,7 @@ def create_server(
 
         return mark_digest_items(
             _queue_digest(
-                wiki_path,
+                _wiki_store_arg,
                 config=load_config(wiki_path.parent),
             )
         )
@@ -5893,7 +5909,7 @@ def create_server(
         # byte-identical to before (pinned by
         # ``tests/test_recall_tool_schema_parity.py``).
         return entity_read(
-            wiki_path.parent,
+            _server_store,
             uid,
             page_class=entity_class,
             include_excluded=include_sensitive_value,
@@ -5936,7 +5952,7 @@ def create_server(
         """
         from athenaeum.axiom_governance import list_axiom_audit as _list_axiom_audit
 
-        return _list_axiom_audit(wiki_path)
+        return _list_axiom_audit(_wiki_store_arg)
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
@@ -6002,7 +6018,7 @@ def create_server(
 
         from athenaeum.calibration import calibration_summary as _summary
 
-        return _summary(wiki_path)
+        return _summary(_wiki_store_arg)
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def review_audit_item(
@@ -6128,8 +6144,8 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_path,
-                wiki_path,
+                _raw_store_arg,
+                _wiki_store_arg,
                 apply=apply,
                 wait=wait,
                 config=load_config(wiki_path.parent),
@@ -6286,8 +6302,8 @@ def create_server(
             }
 
         result = write_and_apply_decision_answer(
-            raw_path,
-            wiki_path,
+            _raw_store_arg,
+            _wiki_store_arg,
             apply=apply,
             wait=wait,
             config=load_config(wiki_path.parent),

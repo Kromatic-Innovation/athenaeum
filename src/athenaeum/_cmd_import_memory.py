@@ -1079,7 +1079,7 @@ def run_import(
         try:
             from athenaeum.relevance_policy import load_relevance_policy
 
-            relevance_policy = load_relevance_policy(root / "wiki")
+            relevance_policy = load_relevance_policy(res.store)
         except Exception:  # noqa: BLE001 — malformed policy: treat as not refused
             relevance_policy = None
         skipped: list[tuple[ProjectMemory, MemoryFile]] = []
@@ -1094,7 +1094,7 @@ def run_import(
                 if reason is None:
                     if compiled is None:
                         compiled = _CompiledPages(
-                            root / "wiki",
+                            res.store,
                             compile_started - _MTIME_SLACK_SECONDS,
                         )
                     if compiled.holds(_record_key(project.scope, file.path.name), staged):
@@ -1178,11 +1178,15 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
 
     discovered = discover_project_memories(args.projects_root)
 
+    # The open store stands for the knowledge root (athenaeum#3919); with no knowledge
+    # directory there is no store, and the path goes on as before.
+    root_arg: Any = store if store is not None else knowledge_root
+
     def _do_acquire() -> "RunLock | int":
-        return _acquire_or_exit(knowledge_root, args, config)
+        return _acquire_or_exit(root_arg, args, config)
 
     return run_import(
-        knowledge_root=knowledge_root,
+        store=root_arg,
         cache_dir=cache_dir,
         provider=provider,
         discovered=discovered,
@@ -1192,5 +1196,4 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
         max_calls=args.max_calls,
         acquire_lock=_do_acquire,
         provider_check=check_provider_usable,
-        store=store,
     )

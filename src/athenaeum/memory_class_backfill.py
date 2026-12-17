@@ -313,6 +313,20 @@ def _render_batch(items: list[tuple[int, Path, dict[str, Any], str]]) -> str:
     return "\n\n".join(blocks)
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a sibling function
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the sibling reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def classify_residual(
     residual: list[tuple[Path, dict[str, Any], str]],
     *,
@@ -516,8 +530,9 @@ def build_backfill_report(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     report = BackfillReport()
     residual: list[tuple[Path, dict[str, Any], str]] = []
+    wiki_arg = _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
 
-    for path in discover_wiki_pages(storage.legacy_path(res, "wiki_root")):
+    for path in discover_wiki_pages(wiki_arg):
         text = _read(path)
         if text is None:
             continue
@@ -542,7 +557,7 @@ def build_backfill_report(
 
     decisions, calls, rejected = classify_residual(
         residual, client=client, config=config, batch_size=batch_size,
-        wiki_root=storage.legacy_path(res, "wiki_root"),
+        store=wiki_arg,
     )
     report.classifier_calls = calls
     report.classifier_rejected = rejected

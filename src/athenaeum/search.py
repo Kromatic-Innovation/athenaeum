@@ -1602,9 +1602,8 @@ class FTS5Backend:
         ``full_rehash_max_age_days`` (issue athenaeum#373) periodically forces a full
         re-hash on the incremental path — see :meth:`SearchBackend.build_index`.
         """
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
         db_path = cache_dir / _DB_NAME
         manifest_path = cache_dir / _FTS5_MANIFEST
 
@@ -1693,7 +1692,7 @@ class FTS5Backend:
         prior = _scan_prior(stored) if (do_incremental and not stale) else None
         current = list(
             _scan_indexed_records(
-                wiki_dir,
+                _wiki_build_arg(wiki_res, wiki_dir),
                 indexed_roots,
                 include_globs=include_globs,
                 exclude_globs=exclude_globs,
@@ -2959,9 +2958,8 @@ class VectorBackend:
         config: dict[str, Any] | None,
         wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
         chromadb = self._get_chromadb()
         vector_dir = cache_dir / _VECTOR_DIR
         manifest_path = cache_dir / _VECTOR_MANIFEST
@@ -3018,7 +3016,7 @@ class VectorBackend:
         ]:
             recs = list(
                 _scan_indexed_records(
-                    wiki_dir,
+                    _wiki_build_arg(wiki_res, wiki_dir),
                     indexed_roots,
                     include_globs=include_globs,
                     exclude_globs=exclude_globs,
