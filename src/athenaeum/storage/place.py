@@ -19,6 +19,9 @@ information it is placing.
 * :func:`value_class_destination`: where values of one class found in text are kept,
   or ``None`` when no setting places that class.
 
+Readers ask :func:`records_root_for_read`, which answers as :func:`record_destination`
+does but issues nothing a write helper would accept.
+
 Each question reads the one table, so two settings that place the same information in
 different places are refused here as they are everywhere else
 (:class:`~athenaeum.storage.placement.PlacementConflictError`); a rule that stores the
@@ -45,6 +48,7 @@ from athenaeum.storage.routing import (
     available_adapters,
     placement_for,
     resolve_adapter_for_class,
+    vault_for_path,
 )
 from athenaeum.storage.transition import StoreArg, legacy_path, merge_legacy
 from athenaeum.storage.wiki_dir import dir_view
@@ -58,8 +62,10 @@ __all__ = [
     "move_record",
     "put_record",
     "record_destination",
+    "records_root_for_read",
     "remove_record",
     "value_class_destination",
+    "vault_of_page",
 ]
 
 #: What only this module holds: the constructor of :class:`Destination` refuses without it.
@@ -167,6 +173,33 @@ def record_destination(
     knowledge_path = _knowledge_path(store)
     adapter = resolve_adapter_for_class(page_type, config)
     return _issue(adapter.name, adapter.resolve_root(knowledge_path))
+
+
+def records_root_for_read(
+    store: StoreArg | None, config: dict[str, Any] | None, *, surface_class: str
+) -> Path:
+    """The directory a reader opens to find the records of *surface_class* (athenaeum#3526).
+
+    The read twin of :func:`record_destination`: the same answer, from the same table,
+    but a plain directory rather than an issued :class:`Destination`, so it cannot be
+    handed to a write helper. A reader locates the records through this and never builds
+    the location itself. *surface_class* is a ``storage.mapping`` key (``"pii"``), not a
+    page type; with no setting for it the default location answers, as for a write.
+
+    Raises:
+        PlacementConflictError: two settings place the same thing apart.
+        StorageConfigError: a setting names an unknown location.
+    """
+    return record_destination(store, config, page_type=surface_class).root
+
+
+def vault_of_page(store: StoreArg | None, config: dict[str, Any] | None, page: Path) -> str | None:
+    """The vault the whole page file *page* is under, ``None`` when no vault route holds it.
+
+    Fails closed as :func:`athenaeum.storage.vault_for_path` does: a path the kernel
+    cannot resolve is reported as under the first vault, never as under none.
+    """
+    return vault_for_path(page, config, _knowledge_path(store))
 
 
 def field_destination(

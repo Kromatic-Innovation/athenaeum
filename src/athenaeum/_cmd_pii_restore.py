@@ -99,7 +99,7 @@ def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_pii_restore(args: argparse.Namespace) -> int:
-    from athenaeum.pii import contacts_surface_root
+    from athenaeum.pii import PII_ENTITY_CLASS
     from athenaeum.pii_restore import (
         GIT_HISTORY_UNAVAILABLE_REASON,
         PiiRestoreSafetyError,
@@ -107,7 +107,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         build_restore_plan,
         render_report,
     )
-    from athenaeum.storage import facade_for, load_config, local
+    from athenaeum.storage import facade_for, load_config, local, records_root_for_read
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     # athenaeum#3646: one store owns one wiki; refuse before any read or write.
@@ -126,7 +126,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     contacts_root = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else contacts_surface_root(knowledge_root, config)
+        else records_root_for_read(knowledge_root, config, surface_class=PII_ENTITY_CLASS)
     )
 
     plan = build_restore_plan(knowledge_root, wiki_root, contacts_root, limit=args.limit)
