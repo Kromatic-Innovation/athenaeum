@@ -125,7 +125,6 @@ from athenaeum.storage import (
     resolve_locator_surfaces,
     storage_policy_configured,
     surface_read_permitted,
-    vault_for_path,
     write_raw_intake,
 )
 from athenaeum.vault_grant import caller_vault_read_check
@@ -1158,7 +1157,7 @@ def entity_read(
     # pii.read_entity finds it by uid in the vault itself.
     # Keyed on the vault page's own type, not on *page_class*'s surface class,
     # which can differ from the type (``person`` is on ``pii``).
-    _vault_page = pii.vault_page_path(knowledge_path, config, uid) if page_path is None else None
+    _vault_page = pii.vault_page_holder(knowledge_path, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         return json.dumps(
@@ -1172,7 +1171,7 @@ def entity_read(
         # refusal is exactly the serve-time pin: the same read, the same
         # markers and the same withheld key.
         if _vault_page is not None:
-            vault = vault_for_path(_vault_page, config, knowledge_path)
+            vault = _vault_page.vault
             permitted = vault is None or vault_read_allowed(vault)
         else:
             permitted = surface_read_permitted(vault_read_allowed, surface_class, config)
@@ -1211,8 +1210,9 @@ def entity_read(
         # body, under the class's own read_policy.
         # athenaeum#3524: the one seam. The store's own decision (policy, vault grant, audit) is
         # applied to every pointer.
-        payload["body"] = facade_for(knowledge_path, store_config).vault.resolve(
-            payload["body"]
+        # The reader asks for the page unredacted; the store reinserts what the caller may read.
+        payload["body"] = facade_for(knowledge_path, store_config).vault.read_page(
+            payload["body"], payload.get("frontmatter"), unredacted=True
         )
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
@@ -1982,7 +1982,7 @@ def _excluded_block_for_hit(
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
-            pii.excluded_surface_root(surface_class, knowledge_root, config)
+            storage.records_root_for_read(knowledge_root, config, surface_class=surface_class)
         )
         indexes[surface_class] = index
 
@@ -5956,13 +5956,15 @@ def create_server(
         ``{"flagged": N, "items": [...]}`` for the records newly emitted by
         this scan.
         """
-        from athenaeum.pii import contacts_surface_root
+        from athenaeum.pii import PII_ENTITY_CLASS
         from athenaeum.retraction_cascade import scan_retraction_cascade as _scan
         from athenaeum.storage import load_config
 
         knowledge_root = wiki_path.parent
         config = load_config(knowledge_root)
-        contacts_root = contacts_surface_root(knowledge_root, config)
+        contacts_root = storage.records_root_for_read(
+            knowledge_root, config, surface_class=PII_ENTITY_CLASS
+        )
         newly = _scan(wiki_path, contacts_root)
         return {"flagged": len(newly), "items": newly}
 

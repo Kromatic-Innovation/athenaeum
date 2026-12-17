@@ -178,7 +178,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -6979,7 +6979,9 @@ def read_entity(
     if excluded_index is not None:
         record_path = excluded_index.by_uid(uid)
     else:
-        contacts_root = excluded_surface_root(surface_class, res.store, config)
+        contacts_root = storage.records_root_for_read(
+            res.store, config, surface_class=surface_class
+        )
         # Single lookup: resolve just this uid rather than indexing the whole
         # surface. Same one-scan cost, but it warns only about a collision on
         # the uid actually asked for — the batch builder's corpus-wide
@@ -7037,6 +7039,28 @@ def vault_page_path(
         if vault_route_for_page_type(str(meta.get("type") or ""), config) == vault:
             return path
     return None
+
+
+class VaultPageHolder(NamedTuple):
+    """The vault holding a whole page: its name, ``None`` when no vault route names it."""
+
+    vault: str | None
+
+
+def vault_page_holder(
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    uid: str,
+) -> VaultPageHolder | None:
+    """Whether a whole vault page with *uid* exists, and which vault holds it (athenaeum#3664).
+
+    The answer a served read needs to ask the vault's grant before it opens the page,
+    without the caller naming the page's file. ``None`` when no vault holds the uid.
+    """
+    page = vault_page_path(store, config, uid)
+    if page is None:
+        return None
+    return VaultPageHolder(storage.vault_of_page(store, config, page))
 
 
 def _vault_page_read(
@@ -7305,7 +7329,9 @@ def read_identifier_facts(
             # read zero facts. The fail-closed check rides along for the same
             # reason — an empty batch asks the store nothing, so it has nothing
             # to be wrong about.
-            contacts_root = excluded_surface_root(surface_class, res.store, config)
+            contacts_root = storage.records_root_for_read(
+                res.store, config, surface_class=surface_class
+            )
             _require_readable_surface(contacts_root, surface_class)
             resolved_index = ExcludedRecordIndex(contacts_root)
         if cache_dir is None:
@@ -7472,7 +7498,7 @@ def read_entities(
                 knowledge_path / "wiki", reader=reader
             )
             contact_records = build_contact_record_uid_index(
-                excluded_surface_root(surface_class, res.store, config)
+                storage.records_root_for_read(res.store, config, surface_class=surface_class)
             )
         yield (
             uid,
@@ -7567,6 +7593,8 @@ __all__ = [
     "RedactionMarker",
     "EntityRead",
     "read_entity",
+    "VaultPageHolder",
+    "vault_page_holder",
     "vault_page_path",
     "RecordPlacement",
     "record_placement",

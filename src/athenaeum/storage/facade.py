@@ -1536,8 +1536,13 @@ class VaultSpace:
         record_id: str,
         *,
         authorized: Callable[[str], bool] | None = None,
+        owner: _screen.PageOwner | None = None,
     ) -> str | None:
         """The value of one record, or ``None``.
+
+        With *owner* (the page being read), the record is looked for under that page's
+        key first and then at the unowned location older stores keep it at
+        (athenaeum#3664); either is subject to the same checks below.
 
         The class's ``read_policy`` is always applied (see
         ``open_store(class_read_policy_unrestricted=...)``), then any *authorized* check
@@ -1571,14 +1576,28 @@ class VaultSpace:
             facade._gate(caller, "read", [location])
         except AccessDenied:
             return None
+        keys = []
+        if owner is not None:
+            try:
+                keys.append(_screen.owner_record_key(owner, record_id))
+            except _screen.ScreeningError:
+                pass  # an id the owned layout does not hold: the unowned key only
+        keys.append(_screen.unowned_record_key(sensitivity_class, record_id))
+        backend = facade._locations[location].backend
+        raw = None
+        for key in keys:
+            try:
+                raw = backend.read(key)
+                break
+            except (OSError, KeyError, ValueError):
+                continue
+        if raw is None:
+            return None
         try:
-            raw = facade._locations[location].backend.read(
-                _screen.vault_record_key(sensitivity_class, record_id)
-            )
             from athenaeum.models import parse_frontmatter
 
             meta, body = parse_frontmatter(raw.decode("utf-8"))
-        except (OSError, KeyError, ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError):
             return None
         if not meta.get(_screen.SENSITIVITY_ROUTED_FLAG):
             return None
@@ -1586,20 +1605,49 @@ class VaultSpace:
             return None
         return _screen.value_from_vault_body(body)
 
-    def resolve(self, text: str, *, authorized: Callable[[str], bool] | None = None) -> str:
+    def resolve(
+        self,
+        text: str,
+        *,
+        authorized: Callable[[str], bool] | None = None,
+        owner: _screen.PageOwner | None = None,
+    ) -> str:
         """Replace each resolvable pointer in *text* with its value; leave the rest.
 
         A pointer that is withheld, missing or mismatched stays exactly as it was, so the
         three cannot be told apart. Each revealed value is prefixed with
         :data:`~athenaeum.storage.screen.REVEALED_MARK`, and a write refuses text that
-        carries it, so revealed text is never stored back.
+        carries it, so revealed text is never stored back. *owner* is the page the text
+        was read from (see :meth:`read`).
         """
 
         def sub(match: re.Match[str]) -> str:
-            value = self.read(match.group(1), match.group(2), authorized=authorized)
+            value = self.read(match.group(1), match.group(2), authorized=authorized, owner=owner)
             return match.group(0) if value is None else _screen.REVEALED_MARK + value
 
         return _screen._POINTER_RE.sub(sub, text)
+
+    def read_page(
+        self,
+        body: str,
+        frontmatter: Mapping[str, Any] | None,
+        *,
+        unredacted: bool,
+        authorized: Callable[[str], bool] | None = None,
+    ) -> str:
+        """The text of the page whose *frontmatter* and *body* a reader holds, redacted or not.
+
+        A reader never fetches a withheld value itself (athenaeum#3664): it asks for the
+        page redacted (*unredacted* false, the body as it is stored, pointers in place) or
+        unredacted. Unredacted, this layer puts back each value the ambient caller is
+        allowed to read, finding the record from the page's own type and uid
+        (:func:`~athenaeum.storage.screen.owner_of`) and, for a record not yet moved,
+        from the location older stores use. Every refusal, failure and mismatch leaves the
+        pointer in place, so the result is never more revealing than :meth:`resolve`.
+        """
+        if not unredacted:
+            return body
+        return self.resolve(body, authorized=authorized, owner=_screen.owner_of(frontmatter))
 
 
 class VaultReadAsked:

@@ -75,12 +75,12 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _refuse_external_wiki_root, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import facade_for, load_config, records_root_for_read
 
 
 def cmd_surface_divergence(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum surface-divergence``."""
-    from athenaeum.pii import contacts_surface_root
+    from athenaeum.pii import PII_ENTITY_CLASS
     from athenaeum.surface_divergence import EXIT_DIVERGED, EXIT_SURFACE_UNREADABLE, get_field
 
     try:
@@ -97,7 +97,9 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     if refused_wiki is not None:
         return refused_wiki
     config = load_config(knowledge_root)
-    contacts_root = args.contacts_root or contacts_surface_root(knowledge_root, config)
+    contacts_root = args.contacts_root or records_root_for_read(
+        knowledge_root, config, surface_class=PII_ENTITY_CLASS
+    )
 
     # athenaeum#3919: the default wiki is read through the root's store. An explicit
     # --wiki-root (inside the root, but not necessarily <root>/wiki) is passed as the path it

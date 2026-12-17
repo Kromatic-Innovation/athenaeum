@@ -72,7 +72,7 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import facade_for, load_config, records_root_for_read
 
 
 def _format_block(decision: dict) -> str:
@@ -187,14 +187,16 @@ def _cmd_scan_retractions(args: argparse.Namespace) -> int:
     source. Idempotent — a re-scan emits only newly-flagged pairs. Never
     unmerges anything.
     """
-    from athenaeum.pii import contacts_surface_root
+    from athenaeum.pii import PII_ENTITY_CLASS
     from athenaeum.retraction_cascade import scan_retraction_cascade
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
     facade_for(knowledge_root, config)  # athenaeum#3854: the ledger append runs under the store
-    contacts_root = contacts_surface_root(knowledge_root, config)
+    contacts_root = records_root_for_read(
+        knowledge_root, config, surface_class=PII_ENTITY_CLASS
+    )
     newly = scan_retraction_cascade(wiki_root, contacts_root)
     if args.json:
         sys.stdout.write(json.dumps({"flagged": len(newly), "items": newly}) + "\n")

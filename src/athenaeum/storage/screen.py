@@ -119,6 +119,7 @@ __all__ = [
     "ledger_filename",
     "needs_processing",
     "off_corpus_ledger_key",
+    "owner_of",
     "owner_record_key",
     "out_of_scope_sources",
     "refuse_revealed",
@@ -324,6 +325,25 @@ class PageOwner:
             raise ScreeningError(f"{self.page_type!r} is not a page type a record can be owned by")
         if not isinstance(self.uid, str) or not _OWNER_UID_RE.fullmatch(self.uid):
             raise ScreeningError(f"{self.uid!r} is not a page uid (8 or 16 lowercase hex)")
+
+
+def owner_of(frontmatter: Mapping[str, Any] | None) -> PageOwner | None:
+    """The page a record belongs to, read from that page's own frontmatter (athenaeum#3664).
+
+    The page type and uid come from the page being read (``type:`` and ``uid:``), never
+    from a pointer, which carries only a class and a record id. ``None`` when the page
+    names no valid owner (no type, no uid, or one that is not a canonical page type or
+    uid), so the caller falls back to the unowned location.
+    """
+    if not isinstance(frontmatter, Mapping):
+        return None
+    try:
+        return PageOwner(
+            str(frontmatter.get("type") or "").strip(),
+            str(frontmatter.get("uid") or "").strip(),
+        )
+    except ScreeningError:
+        return None
 
 
 def owner_record_key(owner: PageOwner, record_id: str) -> Key:

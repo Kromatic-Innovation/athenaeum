@@ -303,7 +303,9 @@ def _walk_email_handle(
     if excluded_index is not None:
         index = excluded_index
     else:
-        contacts_root = pii.contacts_surface_root(store, config)
+        contacts_root = storage.records_root_for_read(
+            store, config, surface_class=pii.PII_ENTITY_CLASS
+        )
         index = pii.ExcludedRecordIndex(contacts_root)
     from athenaeum.request_context import internal_listing
 
@@ -511,7 +513,7 @@ def _assemble_contact_values(
     if not surface_class or not is_excluded(surface_class, config):
         return (), ()
 
-    surface_root = pii.excluded_surface_root(surface_class, store, config)
+    surface_root = storage.records_root_for_read(store, config, surface_class=surface_class)
     if excluded_index is not None and excluded_index.contacts_root == surface_root:
         index = excluded_index
     else:
@@ -775,7 +777,9 @@ def prepare_excluded_index(
 
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     root = storage.legacy_path(res, "knowledge_root")
-    contacts_root = pii.contacts_surface_root(res.store, config)
+    contacts_root = storage.records_root_for_read(
+        res.store, config, surface_class=pii.PII_ENTITY_CLASS
+    )
     if cache_dir is None:
         return pii.ExcludedRecordIndex(contacts_root)
 
