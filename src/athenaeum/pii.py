@@ -6677,7 +6677,6 @@ def write_record_section(
     payload never is, and no error message carries it.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key)
     only = _the_one_target(targets, "write")
@@ -6691,7 +6690,7 @@ def write_record_section(
     changed: list[bool] = []
 
     def _write_one(target: str) -> None:
-        root = target_root(target, config, knowledge_path)
+        root = storage.location_destination(res.store, config, location=target).root
         path, meta, body = read_surface_record(root, subject)
         if not _present(path) and target not in named:
             raise RecordSectionError(
@@ -6746,7 +6745,6 @@ def delete_record_section(
     when any target changed.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key) if key is not None else None
     only = _the_one_target(targets, "delete")
@@ -6754,7 +6752,7 @@ def delete_record_section(
     changed: list[bool] = []
 
     def _delete_one(target: str) -> None:
-        root = target_root(target, config, knowledge_path)
+        root = storage.location_destination(res.store, config, location=target).root
         if not _is_directory(root):
             raise FileNotFoundError(f"target root of {target!r} is not reachable")
         path, meta, body = read_surface_record(root, subject)

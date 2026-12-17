@@ -59,6 +59,7 @@ __all__ = [
     "append_ledger",
     "field_destination",
     "is_issued",
+    "location_destination",
     "move_record",
     "put_record",
     "record_destination",
@@ -173,6 +174,25 @@ def record_destination(
     knowledge_path = _knowledge_path(store)
     adapter = resolve_adapter_for_class(page_type, config)
     return _issue(adapter.name, adapter.resolve_root(knowledge_path))
+
+
+def location_destination(
+    store: StoreArg | None, config: dict[str, Any] | None, *, location: str
+) -> Destination:
+    """The destination of the location called *location*, which an answer or an operator named.
+
+    For a caller that was told a location name by a placement answer
+    (:func:`athenaeum.pii.record_placement`) or by an operator's own command argument, and
+    must open that location's directory. The store resolves the name to the directory and
+    issues the :class:`Destination`; the caller never builds the path. It does not decide
+    anything: it asks no rule, so it answers for any configured location, and a caller that
+    wants the place a rule gives a field or a record asks :func:`field_destination` or
+    :func:`record_destination`.
+
+    Raises:
+        StorageConfigError: *location* is not a configured location.
+    """
+    return _issue(location, _adapter_root(location, config, _knowledge_path(store)))
 
 
 def records_root_for_read(
