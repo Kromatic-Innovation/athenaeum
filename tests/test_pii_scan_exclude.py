@@ -17,6 +17,7 @@ Mirrors ``test_corpus_pii_lint.py``'s ``TestSelfScanExclusion`` /
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.cli import main
 from athenaeum.config import resolve_pii_scan_exclude
@@ -28,6 +29,16 @@ from athenaeum.pii import (
     scan_excluded_by_name,
 )
 from athenaeum.storage import load_config
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 #: Exit code ``storage lint-pii`` returns when it finds inline PII.
 EXIT_PII_FOUND = 2
@@ -62,7 +73,7 @@ class TestIterCorpusFilesExcludeNames:
         (root / "wiki" / "_keep.md").write_text("hello\n", encoding="utf-8")
 
         files = iter_corpus_files(
-            root / "wiki", exclude_names={"_shape_rule_dispositions.jsonl"}
+            _wiki_store(root / "wiki"), exclude_names={"_shape_rule_dispositions.jsonl"}
         )
 
         names = {p.name for p in files}
@@ -75,7 +86,7 @@ class TestIterCorpusFilesExcludeNames:
             _MACHINE_LOG_FIXTURE, encoding="utf-8"
         )
 
-        files = iter_corpus_files(root / "wiki")
+        files = iter_corpus_files(_wiki_store(root / "wiki"))
 
         assert "_shape_rule_dispositions.jsonl" in {p.name for p in files}
 
@@ -92,7 +103,7 @@ class TestScanCorpusPiiExcludeNames:
         )
 
         findings = scan_corpus_pii(
-            root / "wiki", exclude_names={"_shape_rule_dispositions.jsonl"}
+            _wiki_store(root / "wiki"), exclude_names={"_shape_rule_dispositions.jsonl"}
         )
 
         assert findings == []
@@ -107,7 +118,7 @@ class TestScanCorpusPiiExcludeNames:
             _MACHINE_LOG_FIXTURE, encoding="utf-8"
         )
 
-        findings = scan_corpus_pii(root / "wiki")
+        findings = scan_corpus_pii(_wiki_store(root / "wiki"))
 
         assert len(findings) == 1
         assert findings[0].phones
@@ -149,7 +160,7 @@ class TestScanExcludedByName:
         (root / "wiki" / "_keep.md").write_text("hello\n", encoding="utf-8")
 
         excluded = scan_excluded_by_name(
-            root / "wiki", {"_shape_rule_dispositions.jsonl"}
+            _wiki_store(root / "wiki"), {"_shape_rule_dispositions.jsonl"}
         )
 
         assert excluded == [target]
@@ -159,7 +170,7 @@ class TestScanExcludedByName:
 
     def test_no_names_is_empty(self, tmp_path: Path) -> None:
         root = _wiki(tmp_path)
-        assert scan_excluded_by_name(root / "wiki", set()) == []
+        assert scan_excluded_by_name(_wiki_store(root / "wiki"), set()) == []
 
 
 class TestLintPiiCLIReportsExclusion:

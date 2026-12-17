@@ -17,11 +17,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import pii, pii_attribution
 from athenaeum.models import render_frontmatter
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -68,7 +77,7 @@ def _context(
     if wiki_pages:
         (knowledge / "wiki").mkdir(parents=True, exist_ok=True)
     cfg = config if config is not None else EXCLUDED_CONFIG
-    return pii_attribution.build_attribution_context(knowledge, cfg)
+    return pii_attribution.build_attribution_context(_store(knowledge), cfg)
 
 
 class TestVerdictShape:
@@ -281,11 +290,11 @@ class TestD1Domain:
 class TestD1Role:
     def test_role_local_part_matching_own_domain_passes(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts, "uid-acme-rep.md", uid="uid-acme-rep", emails=["rep@example.org"]
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "info@example.org",
             target_uid="uid-acme-rep",
@@ -346,11 +355,11 @@ class TestD2HeldElsewhere:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-holder", name="Other Holder")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts, "uid-holder.md", uid="uid-holder", emails=["shared@example.org"]
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "shared@example.org",
             target_uid="uid-target",
@@ -369,11 +378,11 @@ class TestD2HeldElsewhere:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True, exist_ok=True)
         # No page written for uid-ghost: the record exists but the page does not.
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts, "uid-ghost.md", uid="uid-ghost", emails=["shared@example.org"]
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "shared@example.org",
             target_uid="uid-target",
@@ -405,7 +414,7 @@ class TestD3NotAPerson:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-acme", name="Acme Corp", type_="company")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "deal@example.org",
             target_uid="uid-mistyped",
@@ -425,10 +434,10 @@ class TestD4FanOut:
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-a", name="Holder A")
         _write_page(wiki_root, uid="uid-b", name="Holder B")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(contacts, "uid-a.md", uid="uid-a", emails=["fanout@example.org"])
         _write_contact_record(contacts, "uid-b.md", uid="uid-b", emails=["fanout@example.org"])
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "fanout@example.org",
             target_uid="uid-target",
@@ -448,12 +457,12 @@ class TestOrderingAndStopping:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-a", name="Holder A")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         # A value that would ALSO fire D2 if D1 did not stop the run first.
         _write_contact_record(
             contacts, "uid-a.md", uid="uid-a", emails=["noreply@example.org"]
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "noreply@example.org",
             target_uid="uid-target",
@@ -471,10 +480,10 @@ class TestOrderingAndStopping:
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-a", name="Holder A")
         _write_page(wiki_root, uid="uid-b", name="Holder B")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(contacts, "uid-a.md", uid="uid-a", emails=["multi@example.org"])
         _write_contact_record(contacts, "uid-b.md", uid="uid-b", emails=["multi@example.org"])
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "multi@example.org",
             target_uid="uid-target",
@@ -513,14 +522,14 @@ class TestExcludedSurfaceStorage:
     def test_value_key_is_a_stable_hmac(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True, exist_ok=True)
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         first = pii_attribution.value_key_for(context, "alex@example.org")
         second = pii_attribution.value_key_for(context, "ALEX@Example.ORG")
         assert first == second  # normalized before hashing
         # A fresh context built from the SAME knowledge root reads back the
         # SAME minted key, so the value_key is stable across process/context
         # boundaries, not just within one AttributionContext instance.
-        rebuilt = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        rebuilt = pii_attribution.build_attribution_context(_store(knowledge), EXCLUDED_CONFIG)
         assert pii_attribution.value_key_for(rebuilt, "alex@example.org") == first
 
     def test_value_key_does_not_reveal_the_value(self, tmp_path: Path) -> None:

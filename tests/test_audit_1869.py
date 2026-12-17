@@ -26,6 +26,15 @@ from athenaeum.models import TokenUsage
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(root: Path, name: str, frontmatter: str, body: str) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +104,7 @@ class TestBarePersonStubOverride:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
         assert v.retirement_reason == ""
@@ -111,7 +120,7 @@ class TestBarePersonStubOverride:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": True, "retirement_reason": "empty"})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
         assert v.retirement_reason == ""
@@ -127,7 +136,7 @@ class TestBarePersonStubOverride:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": True, "retirement_reason": "bare"})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -148,7 +157,7 @@ class TestBarePersonStubOverride:
                 {"retirement_candidate": True, "retirement_reason": "model's own call"}
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is True
         assert v.retirement_reason == "model's own call"
@@ -169,7 +178,7 @@ class TestBarePersonStubOverride:
                 {"retirement_candidate": True, "retirement_reason": "model's own call"}
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is True
 
@@ -205,7 +214,7 @@ class TestOverridePrecedence:
             # duplicate rule should be able to flip this to True.
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         assert len(report.verdicts) == 2
         for v in report.verdicts:
             assert v.retirement_candidate is True
@@ -248,7 +257,7 @@ class TestSpendCeilingEnforcement:
         config = {"spend": {"max_usd_per_run": 0.0000001}}
 
         report = build_audit_report(
-            wiki, client=client, model="claude-haiku-4-5-20251001", config=config
+            _wiki_store(wiki), client=client, model="claude-haiku-4-5-20251001", config=config
         )
 
         assert len(report.audited) == 1
@@ -276,7 +285,7 @@ class TestSpendCeilingEnforcement:
         config = {"spend": {"max_usd_per_run": 0.0000001}}
 
         report = build_audit_report(
-            wiki,
+            _wiki_store(wiki),
             client=client,
             model="claude-haiku-4-5-20251001",
             config=config,
@@ -304,7 +313,7 @@ class TestSpendCeilingEnforcement:
         monkeypatch.setattr(audit_module, "audit_pages_via_batch", _fake_audit_pages_via_batch)
 
         report = build_audit_report(
-            wiki,
+            _wiki_store(wiki),
             client=FakeLLMClient(text="{}"),
             model="claude-haiku-4-5-20251001",
             use_batch=True,
@@ -348,10 +357,10 @@ class TestSpendCeilingEnforcement:
         )
 
         seen_wiki_roots.clear()
-        build_audit_report(wiki, client=client, model="m", use_batch=False)
+        build_audit_report(_wiki_store(wiki), client=client, model="m", use_batch=False)
         assert seen_wiki_roots
         assert all(w is None for w in seen_wiki_roots)
 
         seen_wiki_roots.clear()
-        build_audit_report(wiki, client=client, model="m", use_batch=True)
+        build_audit_report(_wiki_store(wiki), client=client, model="m", use_batch=True)
         assert seen_wiki_roots == [wiki]

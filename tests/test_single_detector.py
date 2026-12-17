@@ -26,11 +26,22 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
 from athenaeum import identity_resolution, page_description, registry, sensitivity
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 
@@ -181,7 +192,7 @@ def _body_email_index_values(tmp_path: Path, text: str) -> set[str]:
         old.unlink()
     meta = yaml.dump({"uid": "p1", "type": "person", "name": "Jane"}, sort_keys=False)
     (wiki / "jane.md").write_text(f"---\n{meta}---\n\n{text}\n", encoding="utf-8")
-    index = registry.build_body_email_index(wiki)
+    index = registry.build_body_email_index(_wiki_store(wiki))
     return set(index["addresses"])
 
 

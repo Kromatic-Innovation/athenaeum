@@ -46,10 +46,19 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.pii_restore import SAFE_EMAIL_EXACT_DEFAULT, classify, safe_email_exact
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # --------------------------------------------------------------------------- #
 # classify() golden fixture — one marker per bucket
@@ -141,7 +150,7 @@ class TestSafeEmailExactConfig:
     def test_defaults_only_when_no_config_file(self, tmp_path: Path) -> None:
         """An empty knowledge root (no ``athenaeum.yaml`` at all) yields just
         the generic code defaults."""
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_defaults_union_live_config(self, tmp_path: Path) -> None:
@@ -155,7 +164,7 @@ class TestSafeEmailExactConfig:
                 """
             )
         )
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT | {"ops-alias@example.com"}
 
     def test_configured_entries_are_case_folded(self, tmp_path: Path) -> None:
@@ -169,7 +178,7 @@ class TestSafeEmailExactConfig:
                 """
             )
         )
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert "ops-alias@example.com" in result
         assert "Ops-Alias@Example.COM" not in result
 
@@ -185,22 +194,22 @@ class TestSafeEmailExactConfig:
                 """
             )
         )
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_missing_restore_key(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("pii: {}\n")
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_missing_pii_key(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("auto_recall: true\n")
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_malformed_yaml(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("pii: [unclosed\n")
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_unlisted_address_stays_redacted_end_to_end(self) -> None:

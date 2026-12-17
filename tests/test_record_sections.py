@@ -22,6 +22,14 @@ from athenaeum.retire_targets import RetirePlan, RetireTarget, apply_plan
 from athenaeum.status import format_status, status
 from athenaeum.storage import StorageTargetError, content_reader_for
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 SENTINEL = "zz-payload-sentinel-zz"
@@ -78,7 +86,7 @@ def _write(root: Path, payload: Any = None, **kw: Any) -> bool:
     kw.setdefault("targets", ("vault_a",))
     kw.setdefault("reader", content_reader_for(root))
     return write_record_section(
-        root,
+        _store(root),
         kw.pop("config", _cfg()),
         kw.pop("uid", UID),
         "test_section",
@@ -109,10 +117,10 @@ def test_a_page_is_never_changed_and_an_entity_never_created(root: Path) -> None
 
 def test_unknown_section_is_an_error_and_names_the_registry(root: Path) -> None:
     with pytest.raises(RecordSectionError, match="test_section"):
-        write_record_section(root, _cfg(), UID, "nope", "k", "x", targets=("vault_a",),
+        write_record_section(_store(root), _cfg(), UID, "nope", "k", "x", targets=("vault_a",),
         reader=content_reader_for(root, _cfg()))
     with pytest.raises(RecordSectionError):
-        delete_record_section(root, _cfg(), UID, "nope", targets=("vault_a",))
+        delete_record_section(_store(root), _cfg(), UID, "nope", targets=("vault_a",))
     assert "test_section" in pii.record_section_names()
 
 
@@ -157,7 +165,9 @@ def test_several_targets_are_refused_and_nothing_is_written(root: Path) -> None:
     assert not (root / "vault_b" / f"{UID}.md").exists()
     _write(root)
     with pytest.raises(RecordSectionError, match="one location"):
-        delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a", "vault_b"))
+        delete_record_section(
+            _store(root), cfg, UID, "test_section", "k1", targets=("vault_a", "vault_b")
+        )
     assert "sections" in _meta(root, "vault_a")
 
 
@@ -186,18 +196,18 @@ def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
 def test_delete_removes_one_entry_or_the_whole_section_from_the_target(root: Path) -> None:
     cfg = _cfg()
     for key in ("k1", "k2"):
-        write_record_section(root, cfg, UID, "test_section", key, key, targets=("vault_a",),
+        write_record_section(_store(root), cfg, UID, "test_section", key, key, targets=("vault_a",),
         reader=content_reader_for(root, cfg))
-    assert delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a",))
+    assert delete_record_section(_store(root), cfg, UID, "test_section", "k1", targets=("vault_a",))
     assert _meta(root, "vault_a")["sections"] == {"test_section": {"k2": "k2"}}
-    assert delete_record_section(root, cfg, UID, "test_section", targets=("vault_a",))
+    assert delete_record_section(_store(root), cfg, UID, "test_section", targets=("vault_a",))
     assert "sections" not in _meta(root, "vault_a")
-    assert not delete_record_section(root, cfg, UID, "test_section", targets=("vault_a",))
+    assert not delete_record_section(_store(root), cfg, UID, "test_section", targets=("vault_a",))
 
 
 def test_delete_names_an_unreachable_target(root: Path) -> None:
     with pytest.raises(StorageTargetError, match="vault_c"):
-        delete_record_section(root, _cfg(), UID, "test_section", targets=("vault_c",))
+        delete_record_section(_store(root), _cfg(), UID, "test_section", targets=("vault_c",))
 
 
 def test_erasing_the_entity_removes_every_section_of_its_record(
@@ -205,7 +215,7 @@ def test_erasing_the_entity_removes_every_section_of_its_record(
 ) -> None:
     cfg = _cfg()
     for key in ("k1", "k2"):
-        write_record_section(root, cfg, UID, "test_section", key, "p", targets=("vault_a",),
+        write_record_section(_store(root), cfg, UID, "test_section", key, "p", targets=("vault_a",),
         reader=content_reader_for(root, cfg))
     for args in (
         ("init", "-b", "develop"),
@@ -227,16 +237,16 @@ def test_the_payload_never_reaches_a_log(root: Path, caplog: pytest.LogCaptureFi
     cfg = _cfg()
     _write(root)
     _write(root)
-    delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a",))
+    delete_record_section(_store(root), cfg, UID, "test_section", "k1", targets=("vault_a",))
     with pytest.raises(RecordSectionError) as err:
-        write_record_section(root, cfg, UID, "nope", "k", SENTINEL, targets=("vault_a",),
+        write_record_section(_store(root), cfg, UID, "nope", "k", SENTINEL, targets=("vault_a",),
         reader=content_reader_for(root, cfg))
     assert SENTINEL not in caplog.text and SENTINEL not in str(err.value)
     assert "section=test_section" in caplog.text and "key=k1" in caplog.text
 
 
 def test_status_lists_the_registered_sections(tmp_path: Path) -> None:
-    info = status(tmp_path)
+    info = status(_store(tmp_path))
     assert "test_section" in info["record_sections"]
     assert "test_section" in format_status(info)
 

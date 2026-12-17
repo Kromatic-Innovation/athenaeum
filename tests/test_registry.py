@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -30,6 +31,16 @@ from athenaeum.registry import (
     collect_handles,
     render_registry,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "src" / "athenaeum" / "templates"
 
@@ -121,7 +132,7 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path, content_rea
         assert needle in written, f"tier0 dropped {needle!r}"
 
     # And the registry builder then picks them up off the compiled page.
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entities"]["company-acme"]["handles"] == {
         "domains": ["acme.example"],
         "slack_channels": ["acme-team"],
@@ -236,7 +247,7 @@ def test_seed_onto_existing_entity_lands_as_frontmatter_not_prose(
     assert "must not become the entity's prose" not in written
 
     # registry.json resolves the seeded entity end to end (athenaeum#453 index builder).
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entities"]["company-cbusa"]["handles"] == {
         "domains": ["cbusa.us"],
         "slack_channels": ["cbusa-team"],
@@ -301,7 +312,7 @@ def test_seed_updates_a_changed_handle_value(tmp_path: Path, content_reader) -> 
     )
 
     assert result.updated == ["company-cbusa"]
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     handles = registry["entities"]["company-cbusa"]["handles"]
     assert handles["slack_channels"] == ["cbusa-team", "cbusa-exec"]
     # Untouched handle keys from the first seed survive the second seed.
@@ -394,7 +405,7 @@ def test_ac5_hand_applied_handles_survive_a_recompile(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     pages = _hand_applied_fixture_pages(wiki)
 
-    registry_first = build_registry(wiki)
+    registry_first = build_registry(_wiki_store(wiki))
     expected = {
         "company-northwind": {
             "domains": ["northwindgadgets.example"],
@@ -431,7 +442,7 @@ def test_ac5_hand_applied_handles_survive_a_recompile(tmp_path: Path) -> None:
     # else changed) must be byte-for-byte/value-for-value identical — a
     # recompile must not silently erode hand-applied data over successive
     # runs.
-    registry_second = build_registry(wiki)
+    registry_second = build_registry(_wiki_store(wiki))
     assert registry_second == registry_first
 
     # And the pages on disk are untouched by the compile itself (build_registry
@@ -486,7 +497,7 @@ def test_ac5_unrelated_reintake_does_not_disturb_hand_applied_handles(
     ):
         assert needle in after, f"recompile lost/never-added {needle!r}"
 
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entities"]["company-northwind"]["handles"] == {
         "domains": ["northwindgadgets.example"],
         "slack_channels": ["northwind-team"],
@@ -548,12 +559,12 @@ def test_collect_handles_drops_none_and_blank_entries() -> None:
 def test_empty_wiki_yields_well_formed_empty_registry(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry == {"version": 1, "entity_count": 0, "entities": {}}
 
 
 def test_missing_wiki_dir_is_not_an_error(tmp_path: Path) -> None:
-    registry = build_registry(tmp_path / "wiki")  # never created
+    registry = build_registry(_wiki_store(tmp_path / "wiki"))  # never created
     assert registry == {"version": 1, "entity_count": 0, "entities": {}}
 
 
@@ -562,7 +573,7 @@ def test_unpopulated_entities_produce_empty_registry(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     _write_entity(wiki, "a.md", uid="company-a", extra={"domains": [], "linkedin_url": ""})
     _write_entity(wiki, "b.md", uid="person-b", etype="person", extra={"alt_emails": []})
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entity_count"] == 0
     assert registry["entities"] == {}
 
@@ -572,7 +583,7 @@ def test_partial_registry_includes_only_handled_entities(tmp_path: Path) -> None
     _write_entity(wiki, "acme.md", uid="company-acme", name="Acme",
                   extra={"domains": ["acme.example"]})
     _write_entity(wiki, "empty.md", uid="company-empty", name="Empty")  # no handles
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entity_count"] == 1
     assert set(registry["entities"]) == {"company-acme"}
     assert registry["entities"]["company-acme"] == {
@@ -589,7 +600,7 @@ def test_registry_includes_apollo_organization_id_handle(tmp_path: Path) -> None
     wiki = tmp_path / "wiki"
     _write_entity(wiki, "acme.md", uid="company-acme", name="Acme",
                   extra={"apollo_organization_id": "5f1a2b3c"})
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entity_count"] == 1
     assert registry["entities"]["company-acme"] == {
         "type": "company",
@@ -603,10 +614,12 @@ def test_registry_is_deterministic_and_uid_sorted(tmp_path: Path) -> None:
     _write_entity(wiki, "z.md", uid="company-z", extra={"domains": ["z.example"]})
     _write_entity(wiki, "a.md", uid="company-a", extra={"domains": ["a.example"]})
     _write_entity(wiki, "m.md", uid="company-m", extra={"domains": ["m.example"]})
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert list(registry["entities"]) == ["company-a", "company-m", "company-z"]
     # Byte-identical on re-run.
-    assert render_registry(build_registry(wiki)) == render_registry(build_registry(wiki))
+    assert render_registry(build_registry(_wiki_store(wiki))) == render_registry(
+        build_registry(_wiki_store(wiki))
+    )
 
 
 def test_underscore_and_uidless_pages_skipped(tmp_path: Path) -> None:
@@ -619,7 +632,7 @@ def test_underscore_and_uidless_pages_skipped(tmp_path: Path) -> None:
         "---\ntype: company\nname: NoUID\ndomains:\n  - nouid.example\n---\n\nBody.\n",
         encoding="utf-8",
     )
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert set(registry["entities"]) == {"company-real"}
 
 
@@ -628,7 +641,7 @@ def test_type_agnostic_indexing(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     _write_entity(wiki, "proj.md", uid="project-p", etype="project", name="P",
                   extra={"domains": ["p.example"]})
-    registry = build_registry(wiki)
+    registry = build_registry(_wiki_store(wiki))
     assert registry["entities"]["project-p"]["type"] == "project"
 
 

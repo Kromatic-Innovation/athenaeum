@@ -10,12 +10,20 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import config as cfg
 from athenaeum import doctor, librarian, spend
 from athenaeum.status import status
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +100,7 @@ class TestStatusFields:
     def test_default_limits(self, tmp_path: Path) -> None:
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
-        fields = json.loads(json.dumps(status(tmp_path)))["spend_limit_fields"]
+        fields = json.loads(json.dumps(status(_store(tmp_path))))["spend_limit_fields"]
         assert fields["per_run"] == {"amount": 10.0, "source": "default", "is_default": True}
         assert fields["per_day"] == {"amount": 20.0, "source": "default", "is_default": True}
 
