@@ -374,3 +374,18 @@ def test_a_hand_built_destination_is_refused_everywhere(tmp_path: Path) -> None:
         with pytest.raises(TypeError):
             write()
     assert not (tmp_path / "elsewhere").exists()
+
+
+def test_field_destination_page_type_hint_applies_only_without_a_page(tmp_path: Path) -> None:
+    cfg = _cfg([{"page_type": "person", "fields": ["emails"], "to": ["vault"]}])
+    # No page for the uid: the caller's page type picks the rule.
+    dest = field_destination(tmp_path, cfg, uid="ghost", field="emails", page_type="person")
+    assert dest is not None and dest.location == "vault"
+    assert field_destination(tmp_path, cfg, uid="ghost", field="emails") is None
+    # A page of another type wins over the hint.
+    _page(tmp_path, "k1", "concept")
+    assert field_destination(tmp_path, cfg, uid="k1", field="emails", page_type="person") is None
+    # A discard rule applies by the hint too.
+    gone = _cfg([{"page_type": "person", "fields": ["emails"], "to": []}])
+    with pytest.raises(DiscardedPlacement):
+        field_destination(tmp_path, gone, uid="ghost", field="emails", page_type="person")

@@ -2784,7 +2784,7 @@ def _record_correspondent_contact(
     # propagates, never read as "no rule" (athenaeum#3526).
     try:
         contacts_dest = _storage.field_destination(
-            wiki_root.parent, config, uid=entity.uid, field="emails"
+            wiki_root.parent, config, uid=entity.uid, field="emails", page_type=entity.type
         )
     except DiscardedPlacement as discarded:
         note_discard(discarded.rule)
