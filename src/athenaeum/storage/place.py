@@ -170,19 +170,27 @@ def record_destination(
 
 
 def field_destination(
-    store: StoreArg | None, config: dict[str, Any] | None, *, uid: str, field: str
+    store: StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    uid: str,
+    field: str,
+    page_type: str | None = None,
 ) -> Destination | None:
     """Where *field* of the entity *uid* goes; ``None`` when it stays on the page.
 
     The page type of *uid* decides which rules apply; a uid with no page matches only a
     rule for the field on every page type. See the module docstring for the order.
 
+    *page_type* is the page type of the entity the caller writes for. It is used only
+    when *uid* has no page yet; the uid's own page wins when one exists.
+
     Raises:
         DiscardedPlacement: a rule stores the field nowhere.
         PlacementConflictError: two settings place the same thing apart.
     """
-    page_type = _page_type_of(store, config, uid)
-    placed = placement_for(config, page_type=page_type, field=field)
+    resolved_type = _page_type_of(store, config, uid) or page_type
+    placed = placement_for(config, page_type=resolved_type, field=field)
     if placed.stays_on_page:
         return None
     if placed.location is None:

@@ -264,12 +264,12 @@ from athenaeum.person_registry import PERSON_TYPE, PersonRegistry
 from athenaeum.pii import (
     OBSERVED_CONTACT_OTHER_ENTITY,
     OBSERVED_CONTACT_RECORD_WITHOUT_UID,
+    PII_ENTITY_CLASS,
     PLACEMENT_FILED,
     PLACEMENT_MERGE_PROPOSED,
     DoNotEmailFact,
     ExcludedRecordIndex,
     HardBounceFact,
-    contacts_surface_root,
     detect_do_not_email_fact,
     mark_bounced,
     mask_contact_address,
@@ -341,11 +341,11 @@ from athenaeum.sensitivity_routing import (
 )
 from athenaeum.storage import (
     BackendError,
+    DiscardedPlacement,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
     ReadOnlySurfaceError,
     StorageConfigError,
     StorageTargetError,
-    apply_to_targets,
     content_reader_for,
     discard_counts,
     discarded_page_types,
@@ -362,8 +362,6 @@ from athenaeum.storage import (
     reset_vault_page_counts,
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
-    route_for,
-    target_root,
     vault_page_counts,
 )
 from athenaeum.storage import local as _storage_local
@@ -2072,9 +2070,13 @@ def tier0_bounce_mark(
     if dry_run:
         return fact
 
-    contacts_root = contacts_surface_root(wiki_root.parent, config)
+    # A bounce names an address, not an owner: no uid, so no field rule applies. The
+    # store says where the contact records of the ``pii`` class are kept.
+    contacts_dest = _storage.record_destination(
+        wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+    )
     mark_bounced(
-        contacts_root,
+        contacts_dest,
         fact.identifier,
         diagnostic=fact.diagnostic,
         observed_at=check.observed_at,
@@ -2778,17 +2780,21 @@ def _record_correspondent_contact(
     # athenaeum#3168: the one point this writer asks where the address goes. A
     # rule with `to: []` discards it: no record, no attribution log row, no
     # parked suspect, nothing derived from the address. The page is unchanged.
-    # A routing misconfiguration is not handled here: it surfaces at the write
-    # below exactly as it did.
+    # A routing misconfiguration is not caught here: a refusal from the store
+    # propagates, never read as "no rule" (athenaeum#3526).
     try:
-        _address_route = route_for(entity.type, "emails", config=config)
-    except StorageConfigError:
-        _address_route = None
-    if _address_route is not None and _address_route.discarded:
-        note_discard(_address_route.rule)
+        contacts_dest = _storage.field_destination(
+            wiki_root.parent, config, uid=entity.uid, field="emails", page_type=entity.type
+        )
+    except DiscardedPlacement as discarded:
+        note_discard(discarded.rule)
         return
-
-    contacts_root = contacts_surface_root(wiki_root.parent, config)
+    if contacts_dest is None:
+        # No rule places the address: the contact record is kept where the
+        # contact records of the `pii` class are kept, as it always was.
+        contacts_dest = _storage.record_destination(
+            wiki_root.parent, config, page_type=PII_ENTITY_CLASS
+        )
     try:
         # Issue athenaeum#2210: the attribution seam runs HERE, in the
         # caller, before `record_observed_contact_value` is invoked at all —
@@ -2847,13 +2853,20 @@ def _record_correspondent_contact(
             )
             return
         written = record_observed_contact_value(
-            contacts_root,
+            contacts_dest,
             ref.address,
             uid=entity.uid,
             name=entity.name,
             source=raw.ref,
             observed_at=ref.observed_at,
-            index=excluded_index,
+            # The batch index covers one surface; a rule that places the address
+            # elsewhere resolves by a scan of that place instead.
+            index=(
+                excluded_index
+                if excluded_index is not None
+                and _resolved(excluded_index.contacts_root) == _resolved(contacts_dest.root)
+                else None
+            ),
         )
     except Exception:
         log.warning(
@@ -2897,25 +2910,6 @@ def _record_correspondent_contact(
         )
         return
     if written.path is not None:
-        # athenaeum#3169: a rule with several vault targets has the address
-        # written to each; a failure raises naming the target, it is not logged
-        # and skipped. The target the write above already used is not repeated.
-        if _address_route is not None and len(_address_route.targets) > 1:
-            _done = _resolved(contacts_root)
-
-            def _mirror(name: str) -> None:
-                _root = target_root(name, config, wiki_root.parent)
-                if _resolved(_root) != _done:
-                    record_observed_contact_value(
-                        _root,
-                        ref.address,
-                        uid=entity.uid,
-                        name=entity.name,
-                        source=raw.ref,
-                        observed_at=ref.observed_at,
-                    )
-
-            apply_to_targets(_address_route.targets, _mirror)
         result.correspondent_contacts_recorded += 1
         log.info(
             "  Recorded correspondent address for %s (uid %s) from %s",
@@ -11124,7 +11118,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # `None` and minting a duplicate record (athenaeum#850) —
                     # `mark_bounced` registers each record it writes back onto it.
                     excluded_index = ExcludedRecordIndex(
-                        contacts_surface_root(ctx.wiki_root.parent, ctx.config)
+                        _storage.record_destination(
+                            ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
+                        ).root
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
                     # Loaded ONCE per run (mirrors excluded_index above) and

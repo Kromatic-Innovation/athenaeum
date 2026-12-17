@@ -1053,3 +1053,45 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         assert escalated
         rendered = self._rendered(tmp_path, escalated)
         assert _ADDRESS not in rendered
+
+
+class TestTypeSpecificDiscardRule:
+    """A ``person`` ``emails`` rule with ``to: []`` discards the address, page or no page."""
+
+    @pytest.mark.parametrize("page_exists", [False, True])
+    def test_discard_rule_writes_no_record(
+        self, tmp_path: Path, content_reader, page_exists: bool
+    ) -> None:
+        from athenaeum.librarian import _record_correspondent_contact
+        from athenaeum.models import ProcessingResult, WikiEntity
+        from athenaeum.request_context import RequestContext, acting_as
+
+        config: dict[str, object] = {
+            "storage": {
+                "routes": [{"page_type": "person", "fields": ["emails"], "to": []}],
+            }
+        }
+        knowledge = tmp_path / "knowledge"
+        wiki = knowledge / "wiki"
+        if page_exists:
+            _write_page(wiki, "dq1", name=_DISPLAY)
+        else:
+            wiki.mkdir(parents=True)
+        raw = _raw(knowledge / "raw" / "src", _prose_note(), content_reader=content_reader)
+        entity = WikiEntity(uid="dq1", type="person", name=_DISPLAY)
+        result = ProcessingResult(raw_file=raw.ref)
+        escalations: list = []
+        with acting_as(RequestContext.system("cli")):
+            _record_correspondent_contact(
+                result,
+                raw=raw,
+                created_people=[entity],
+                escalations=escalations,
+                index=load_entity_index(wiki, reader=content_reader),
+                config=config,
+                excluded_index=None,
+                wiki_root=wiki,
+            )
+        assert result.correspondent_contacts_recorded == 0
+        written = [p for p in knowledge.rglob("*.md") if p.name.startswith("contact-")]
+        assert written == []
