@@ -7,6 +7,7 @@ fixtures — no real corpus content.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,23 @@ from athenaeum.pii_verdicts import (
 )
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import iter_live_entries
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 SYNTHETIC_ALIAS_VALUE = "user@example-ssh-host.test"
 SYNTHETIC_PERSONAL_VALUE = "firstname.lastname@examplecorp.test"
@@ -65,7 +83,7 @@ class TestNotPiiDirection:
 
         with RunLock(knowledge_root) as lock:
             entry = record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-ssh",
                 value=SYNTHETIC_ALIAS_VALUE,
                 verdict_class=CLASS_NOT_PII_ALIAS,
@@ -75,7 +93,7 @@ class TestNotPiiDirection:
 
         assert entry.verdict == CLASS_NOT_PII_ALIAS
         found = lookup_not_pii_verdict(
-            wiki_root, page_id="auto-example-ssh", value=SYNTHETIC_ALIAS_VALUE
+            _wiki_store(wiki_root), page_id="auto-example-ssh", value=SYNTHETIC_ALIAS_VALUE
         )
         assert found is not None
         assert found.verdict == CLASS_NOT_PII_ALIAS
@@ -91,7 +109,7 @@ class TestNotPiiDirection:
 
         with RunLock(knowledge_root) as lock:
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-page",
                 value=SYNTHETIC_ALIAS_VALUE,
                 verdict_class=CLASS_NOT_PII_ALIAS,
@@ -110,7 +128,7 @@ class TestNotPiiDirection:
         with RunLock(knowledge_root) as lock:
             with pytest.raises(PiiVerdictError):
                 record_not_pii(
-                    wiki_root,
+                    _wiki_store(wiki_root),
                     page_id="auto-example-page",
                     value=SYNTHETIC_PERSONAL_VALUE,
                     verdict_class=CLASS_IS_PII,
@@ -123,11 +141,11 @@ class TestNotPiiDirection:
         wiki_root = knowledge_root / "wiki"
         wiki_root.mkdir(parents=True)
 
-        assert load_not_pii_allowlist(wiki_root) == {}
+        assert load_not_pii_allowlist(_wiki_store(wiki_root)) == {}
 
         with RunLock(knowledge_root) as lock:
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-ssh",
                 value=SYNTHETIC_ALIAS_VALUE,
                 verdict_class=CLASS_NOT_PII_ALIAS,
@@ -135,7 +153,7 @@ class TestNotPiiDirection:
                 lock=lock,
             )
 
-        merged = load_not_pii_allowlist(wiki_root)
+        merged = load_not_pii_allowlist(_wiki_store(wiki_root))
         assert SYNTHETIC_ALIAS_VALUE in merged
         assert isinstance(merged[SYNTHETIC_ALIAS_VALUE], str)
 
@@ -146,7 +164,7 @@ class TestNotPiiDirection:
 
         with RunLock(knowledge_root) as lock:
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-page-a",
                 value=SYNTHETIC_ALIAS_VALUE,
                 verdict_class=CLASS_NOT_PII_ALIAS,
@@ -155,7 +173,7 @@ class TestNotPiiDirection:
                 at="2026-01-01",
             )
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-page-b",
                 value=SYNTHETIC_ALIAS_VALUE,
                 verdict_class=CLASS_NOT_PII_PAGE_PURPOSE,
@@ -164,7 +182,7 @@ class TestNotPiiDirection:
                 at="2026-02-01",
             )
 
-        merged = load_not_pii_allowlist(wiki_root)
+        merged = load_not_pii_allowlist(_wiki_store(wiki_root))
         assert "human:second" in merged[SYNTHETIC_ALIAS_VALUE]
 
     def test_page_purpose_class_is_recorded_plainly_in_git_ledger(self, tmp_path: Path) -> None:
@@ -176,7 +194,7 @@ class TestNotPiiDirection:
 
         with RunLock(knowledge_root) as lock:
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-self-record",
                 value="operator@example-self.test",
                 verdict_class=CLASS_NOT_PII_PAGE_PURPOSE,
@@ -215,7 +233,7 @@ class TestIsPiiDirection:
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
         assert result["ok"] is True
@@ -233,7 +251,7 @@ class TestIsPiiDirection:
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
 
@@ -261,7 +279,7 @@ class TestIsPiiDirection:
         assert not is_marked_is_pii_migrated(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
 
@@ -269,14 +287,14 @@ class TestIsPiiDirection:
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
 
         assert is_marked_is_pii_migrated(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
 
@@ -286,7 +304,7 @@ class TestIsPiiDirection:
         assert not is_marked_is_pii_migrated(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=None,
         )
 
@@ -297,24 +315,24 @@ class TestIsPiiDirection:
         off_corpus_dir.mkdir()
         config = _off_corpus_config(off_corpus_dir)
 
-        assert load_is_pii_values(knowledge_root=knowledge_root, config=config) == frozenset()
+        assert load_is_pii_values(store=_store(knowledge_root), config=config) == frozenset()
 
         record_is_pii(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
 
-        assert load_is_pii_values(knowledge_root=knowledge_root, config=config) == frozenset(
+        assert load_is_pii_values(store=_store(knowledge_root), config=config) == frozenset(
             {SYNTHETIC_PERSONAL_VALUE}
         )
 
     def test_load_is_pii_values_empty_without_off_corpus(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
         (knowledge_root / "wiki").mkdir(parents=True)
-        assert load_is_pii_values(knowledge_root=knowledge_root, config=None) == frozenset()
+        assert load_is_pii_values(store=_store(knowledge_root), config=None) == frozenset()
 
     def test_lookup_is_pii_verdict_returns_entry(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
@@ -327,13 +345,13 @@ class TestIsPiiDirection:
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
         entry = lookup_is_pii_verdict(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             config=config,
         )
         assert entry is not None

@@ -6,10 +6,27 @@ import logging
 import subprocess
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.status import format_status, status
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
 
 
 class TestStatus:
@@ -76,7 +93,7 @@ class TestStatus:
 
     def test_status_counts(self, tmp_path: Path) -> None:
         root = self._seed_knowledge(tmp_path)
-        info = status(root)
+        info = status(_store(root))
         assert info["raw_pending"] == 1
         assert info["entity_count"] == 2
         assert info["entities_by_type"]["company"] == 1
@@ -88,7 +105,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["raw_pending"] == 0
         assert info["entity_count"] == 0
         assert info["pending_questions"] == 0
@@ -101,7 +118,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["zero_yield_consecutive"] == 0
 
     def test_status_surfaces_persisted_zero_yield_count(self, tmp_path: Path) -> None:
@@ -120,7 +137,7 @@ class TestStatus:
         (root / "raw").mkdir(parents=True)
         write_state(resolve_cache_dir(), consecutive=4, deferred_refs=["a.md"])
 
-        info = status(root)
+        info = status(_store(root))
         assert info["zero_yield_consecutive"] == 4
 
     def test_status_librarian_refusal_defaults_to_zero(self, tmp_path: Path) -> None:
@@ -131,7 +148,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["librarian_refusal_consecutive"] == 0
         assert info["librarian_refusal_reason"] is None
 
@@ -168,7 +185,7 @@ class TestStatus:
             refusal={"tripped": True, "reason": "spend-ceiling", "files": 0},
         )
 
-        info = status(root)
+        info = status(_store(root))
         assert info["librarian_refusal_consecutive"] == 2
         assert info["librarian_refusal_reason"] == {
             "tripped": True,
@@ -182,7 +199,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["verdict_ledger_duty_cycle"] is None
 
     def test_status_surfaces_verdict_ledger_duty_cycle(self, tmp_path: Path) -> None:
@@ -203,7 +220,7 @@ class TestStatus:
             open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
             note_run_night(wiki_root, lock=lock)
 
-        info = status(root)
+        info = status(_store(root))
         assert info["verdict_ledger_duty_cycle"] == {"gate2": pytest.approx(1.0)}
 
     def test_status_embedder_provenance_defaults_to_none(self, tmp_path: Path) -> None:
@@ -214,7 +231,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["embedder_provenance"] is None
 
     def test_status_surfaces_latest_run_embedder_provenance(
@@ -250,7 +267,7 @@ class TestStatus:
             ledger_path=ledger_path,
         )
 
-        info = status(root)
+        info = status(_store(root))
         provenance = info["embedder_provenance"]
         assert provenance is not None
         assert provenance[EMBED_CHROMADB_FIELD] == 0
@@ -267,7 +284,7 @@ class TestStatus:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["cluster_embedder_snapshot"] is None
 
     def test_status_surfaces_current_cluster_report_embedder_snapshot(
@@ -310,7 +327,7 @@ class TestStatus:
         output_path = resolve_cluster_output_path(root)
         write_cluster_report(clusters, output_path)
 
-        info = status(root)
+        info = status(_store(root))
         assert info["cluster_embedder_snapshot"] == {
             EMBEDDER_CHROMADB_DEFAULT: 2,
             EMBEDDER_FALLBACK_HASHING: 1,
@@ -563,7 +580,7 @@ class TestRepairDebtInstrumentation:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert info["repair_debt"] == {
             "auto_applied_folds": 0,
             "unfold_direct": 0,
@@ -586,7 +603,7 @@ class TestRepairDebtInstrumentation:
         _record_unfold_outcome(cache_dir, direct=False)
         _record_unfold_outcome(cache_dir, direct=False)
 
-        info = status(root)
+        info = status(_store(root))
         assert info["repair_debt"]["unfold_direct"] == 1
         assert info["repair_debt"]["unfold_queued"] == 2
         assert info["repair_debt"]["unfold_queued_fraction"] == pytest.approx(2 / 3)
@@ -625,7 +642,7 @@ class TestRepairDebtInstrumentation:
             auto_applied=True,
         )
 
-        info = status(root)
+        info = status(_store(root))
         # Only the fold-into-existing + auto_applied record counts.
         assert info["repair_debt"]["auto_applied_folds"] == 1
 
@@ -633,7 +650,7 @@ class TestRepairDebtInstrumentation:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(_store(root))
         assert "Repair debt:" in format_status(info)
 
     def test_format_status_tolerates_a_pre_716_status_dict(self) -> None:
@@ -673,7 +690,7 @@ def _buckets(wiki: Path, warn_bytes: int, flag_bytes: int):
     from athenaeum.status import scan_page_backlog
 
     walk = scan_page_backlog(
-        wiki,
+        _wiki_store(wiki),
         warn_bytes=warn_bytes,
         flag_bytes=flag_bytes,
         threshold_chars=12000,
@@ -727,7 +744,7 @@ class TestPageSizeGuardrails:
 
     def test_status_no_longer_reports_the_byte_buckets(self, tmp_path: Path) -> None:
         root = self._seed(tmp_path)
-        info = status(root)
+        info = status(_store(root))
         assert "pages_warn" not in info and "pages_flag" not in info
         out = format_status(info)
         assert "Oversized pages (warn/flag)" not in out
@@ -735,7 +752,7 @@ class TestPageSizeGuardrails:
 
     def test_status_prints_nothing_marked_removed(self, tmp_path: Path) -> None:
         # The byte line said "removed in 0.25.0" for several releases.
-        out = format_status(status(self._seed(tmp_path)))
+        out = format_status(status(_store(self._seed(tmp_path))))
         assert "removed in" not in out
 
     def test_boundary_exact_warn_not_warned(self, tmp_path: Path) -> None:

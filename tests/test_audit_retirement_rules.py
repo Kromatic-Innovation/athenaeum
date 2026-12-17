@@ -48,6 +48,15 @@ from athenaeum.audit import AUDIT_SYSTEM, build_audit_report
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(root: Path, name: str, frontmatter: str, body: str) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +234,7 @@ class TestMotivationTableFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -240,7 +249,7 @@ class TestMotivationTableFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -255,7 +264,7 @@ class TestMotivationTableFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -270,7 +279,7 @@ class TestMotivationTableFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is True
         assert v.retirement_reason
@@ -286,7 +295,7 @@ class TestMotivationTableFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is True
         assert v.retirement_reason

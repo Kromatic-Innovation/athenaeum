@@ -35,6 +35,15 @@ from athenaeum.models import parse_frontmatter
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(root: Path, name: str, frontmatter: str, body: str) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +174,9 @@ class TestDryRun:
         paths = [_dated_page(wiki), _vague_page(wiki), _scoped_page(wiki), _restating_page(wiki)]
         before = {p: p.read_bytes() for p in paths}
 
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
 
         assert report.scanned == len(paths)
         for p in paths:
@@ -182,7 +193,7 @@ class TestSelection:
         for i in range(10):
             _page(wiki, f"p{i}.md", f"uid: uid{i}\ntype: concept\nname: P{i}\n", "Body.\n")
 
-        selected = select_audit_pages(wiki, limit=3)
+        selected = select_audit_pages(_wiki_store(wiki), limit=3)
         assert len(selected) == 3
 
     def test_same_seed_selects_same_sample_twice(self, tmp_path: Path) -> None:
@@ -192,8 +203,8 @@ class TestSelection:
             page_type = "concept" if i % 2 == 0 else "person"
             _page(wiki, f"p{i}.md", f"uid: uid{i}\ntype: {page_type}\nname: P{i}\n", "Body.\n")
 
-        first = [p.name for p, _m, _b in select_audit_pages(wiki, sample=4, seed=42)]
-        second = [p.name for p, _m, _b in select_audit_pages(wiki, sample=4, seed=42)]
+        first = [p.name for p, _m, _b in select_audit_pages(_wiki_store(wiki), sample=4, seed=42)]
+        second = [p.name for p, _m, _b in select_audit_pages(_wiki_store(wiki), sample=4, seed=42)]
         assert first == second
         assert len(first) == 4
 
@@ -204,8 +215,8 @@ class TestSelection:
             page_type = "concept" if i % 2 == 0 else "person"
             _page(wiki, f"p{i}.md", f"uid: uid{i}\ntype: {page_type}\nname: P{i}\n", "Body.\n")
 
-        a = [p.name for p, _m, _b in select_audit_pages(wiki, sample=6, seed=1)]
-        b = [p.name for p, _m, _b in select_audit_pages(wiki, sample=6, seed=2)]
+        a = [p.name for p, _m, _b in select_audit_pages(_wiki_store(wiki), sample=6, seed=1)]
+        b = [p.name for p, _m, _b in select_audit_pages(_wiki_store(wiki), sample=6, seed=2)]
         assert a != b
 
     def test_sample_is_stratified_by_type(self, tmp_path: Path) -> None:
@@ -216,7 +227,7 @@ class TestSelection:
         for i in range(2):
             _page(wiki, f"p{i}.md", f"uid: p{i}\ntype: person\nname: P{i}\n", "Body.\n")
 
-        selected = select_audit_pages(wiki, sample=5, seed=7)
+        selected = select_audit_pages(_wiki_store(wiki), sample=5, seed=7)
         types = {m["type"] for _p, m, _b in selected}
         # 80/20 split over 10 pages, 5 sampled -> proportionally both strata
         # should be represented (4 concept, 1 person under largest-remainder).
@@ -266,7 +277,10 @@ class TestBatchTransport:
                 self.messages = SimpleNamespace(create=create, batches=self.batches)
 
         report = build_audit_report(
-            wiki, client=_FakeBatchClient(), model="claude-haiku-4-5-20251001", use_batch=True
+            _wiki_store(wiki),
+            client=_FakeBatchClient(),
+            model="claude-haiku-4-5-20251001",
+            use_batch=True,
         )
 
         assert submitted, "requests must be routed to batches.create"
@@ -281,7 +295,9 @@ class TestBatchTransport:
 class TestApply:
     def test_apply_stamps_last_audited_and_audit_version(self, wiki: Path) -> None:
         path = _dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         changed = apply_audit_report(report, wiki)
         assert changed == 1
 
@@ -301,7 +317,9 @@ class TestApply:
         from athenaeum import audit as audit_mod
 
         path = _dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         real_read = audit_mod._read_page
         injected: list[int] = []
 
@@ -327,7 +345,9 @@ class TestApply:
         from athenaeum import audit as audit_mod
 
         path = _dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         real_read = audit_mod._read_page
         edits = iter(range(100))
 
@@ -345,7 +365,9 @@ class TestApply:
 
     def test_determinable_coordinates_are_filled(self, wiki: Path) -> None:
         path = _dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -355,7 +377,9 @@ class TestApply:
 
     def test_undeterminable_is_recorded_not_blank_not_guessed(self, wiki: Path) -> None:
         path = _vague_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -367,7 +391,9 @@ class TestApply:
 
     def test_populated_coordinate_is_never_overwritten(self, wiki: Path) -> None:
         path = _scoped_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -377,11 +403,15 @@ class TestApply:
 
     def test_second_apply_is_a_pure_no_op_on_already_audited_fields(self, wiki: Path) -> None:
         path = _dated_page(wiki)
-        report1 = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report1 = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report1, wiki)
         after_first = path.read_text(encoding="utf-8")
 
-        report2 = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report2 = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report2, wiki)
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         # last_audited advances (re-stamped), but the coordinate fields
@@ -397,14 +427,18 @@ class TestApply:
 class TestRetirementFlag:
     def test_restating_page_is_flagged(self, wiki: Path) -> None:
         _restating_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         [v] = [v for v in report.verdicts if v.uid == "restate1"]
         assert v.retirement_candidate is True
         assert v.retirement_reason
 
     def test_page_with_distinct_claim_is_not_flagged(self, wiki: Path) -> None:
         _factual_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         [v] = [v for v in report.verdicts if v.uid == "factual1"]
         assert v.retirement_candidate is False
 
@@ -447,7 +481,9 @@ class TestReport:
     def test_report_carries_per_page_verdicts_tokens_cost_and_totals(self, wiki: Path) -> None:
         _dated_page(wiki)
         _vague_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
 
         payload = report.to_dict()
         assert payload["scanned"] == 2
@@ -466,7 +502,9 @@ class TestReport:
 
     def test_json_round_trips(self, wiki: Path) -> None:
         _dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         json.dumps(report.to_dict())  # must not raise
 
 
@@ -523,7 +561,7 @@ class TestNoClient:
     def test_no_client_reports_undecided_and_writes_nothing(self, wiki: Path) -> None:
         path = _dated_page(wiki)
         before = path.read_bytes()
-        report = build_audit_report(wiki, client=None, model="m")
+        report = build_audit_report(_wiki_store(wiki), client=None, model="m")
         assert report.llm_available is False
         assert report.skipped
         changed = apply_audit_report(report, wiki)
@@ -612,7 +650,7 @@ class TestNonStringPopulatedCoordinates:
         assert not isinstance(meta["valid_from"], str), "fixture must exercise the date path"
 
         client = _client()
-        build_audit_report(wiki, client=client, model="claude-haiku-4-5-20251001")
+        build_audit_report(_wiki_store(wiki), client=client, model="claude-haiku-4-5-20251001")
 
         prompt = client.calls[0]["messages"][0]["content"]
         assert "valid_until" in prompt
@@ -620,7 +658,9 @@ class TestNonStringPopulatedCoordinates:
 
     def test_unquoted_yaml_date_is_never_overwritten(self, wiki: Path) -> None:
         path = _yaml_dated_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -643,7 +683,9 @@ class TestResolvedFindingsAreCleared:
             "This engagement ran from 2026-01-01 to 2026-06-30.[^1]\n\n"
             "[^1]: [[src-sow|SOW]] 2026-01-01\n",
         )
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -653,7 +695,9 @@ class TestResolvedFindingsAreCleared:
 
     def test_unresolved_findings_are_kept(self, wiki: Path) -> None:
         path = _vague_page(wiki)
-        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -698,7 +742,7 @@ class TestFieldsComeFromSchemaMigrationsRegistry:
             "No temporal detail at all.\n",
         )
         client = _client()
-        build_audit_report(wiki, client=client, model="claude-haiku-4-5-20251001")
+        build_audit_report(_wiki_store(wiki), client=client, model="claude-haiku-4-5-20251001")
         prompt = client.calls[0]["messages"][0]["content"]
         assert "none — every coordinate already set" in prompt
 
@@ -737,7 +781,9 @@ class TestSchemaVersionBump:
             }
         )
         report = build_audit_report(
-            wiki, client=self._client_for(fully_resolved), model="claude-haiku-4-5-20251001"
+            _wiki_store(wiki),
+            client=self._client_for(fully_resolved),
+            model="claude-haiku-4-5-20251001",
         )
         apply_audit_report(report, wiki)
 
@@ -758,7 +804,7 @@ class TestSchemaVersionBump:
             }
         )
         report = build_audit_report(
-            wiki, client=self._client_for(mixed), model="claude-haiku-4-5-20251001"
+            _wiki_store(wiki), client=self._client_for(mixed), model="claude-haiku-4-5-20251001"
         )
         apply_audit_report(report, wiki)
 
@@ -780,7 +826,7 @@ class TestSchemaVersionBump:
             }
         )
         report = build_audit_report(
-            wiki, client=self._client_for(partial), model="claude-haiku-4-5-20251001"
+            _wiki_store(wiki), client=self._client_for(partial), model="claude-haiku-4-5-20251001"
         )
         apply_audit_report(report, wiki)
 
@@ -799,7 +845,9 @@ class TestSchemaVersionBump:
             }
         )
         report = build_audit_report(
-            wiki, client=self._client_for(fully_resolved), model="claude-haiku-4-5-20251001"
+            _wiki_store(wiki),
+            client=self._client_for(fully_resolved),
+            model="claude-haiku-4-5-20251001",
         )
         apply_audit_report(report, wiki)
 
@@ -818,7 +866,9 @@ class TestSchemaVersionBump:
             }
         )
         report = build_audit_report(
-            wiki, client=self._client_for(fully_resolved), model="claude-haiku-4-5-20251001"
+            _wiki_store(wiki),
+            client=self._client_for(fully_resolved),
+            model="claude-haiku-4-5-20251001",
         )
         apply_audit_report(report, wiki)
 
@@ -885,7 +935,9 @@ class TestTransitoryClassStamping:
             "A production incident occurred; no stated resolution window.\n",
         )
         fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        report = build_audit_report(wiki, client=self._client(), model="m", now=lambda: fixed_now)
+        report = build_audit_report(
+            _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -900,7 +952,7 @@ class TestTransitoryClassStamping:
             "uid: source1\ntype: source\nname: Source Note Thing\n",
             "An operational note citing an upstream status feed.\n",
         )
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -917,7 +969,7 @@ class TestTransitoryClassStamping:
             "Mirrors https://github.com/Kromatic-Innovation/athenaeum/issues/1713 "
             "for local search convenience.\n",
         )
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -934,7 +986,9 @@ class TestTransitoryClassStamping:
             "This deployment is live and will be decommissioned by 2026-05-01.\n",
         )
         fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        report = build_audit_report(wiki, client=self._client(), model="m", now=lambda: fixed_now)
+        report = build_audit_report(
+            _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -952,7 +1006,7 @@ class TestTransitoryClassStamping:
             "uid: refplain1\ntype: reference\nname: Reference Plain Thing\n",
             "A reference page with no GitHub issue citation at all.\n",
         )
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -985,7 +1039,7 @@ class TestTransitoryClassStamping:
                 "Statement.\n",
             ),
         ]
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         for path in durable_pages:
@@ -1003,7 +1057,7 @@ class TestTransitoryClassStamping:
             "valid_until: 2030-01-01\n",
             "An incident with an operator-set expiry already.\n",
         )
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -1019,7 +1073,7 @@ class TestTransitoryClassStamping:
             "uid: incident3\ntype: incident\nname: Incident Bucketed Thing\nbucket: durable\n",
             "An incident an operator already pinned durable.\n",
         )
-        report = build_audit_report(wiki, client=self._client(), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -1039,7 +1093,9 @@ class TestTransitoryClassStamping:
         )
         fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         monkeypatch.setenv("ATHENAEUM_AUDIT_TRANSITORY_HORIZON_DAYS", "10")
-        report = build_audit_report(wiki, client=self._client(), model="m", now=lambda: fixed_now)
+        report = build_audit_report(
+            _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -1057,7 +1113,9 @@ class TestTransitoryClassStamping:
             "No stated end date.\n",
         )
         fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        report = build_audit_report(wiki, client=self._client(), model="m", now=lambda: fixed_now)
+        report = build_audit_report(
+            _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
+        )
         apply_audit_report(report, wiki)
 
         # Selected purely on `bucket: daily` — no decay-sweep code changes.

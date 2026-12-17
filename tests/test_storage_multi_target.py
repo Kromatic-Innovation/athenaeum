@@ -26,6 +26,14 @@ from athenaeum.storage import (
 )
 from tests.reader_support import reader_over
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 ON = {"embedded": True, "recallable": True, "merge_eligible": True}
@@ -288,7 +296,7 @@ def test_status_names_the_destination_per_rule_and_one_inside_git(tmp_path: Path
     rows = route_target_summary(cfg, root)
     assert [r["destination"] for r in rows] == ["vault_git", "vault_b", None]
     assert [r["in_git"] for r in rows] == [True, False, False]
-    info = status(root)
+    info = status(_store(root))
     info["storage_routes"] = rows
     text = format_status(info)
     assert "storage.routes[0] (person): vault_git" in text
@@ -366,7 +374,7 @@ def test_status_says_why_the_routes_are_missing_on_an_old_config(tmp_path: Path)
     (root / "athenaeum.yaml").write_text(
         __import__("yaml").safe_dump(_cfg(tmp_path, [FIELD_RULE])), encoding="utf-8"
     )
-    info = status(root)
+    info = status(_store(root))
     assert info["storage_routes"] == []
     assert "one destination" in (info["storage_routes_error"] or "")
     assert "not read" in format_status(info)

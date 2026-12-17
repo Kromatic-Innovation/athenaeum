@@ -29,6 +29,15 @@ from athenaeum.models import parse_frontmatter
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(root: Path, name: str, frontmatter: str, body: str) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +112,7 @@ class TestExcludedConnectDate:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -123,7 +132,7 @@ class TestExcludedConnectDate:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -151,7 +160,7 @@ class TestExcludedUpdatedDate:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -182,7 +191,7 @@ class TestExcludedCrmContactDates:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -217,7 +226,7 @@ class TestDateFillFallbackSwitch:
             )
 
         report = build_audit_report(
-            wiki,
+            _wiki_store(wiki),
             client=_client(responder),
             model="m",
             config={"audit": {"date_fill": "off"}},
@@ -256,7 +265,9 @@ class TestDateFillFallbackSwitch:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m", config={})
+        report = build_audit_report(
+            _wiki_store(wiki), client=_client(responder), model="m", config={}
+        )
         apply_audit_report(report, wiki)
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -328,7 +339,7 @@ class TestRetirementFixtures:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -338,7 +349,7 @@ class TestRetirementFixtures:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
 
@@ -356,7 +367,7 @@ class TestRetirementFixtures:
                 }
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is False
         assert v.audit_findings["source_summary_missing"]
@@ -369,7 +380,7 @@ class TestRetirementFixtures:
                 {"retirement_candidate": True, "retirement_reason": "no claims, name heading only"}
             )
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         [v] = report.verdicts
         assert v.retirement_candidate is True
         assert v.retirement_reason
@@ -403,7 +414,7 @@ class TestDuplicateDetection:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         by_uid = {v.uid: v for v in report.verdicts}
 
         assert by_uid["dupea"].retirement_candidate is True
@@ -426,7 +437,7 @@ class TestPerTypeSamplingFloor:
             _page(wiki_root, f"source{i}.md", f"uid: source{i}\ntype: source\nname: S{i}\n", "B.\n")
         _page(wiki_root, "pref0.md", "uid: pref0\ntype: preference\nname: Pref\n", "B.\n")
 
-        selected = select_audit_pages(wiki_root, sample=10, seed=3)
+        selected = select_audit_pages(_wiki_store(wiki_root), sample=10, seed=3)
         types = [m["type"] for _p, m, _b in selected]
         assert len(selected) == 10
         assert types.count("source") >= 1
@@ -445,12 +456,12 @@ class TestPerTypeSamplingFloor:
                     "B.\n",
                 )
 
-        selected = select_audit_pages(wiki_root, sample=3, seed=9)
+        selected = select_audit_pages(_wiki_store(wiki_root), sample=3, seed=9)
         types = {m["type"] for _p, m, _b in selected}
         assert len(selected) == 3
         assert types == {"a", "b", "c"}  # 3 largest, ties by name
 
-        again = select_audit_pages(wiki_root, sample=3, seed=9)
+        again = select_audit_pages(_wiki_store(wiki_root), sample=3, seed=9)
         assert [str(p) for p, _m, _b in selected] == [str(p) for p, _m, _b in again]
 
 
@@ -476,7 +487,7 @@ class TestAutoMemorySelection:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         assert report.scanned == 1
         [v] = report.verdicts
         assert v.uid == "auto-abc123-20260101-1.md"
@@ -484,7 +495,7 @@ class TestAutoMemorySelection:
 
     def test_retired_auto_memory_page_is_not_selected(self, wiki: Path) -> None:
         _auto_memory_page(wiki, "auto-retired-20260101-1.md", retired=True)
-        selected = select_audit_pages(wiki)
+        selected = select_audit_pages(_wiki_store(wiki))
         assert selected == []
 
     def test_wrong_type_glob_match_is_not_selected(self, wiki: Path) -> None:
@@ -494,12 +505,12 @@ class TestAutoMemorySelection:
             "type: company\nname: Not Auto Memory\n",
             "A company page whose filename happens to match the glob.\n",
         )
-        selected = select_audit_pages(wiki)
+        selected = select_audit_pages(_wiki_store(wiki))
         assert selected == []
 
     def test_uids_selector_matches_path_identity(self, wiki: Path) -> None:
         _auto_memory_page(wiki, "auto-xyz-20260101-1.md")
-        selected = select_audit_pages(wiki, uids=["auto-xyz-20260101-1.md"])
+        selected = select_audit_pages(_wiki_store(wiki), uids=["auto-xyz-20260101-1.md"])
         assert len(selected) == 1
 
 
@@ -513,7 +524,7 @@ class TestApplyIdentityRecheckForAutoMemory:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
         changed = apply_audit_report(report, wiki)
         assert changed == 1
 
@@ -527,7 +538,7 @@ class TestApplyIdentityRecheckForAutoMemory:
         def responder(params: dict[str, Any]) -> str:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
-        report = build_audit_report(wiki, client=_client(responder), model="m")
+        report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
 
         # Simulate a recluster between scan and apply.
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -53,6 +54,23 @@ from athenaeum.pii_restore import (
     safe_email_exact,
 )
 from athenaeum.store_decisions import open_store_scope
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # --------------------------------------------------------------------------- #
 # classify() golden fixture -- mirrors the same boundary pinned independently
@@ -122,20 +140,20 @@ def test_classify_or_refuse_accepts_safe_class() -> None:
 
 class TestSafeEmailExactConfig:
     def test_defaults_only_when_no_config_file(self, tmp_path: Path) -> None:
-        assert safe_email_exact(tmp_path) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(tmp_path)) == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_defaults_union_live_config(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text(
             "pii:\n  restore:\n    safe_email_exact:\n      - ops-alias@example.com\n"
         )
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert result == SAFE_EMAIL_EXACT_DEFAULT | {"ops-alias@example.com"}
 
     def test_configured_entries_are_case_folded(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text(
             "pii:\n  restore:\n    safe_email_exact:\n      - Ops-Alias@Example.COM\n"
         )
-        result = safe_email_exact(tmp_path)
+        result = safe_email_exact(_store(tmp_path))
         assert "ops-alias@example.com" in result
         assert "Ops-Alias@Example.COM" not in result
 
@@ -145,19 +163,19 @@ class TestSafeEmailExactConfig:
         (tmp_path / "athenaeum.yaml").write_text(
             'pii:\n  restore:\n    safe_email_exact: "not-a-list"\n'
         )
-        assert safe_email_exact(tmp_path) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(tmp_path)) == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_missing_restore_key(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("pii: {}\n")
-        assert safe_email_exact(tmp_path) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(tmp_path)) == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_missing_pii_key(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("auto_recall: true\n")
-        assert safe_email_exact(tmp_path) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(tmp_path)) == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_on_malformed_yaml(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text("pii: [unclosed\n")
-        assert safe_email_exact(tmp_path) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(tmp_path)) == SAFE_EMAIL_EXACT_DEFAULT
 
     def test_fails_closed_when_knowledge_root_unreadable(self, tmp_path: Path) -> None:
         """*knowledge_root* pointing at a path that cannot hold a config file
@@ -166,7 +184,7 @@ class TestSafeEmailExactConfig:
         ``load_config``'s own fail-closed handling."""
         not_a_dir = tmp_path / "not-a-directory"
         not_a_dir.write_text("x")
-        assert safe_email_exact(not_a_dir) == SAFE_EMAIL_EXACT_DEFAULT
+        assert safe_email_exact(_store(not_a_dir)) == SAFE_EMAIL_EXACT_DEFAULT
 
 
 # --------------------------------------------------------------------------- #
@@ -473,13 +491,13 @@ def test_find_markers_never_returns_hits_under_excluded_path_component(
     fixture_repo: Path,
 ) -> None:
     wiki_root, contacts_root = _roots(fixture_repo)
-    hits = find_markers(wiki_root, contacts_root)
+    hits = find_markers(_wiki_store(wiki_root), contacts_root)
     assert all("excluded" not in Path(h.page_relpath).parts for h in hits)
 
 
 def test_find_markers_finds_every_scanned_page(fixture_repo: Path) -> None:
     wiki_root, contacts_root = _roots(fixture_repo)
-    hits = find_markers(wiki_root, contacts_root)
+    hits = find_markers(_wiki_store(wiki_root), contacts_root)
     pages = {h.page_relpath for h in hits}
     assert pages == {
         "wiki/renamed-page-new-name.md",
@@ -868,7 +886,7 @@ def test_apply_over_restore_attempt_is_refused_regardless_of_stored_class(
     label -- apply_restore_plan re-derives the classification from the
     TOKEN itself, so a tampered label cannot bypass the refusal."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    hits = find_markers(wiki_root, contacts_root)
+    hits = find_markers(_wiki_store(wiki_root), contacts_root)
     person_a_hit = next(h for h in hits if h.page_relpath == "wiki/person-a.md")
     forged = Restoration(
         hit=person_a_hit,
@@ -888,7 +906,7 @@ def test_apply_refuses_to_write_under_excluded_surface(fixture_repo: Path) -> No
     """PII safety pin: the tool never writes under ``excluded/``, enforced
     even if a (hypothetical, hand-built) plan names a target there."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    hits = find_markers(wiki_root, contacts_root)
+    hits = find_markers(_wiki_store(wiki_root), contacts_root)
     person_a_hit = hits[0]
     forged_hit = person_a_hit.__class__(
         page_relpath="excluded/forged.md",

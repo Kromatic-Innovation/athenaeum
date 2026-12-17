@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -57,6 +58,14 @@ from athenaeum.pii import (
     surface_class_for_page_class,
 )
 from athenaeum.storage import content_reader_for
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
@@ -108,7 +117,7 @@ def _person_with_two_addresses(tmp_path: Path) -> tuple[Path, Path]:
     """
     knowledge = tmp_path / "knowledge"
     _write_wiki_person(knowledge / "wiki", "alex")
-    contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
     _write_contact_record(
         contacts_root,
         "alex-contact.md",
@@ -246,7 +255,7 @@ class TestClassFilteredRead:
         """The canonical filter a sending consumer uses."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts_root,
             "alex-contact.md",
@@ -292,7 +301,7 @@ class TestClassFilteredRead:
         value exists."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts_root,
             "alex-contact.md",
@@ -462,7 +471,7 @@ class TestNoDowngrade:
         comparison, and must not confer eligibility."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts_root,
             "alex-contact.md",
@@ -505,7 +514,7 @@ class TestUnclassifiedLegacyValue:
         and reported as such, never silently defaulted to usable."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         record = _write_contact_record(
             contacts_root,
             "alex-contact.md",
@@ -529,7 +538,7 @@ class TestUnclassifiedLegacyValue:
         unknown rather than receiving a bare address."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts_root,
             "alex-contact.md",
@@ -647,7 +656,7 @@ class TestClassifyContactValueWriter:
         address the store was deliberately never given."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         contacts_root.mkdir(parents=True, exist_ok=True)
 
         written = classify_contact_value(
@@ -860,7 +869,7 @@ class TestOrphanedClassificationEntriesAreInvisible:
         one-call entity read either."""
         knowledge = tmp_path / "knowledge"
         _write_wiki_person(knowledge / "wiki", "alex")
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts_root,
             "alex-contact.md",

@@ -159,8 +159,14 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         return lock
     try:
         try:
-            facade_for(knowledge_root, config)  # the page rewrites run under an open store
-            result = apply_restore_plan(plan, store=wiki_root, contacts_root=contacts_root)
+            # The page rewrites run under an open store. It is handed over unless an
+            # explicit --wiki-root was given, which keeps the path it names.
+            opened = facade_for(knowledge_root, config)
+            result = apply_restore_plan(
+                plan,
+                store=opened if args.wiki_root is None else wiki_root,
+                contacts_root=contacts_root,
+            )
         except PiiRestoreSafetyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
