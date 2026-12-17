@@ -1224,7 +1224,9 @@ def read_page_recompile_ledger(
         target = ledger_path  # an explicit ledger never reaches the store seam
     else:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
+        target = default_page_recompile_ledger_path(
+            _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
+        )
     try:
         raw_bytes = read_file(target)
     except AccessDenied:
@@ -1269,7 +1271,9 @@ def append_plan_record(
         target = ledger_path  # an explicit ledger never reaches the store seam
     else:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
+        target = default_page_recompile_ledger_path(
+            _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
+        )
     plan_id = plan.plan_id()
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
@@ -1337,7 +1341,9 @@ def record_apply_refusal(
         target = ledger_path  # an explicit ledger never reaches the store seam
     else:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        target = default_page_recompile_ledger_path(storage.legacy_path(res, "wiki_root"))
+        target = default_page_recompile_ledger_path(
+            _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
+        )
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
         "kind": APPLY_REFUSAL_KIND,
