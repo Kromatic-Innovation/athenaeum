@@ -6663,3 +6663,41 @@ def test_3899_store_open_with_nested_wiki_and_no_store(store: Any, tmp_path: Pat
     (nested / "_schema" / "observation-filter.md").write_text("nested", encoding="utf-8")
     assert _ti.schema_fragment_state(wiki_root=nested)["observation-filter.md"][1] is False
     assert _stx._load_schema_text(None, "observation-filter.md", wiki_root=nested) == "nested"
+
+
+def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given(
+    tmp_path: Path, store: Any
+) -> None:
+    """athenaeum#3919: ``tier4_escalate(store=)`` reads the resolved-record cache under
+    the store's root, not under the root derived from the pending path. The effect is
+    observed (the item is suppressed), not only that the call does not raise."""
+    from athenaeum.fingerprint import claim_pair_fingerprint, record_resolution
+
+    claim_a = "Acme is headquartered in Boston."
+    claim_b = "Acme is headquartered in Austin."
+    record_resolution(
+        store,
+        fingerprint=claim_pair_fingerprint(claim_a, claim_b, "factual"),
+        verdict="not_a_conflict",
+        resolved_by="human",
+    )
+
+    def _item() -> EscalationItem:
+        return EscalationItem(
+            raw_ref="wiki/x.md",
+            entity_name="AcmeElsewhere",
+            conflict_type="factual",
+            description=f"Rationale.\nPassage 1: {claim_b}\nPassage 2: {claim_a}",
+        )
+
+    # A pending file outside the store: its derived root holds no cache.
+    elsewhere = tmp_path / "elsewhere"
+    control = elsewhere / "control" / "wiki" / "_pending_questions.md"
+    control.parent.mkdir(parents=True)
+    assert tier4_escalate([_item()], control) == 0
+    assert "AcmeElsewhere" in control.read_text(encoding="utf-8")
+
+    given = elsewhere / "given" / "wiki" / "_pending_questions.md"
+    given.parent.mkdir(parents=True)
+    assert tier4_escalate([_item()], given, store=store) == 1
+    assert not given.exists() or "AcmeElsewhere" not in given.read_text(encoding="utf-8")

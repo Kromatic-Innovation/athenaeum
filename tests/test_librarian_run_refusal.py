@@ -52,6 +52,10 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import TokenUsage
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 from tests.test_budget_deferred import _fake_process_one_factory, _seed_knowledge_root
 from tests.test_librarian_run_phases import _make_ctx
 
@@ -464,9 +468,9 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -515,9 +519,9 @@ class TestSpendCeilingRealEntityLoop:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             allow_degraded=True,
         )

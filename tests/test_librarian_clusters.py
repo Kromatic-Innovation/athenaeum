@@ -31,6 +31,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -886,9 +891,9 @@ class TestClusterOnlyRun:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
         rc = run(
-            raw_root=voltaire_near_duplicate_root / "raw",
-            wiki_root=voltaire_near_duplicate_root / "wiki",
-            knowledge_root=voltaire_near_duplicate_root,
+            raw_store=_store_over(voltaire_near_duplicate_root),
+            wiki_store=_store_over(voltaire_near_duplicate_root),
+            store=_store_over(voltaire_near_duplicate_root),
             dry_run=False,
             cluster_only=True,
         )
@@ -914,9 +919,9 @@ class TestClusterOnlyRun:
         from athenaeum.librarian import run
 
         rc = run(
-            knowledge_root=voltaire_near_duplicate_root,
-            raw_root=voltaire_near_duplicate_root / "raw",
-            wiki_root=voltaire_near_duplicate_root / "wiki",
+            store=_store_over(voltaire_near_duplicate_root),
+            raw_store=_store_over(voltaire_near_duplicate_root),
+            wiki_store=_store_over(voltaire_near_duplicate_root),
             dry_run=True,
             cluster_only=True,
         )
@@ -961,26 +966,26 @@ class TestNoParallelEmbedder:
 
 
 class TestClusterConfig:
-    def test_threshold_default_is_applied(self, tmp_path: Path) -> None:
+    def test_threshold_default_is_applied(self, tmp_path: Path, store) -> None:
         from athenaeum.clusters import (
             DEFAULT_CLUSTER_THRESHOLD,
             resolve_cluster_threshold,
         )
 
         # No config file — falls back to the shipped default.
-        assert resolve_cluster_threshold(tmp_path) == DEFAULT_CLUSTER_THRESHOLD
+        assert resolve_cluster_threshold(store) == DEFAULT_CLUSTER_THRESHOLD
 
-    def test_threshold_override_via_yaml(self, tmp_path: Path) -> None:
+    def test_threshold_override_via_yaml(self, tmp_path: Path, store) -> None:
         from athenaeum.clusters import resolve_cluster_threshold
 
         _write_config(tmp_path, threshold=0.75)
-        assert resolve_cluster_threshold(tmp_path) == pytest.approx(0.75)
+        assert resolve_cluster_threshold(store) == pytest.approx(0.75)
 
-    def test_output_path_relative_to_knowledge_root(self, tmp_path: Path) -> None:
+    def test_output_path_relative_to_knowledge_root(self, tmp_path: Path, store) -> None:
         from athenaeum.clusters import resolve_cluster_output_path
 
         _write_config(tmp_path)
-        out = resolve_cluster_output_path(tmp_path)
+        out = resolve_cluster_output_path(store)
         assert out == tmp_path / "raw" / "_librarian-clusters.jsonl"
 
 
@@ -1099,7 +1104,7 @@ class TestPruneClusterRotations:
 class TestRotationRetentionConfig:
     def test_default_is_30(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_ROTATION_RETENTION", raising=False)
@@ -1109,11 +1114,11 @@ class TestRotationRetentionConfig:
         )
 
         assert DEFAULT_ROTATION_RETENTION == 30
-        assert resolve_rotation_retention(tmp_path) == 30
+        assert resolve_rotation_retention(store) == 30
 
     def test_yaml_override(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_ROTATION_RETENTION", raising=False)
@@ -1123,11 +1128,11 @@ class TestRotationRetentionConfig:
             "librarian:\n  rotation_retention: 5\n",
             encoding="utf-8",
         )
-        assert resolve_rotation_retention(tmp_path) == 5
+        assert resolve_rotation_retention(store) == 5
 
     def test_env_beats_yaml(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         from athenaeum.clusters import resolve_rotation_retention
@@ -1137,11 +1142,11 @@ class TestRotationRetentionConfig:
             encoding="utf-8",
         )
         monkeypatch.setenv("ATHENAEUM_ROTATION_RETENTION", "2")
-        assert resolve_rotation_retention(tmp_path) == 2
+        assert resolve_rotation_retention(store) == 2
 
     def test_bool_yaml_value_falls_back_to_default(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # ``rotation_retention: yes`` parses to bool True (an int subclass)
@@ -1153,11 +1158,11 @@ class TestRotationRetentionConfig:
             "librarian:\n  rotation_retention: true\n",
             encoding="utf-8",
         )
-        assert resolve_rotation_retention(tmp_path) == 30
+        assert resolve_rotation_retention(store) == 30
 
     def test_zero_disables_via_config(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_ROTATION_RETENTION", raising=False)
@@ -1167,11 +1172,11 @@ class TestRotationRetentionConfig:
             "librarian:\n  rotation_retention: 0\n",
             encoding="utf-8",
         )
-        assert resolve_rotation_retention(tmp_path) == 0
+        assert resolve_rotation_retention(store) == 0
 
     def test_quoted_string_value_is_coerced(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Parity with resolve_cluster_threshold's float() coercion: quoted
@@ -1183,11 +1188,11 @@ class TestRotationRetentionConfig:
             'librarian:\n  rotation_retention: "5"\n',
             encoding="utf-8",
         )
-        assert resolve_rotation_retention(tmp_path) == 5
+        assert resolve_rotation_retention(store) == 5
 
     def test_non_numeric_string_falls_back_to_default(
         self,
-        tmp_path: Path,
+        tmp_path: Path, store,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_ROTATION_RETENTION", raising=False)
@@ -1197,7 +1202,7 @@ class TestRotationRetentionConfig:
             'librarian:\n  rotation_retention: "lots"\n',
             encoding="utf-8",
         )
-        assert resolve_rotation_retention(tmp_path) == 30
+        assert resolve_rotation_retention(store) == 30
 
 
 class TestRotationPruneNonFatal:
@@ -1218,9 +1223,9 @@ class TestRotationPruneNonFatal:
 
         with caplog.at_level("WARNING"):
             rc = run(
-                raw_root=voltaire_near_duplicate_root / "raw",
-                wiki_root=voltaire_near_duplicate_root / "wiki",
-                knowledge_root=voltaire_near_duplicate_root,
+                raw_store=_store_over(voltaire_near_duplicate_root),
+                wiki_store=_store_over(voltaire_near_duplicate_root),
+                store=_store_over(voltaire_near_duplicate_root),
                 dry_run=False,
                 cluster_only=True,
             )
