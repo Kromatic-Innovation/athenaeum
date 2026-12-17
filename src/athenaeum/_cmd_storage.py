@@ -1110,7 +1110,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     # Safety gate: the excluded surface is only actually off-corpus when the
     # operator has mapped the ``pii`` class to an excluded-policy adapter.
-    # Absent that mapping, ``surface_root_for_class`` falls back to the default
+    # Absent that mapping, the store falls back to the default
     # wiki surface (pii.py's documented no-op-convenience behavior) — writing
     # the contact record THERE would leak the PII straight back into the corpus.
     # Refuse to --apply rather than silently leak; the dry-run still previews.
