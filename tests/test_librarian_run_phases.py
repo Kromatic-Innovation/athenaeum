@@ -1871,3 +1871,115 @@ class TestStarvedPhasesAreNamedNotOmitted:
             "secs": 0.0,
             "reason": REASON_SKIPPED_DEADLINE,
         }
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: which root a phase hands a callee (store or directory)
+# ---------------------------------------------------------------------------
+
+
+def _other_store(root: Path):
+    """A second files-backed store, over *root* (the ``store`` fixture's recipe)."""
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        return storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+
+
+def _roots_ctx(tmp_path: Path, knowledge_res, wiki_res, raw_res):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        knowledge_root=tmp_path,
+        wiki_root=tmp_path / "surface-wiki",
+        raw_root=tmp_path / "surface-raw",
+        knowledge_res=knowledge_res,
+        wiki_res=wiki_res,
+        raw_res=raw_res,
+    )
+
+
+class TestRootRouting:
+    """The trap-1 guard: a wiki or raw root that is not the knowledge store's own
+    default location reaches a callee as its directory, never as the store (whose
+    ``<root>/wiki`` it would otherwise stand for)."""
+
+    def test_the_knowledge_stores_default_wiki_and_raw_pass_the_store(
+        self, tmp_path: Path, store
+    ) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import _knowledge_arg, _one_store, _raw_arg, _wiki_arg
+
+        default = storage.DEFAULT_ADAPTER_NAME
+        ctx = _roots_ctx(
+            tmp_path,
+            storage.Resolved(store, None),
+            storage.Resolved(store, default),
+            storage.Resolved(store, default),
+        )
+        assert _knowledge_arg(ctx) is store
+        assert _wiki_arg(ctx) is store
+        assert _raw_arg(ctx) is store
+        assert _one_store(ctx) is store
+
+    def test_a_surface_wiki_or_raw_falls_back_to_the_directory(
+        self, tmp_path: Path, store
+    ) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import _one_store, _raw_arg, _wiki_arg
+
+        ctx = _roots_ctx(
+            tmp_path,
+            storage.Resolved(store, None),
+            storage.Resolved(store, "a-surface"),
+            storage.Resolved(store, "a-surface"),
+        )
+        assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
+        assert _raw_arg(ctx) == tmp_path / "surface-raw"
+        assert _one_store(ctx) is None
+        assert _one_store(ctx, raw=False) is None
+
+    def test_a_wiki_or_raw_of_another_store_falls_back_to_the_directory(
+        self, tmp_path: Path, store
+    ) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import _one_store, _raw_arg, _wiki_arg
+
+        other = _other_store(tmp_path / "elsewhere")
+        default = storage.DEFAULT_ADAPTER_NAME
+        ctx = _roots_ctx(
+            tmp_path,
+            storage.Resolved(store, None),
+            storage.Resolved(other, default),
+            storage.Resolved(other, default),
+        )
+        assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
+        assert _raw_arg(ctx) == tmp_path / "surface-raw"
+        assert _one_store(ctx) is None
+
+    def test_a_context_without_resolved_roots_passes_the_directories(
+        self, tmp_path: Path
+    ) -> None:
+        from types import SimpleNamespace
+
+        from athenaeum.librarian import _knowledge_arg, _one_store, _raw_arg, _wiki_arg
+
+        ctx = SimpleNamespace(
+            knowledge_root=tmp_path, wiki_root=tmp_path / "wiki", raw_root=tmp_path / "raw"
+        )
+        assert _knowledge_arg(ctx) == tmp_path
+        assert _wiki_arg(ctx) == tmp_path / "wiki"
+        assert _raw_arg(ctx) == tmp_path / "raw"
+        assert _one_store(ctx) is None
+
+    def test_only_a_root_given_as_a_store_is_kept(self, tmp_path: Path, store) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import _given_store_res
+
+        assert _given_store_res(None, tmp_path / "wiki", "wiki_root") is None
+        assert _given_store_res(tmp_path, None, "knowledge_root") is None
+        assert _given_store_res(None, None, "raw_root") is None
+        res = _given_store_res(store, None, "wiki_root")
+        assert res == storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
+        assert _given_store_res(None, store, "knowledge_root") == storage.Resolved(store, None)

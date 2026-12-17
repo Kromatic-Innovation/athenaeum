@@ -41,6 +41,10 @@ from athenaeum.librarian import (
     librarian_stuck_file_backoff_base_seconds,
     run,
 )
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 from tests.test_librarian_deadline import _seed_knowledge_root
 from tests.test_librarian_stuck_files import _raising_process_one
 
@@ -209,9 +213,9 @@ class TestBackoffEndToEnd:
 
         stats1: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats1,
@@ -223,9 +227,9 @@ class TestBackoffEndToEnd:
         # 5 minutes later -- well within the default 3600s base window.
         stats2: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats2,
@@ -255,9 +259,9 @@ class TestBackoffEndToEnd:
         t0 = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             now=t0,
@@ -267,9 +271,9 @@ class TestBackoffEndToEnd:
         # 15 minutes later -- past the 10-minute base window.
         stats: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,

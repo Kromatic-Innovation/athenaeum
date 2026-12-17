@@ -26,6 +26,10 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.spend import resolve_ledger_path
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 from tests.test_librarian_auto_memory import mock_anthropic  # noqa: F401
 from tests.test_librarian_run_phases import _make_ctx
 
@@ -69,9 +73,9 @@ def _staged_root(tmp_path: Path) -> Path:
 
 def _run(root: Path, tmp_path: Path, **kw: object) -> int:
     return run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         projects_root=tmp_path / "_no_projects",
         live_session_guard=False,
         **kw,  # type: ignore[arg-type]
@@ -101,7 +105,7 @@ class TestRecoveryYield:
         assert any("recovery yield" in m for m in _messages(caplog))
 
     def test_import_memory_passes_the_flag(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum import _cmd_import_memory as cmd
 
@@ -109,7 +113,7 @@ class TestRecoveryYield:
         monkeypatch.setattr(
             "athenaeum.librarian.run", lambda **kw: seen.update(kw) or 0
         )
-        cmd._default_compile_batch(tmp_path, max_files=1, max_api_calls=1)
+        cmd._default_compile_batch(store, max_files=1, max_api_calls=1)
         assert seen["staged_import"] is True
 
 

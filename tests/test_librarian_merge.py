@@ -38,6 +38,10 @@ from athenaeum.merge import (
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.search import FTS5Backend
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -746,9 +750,9 @@ class TestMergeOnlyCLI:
         # Pre-existing cluster JSONL + no ANTHROPIC_API_KEY required.
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         rc = run(
-            raw_root=voltaire_merge_root / "raw",
-            wiki_root=voltaire_merge_root / "wiki",
-            knowledge_root=voltaire_merge_root,
+            raw_store=_store_over(voltaire_merge_root),
+            wiki_store=_store_over(voltaire_merge_root),
+            store=_store_over(voltaire_merge_root),
             merge_only=True,
         )
         assert rc == 0
