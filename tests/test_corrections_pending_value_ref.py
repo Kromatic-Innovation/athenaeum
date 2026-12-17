@@ -242,6 +242,37 @@ def test_reject_drops_the_pending_entry(tmp_path: Path) -> None:
     assert meta["current_title"] == "CTO"
 
 
+def test_reject_after_the_rules_moved_still_drops_the_pending_entry(tmp_path: Path) -> None:
+    """athenaeum#3919: with no route for the field any more, the store sweeps the entry
+    from each location a rule still names; the caller makes one store call."""
+    _seed(tmp_path)
+    _batch_file(tmp_path, {"uid": UID})
+    cfg = _config()
+    _escalate(tmp_path, cfg)
+    assert _entries(tmp_path) != {}
+    moved = _config()
+    moved["storage"]["routes"] = [{"page_type": "person", "fields": ["emails"], "to": ["vault"]}]
+    assert _answer(tmp_path, moved, "reject") == 1
+    assert _entries(tmp_path) == {}
+
+
+def test_remove_record_entry_is_idempotent_and_reports_a_change(tmp_path: Path) -> None:
+    from athenaeum import storage
+
+    _seed(tmp_path)
+    _batch_file(tmp_path, {"uid": UID})
+    cfg = _config()
+    _escalate(tmp_path, cfg)
+    (ref,) = _entries(tmp_path)
+    kwargs = {"uid": UID, "field": "current_title", "section": "pending_corrections"}
+    assert storage.remove_record_entry(tmp_path, cfg, key=ref, **kwargs) is True
+    assert _entries(tmp_path) == {}
+    vault_file = tmp_path / "vault" / f"{UID}.md"
+    after = vault_file.read_text(encoding="utf-8")
+    assert storage.remove_record_entry(tmp_path, cfg, key=ref, **kwargs) is False
+    assert vault_file.read_text(encoding="utf-8") == after
+
+
 def test_an_unreadable_value_holds_the_answer_and_writes_nothing(tmp_path: Path) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
