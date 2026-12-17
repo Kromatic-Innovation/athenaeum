@@ -91,7 +91,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.erasure import (
     ErasureKeyError,
     ErasureKeySource,
@@ -513,7 +513,7 @@ def invalidate_with_key_source(
 
 
 def erase_contact_record(
-    contacts_root: Path,
+    contacts_root: "storage.Destination | Path",
     record_path: Path,
     *,
     cache_dir: Path,
@@ -542,8 +542,16 @@ def erase_contact_record(
     and only the on-disk cache is updated now; any live in-memory index
     (this process's or another's) catches up at its own next reload.
 
+    *contacts_root* is the place the store issued for the contact records
+    (:func:`athenaeum.storage.record_destination`) or, for a caller holding an explicit
+    override, a path.
+
     Returns ``True`` iff *record_path* existed and was deleted.
     """
+    if isinstance(contacts_root, storage.Destination):
+        if not storage.is_issued(contacts_root):
+            raise TypeError("a Destination must be issued by the store (athenaeum.storage.place)")
+        contacts_root = contacts_root.root
     record_path = Path(record_path)
     existed = remove_file(record_path)
     invalidate_with_key_source(contacts_root, cache_dir, record_path, key_source)
