@@ -196,8 +196,8 @@ from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
+    StorageTargetError,
     append_file,
-    apply_to_targets,
     configured_routes,
     dir_view,
     inside_git_repository,
@@ -6621,6 +6621,33 @@ def _entity_page_type(
     return str(meta.get("type") or "").strip()
 
 
+def _the_one_target(targets: Iterable[str], action: str) -> str:
+    """The single location a record section is kept in; more than one is refused.
+
+    A section lives in one place (athenaeum#3526), so a list naming several is a caller
+    still holding the old copy-to-every-location shape: it fails, it never writes the first.
+    """
+    target_list = list(dict.fromkeys(str(t) for t in targets))
+    if not target_list:
+        raise RecordSectionError(f"no target given for a record section {action}")
+    if len(target_list) > 1:
+        raise RecordSectionError(
+            f"a record section {action} names one location, got {len(target_list)}: "
+            f"{target_list}; a section is kept in one place"
+        )
+    return target_list[0]
+
+
+def _in_target(target: str, apply_one: Callable[[str], None], *, action: str = "write") -> None:
+    """Run *apply_one* on *target*; any failure raises :class:`StorageTargetError` naming it."""
+    try:
+        apply_one(target)
+    except StorageTargetError:
+        raise
+    except Exception as exc:
+        raise StorageTargetError(target, exc, action=action) from exc
+
+
 def write_record_section(
     store: storage.StoreArg | None,
     config: dict[str, Any] | None,
@@ -6633,20 +6660,18 @@ def write_record_section(
     reader: ContentReader,
     targets: Iterable[str],
 ) -> bool:
-    """Store *payload* on *uid*'s record in each of *targets*, at ``sections.<section>.<key>``.
+    """Store *payload* on *uid*'s record in *targets*, at ``sections.<section>.<key>``.
 
-    *targets* are location names, typically from :func:`record_placement`'s
-    ``vault`` answer. Rules:
+    *targets* is the one location name, typically from :func:`record_placement`'s
+    ``vault`` answer; a list naming several is refused. Rules:
 
     - *section* must be registered in :data:`RECORD_SECTIONS`.
     - The entity must already exist; this never creates an entity and never
       changes a page.
     - A record is created for an entity that has none only in a location a
       ``storage.routes`` rule names; otherwise the write is refused.
-    - The same section, key and payload written twice changes nothing. With
-      several targets, each is written in order and the first failure raises
-      :class:`athenaeum.storage.StorageTargetError` naming it; a re-run
-      completes the rest.
+    - The same section, key and payload written twice changes nothing. A failure
+      raises :class:`athenaeum.storage.StorageTargetError` naming the location.
 
     Returns ``True`` when any target changed. Section and key are logged; the
     payload never is, and no error message carries it.
@@ -6655,9 +6680,7 @@ def write_record_section(
     knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key)
-    target_list = list(dict.fromkeys(str(t) for t in targets))
-    if not target_list:
-        raise RecordSectionError("no target given for a record section write")
+    only = _the_one_target(targets, "write")
     subject = str(uid or "").strip()
     if not subject:
         raise RecordSectionError("a record section write needs the entity uid")
@@ -6701,7 +6724,7 @@ def write_record_section(
         changed.append(True)
         log.info("record section written: section=%s key=%s target=%s", name, entry, target)
 
-    apply_to_targets(target_list, _write_one)
+    _in_target(only, _write_one)
     return bool(changed)
 
 
@@ -6715,7 +6738,7 @@ def delete_record_section(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
     targets: Iterable[str],
 ) -> bool:
-    """Remove one entry (*key*) or the whole *section* from *uid*'s record in every target.
+    """Remove one entry (*key*) or the whole *section* from *uid*'s record in the one target.
 
     Idempotent: a target with no such record or entry is left as it is. A
     target whose root is not reachable raises
@@ -6726,9 +6749,7 @@ def delete_record_section(
     knowledge_path = storage.legacy_path(res, "knowledge_root")
     name = _section_checked(section)
     entry = _section_key_checked(key) if key is not None else None
-    target_list = list(dict.fromkeys(str(t) for t in targets))
-    if not target_list:
-        raise RecordSectionError("no target given for a record section delete")
+    only = _the_one_target(targets, "delete")
     subject = str(uid or "").strip()
     changed: list[bool] = []
 
@@ -6766,7 +6787,7 @@ def delete_record_section(
             target,
         )
 
-    apply_to_targets(target_list, _delete_one, action="delete")
+    _in_target(only, _delete_one, action="delete")
     return bool(changed)
 
 

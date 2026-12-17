@@ -154,8 +154,6 @@ from athenaeum.storage import (
     Store,
     UndeclaredVaultDataError,
     append_file,
-    apply_to_targets,
-    available_adapters,
     content_reader_for,
     dir_view,
     discard_rule_for_field_any_type,
@@ -1454,6 +1452,30 @@ def _read_surface_record(
     return pii.read_surface_record(surface_root, uid, index=index)
 
 
+def _routed_surface_root(
+    store: storage.StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    uid: str,
+    field: str,
+    location: str,
+) -> Path:
+    """The directory *field* of *uid* is written under: the one the store issues for it.
+
+    *location* is the destination the route named; the store must answer with the same one
+    (a different or missing answer is a config the two readers disagree on, which stops the
+    write rather than picking either).
+    """
+    dest = storage.field_destination(store, config, uid=uid, field=field)
+    if dest is None or dest.location != location:
+        raise StorageConfigError(
+            f"the placement of field {field!r} is {location!r} by its route but "
+            f"{'the page' if dest is None else repr(dest.location)} by the placement table; "
+            "nothing was written"
+        )
+    return dest.root
+
+
 def _write_surface_record(path: Path, record: dict[str, Any], *, body: str = "") -> None:
     """Write a surface record; delegates to :func:`athenaeum.pii.write_surface_record`."""
     from athenaeum import pii
@@ -1777,7 +1799,6 @@ def _process_correction_record(
        question §6.2 exists to answer.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
     schema_version = envelope.get("schema_version")
     submitter = envelope.get("submitter")
     defaults = envelope.get("defaults")
@@ -1892,11 +1913,11 @@ def _process_correction_record(
     # target is resolved (below), so ``surface_class`` is set there.
     surface_class = False
     route_error: StorageConfigError | None = None
-    surface_targets: tuple[str, ...] = ()
+    surface_target: str | None = None
 
     def _route_for_page(page_type: Any) -> None:
-        nonlocal surface_class, route_error, surface_targets, discard_rule, page_type_known
-        route_error, surface_targets = None, ()
+        nonlocal surface_class, route_error, surface_target, discard_rule, page_type_known
+        route_error, surface_target = None, None
         page_type_known = True
         if isinstance(page_type, str) and page_type.strip():
             # An unknown adapter name surfaces as a StorageConfigError at the
@@ -1904,12 +1925,19 @@ def _process_correction_record(
             # order of side effects is unchanged.
             try:
                 decision = route_for(page_type, field_name, config=config)
-                surface_targets = decision.targets
+                if len(decision.targets) > 1:
+                    # A1 refuses this at load; a route that still names several
+                    # fails here, it never writes the first.
+                    raise StorageConfigError(
+                        f"{decision.rule or 'a storage rule'} places {field_name!r} in "
+                        f"{len(decision.targets)} locations; a route names one destination"
+                    )
+                surface_target = decision.targets[0] if decision.targets else None
                 if decision.discarded:
                     discard_rule = decision.rule
             except StorageConfigError as exc:
                 route_error = exc
-        surface_class = route_error is not None or bool(surface_targets)
+        surface_class = route_error is not None or surface_target is not None
 
     def _usage_class_routing_error() -> str | None:
         if usage_class is None:
@@ -2275,8 +2303,9 @@ def _process_correction_record(
         uid = str(existing_meta.get("uid", "") or entity_path.stem)
         if route_error is not None:
             raise route_error
-        surface_root = (
-            available_adapters(config)[surface_targets[0]].resolve_root(knowledge_path)
+        assert surface_target is not None
+        surface_root = _routed_surface_root(
+            res.store, config, uid=uid, field=field_name, location=surface_target
         )
         surface_path, surface_meta, surface_body = _read_surface_record(
             surface_root, uid, surface_indexes=surface_indexes
@@ -2538,35 +2567,6 @@ def _process_correction_record(
                             merged_read.pop(fact_field, None)
         return merged_read
 
-    def _sync_secondary(name: str) -> bool:
-        """Bring one later target of a multi-target rule in step; True if it changed.
-
-        Idempotent: a value the target already holds (or, for a removal, already
-        lacks) is not written again, so a re-run after a partial failure
-        completes the rest (athenaeum#3169).
-        """
-        root = target_root(name, config, knowledge_path)
-        if op == "remove" and not _is_dir(root):
-            raise FileNotFoundError(f"target root of {name!r} is not reachable")
-        path, meta, body = _read_surface_record(root, uid, surface_indexes=surface_indexes)
-        meta.setdefault("uid", uid)
-        held = meta.get(write_field)
-        listed = isinstance(held, list) and any(_value_key(v) == _value_key(value) for v in held)
-        if shape == "scalar":
-            in_step = held == value
-        else:
-            in_step = listed == (op == "add")
-        wrote = not in_step
-        if wrote:
-            _write_surface_record(path, _merge_into(meta), body=body)
-            if surface_indexes is not None:
-                surface_indexes.note_write(root, path)
-        if usage_class is not None:
-            _apply_usage_classification(
-                root, value, usage_class=usage_class, source=source, observed_at=observed_at
-            )
-        return wrote
-
     if just_created and verdict == "noop":
         # The record's own field/value happens to equal what the create
         # step already wrote (the common case: the handle key IS the
@@ -2585,16 +2585,6 @@ def _process_correction_record(
         # verdict — a create-vs-update bookkeeping correction, not a
         # §6.2 precedence change.
         return _result("applied", "entity created; field already matches the handle-derived value")
-
-    healed: list[str] = []
-    if verdict == "noop" and surface_class and len(surface_targets) > 1 and not dry_run:
-        # The primary already holds the value; a later target may not (a write
-        # that failed part-way). Complete it rather than serve a divergence.
-        def _heal(name: str) -> None:
-            if _sync_secondary(name):
-                healed.append(name)
-
-        apply_to_targets(surface_targets[1:], _heal)
 
     if verdict == "noop":
         if usage_class is not None and not dry_run:
@@ -2616,10 +2606,6 @@ def _process_correction_record(
                 source=source,
                 observed_at=observed_at,
             )
-        if healed:
-            # The primary's usage classification ran above, same as without
-            # multi-target (athenaeum#3169).
-            return _result("routed-elsewhere", f"{reason}; completed on target(s) {healed}")
         return _result("noop", reason)
     if verdict == "defer":
         return _result("deferred-lower-precedence", reason)
@@ -2636,25 +2622,10 @@ def _process_correction_record(
 
     if surface_class:
         assert surface_path is not None
-        if len(surface_targets) > 1:
-            # Every target in order; the first failure raises naming it, and a
-            # re-run completes the rest (athenaeum#3169).
-            def _write_target(name: str) -> None:
-                if name == surface_targets[0]:
-                    assert surface_path is not None
-                    assert surface_root is not None
-                    _write_surface_record(surface_path, merged_read, body=surface_body)
-                    if surface_indexes is not None:
-                        surface_indexes.note_write(surface_root, surface_path)
-                else:
-                    _sync_secondary(name)
-
-            apply_to_targets(surface_targets, _write_target)
-        else:
-            _write_surface_record(surface_path, merged_read, body=surface_body)
-            if surface_indexes is not None:
-                assert surface_root is not None
-                surface_indexes.note_write(surface_root, surface_path)
+        _write_surface_record(surface_path, merged_read, body=surface_body)
+        if surface_indexes is not None:
+            assert surface_root is not None
+            surface_indexes.note_write(surface_root, surface_path)
         if usage_class is not None:
             # athenaeum#872: the value is now listed on the surface record (the
             # write just above), so `classify_contact_value` can resolve it —
@@ -4352,6 +4323,9 @@ def pending_vault_targets(
         reader=res.store.content_reader(),
     )
     if placement.kind == "vault":
+        if len(placement.targets) != 1:
+            # A route names one destination; several is a config A1 refuses at load.
+            raise ValueError("no home for a pending value (the route names several locations)")
         return placement.targets
     raise ValueError(f"no home for a pending value ({placement.kind}: {placement.reason})")
 
@@ -4529,7 +4503,12 @@ def drop_pending_value(
     *,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
-    """Remove the pending entry of a reference block from every vault target."""
+    """Remove the pending entry of a reference block from the vault that holds it.
+
+    The entry sits in the one location the field's route names. When the rules have moved
+    since the block was written, the entry may sit in a location no route names for the
+    field now, so each location a rule names is swept, one removal per location.
+    """
     from athenaeum import pii
 
     ref = parsed.value_ref
@@ -4554,9 +4533,9 @@ def drop_pending_value(
             for n in sorted(pii._rule_target_names(config))
             if _is_dir(target_root(n, config, kpath))
         ]
-    if names:
+    for name in names:
         pii.delete_record_section(
-            kpath, config, uid, PENDING_CORRECTIONS_SECTION, ref, targets=names
+            kpath, config, uid, PENDING_CORRECTIONS_SECTION, ref, targets=(name,)
         )
 
 
