@@ -663,7 +663,6 @@ def build_attribution_context(
     only, same as every other caller).
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
     # The default place is the one the store issues for the contacts surface; a caller
     # that already holds a destination or a path hands it in.
     contacts_destination: storage.Destination | None
@@ -685,7 +684,7 @@ def build_attribution_context(
         if excluded_index is not None
         else pii.ExcludedRecordIndex(resolved_contacts_root)
     )
-    resolved_wiki_root = root / "wiki"
+    resolved_wiki_root = res.store.directory("wiki")
     ent_idx = entity_index
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
@@ -2702,12 +2701,22 @@ def threshold_for_class(
         return float(override)
     if store is not None or wiki_root is not None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        ledger_override = auto_apply_threshold_ledger_override_for(
-            attribution_threshold_action_id(question_class),
-            wiki_root=storage.legacy_path(res, "wiki_root"),
-            config=config,
-            as_of=as_of,
-        )
+        # The store when it names its default wiki; a surface's root keeps its path,
+        # because the store alone would drop that location (athenaeum#3919).
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+            ledger_override = auto_apply_threshold_ledger_override_for(
+                attribution_threshold_action_id(question_class),
+                store=res.store,
+                config=config,
+                as_of=as_of,
+            )
+        else:
+            ledger_override = auto_apply_threshold_ledger_override_for(
+                attribution_threshold_action_id(question_class),
+                wiki_root=storage.legacy_path(res, "wiki_root"),
+                config=config,
+                as_of=as_of,
+            )
         if ledger_override is not None:
             return ledger_override
     entry = _valid_calibration_entry(question_class)

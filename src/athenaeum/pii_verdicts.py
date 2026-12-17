@@ -176,7 +176,14 @@ def record_not_pii(
         at=at or date.today().isoformat(),
     )
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    append_verdict(storage.legacy_path(res, "wiki_root"), entry, lock=lock)
+    # The store when it names its default wiki; a surface's root keeps its path,
+    # because the store alone would drop that location (athenaeum#3919).
+    target = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
+    )
+    append_verdict(target, entry, lock=lock)
     return entry
 
 
@@ -349,7 +356,7 @@ def _iter_off_corpus_pii_entries(
 ) -> list[VerdictEntry]:
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     try:
-        root = off_corpus_root(config, storage.legacy_path(res, "knowledge_root"))
+        root = off_corpus_root(config, res.store)
     except OffCorpusConfigError:
         return []
     if root is None:

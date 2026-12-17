@@ -677,12 +677,9 @@ def status(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> StatusInfo:
     """Gather status information about a knowledge base."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = storage.legacy_path(res, "knowledge_root")
     wiki_root = knowledge_dir / "wiki"
-    raw_root = knowledge_dir / "raw"
 
     # Resolved once and reused (the page-size thresholds below read it too).
     config = load_config(knowledge_dir)
@@ -692,7 +689,7 @@ def status(
     # backlog count that included dirs the librarian will never process would
     # report work that is never going to drain.
     raw_files = discover_raw_files(
-        raw_root, config, reader=content_reader_for(knowledge_dir, config)
+        res.store, config, reader=content_reader_for(knowledge_dir, config)
     )
     raw_pending = len(raw_files)
 
