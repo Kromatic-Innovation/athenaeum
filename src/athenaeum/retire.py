@@ -1109,7 +1109,11 @@ def run_retire_pass(
     # Git history is the medium's own backup where the store has it: the snapshot and
     # commit below stay on a versioned store. It is not a gate: a store with no history
     # is retired like any other, with the shared undo copy as its restore point.
-    use_git = store.capabilities.versioned and not store.capabilities.declares_no_history
+    # A facade answers capabilities per location (a method), so its history is read
+    # from the store a path caller gets here: the legacy store over the same config and
+    # root (athenaeum#3919).
+    caps = (store.legacy if isinstance(store, StorageFacade) else store).capabilities
+    use_git = caps.versioned and not caps.declares_no_history
 
     if not retiring:
         # Holds only (or empty) — nothing to commit. No-op run.

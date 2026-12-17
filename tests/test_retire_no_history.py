@@ -215,6 +215,30 @@ class TestUndoCopyAtEverySite:
         assert ("move-then-retire" in log) is (kind == "git")
         _assert_undo_restores(root, raw, before)
 
+    def test_retire_pass_given_the_store_runs(self, tmp_path: Path, kind: str) -> None:
+        """athenaeum#3919: the knowledge store itself, not its path, runs the same pass.
+
+        A facade answers ``capabilities`` per location (a method); the pass used to read
+        ``.capabilities.versioned`` off it and raise ``AttributeError``.
+        """
+        from athenaeum.retire import run_retire_pass
+
+        root = _kind_kb(tmp_path, kind)
+        raw, entries = _auto_memory_root(root)
+        before = raw.read_bytes()
+        report = run_retire_pass(entries, facade_for(root))
+        assert len(report.moved) == 1
+        assert not raw.exists()
+        log = (
+            subprocess.run(
+                ["git", "-C", str(root), "log", "--format=%s"], capture_output=True, text=True
+            ).stdout
+            if kind == "git"
+            else ""
+        )
+        assert ("move-then-retire" in log) is (kind == "git")
+        _assert_undo_restores(root, raw, before)
+
     def test_correction_batch_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
         root = _kind_kb(tmp_path, kind)
         batch = _file(root, "a.jsonl")
