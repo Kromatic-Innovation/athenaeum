@@ -13,16 +13,6 @@ from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
 
 
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
-
 def _wiki(root: Path) -> Path:
     wiki = root / "wiki"
     wiki.mkdir(exist_ok=True)
@@ -118,7 +108,7 @@ def test_recall_search_store_matches_path(store: Any, tmp_path: Path) -> None:
     (wiki / "widgets.md").write_text(
         "---\nname: Widgets\ntype: note\n---\nAll about sprockets.\n", encoding="utf-8"
     )
-    by_path = recall_search(_wiki_store(wiki), "sprockets")
+    by_path = recall_search(wiki, "sprockets")
     by_store = recall_search(store, "sprockets")
     assert "Widgets" in by_path
     assert by_store == by_path
