@@ -36,6 +36,7 @@ import ast
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -49,6 +50,14 @@ from athenaeum.librarian import (
 from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
 from athenaeum.storage import load_entity_index
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -141,7 +150,7 @@ class TestAC1CallSiteFires:
             body="The onboarding flow feels clunky.",
         )
 
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         assert files[0].claim_kind == ""  # nothing stamped yet
 
         client = _client('{"claim_kind": "opinion"}')
@@ -161,7 +170,7 @@ class TestAC1CallSiteFires:
         _write_auto_memory_file(
             scope, "feedback_x.md", name="X", body="Some claim."
         )
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         _stamp_unclassified_claim_kinds(files, None, None, None)
         assert files[0].claim_kind == ""
 
@@ -191,7 +200,7 @@ class TestAC2NeverOverwritesAuthorSupplied:
             claim_kind="fact",
         )
 
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         assert files[0].claim_kind == "fact"
 
         # Even if the classifier would say something else, it must never be
@@ -276,14 +285,14 @@ class TestAC3RoundTripIntegration:
             body="Tabs are better than spaces.",
         )
 
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         client = _client('{"claim_kind": "opinion"}')
         _stamp_unclassified_claim_kinds(files, client, None, None)
 
         # Re-discover from scratch (a fresh process boundary in production —
         # the NEXT run's C1 discovery, or this same run's reresolve path)
         # rather than trusting the in-memory mutation.
-        refreshed = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        refreshed = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         assert refreshed[0].claim_kind == "opinion"
 
 
@@ -308,7 +317,7 @@ class TestAC4AttributeBothOnAutoStampedPair:
 
         # C1 discover, then the wired C1.5 stamp — exactly the order
         # _run_auto_memory_phase drives them in.
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         assert {f.claim_kind for f in files} == {""}
 
         client = _responder_client({"Tabs win.": "opinion", "Spaces win.": "opinion"})
@@ -374,7 +383,7 @@ class TestAC8StampedNonOpinionBlocksAttribution:
             body="The develop tip is xyz789.",
         )
 
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(_store(knowledge_root), reader=content_reader)
         client = _responder_client(
             {"abc123": "fact", "xyz789": "fact"}
         )

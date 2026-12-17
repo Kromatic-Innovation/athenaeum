@@ -794,6 +794,12 @@ class Rebuild:
 
             checked_raw_root("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), root)
         self.raw_root = Path(raw).expanduser() if raw else root.joinpath("raw")
+        # athenaeum#3919: what the mtime scans read. The store for its default wiki and
+        # raw folders; a folder an environment override names stays a path.
+        self._wiki_arg: Any = (
+            self.wiki_root if os.environ.get("KNOWLEDGE_WIKI_PATH") else res.store
+        )
+        self._raw_arg: Any = self.raw_root if raw else res.store
         self.cache_dir = cache_dir
         self.timeout = _env_int("KNOWLEDGE_REBUILD_TIMEOUT", 900)
         self.references_timeout = _env_int("KNOWLEDGE_REFERENCES_TIMEOUT", 120)
@@ -901,9 +907,9 @@ class Rebuild:
             )
 
     def corpus_newest(self) -> int:
-        newest = _newest_mtime(self.wiki_root, "*.md")
+        newest = _newest_mtime(self._wiki_arg, "*.md")
         if local.probe(self.raw_root).is_dir:
-            newest = max(newest, _newest_mtime(self.raw_root, kind="raw_root"))
+            newest = max(newest, _newest_mtime(self._raw_arg, kind="raw_root"))
         return newest
 
     def backend(self) -> str:

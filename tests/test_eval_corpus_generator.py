@@ -17,6 +17,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -41,6 +42,15 @@ from tests.evals.corpus import (
     validate_core,
 )
 from tests.evals.north_star_report import _relationship_probe_ids
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def test_core_corpus_is_internally_consistent() -> None:
@@ -1965,7 +1975,7 @@ def test_distractors_actually_reach_the_top_k() -> None:
 
     slots = distractor_slots = 0
     for probe in corpus.probes:
-        output = recall_search(root / "wiki", probe.query, top_k=5)
+        output = recall_search(_wiki_store(root / "wiki"), probe.query, top_k=5)
         hits = uids_from_recall_output(output)[:5]
         slots += len(hits)
         distractor_slots += sum(1 for uid in hits if tier_of.get(uid) == "distractor")

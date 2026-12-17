@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -41,6 +42,24 @@ from athenaeum import identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import load_entity_index, loading
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -140,7 +159,7 @@ def corpus(tmp_path: Path) -> Path:
     knowledge = tmp_path / "knowledge"
     _write_page(knowledge / "wiki", "alex", name="Alex Widget")
     _write_record(
-        pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+        pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
         "alex-contact.md",
         uid="alex",
         fields=(
@@ -187,7 +206,9 @@ class TestExactReverseLookupNotSimilaritySearch:
 
         monkeypatch.setattr(search_mod, "get_backend", _explode)
 
-        result = recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+        result = recall_search(
+            _wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG,
+        )
 
         payload = json.loads(result)
         assert payload["resolved"] is True
@@ -208,7 +229,7 @@ class TestExactReverseLookupNotSimilaritySearch:
         monkeypatch.setattr(search_mod, "get_backend", _explode)
 
         result = recall_search(
-            knowledge / "wiki",
+            _wiki_store(knowledge / "wiki"),
             "who owns kromatic-widgets.example?",
             config=EXCLUDED_CONFIG,
         )
@@ -227,7 +248,9 @@ class TestExactReverseLookupNotSimilaritySearch:
 
         monkeypatch.setattr(search_mod, "get_backend", _explode)
 
-        result = recall_search(corpus / "wiki", "stranger@example.org", config=EXCLUDED_CONFIG)
+        result = recall_search(
+            _wiki_store(corpus / "wiki"), "stranger@example.org", config=EXCLUDED_CONFIG,
+        )
 
         payload = json.loads(result)
         assert payload["resolved"] is False
@@ -238,7 +261,7 @@ class TestResolvedHandleCarriesIdentity:
 
     def test_email_handle_resolves_identity(self, corpus: Path) -> None:
         payload = json.loads(
-            recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+            recall_search(_wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG)
         )
 
         assert payload["resolved"] is True
@@ -248,7 +271,9 @@ class TestResolvedHandleCarriesIdentity:
 
     def test_interrogative_email_query_resolves_identically(self, corpus: Path) -> None:
         payload = json.loads(
-            recall_search(corpus / "wiki", "who is alex@example.org?", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(corpus / "wiki"), "who is alex@example.org?", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["resolved"] is True
@@ -261,7 +286,7 @@ class TestResolvedHandleCarriesIdentity:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "is kromatic-widgets.example still current",
                 config=EXCLUDED_CONFIG,
             )
@@ -279,7 +304,7 @@ class TestResolvedHandleCarriesFactFields:
     def test_contact_values_carry_classification_bounce_and_validity(self, corpus: Path) -> None:
         payload = json.loads(
             recall_search(
-                corpus / "wiki",
+                _wiki_store(corpus / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -300,7 +325,7 @@ class TestResolvedHandleCarriesFactFields:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "sam", name="Sam Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "sam-contact.md",
             uid="sam",
             fields=(
@@ -314,7 +339,7 @@ class TestResolvedHandleCarriesFactFields:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "sam@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -329,7 +354,7 @@ class TestResolvedHandleCarriesFactFields:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "sam", name="Sam Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "sam-contact.md",
             uid="sam",
             fields="emails:\n  - sam@example.org\n",
@@ -337,7 +362,7 @@ class TestResolvedHandleCarriesFactFields:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "sam@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -356,7 +381,7 @@ class TestWithPiiGatingAndLayerOrdering:
 
     def test_with_pii_false_withholds_values_but_not_existence(self, corpus: Path) -> None:
         payload = json.loads(
-            recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+            recall_search(_wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG)
         )
 
         assert payload["with_pii"] is False
@@ -375,7 +400,7 @@ class TestWithPiiGatingAndLayerOrdering:
     def test_with_pii_true_exposes_values_and_empties_redactions(self, corpus: Path) -> None:
         payload = json.loads(
             recall_search(
-                corpus / "wiki",
+                _wiki_store(corpus / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -403,7 +428,7 @@ class TestWithPiiGatingAndLayerOrdering:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "who owns kromatic-widgets.example",
                 config=UNRECALLABLE_CONFIG,
                 with_pii=True,
@@ -426,7 +451,7 @@ class TestUsageClassesFilterOnHandlePath:
     def _write_two_class_record(self, knowledge: Path) -> None:
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=(
@@ -451,7 +476,7 @@ class TestUsageClassesFilterOnHandlePath:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -468,7 +493,7 @@ class TestUsageClassesFilterOnHandlePath:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -487,7 +512,7 @@ class TestUsageClassesFilterOnHandlePath:
 
         filtered = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=False,
@@ -496,7 +521,7 @@ class TestUsageClassesFilterOnHandlePath:
         )
         unfiltered = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=False,
@@ -533,7 +558,7 @@ class TestUsageClassesFilterOnHandlePath:
 
         mcp_payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -556,7 +581,7 @@ class TestNoActionPredicate:
 
     def test_resolved_with_pii_true_carries_no_action_predicate(self, corpus: Path) -> None:
         result = recall_search(
-            corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         lowered = result.lower()
@@ -564,14 +589,18 @@ class TestNoActionPredicate:
             assert term not in lowered
 
     def test_resolved_with_pii_false_carries_no_action_predicate(self, corpus: Path) -> None:
-        result = recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+        result = recall_search(
+            _wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG,
+        )
 
         lowered = result.lower()
         for term in self._FORBIDDEN_SUBSTRINGS:
             assert term not in lowered
 
     def test_unresolved_handle_carries_no_action_predicate(self, corpus: Path) -> None:
-        result = recall_search(corpus / "wiki", "stranger@example.org", config=EXCLUDED_CONFIG)
+        result = recall_search(
+            _wiki_store(corpus / "wiki"), "stranger@example.org", config=EXCLUDED_CONFIG,
+        )
 
         lowered = result.lower()
         for term in self._FORBIDDEN_SUBSTRINGS:
@@ -597,7 +626,9 @@ class TestParseableWithoutNaturalLanguage:
     """AC6 — pure JSON document, parseable without natural-language interpretation."""
 
     def test_output_is_a_bare_json_object(self, corpus: Path) -> None:
-        result = recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+        result = recall_search(
+            _wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG,
+        )
 
         assert result.strip().startswith("{")
         payload = json.loads(result)
@@ -606,7 +637,7 @@ class TestParseableWithoutNaturalLanguage:
     def test_fields_have_stable_parseable_types(self, corpus: Path) -> None:
         payload = json.loads(
             recall_search(
-                corpus / "wiki",
+                _wiki_store(corpus / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -624,10 +655,12 @@ class TestParseableWithoutNaturalLanguage:
         self, corpus: Path
     ) -> None:
         resolved = json.loads(
-            recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+            recall_search(_wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG)
         )
         unresolved = json.loads(
-            recall_search(corpus / "wiki", "stranger@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(corpus / "wiki"), "stranger@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert resolved["reason"] is None
@@ -640,7 +673,9 @@ class TestUnresolvedReasons:
 
     def test_email_no_match(self, corpus: Path) -> None:
         payload = json.loads(
-            recall_search(corpus / "wiki", "stranger@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(corpus / "wiki"), "stranger@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["resolved"] is False
@@ -651,14 +686,16 @@ class TestUnresolvedReasons:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "no-uid.md",
             uid=None,
             fields="emails:\n  - nouid@example.org\n",
         )
 
         payload = json.loads(
-            recall_search(knowledge / "wiki", "nouid@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(knowledge / "wiki"), "nouid@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["resolved"] is False
@@ -669,20 +706,22 @@ class TestUnresolvedReasons:
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_page(knowledge / "wiki", "sam", name="Sam Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "a.md",
             uid="alex",
             fields="emails:\n  - shared@example.org\n",
         )
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "b.md",
             uid="sam",
             fields="emails:\n  - shared@example.org\n",
         )
 
         payload = json.loads(
-            recall_search(knowledge / "wiki", "shared@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(knowledge / "wiki"), "shared@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["resolved"] is False
@@ -693,14 +732,16 @@ class TestUnresolvedReasons:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "ghost.md",
             uid="ghost",
             fields="emails:\n  - ghost@example.org\n",
         )
 
         payload = json.loads(
-            recall_search(knowledge / "wiki", "ghost@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(knowledge / "wiki"), "ghost@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["resolved"] is False
@@ -720,7 +761,7 @@ class TestUnresolvedReasons:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "who owns shared-widgets.example",
                 config=EXCLUDED_CONFIG,
             )
@@ -737,7 +778,7 @@ class TestUnresolvedReasons:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki",
+                _wiki_store(knowledge / "wiki"),
                 "who owns ghost-widgets.example",
                 config=EXCLUDED_CONFIG,
             )
@@ -754,7 +795,7 @@ class TestUnresolvedReasons:
         _write_page(knowledge / "wiki", "kim", name="Kim Widget", entity_type="org")
 
         result = recall_search(
-            knowledge / "wiki", "who owns nowhere.example", config=EXCLUDED_CONFIG
+            _wiki_store(knowledge / "wiki"), "who owns nowhere.example", config=EXCLUDED_CONFIG
         )
 
         # Not our JSON shape — it fell through to whatever `recall`'s
@@ -772,7 +813,7 @@ class TestBothEntryPoints:
 
         mcp_payload = json.loads(
             recall_search(
-                corpus / "wiki",
+                _wiki_store(corpus / "wiki"),
                 "alex@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,
@@ -817,7 +858,7 @@ class TestNonHandleQueryFallsThroughUnchanged:
         from athenaeum.mcp_server import _recall_via_backend
 
         direct = _recall_via_backend(
-            corpus / "wiki",
+            _wiki_store(corpus / "wiki"),
             "widget",
             5,
             "keyword",
@@ -827,7 +868,9 @@ class TestNonHandleQueryFallsThroughUnchanged:
             with_pii=False,
             usage_classes=None,
         )
-        via_recall_search = recall_search(corpus / "wiki", "widget", config=EXCLUDED_CONFIG)
+        via_recall_search = recall_search(
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG,
+        )
 
         assert via_recall_search == direct
 
@@ -835,7 +878,7 @@ class TestNonHandleQueryFallsThroughUnchanged:
         self, corpus: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """No registry.json at all — `load_registry` degrades to `{}`, never raises."""
-        result = recall_search(corpus / "wiki", "Widget", config=EXCLUDED_CONFIG)
+        result = recall_search(_wiki_store(corpus / "wiki"), "Widget", config=EXCLUDED_CONFIG)
 
         assert "Alex Widget" in result
 
@@ -844,7 +887,7 @@ class TestNonHandleQueryFallsThroughUnchanged:
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
 
         assert not (knowledge / "registry.json").exists()
-        result = recall_search(knowledge / "wiki", "widget", config=EXCLUDED_CONFIG)
+        result = recall_search(_wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG)
 
         assert "Alex Widget" in result
 
@@ -881,7 +924,10 @@ class TestHandleDetectionIsConservative:
 
         assert identity_resolution._strip_interrogative_framing("is ?") == ""
         assert (
-            identity_resolution.resolve_handle_query(knowledge, knowledge / "wiki", "is ?") is None
+            identity_resolution.resolve_handle_query(
+                _store(knowledge), _wiki_store(knowledge / "wiki"), "is ?"
+            )
+            is None
         )
 
     def test_validity_bounds_fallback_reads_record_level_bounds(self) -> None:
@@ -928,7 +974,7 @@ class TestHandleDetectionIsConservative:
         monkeypatch.setattr(wiki_dir, "read_file", _explode_read_file)
 
         payload = json.loads(
-            recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+            recall_search(_wiki_store(corpus / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG)
         )
 
         assert payload["resolved"] is False
@@ -948,19 +994,19 @@ class TestPreparedIndexGatingParity:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, UNRECALLABLE_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), UNRECALLABLE_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
         )
         excluded_index = pii.ExcludedRecordIndex(
-            pii.contacts_surface_root(knowledge, UNRECALLABLE_CONFIG)
+            pii.contacts_surface_root(_store(knowledge), UNRECALLABLE_CONFIG)
         )
         entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
 
         result = identity_resolution.resolve_handle_query(
-            knowledge,
-            knowledge / "wiki",
+            _store(knowledge),
+            _wiki_store(knowledge / "wiki"),
             "alex@example.org",
             config=UNRECALLABLE_CONFIG,
             with_pii=True,
@@ -979,15 +1025,21 @@ class TestPreparedIndexGatingParity:
     ) -> None:
         """Same query, same config: the prepared and unprepared paths must
         return identical `HandleResolution.to_dict()` payloads."""
-        excluded_index = pii.ExcludedRecordIndex(pii.contacts_surface_root(corpus, EXCLUDED_CONFIG))
+        excluded_index = pii.ExcludedRecordIndex(
+            pii.contacts_surface_root(_store(corpus), EXCLUDED_CONFIG)
+        )
         entity_index = load_entity_index(corpus / "wiki", reader=content_reader)
 
         unprepared = identity_resolution.resolve_handle_query(
-            corpus, corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+            _store(corpus),
+            _wiki_store(corpus / "wiki"),
+            "alex@example.org",
+            config=EXCLUDED_CONFIG,
+            with_pii=True,
         )
         prepared = identity_resolution.resolve_handle_query(
-            corpus,
-            corpus / "wiki",
+            _store(corpus),
+            _wiki_store(corpus / "wiki"),
             "alex@example.org",
             config=EXCLUDED_CONFIG,
             with_pii=True,
@@ -1010,7 +1062,7 @@ class TestPreparedIndexCounterGuard:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts_root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         n = 5
         for i in range(n):
             uid = f"person{i}"
@@ -1051,8 +1103,8 @@ class TestPreparedIndexCounterGuard:
 
         for i in range(n):
             result = identity_resolution.resolve_handle_query(
-                knowledge,
-                knowledge / "wiki",
+                _store(knowledge),
+                _wiki_store(knowledge / "wiki"),
                 f"person{i}@example.org",
                 config=EXCLUDED_CONFIG,
                 with_pii=True,

@@ -42,6 +42,16 @@ from tests.evals.rollout import (
     truncate_native_index,
 )
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Queued stub client -- a "recorded" turn-by-turn response sequence
 # ---------------------------------------------------------------------------
@@ -324,7 +334,7 @@ def test_pull_api_reaches_a_reference_tag_recall_alone_cannot_show(tmp_path: Pat
     # Without this the fts5 backend has no index and returns "No wiki pages
     # matched" for every query -- the shape assertions below would still pass
     # and prove nothing.
-    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
 
     turns = [
         _RecordedTurn(

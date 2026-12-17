@@ -32,6 +32,7 @@ Every fixture is a scratch ``tmp_path`` tree — never the operator's live
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -39,6 +40,16 @@ from athenaeum import off_corpus
 from athenaeum.search import build_fts5_index
 from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from tests.conftest import init_git_repo
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 
 def _write_page(path: Path, *, name: str, page_type: str, body: str) -> None:
@@ -180,7 +191,7 @@ class TestIndexableModeAndFederatedRecall:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(wiki_root, cache_dir, config=config)
+        build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
         counts = off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
         assert counts is not None
         assert counts["fts5"] == 1
@@ -190,7 +201,7 @@ class TestIndexableModeAndFederatedRecall:
         # lives in ``name:``, matching how every other FTS5-backed test in
         # this suite queries.
         result = recall_search(
-            wiki_root,
+            _wiki_store(wiki_root),
             "Zephyrwidgets",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -214,10 +225,10 @@ class TestIndexableModeAndFederatedRecall:
             body="an ordinary corpus claim",
         )
         cache_dir = tmp_path / "cache"
-        build_fts5_index(wiki_root, cache_dir, config=None)
+        build_fts5_index(_wiki_store(wiki_root), cache_dir, config=None)
 
         result = recall_search(
-            wiki_root,
+            _wiki_store(wiki_root),
             "Ordinary",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -250,11 +261,11 @@ class TestErasureDelete:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(wiki_root, cache_dir, config=config)
+        build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
         off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
 
         before = recall_search(
-            wiki_root,
+            _wiki_store(wiki_root),
             "Quixoticgadgets",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -274,7 +285,7 @@ class TestErasureDelete:
         # was never going to match. Proves the FTS5 row (not just the file)
         # was pruned by the SAME erase_off_corpus_record call.
         after = recall_search(
-            wiki_root,
+            _wiki_store(wiki_root),
             "Quixoticgadgets",
             search_backend="fts5",
             cache_dir=cache_dir,

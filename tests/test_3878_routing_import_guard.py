@@ -17,6 +17,14 @@ from athenaeum import mcp_server, sensitivity_routing
 from athenaeum.init import init_knowledge_dir
 from athenaeum.mcp_server import remember_write
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 SRC = Path(mcp_server.__file__).resolve().parent
 
 
@@ -84,13 +92,11 @@ def test_guard_ignores_an_import_before_the_try() -> None:
 
 def _remember(kb: Path) -> str:
     return remember_write(
-        kb / "raw",
+        _store(kb),
         "plain note about nothing sensitive",
         "sessions",
-        wiki_root=kb / "wiki",
         sources="user-stated:test",
         config=None,
-        knowledge_root=kb,
     )
 
 

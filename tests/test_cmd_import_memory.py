@@ -23,6 +23,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,13 @@ from athenaeum._cmd_import_memory import (
     select_projects,
 )
 from athenaeum.memory_discovery import MemoryFile, ProjectMemory, discover_project_memories
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
 
 
 def _write(path: Path, content: str) -> None:
@@ -182,6 +190,8 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
+        # Kept on the path form on purpose: the legacy keyword alone still works
+        # (athenaeum#3919 wave 1).
         rc = run_import(
             knowledge_root=knowledge_root,
             cache_dir=tmp_path / "cache",
@@ -204,7 +214,10 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
+        # Kept on the store-plus-legacy-root form on purpose: the store is the scope
+        # gate and the root comes from the keyword (athenaeum#3919 wave 1).
         rc = run_import(
+            store=_store(knowledge_root),
             knowledge_root=knowledge_root,
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
@@ -245,7 +258,7 @@ class TestRunImport:
         mp.setattr(Path, "read_text", _guarded_read_text)
         try:
             rc = run_import(
-                knowledge_root=knowledge_root,
+                store=_store(knowledge_root),
                 cache_dir=tmp_path / "cache",
                 provider="claude-cli",
                 discovered=discovered,
@@ -280,7 +293,7 @@ class TestRunImport:
             return 0
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="api",
             discovered=discovered,
@@ -310,7 +323,7 @@ class TestRunImport:
         cache_dir = tmp_path / "cache"
 
         rc1 = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -324,7 +337,7 @@ class TestRunImport:
 
         compile_calls = []
         rc2 = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discover_project_memories(discovered[0].memory_dir.parent.parent),
@@ -347,7 +360,7 @@ class TestRunImport:
 
         compile_calls = []
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -364,7 +377,7 @@ class TestRunImport:
 
         # Store stays valid: a plain re-run resumes the remaining file.
         rc2 = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discover_project_memories(discovered[0].memory_dir.parent.parent),
@@ -400,7 +413,7 @@ class TestRunImport:
             return 0
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -423,7 +436,7 @@ class TestRunImport:
         # invoked again for exactly it.
         compile_calls = []
         rc2 = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discover_project_memories(discovered[0].memory_dir.parent.parent),
@@ -453,7 +466,7 @@ class TestRunImport:
         knowledge_root = self._knowledge_root(tmp_path)
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -505,7 +518,7 @@ class TestRunImport:
             raise RuntimeError("not logged in")
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -525,7 +538,7 @@ class TestRunImport:
         cache_dir = tmp_path / "cache"
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -545,7 +558,7 @@ class TestRunImport:
         compile_calls = []
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -565,7 +578,7 @@ class TestRunImport:
         lock = _FakeLock()
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -585,7 +598,7 @@ class TestRunImport:
         lock_calls = []
 
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -632,7 +645,7 @@ class TestRelevanceRefusalHandled:
 
         def _run(max_files: int, out: io.StringIO) -> int:
             return run_import(
-                knowledge_root=knowledge_root,
+                store=_store(knowledge_root),
                 cache_dir=cache_dir,
                 provider="claude-cli",
                 discovered=discover_project_memories(root),
@@ -812,7 +825,7 @@ class TestProviderUsable:
         (knowledge_root / "raw" / "auto-memory").mkdir(parents=True)
         compile_calls: list[object] = []
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -837,7 +850,7 @@ class TestAllClassifyCallsFailed:
         (knowledge_root / "raw" / "auto-memory").mkdir(parents=True)
         cache_dir = tmp_path / "cache"
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=cache_dir,
             provider="claude-cli",
             discovered=discovered,
@@ -938,7 +951,7 @@ class TestHeldButCompiledFilesConverge:
         discovered = discover_project_memories(root)
         out = io.StringIO()
         rc = run_import(
-            knowledge_root=tmp_path / "knowledge",
+            store=_store(tmp_path / "knowledge"),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -1010,7 +1023,7 @@ class TestHeldButCompiledFilesConverge:
             "## From `proj-a/other.md`\n", encoding="utf-8"
         )
         run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -1036,7 +1049,7 @@ class TestHeldDetectionEdges:
         knowledge_root = tmp_path / "knowledge"
         (knowledge_root / "raw" / "auto-memory").mkdir(parents=True)
         run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discover_project_memories(root),
@@ -1116,7 +1129,7 @@ class TestCostEstimateIsPerFileAndPerBatch:
         discovered = _discover(tmp_path, {"proj-a": names})
         out = io.StringIO()
         run_import(
-            knowledge_root=tmp_path / "knowledge",
+            store=_store(tmp_path / "knowledge"),
             cache_dir=tmp_path / "cache",
             provider=provider,
             discovered=discovered,
@@ -1183,7 +1196,7 @@ class TestCostEstimateIsPerFileAndPerBatch:
             return _retire_everything(root)
 
         run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -1212,7 +1225,7 @@ class TestPromptListsFileNames:
             return False
 
         run_import(
-            knowledge_root=tmp_path / "knowledge",
+            store=_store(tmp_path / "knowledge"),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,

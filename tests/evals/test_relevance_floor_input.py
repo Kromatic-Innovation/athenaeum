@@ -16,6 +16,7 @@ real fts5 index, no network call, no subprocess spawn, no token spent.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -45,6 +46,16 @@ from .test_rollout_api_mode import (
     _tool_result_texts,
     _tool_use_block,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 # ---------------------------------------------------------------------------
 # 1. write_relevance_floor_config -- shape and no-op contract
@@ -116,7 +127,7 @@ def test_run_pull_api_honours_a_written_fts5_floor(tmp_path: Path) -> None:
     wiki_root = corpus.materialize(tmp_path)
     # Outside the store (athenaeum#3486).
     cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
-    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
 
     north_star_cli.write_relevance_floor_config(
         tmp_path,
@@ -174,7 +185,7 @@ def test_run_push_breadcrumb_pull_api_honours_a_written_fts5_floor(tmp_path: Pat
     # Outside the store (athenaeum#3486).
     cache_dir = knowledge_root.with_name(knowledge_root.name + "-cache")
     hook_home = knowledge_root / "hook_home"
-    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
 
     north_star_cli.write_relevance_floor_config(
         knowledge_root,

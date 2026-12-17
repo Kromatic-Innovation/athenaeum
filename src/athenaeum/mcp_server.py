@@ -988,9 +988,14 @@ def recall_search(
     # query's output below is untouched by this branch existing.
     from athenaeum import identity_resolution, pii
 
+    # athenaeum#3919: the store for its default wiki, and for the root that wiki sits
+    # in; a surface's wiki, or a wiki store not rooted at that parent, stays a path.
+    default_wiki = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
     handle_resolution = identity_resolution.resolve_handle_query(
-        wiki_path.parent,
-        wiki_path,
+        res.store
+        if default_wiki and res.store.directory() == wiki_path.parent
+        else wiki_path.parent,
+        res.store if default_wiki else wiki_path,
         query,
         config=config,
         with_pii=with_pii,
@@ -1181,7 +1186,7 @@ def entity_read(
             usage_classes = None
 
     result = pii.read_entity(
-        knowledge_path,
+        res.store,
         config,
         uid,
         reader=content_reader_for(knowledge_path, store_config),
@@ -3344,7 +3349,12 @@ def remember_write(
         screened_access=screened_access,
     )
     if wiki_path is not None:
-        override_error = _audit_relevance_override(wiki_path, final_content, audit_transport)
+        # A store given alone names its default wiki, so the audit reads it from the
+        # store (athenaeum#3919); a wiki given by its own keyword stays a path.
+        wiki_arg: Any = (
+            store if isinstance(store, StorageFacade) and wiki_root is None else wiki_path
+        )
+        override_error = _audit_relevance_override(wiki_arg, final_content, audit_transport)
         if override_error:
             return override_error
     filepath = write_raw_intake(target_dir, final_content)
@@ -3398,8 +3408,11 @@ def _audit_relevance_override(
     )
     from athenaeum.relevance_policy_edit import record_override
 
+    policy_arg: Any = (
+        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    )
     try:
-        policy = load_relevance_policy(wiki_path)
+        policy = load_relevance_policy(policy_arg)
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -4066,6 +4079,11 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
+    # athenaeum#3919: the entity-class schema reads take this server store when the
+    # wiki is its default wiki folder; any other folder (a surface) stays a path.
+    _wiki_store_arg: Any = (
+        _server_store if _server_store.directory("wiki") == wiki_path else wiki_path
+    )
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -4096,7 +4114,7 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(declared_entity_classes(wiki_path))
+    _declared_class_names = sorted(declared_entity_classes(_wiki_store_arg))
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4108,7 +4126,7 @@ def create_server(
         per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        return resolve_entity_classes_cached(wiki_path)
+        return resolve_entity_classes_cached(_wiki_store_arg)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
