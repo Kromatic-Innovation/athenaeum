@@ -23,7 +23,6 @@ from athenaeum.status import format_status, status
 from athenaeum.storage import StorageTargetError, content_reader_for
 
 UID = "person-alex"
-BOTH = ("vault_a", "vault_b")
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 SENTINEL = "zz-payload-sentinel-zz"
 
@@ -76,7 +75,7 @@ def _meta(root: Path, vault: str, uid: str = UID) -> dict[str, Any]:
 
 
 def _write(root: Path, payload: Any = None, **kw: Any) -> bool:
-    kw.setdefault("targets", ("vault_a", "vault_b"))
+    kw.setdefault("targets", ("vault_a",))
     kw.setdefault("reader", content_reader_for(root))
     return write_record_section(
         root,
@@ -89,10 +88,10 @@ def _write(root: Path, payload: Any = None, **kw: Any) -> bool:
     )
 
 
-def test_writes_to_every_target_and_is_idempotent(root: Path) -> None:
+def test_writes_to_the_one_target_and_is_idempotent(root: Path) -> None:
     assert _write(root) is True
-    for vault in ("vault_a", "vault_b"):
-        assert _meta(root, vault)["sections"] == {"test_section": {"k1": {"v": SENTINEL}}}
+    assert _meta(root, "vault_a")["sections"] == {"test_section": {"k1": {"v": SENTINEL}}}
+    assert not (root / "vault_b" / f"{UID}.md").exists()
     before = (root / "vault_a" / f"{UID}.md").read_text(encoding="utf-8")
     assert _write(root) is False
     assert (root / "vault_a" / f"{UID}.md").read_text(encoding="utf-8") == before
@@ -136,19 +135,30 @@ def test_a_failing_target_is_named_and_a_rerun_completes_it(
     left = {"n": 1}
 
     def flaky(path: Path, record: dict[str, Any], *, body: str = "") -> None:
-        if "vault_b" in path.parts and left["n"]:
+        if "vault_a" in path.parts and left["n"]:
             left["n"] -= 1
             raise OSError("disk full")
         real(path, record, body=body)
 
     monkeypatch.setattr(pii, "write_surface_record", flaky)
-    with pytest.raises(StorageTargetError, match="vault_b") as err:
+    with pytest.raises(StorageTargetError, match="vault_a") as err:
         _write(root)
-    assert err.value.target == "vault_b"
-    assert (root / "vault_a" / f"{UID}.md").exists()
+    assert err.value.target == "vault_a"
+    assert not (root / "vault_a" / f"{UID}.md").exists()
+    assert _write(root) is True
+    assert _meta(root, "vault_a")["sections"] == {"test_section": {"k1": {"v": SENTINEL}}}
+
+
+def test_several_targets_are_refused_and_nothing_is_written(root: Path) -> None:
+    cfg = _cfg()
+    with pytest.raises(RecordSectionError, match="one location"):
+        _write(root, targets=("vault_a", "vault_b"))
+    assert not (root / "vault_a" / f"{UID}.md").exists()
     assert not (root / "vault_b" / f"{UID}.md").exists()
     _write(root)
-    assert _meta(root, "vault_b")["sections"] == _meta(root, "vault_a")["sections"]
+    with pytest.raises(RecordSectionError, match="one location"):
+        delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a", "vault_b"))
+    assert "sections" in _meta(root, "vault_a")
 
 
 def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
@@ -173,18 +183,16 @@ def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
     assert SENTINEL not in dumped and "k1" not in dumped
 
 
-def test_delete_removes_one_entry_or_the_whole_section_from_every_target(root: Path) -> None:
+def test_delete_removes_one_entry_or_the_whole_section_from_the_target(root: Path) -> None:
     cfg = _cfg()
     for key in ("k1", "k2"):
-        write_record_section(root, cfg, UID, "test_section", key, key, targets=BOTH,
+        write_record_section(root, cfg, UID, "test_section", key, key, targets=("vault_a",),
         reader=content_reader_for(root, cfg))
-    assert delete_record_section(root, cfg, UID, "test_section", "k1", targets=BOTH)
-    for vault in ("vault_a", "vault_b"):
-        assert _meta(root, vault)["sections"] == {"test_section": {"k2": "k2"}}
-    assert delete_record_section(root, cfg, UID, "test_section", targets=("vault_a", "vault_b"))
-    for vault in ("vault_a", "vault_b"):
-        assert "sections" not in _meta(root, vault)
-    assert not delete_record_section(root, cfg, UID, "test_section", targets=("vault_a", "vault_b"))
+    assert delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a",))
+    assert _meta(root, "vault_a")["sections"] == {"test_section": {"k2": "k2"}}
+    assert delete_record_section(root, cfg, UID, "test_section", targets=("vault_a",))
+    assert "sections" not in _meta(root, "vault_a")
+    assert not delete_record_section(root, cfg, UID, "test_section", targets=("vault_a",))
 
 
 def test_delete_names_an_unreachable_target(root: Path) -> None:
@@ -219,7 +227,7 @@ def test_the_payload_never_reaches_a_log(root: Path, caplog: pytest.LogCaptureFi
     cfg = _cfg()
     _write(root)
     _write(root)
-    delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a", "vault_b"))
+    delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a",))
     with pytest.raises(RecordSectionError) as err:
         write_record_section(root, cfg, UID, "nope", "k", SENTINEL, targets=("vault_a",),
         reader=content_reader_for(root, cfg))
