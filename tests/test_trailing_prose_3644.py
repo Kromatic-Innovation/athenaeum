@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,6 +30,16 @@ from athenaeum.tiers import (
     tier3_merge,
     tier3_merge_full,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 PAGE = (
     "# Acquisition\n\n"
@@ -226,7 +237,7 @@ def test_repair_trailing_prose_fixes_list_item_and_block_shapes(tmp_path: Path) 
     }
     for name, text in pages.items():
         (wiki / name).write_text(text, encoding="utf-8")
-    applied = repair_trailing_prose(wiki, apply=True)
+    applied = repair_trailing_prose(_wiki_store(wiki), apply=True)
     assert applied.files_changed == 3 and not applied.errors
     a = (wiki / "a1-p.md").read_text(encoding="utf-8")
     assert a.index("- New claim.") < a.index("[^1]: raw/a.md")
@@ -235,7 +246,7 @@ def test_repair_trailing_prose_fixes_list_item_and_block_shapes(tmp_path: Path) 
     assert b.index("> Quoted.") < b.index("[^1]: raw/a.md")
     c = (wiki / "c3-p.md").read_text(encoding="utf-8")
     assert c.index("---\n\n[^1]") > 0 and c.rstrip().endswith("[^2]: raw/b.md")
-    assert repair_trailing_prose(wiki).files_changed == 0
+    assert repair_trailing_prose(_wiki_store(wiki)).files_changed == 0
 
 
 @pytest.mark.parametrize(
@@ -375,9 +386,10 @@ def test_cli_apply_takes_the_run_lock(
     calls: list[Path] = []
     real = cmd_mod._acquire_or_exit
 
-    def spy(root: Path, args: argparse.Namespace, cfg: object) -> object:
-        calls.append(root)
-        return real(root, args, cfg)
+    def spy(store: Any, args: argparse.Namespace, cfg: object) -> object:
+        # athenaeum#3919: the command locks the knowledge root's store.
+        calls.append(store.directory())
+        return real(store, args, cfg)
 
     monkeypatch.setattr(cmd_mod, "_acquire_or_exit", spy)
     wiki = _wiki(tmp_path, {"a-big.md": _board_page("a", 12) + "\nLate.\n"})
@@ -408,7 +420,7 @@ def test_find_board_retellings_retries_on_conflict(
         return real(path, text, expect=expect)
 
     monkeypatch.setattr(repair_mod, "_atomic_write", flaky)
-    report = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    report = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True, apply=True)
     assert len(attempts) == 2
     assert report.flagged == 1 and not report.errors
     assert len(report.pages) == 1  # listed once, not once per attempt
@@ -424,7 +436,7 @@ def test_find_board_retellings_conflict_exhausts_retries(
         raise ConflictError("raced")
 
     monkeypatch.setattr(repair_mod, "_atomic_write", always)
-    report = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    report = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True, apply=True)
     assert report.flagged == 0
     assert len(report.errors) == 1 and "write_error" in report.errors[0][1]
 
@@ -440,7 +452,7 @@ def test_find_board_retellings_drops_page_that_stops_qualifying_on_retry(
         raise ConflictError("raced")
 
     monkeypatch.setattr(repair_mod, "_atomic_write", shrink)
-    report = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    report = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True, apply=True)
     assert report.pages == [] and report.flagged == 0 and not report.errors
 
 
@@ -476,6 +488,6 @@ def test_find_board_retellings_recounts_page_flagged_by_a_concurrent_writer(
         raise ConflictError("raced")
 
     monkeypatch.setattr(repair_mod, "_atomic_write", raced)
-    report = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    report = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True, apply=True)
     assert len(report.pages) == 1
     assert report.already_flagged == 1 and report.flagged == 0 and not report.errors

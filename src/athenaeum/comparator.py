@@ -1143,6 +1143,20 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
     return bool(entry is not None and (entry.separator or []) == ["declared-merge-rejection"])
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a verdict-ledger function
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the ledger reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def ledger_outcome(
     store: storage.StoreArg | None,
     page_a: ComparatorPage,
@@ -1188,7 +1202,7 @@ def ledger_outcome(
         assumed=outcome.assumed,
         decided_by=DECIDED_BY,
     )
-    append_verdict(wiki_path, entry, lock=lock)
+    append_verdict(_wiki_arg(res, wiki_path), entry, lock=lock)
 
 
 def record_comparison(
@@ -1257,19 +1271,20 @@ def record_comparison(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     pair_key = make_pair_key(page_a.id, page_b.id)
-    status = get_verdict_status(wiki_path, pair_key)
+    wiki_arg = _wiki_arg(res, wiki_path)
+    status = get_verdict_status(wiki_arg, pair_key)
     reopened: str | None = None
     if status["decided"] and status["fresh"]:
         # Issue athenaeum#2080: a legacy scope-separated ``distinct`` is not a
         # memoizable decision -- re-decide it under the fixed Gate 1.
         if status["verdict"] == VERDICT_DISTINCT and _is_legacy_prose_scope_verdict(
-            lookup_pair(wiki_path, pair_key)
+            lookup_pair(wiki_arg, pair_key)
         ):
             reopened = "legacy-gate1-scope"
         elif (
             reopen_declared_rejection
             and status["verdict"] == VERDICT_DISTINCT
-            and _is_declared_rejection_verdict(lookup_pair(wiki_path, pair_key))
+            and _is_declared_rejection_verdict(lookup_pair(wiki_arg, pair_key))
         ):
             reopened = "lapsed-merge-rejection"
         else:
@@ -1318,7 +1333,7 @@ def record_comparison(
         }
 
     ledger_outcome(
-        wiki_path,
+        wiki_arg,
         page_a,
         page_b,
         outcome,

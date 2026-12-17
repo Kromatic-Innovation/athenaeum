@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,6 +20,16 @@ from athenaeum.pending_merges import (
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from athenaeum.verdict_effects import _rewrite_frontmatter
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 CANON = "1aa8eb6c-commit-debris"
 UID_A = "5b540048"
@@ -81,16 +92,16 @@ def test_status_repair_dry_run_then_apply(wiki: Path) -> None:
     bad = _clobbered(wiki / f"{UID_A}-commit-debris-rule.md", UID_A, "Rule")
     ok = _folded(wiki / "cccc3333-ok.md", "cccc3333", "Ok")
     live = _page(wiki / "live.md", "dddd4444", "Live", "status: contradiction-flagged\n")
-    dry = repair_tombstone_status(wiki)
+    dry = repair_tombstone_status(_wiki_store(wiki))
     assert [n for n, _ in dry.status_changes] == [bad.name]
     assert _meta(bad)["status"] == "contradiction-flagged"
-    applied = repair_tombstone_status(wiki, apply=True)
+    applied = repair_tombstone_status(_wiki_store(wiki), apply=True)
     assert len(applied.status_changes) == 1
     meta = _meta(bad)
     assert meta["status"] == "folded" and meta["folded_into"] == CANON
     assert _meta(ok)["status"] == "folded"
     assert _meta(live)["status"] == "contradiction-flagged"  # live page untouched
-    assert not repair_tombstone_status(wiki).status_changes
+    assert not repair_tombstone_status(_wiki_store(wiki)).status_changes
 
 
 def _proposal(wiki: Path, sources: list[Path]) -> str:
@@ -167,10 +178,10 @@ def test_pair_repair_removes_unprefixed_tombstone_and_repoints(wiki: Path) -> No
     pfx, bar = _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
     pfx2, bar2 = _pair(wiki, "9264b987", "session", prefixed="clob", bare="clob")
     pointer = _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
-    dry = repair_tombstone_pairs(wiki)
+    dry = repair_tombstone_pairs(_wiki_store(wiki))
     assert len(dry.removed) == 2 and bar.exists() and bar2.exists()
     assert len(dry.repointed) == 1
-    res = repair_tombstone_pairs(wiki, apply=True)
+    res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert not res.errors
     assert not bar.exists() and not bar2.exists() and pfx.exists() and pfx2.exists()
     assert _meta(pointer)["folded_into"] == f"{UID_A}-debris"
@@ -179,7 +190,7 @@ def test_pair_repair_removes_unprefixed_tombstone_and_repoints(wiki: Path) -> No
 
 def test_pair_with_a_live_file_is_reported_not_removed(wiki: Path) -> None:
     pfx, bar = _pair(wiki, "2579cd5b", "working-tree", prefixed="clob", bare="live")
-    res = repair_tombstone_pairs(wiki, apply=True)
+    res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert res.live_pairs == [(pfx.name, bar.name)] and not res.removed
     assert pfx.exists() and bar.exists()
 
@@ -191,7 +202,7 @@ def test_genuine_collision_is_never_auto_resolved(wiki: Path) -> None:
     # same filename shape but both folded into DIFFERENT pages.
     c = _folded(wiki / "bbbb2222-thing.md", "bbbb2222", "Thing", into="one")
     d = _folded(wiki / "thing.md", "bbbb2222", "Thing", into="two")
-    res = repair_tombstone_pairs(wiki, apply=True)
+    res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert not res.removed and len(res.unresolved) == 2
     assert all(p.exists() for p in (a, b, c, d))
     assert not scan_uid_collisions(wiki.parent).ok
@@ -222,7 +233,7 @@ def test_pair_targets_compare_across_prefixed_and_bare_shapes(wiki: Path) -> Non
     _page(wiki / "1aa8eb6c-debris.md", "1aa8eb6c", "Debris")
     _folded(wiki / "abcd1234-thing.md", "abcd1234", "Thing", into="1aa8eb6c-debris")
     _folded(wiki / "thing.md", "abcd1234", "Thing", into="debris")
-    res = repair_tombstone_pairs(wiki)
+    res = repair_tombstone_pairs(_wiki_store(wiki))
     assert res.removed == [("thing.md", "abcd1234-thing.md")]
 
 
@@ -253,7 +264,7 @@ def test_already_merged_verdict_through_the_answer_applier(wiki: Path) -> None:
 def test_dry_run_pair_repair_counts_would_repoint(wiki: Path) -> None:
     _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
     _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
-    assert len(repair_tombstone_pairs(wiki).repointed) == 1
+    assert len(repair_tombstone_pairs(_wiki_store(wiki)).repointed) == 1
 
 
 def test_failed_repoint_keeps_the_duplicate(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,7 +297,7 @@ def test_failed_repoint_keeps_the_duplicate(wiki: Path, monkeypatch: pytest.Monk
             return getattr(self._inner, attr)
 
     monkeypatch.setattr(tr, "dir_view", lambda root: _View(real(root)))
-    res = repair_tombstone_pairs(wiki, apply=True)
+    res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert bar.exists()  # still referenced: kept
     assert not bar2.exists()  # other pairs continue
     assert res.errors and any(n == bar.name for n, _ in res.errors)

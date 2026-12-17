@@ -18,6 +18,16 @@ import pytest
 
 from tests.storage_wave.support import assert_lane_clean
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 LANE = "wb10-merge-dedupe"
 
 
@@ -81,10 +91,10 @@ def test_apply_rename_replans_on_conflict(tmp_path: Path, monkeypatch: pytest.Mo
 
     wiki = tmp_path / "wiki"
     page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
-    preview = build_rename_preview(wiki, "company-x", "Acme Project")
+    preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project")
     attempts = _inject(monkeypatch, "put", page, _append(page, "concurrent line\n"))
 
-    result = apply_rename(wiki, preview, by="tester")
+    result = apply_rename(_wiki_store(wiki), preview, by="tester")
 
     assert len(attempts) == 2
     final = page.read_text(encoding="utf-8")
@@ -101,11 +111,11 @@ def test_apply_rename_that_never_settles_writes_nothing(
 
     wiki = tmp_path / "wiki"
     page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
-    preview = build_rename_preview(wiki, "company-x", "Acme Project")
+    preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project")
     attempts = _inject(monkeypatch, "put", page, _append(page, "x\n"), always=True)
 
     with pytest.raises(ConflictError):
-        apply_rename(wiki, preview, by="tester")
+        apply_rename(_wiki_store(wiki), preview, by="tester")
 
     assert len(attempts) == 5
     final = page.read_text(encoding="utf-8")
@@ -121,11 +131,11 @@ def test_apply_rename_reslug_replans_when_the_source_changes_before_its_removal(
 
     wiki = tmp_path / "wiki"
     page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
-    preview = build_rename_preview(wiki, "company-x", "Acme Project", reslug=True)
+    preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project", reslug=True)
     assert preview.new_page_path is not None
     attempts = _inject(monkeypatch, "delete", page, _append(page, "concurrent line\n"))
 
-    apply_rename(wiki, preview, by="tester")
+    apply_rename(_wiki_store(wiki), preview, by="tester")
 
     assert len(attempts) == 2
     assert not page.exists()  # the old path went only after the fresh content was carried over
@@ -141,7 +151,7 @@ def test_apply_rename_reslug_refuses_a_target_that_appeared_since_the_preview(
 
     wiki = tmp_path / "wiki"
     page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
-    preview = build_rename_preview(wiki, "company-x", "Acme Project", reslug=True)
+    preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project", reslug=True)
     target = preview.new_page_path
     assert target is not None
 
@@ -151,7 +161,7 @@ def test_apply_rename_reslug_refuses_a_target_that_appeared_since_the_preview(
     _inject(monkeypatch, "put", target, appear)
 
     with pytest.raises(ConflictError):
-        apply_rename(wiki, preview, by="tester")
+        apply_rename(_wiki_store(wiki), preview, by="tester")
 
     assert target.read_text(encoding="utf-8") == "someone else's page\n"
     assert page.exists()
@@ -165,12 +175,12 @@ def test_apply_rename_reslug_that_never_settles_leaves_no_second_page(
 
     wiki = tmp_path / "wiki"
     page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
-    preview = build_rename_preview(wiki, "company-x", "Acme Project", reslug=True)
+    preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project", reslug=True)
     assert preview.new_page_path is not None
     attempts = _inject(monkeypatch, "delete", page, _append(page, "x\n"), always=True)
 
     with pytest.raises(ConflictError):
-        apply_rename(wiki, preview, by="tester")
+        apply_rename(_wiki_store(wiki), preview, by="tester")
 
     assert len(attempts) == 5
     assert not preview.new_page_path.exists()  # no second page with the same uid

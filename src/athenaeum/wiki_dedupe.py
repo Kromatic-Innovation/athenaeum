@@ -828,6 +828,20 @@ def _warn_wiki_fallback_engaged_once(n_candidates: int) -> None:
     )
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking reader
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the reader finds the same directory
+    through it and the call crosses no path seam. A surface's root is not the store's
+    wiki directory, and the store alone would drop that location, so the directory
+    stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def find_wiki_page_clusters(
     store: storage.StoreArg | None = None,
     *,
@@ -859,7 +873,9 @@ def find_wiki_page_clusters(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     files = discover_wiki_dedupe_candidates(
-        wiki_path, config=config, reader=content_reader_for(wiki_path.parent, config)
+        _wiki_arg(res, wiki_path),
+        config=config,
+        reader=content_reader_for(wiki_path.parent, config),
     )
     if len(files) < 2:
         return []
@@ -887,7 +903,7 @@ def find_wiki_page_clusters(
     )
     if reuse is not None and cache_dir is not None:
         _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
-    clusters = _split_rejected_pairs(clusters, files, wiki_path, config=config)
+    clusters = _split_rejected_pairs(clusters, files, _wiki_arg(res, wiki_path), config=config)
     return [c for c in clusters if len(c.member_paths) >= 2]
 
 
@@ -938,7 +954,7 @@ def _split_rejected_pairs(
     from athenaeum.prior_rulings import rejection_still_binds
 
     def _still_binding(name_i: str, name_j: str) -> bool:
-        return rejection_still_binds(wiki_path, name_i, name_j, config=config)
+        return rejection_still_binds(_wiki_arg(res, wiki_path), name_i, name_j, config=config)
 
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
@@ -1254,6 +1270,9 @@ def propose_wiki_page_merges(
     knowledge_path = storage.legacy_path(res, "knowledge_root")
     resolved_config = config if config is not None else load_config(knowledge_path)
     wiki_root = knowledge_path / "wiki"
+    # athenaeum#3919: readers of the wiki take the store, whose default wiki is
+    # ``<knowledge root>/wiki``; ``wiki_root`` stays for the path uses below.
+    wiki = res.store
     if not local.probe(wiki_root).is_dir:
         return []
 
@@ -1264,7 +1283,7 @@ def propose_wiki_page_merges(
     )
 
     files = discover_wiki_dedupe_candidates(
-        wiki_root,
+        wiki,
         config=resolved_config,
         reader=content_reader_for(knowledge_path, resolved_config),
     )
@@ -1284,7 +1303,7 @@ def propose_wiki_page_merges(
     confidence_floor = resolve_wiki_dedupe_min_confidence(resolved_config)
     pair_embeddings: dict[str, list[float]] = {}
     clusters = find_wiki_page_clusters(
-        wiki_root,
+        wiki,
         threshold=resolved_threshold,
         embedding_provider=embedding_provider,
         config=resolved_config,
@@ -1390,7 +1409,7 @@ def propose_wiki_page_merges(
             from athenaeum.decisions import list_pending_decisions
 
             pending_items = list_pending_decisions(
-                wiki_root,
+                wiki,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(
                     resolved_config
                 ),
@@ -1399,7 +1418,7 @@ def propose_wiki_page_merges(
                 ),
             )
             budget = budget_report(
-                wiki_root,
+                wiki,
                 pending_items,
                 items_per_day_max=resolve_decisions_budget_items_per_day_max(
                     resolved_config
@@ -1442,7 +1461,7 @@ def propose_wiki_page_merges(
     from athenaeum.config import resolve_rejected_merge_cooldown_days
     from athenaeum.prior_rulings import load_prior_rulings, match_rulings
 
-    prior_rulings = load_prior_rulings(wiki_root)
+    prior_rulings = load_prior_rulings(wiki)
     rejected_cooldown_days = resolve_rejected_merge_cooldown_days(resolved_config)
 
     # Issue athenaeum#2093: T1 reasoning screen, armed only by its OWN
@@ -1474,14 +1493,14 @@ def propose_wiki_page_merges(
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(knowledge_path)
+        t1_manifest = load_authority_manifest_for_pipeline(res.store)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
         # log is the memo: skip the redo for a pair it already rejected.
         t1_known_rejects = {
             str(r.get("proposal_id"))
-            for r in read_reasoning_tier_decisions(wiki_root, tier=T1_TIER_NAME)
+            for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
             if r.get("decision") == "reject"
         }
 
@@ -1505,7 +1524,7 @@ def propose_wiki_page_merges(
     begin_content_relation_unavailable_tracking()
     # athenaeum#2619: a merge never crosses a surface, so a pair whose two pages
     # live on different surfaces is never proposed.
-    surface_locator = locator_for(knowledge_path / "wiki", config)
+    surface_locator = locator_for(wiki, config)
     try:
         for cluster in clusters:
             heartbeat.tick(cluster.cluster_id)
@@ -1647,7 +1666,7 @@ def propose_wiki_page_merges(
 
                 assert lock is not None  # guarded above
                 record = record_comparison(
-                    wiki_root,
+                    wiki,
                     page_a,
                     page_b,
                     client=client,
@@ -1714,7 +1733,7 @@ def propose_wiki_page_merges(
                         # (athenaeum#715). ``verdict is None`` (Gate 2
                         # unavailable) makes no call worth memoizing and
                         # stays retryable.
-                        ledger_outcome(wiki_root, page_a, page_b, redo, lock=lock)
+                        ledger_outcome(wiki, page_a, page_b, redo, lock=lock)
                         record["verdict"] = redo.verdict
                         # A folded tombstone must not be re-flagged live by
                         # enacting a queue effect (review finding): ledger
@@ -1822,7 +1841,7 @@ def propose_wiki_page_merges(
                     page_a,
                     page_b,
                     outcome,
-                    wiki_root=wiki_root,
+                    store=wiki,
                     path_a=path_a,
                     path_b=path_b,
                     config=resolved_config,
@@ -1893,7 +1912,7 @@ def propose_wiki_page_merges(
                 for cluster_members in by_cluster.values():
                     for batch in _coordinate_batches_for_cluster(cluster_members):
                         batch_effect = queue_coordinate_batch(
-                            batch, wiki_root=wiki_root, config=resolved_config
+                            batch, store=wiki, config=resolved_config
                         )
                         batch_ref = batch_effect.details.get("batch_ref")
                         for member in batch:

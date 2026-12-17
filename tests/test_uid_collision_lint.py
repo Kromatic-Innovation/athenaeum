@@ -7,12 +7,21 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum._cmd_uid_collision_lint import EXIT_COLLISIONS_FOUND, cmd_uid_collision_lint
 from athenaeum.cli import main as cli_main
 from athenaeum.uid_collision_lint import UnknownSurface, scan_uid_collisions
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 SHORT = "aaaa1111"
 LONG = "0123456789abcdef"
@@ -60,7 +69,7 @@ def test_reports_a_uid_on_two_pages_with_paths(kroot: Path) -> None:
     _page(kroot / "wiki" / f"{SHORT}-alice.md", SHORT, "Alice")
     _page(kroot / "wiki" / f"{SHORT}-alicia.md", SHORT, "Alicia")
     _page(kroot / "wiki" / "bbbb2222-bob.md", "bbbb2222", "Bob")
-    report = scan_uid_collisions(kroot)
+    report = scan_uid_collisions(_store(kroot))
     assert report.pages_scanned == 3
     (c,) = report.collisions
     assert (c.surface, c.uid) == ("wiki", SHORT)
@@ -71,7 +80,7 @@ def test_reports_a_uid_on_two_pages_with_paths(kroot: Path) -> None:
 def test_tombstone_counts_and_is_marked(kroot: Path) -> None:
     _page(kroot / "wiki" / f"{SHORT}-alice.md", SHORT, "Alice")
     _tombstone(kroot / "wiki" / f"{SHORT}-old-alice.md", SHORT, "Old Alice")
-    (c,) = scan_uid_collisions(kroot).collisions
+    (c,) = scan_uid_collisions(_store(kroot)).collisions
     assert {p.path: p.tombstone for p in c.pages} == {
         f"{SHORT}-alice.md": False,
         f"{SHORT}-old-alice.md": True,
@@ -81,7 +90,7 @@ def test_tombstone_counts_and_is_marked(kroot: Path) -> None:
 def test_same_uid_on_two_surfaces_is_not_reported(kroot: Path) -> None:
     _page(kroot / "wiki" / f"{SHORT}-alice.md", SHORT, "Alice")
     _page(kroot / "recipes" / f"{SHORT}-soup.md", SHORT, "Soup")
-    report = scan_uid_collisions(kroot)
+    report = scan_uid_collisions(_store(kroot))
     assert report.pages_scanned == 2
     assert report.ok
     assert cmd_uid_collision_lint(_args(kroot)) == 0
@@ -91,10 +100,10 @@ def test_collision_inside_a_non_wiki_surface_is_named_by_surface(kroot: Path) ->
     _page(kroot / "recipes" / f"{SHORT}-soup.md", SHORT, "Soup")
     _page(kroot / "recipes" / "sub" / f"{SHORT}-stew.md", SHORT, "Stew")
     _page(kroot / "wiki" / f"{SHORT}-alice.md", SHORT, "Alice")
-    (c,) = scan_uid_collisions(kroot).collisions
+    (c,) = scan_uid_collisions(_store(kroot)).collisions
     assert c.surface == "recipes"
     assert [p.path for p in c.pages] == [f"{SHORT}-soup.md", f"sub/{SHORT}-stew.md"]
-    only_wiki = scan_uid_collisions(kroot, surface="wiki")
+    only_wiki = scan_uid_collisions(_store(kroot), surface="wiki")
     assert only_wiki.ok and only_wiki.pages_scanned == 1
 
 
@@ -105,7 +114,7 @@ def test_both_uid_widths_are_handled_and_never_cross(kroot: Path) -> None:
     _page(kroot / "wiki" / f"{LONG}-d.md", LONG, "D")
     # An 8-hex uid that is the prefix of a 16-hex uid is a different id.
     _page(kroot / "wiki" / f"{LONG[:8]}-e.md", LONG[:8], "E")
-    uids = sorted(c.uid for c in scan_uid_collisions(kroot).collisions)
+    uids = sorted(c.uid for c in scan_uid_collisions(_store(kroot)).collisions)
     assert uids == sorted([SHORT, LONG])
 
 
@@ -114,7 +123,7 @@ def test_is_read_only(kroot: Path) -> None:
     _tombstone(kroot / "wiki" / f"{SHORT}-old.md", SHORT, "Old")
     _page(kroot / "recipes" / f"{LONG}-x.md", LONG, "X")
     before = _tree_digest(kroot)
-    scan_uid_collisions(kroot)
+    scan_uid_collisions(_store(kroot))
     cmd_uid_collision_lint(_args(kroot, as_json=True))
     assert _tree_digest(kroot) == before
 
@@ -154,7 +163,7 @@ def test_unknown_surface_is_refused_not_a_clean_scan(
     _page(kroot / "wiki" / f"{SHORT}-b.md", SHORT, "B")
     _page(kroot / "recipes" / f"{LONG}-x.md", LONG, "X")
     with pytest.raises(UnknownSurface):
-        scan_uid_collisions(kroot, surface="recipez")
+        scan_uid_collisions(_store(kroot), surface="recipez")
     assert cmd_uid_collision_lint(_args(kroot, surface="recipez")) == 1
     assert "recipez" in capsys.readouterr().err
     assert cmd_uid_collision_lint(_args(kroot, surface="recipes")) == 0
