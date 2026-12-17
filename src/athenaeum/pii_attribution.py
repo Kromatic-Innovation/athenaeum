@@ -489,6 +489,17 @@ class AttributionContext:
     #: :func:`athenaeum.storage.route_for` whether a field is discarded
     #: (athenaeum#3168); ``None`` for a context built without one.
     config: dict[str, Any] | None = field(default=None, repr=False)
+    #: The place the store issued for the contacts surface, when this context was
+    #: built without a caller-supplied path (athenaeum#3526). ``None`` for a context
+    #: built from a ``contacts_root`` path; :attr:`contacts_root` is its root either way.
+    contacts_destination: "storage.Destination | None" = field(default=None, repr=False)
+
+    @property
+    def contacts_place(self) -> "storage.Destination | Path":
+        """What the contact writers write under: the issued destination, else the path given."""
+        if self.contacts_destination is not None:
+            return self.contacts_destination
+        return self.contacts_root
 
 
 def _attribution_key_path(contacts_root: Path) -> Path:
@@ -628,7 +639,7 @@ def build_attribution_context(
     knowledge_root: storage.LegacyKnowledgeRoot = None,
     excluded_index: "pii.ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
-    contacts_root: Path | None = None,
+    contacts_root: "storage.Destination | Path | None" = None,
     owner: dict[str, Any] | None = None,
 ) -> AttributionContext:
     """Build an :class:`AttributionContext`, once per run (design §5.2).
@@ -644,19 +655,30 @@ def build_attribution_context(
     *contacts_root* / *owner* (issue athenaeum#2210 PR review, Seer finding)
     let a caller that has ALREADY resolved these — :func:`athenaeum.dedupe.
     merge_duplicate_persons` takes a pre-resolved ``owner`` dict and a
-    pre-resolved ``contacts_root`` and carries no ``config`` dict to
-    re-derive either from — pass them straight through, bypassing
-    :func:`athenaeum.config.resolve_owner` / :func:`athenaeum.pii.
-    contacts_surface_root`. *config* still supplies the three
+    pre-resolved ``contacts_root`` (a path, or a destination the store issued) and
+    carries no ``config`` dict to re-derive either from — pass them straight
+    through, bypassing :func:`athenaeum.config.resolve_owner` and the store's
+    destination for the contacts surface. *config* still supplies the three
     ``librarian.attribution.*`` extras (``None`` there yields the built-ins
     only, same as every other caller).
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     root = storage.legacy_path(res, "knowledge_root")
+    # The default place is the one the store issues for the contacts surface; a caller
+    # that already holds a destination or a path hands it in.
+    contacts_destination: storage.Destination | None
+    if contacts_root is None:
+        contacts_destination = storage.record_destination(
+            res.store, config, page_type=pii.PII_ENTITY_CLASS
+        )
+    elif isinstance(contacts_root, storage.Destination):
+        contacts_destination = contacts_root
+    else:
+        contacts_destination = None
     resolved_contacts_root = (
-        Path(contacts_root)
-        if contacts_root is not None
-        else pii.contacts_surface_root(res.store, config)
+        contacts_destination.root
+        if contacts_destination is not None
+        else Path(cast("Path", contacts_root))
     )
     idx = (
         excluded_index
@@ -703,6 +725,7 @@ def build_attribution_context(
             config, resolved_contacts_root, excluded_index=idx
         ),
         config=config,
+        contacts_destination=contacts_destination,
     )
 
 
@@ -1497,7 +1520,7 @@ def scrub_compiled_contact_tokens(
         )
         if full_enforce and verdict.disposition == DISPOSITION_PASS:
             pii.record_contact_value(
-                context.contacts_root,
+                context.contacts_place,
                 token,
                 uid=subject_uid,
                 name=target_name,
@@ -1506,12 +1529,6 @@ def scrub_compiled_contact_tokens(
                 source=source_ref if source_ref is not None else "",
                 observed_at=now_iso(),
             )
-            # athenaeum#3169: a rule with several vault targets has the value
-            # written to each, in order; a failure raises naming the target.
-            if target_type is not None and context.wiki_root is not None:
-                _mirror_contact_value(
-                    context, target_type, record_field, token, subject_uid, target_name, source_ref
-                )
         else:
             # Not fully enforced: unconditional shadow=True, byte-identical
             # to this writer's pre-athenaeum#2220 behaviour (the design's
@@ -1535,45 +1552,6 @@ def scrub_compiled_contact_tokens(
     return scrubbed, removed
 
 
-def _mirror_contact_value(
-    context: AttributionContext,
-    target_type: str,
-    record_field: str,
-    token: str,
-    subject_uid: str,
-    target_name: str | None,
-    source_ref: str | dict[str, Any] | None,
-) -> None:
-    """File *token* on every later target of a multi-target rule (athenaeum#3169)."""
-    from athenaeum.storage import apply_to_targets, target_root
-
-    wiki_root = context.wiki_root
-    assert wiki_root is not None
-    try:
-        targets = route_for(target_type, record_field, config=context.config).targets
-    except StorageConfigError:
-        return
-    if len(targets) < 2:
-        return
-    done = local.probe(context.contacts_root).resolved
-
-    def _one(name: str) -> None:
-        root = target_root(name, context.config, wiki_root.parent)
-        if local.probe(root).resolved != done:
-            pii.record_contact_value(
-                root,
-                token,
-                uid=subject_uid,
-                name=target_name,
-                usage_class=pii.USAGE_CLASS_UNCLASSIFIED,
-                field=record_field,
-                source=source_ref if source_ref is not None else "",
-                observed_at=now_iso(),
-            )
-
-    apply_to_targets(targets, _one)
-
-
 # ---------------------------------------------------------------------------
 # Excluded-surface storage: the attribution log and the suspect park file
 # ---------------------------------------------------------------------------
@@ -1584,6 +1562,21 @@ def default_attribution_log_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / ATTRIBUTION_LOG_FILENAME
 
 
+def _where_root(context: AttributionContext, where: "storage.Destination | Path | None") -> Path:
+    """The directory an attribution write goes under.
+
+    *where* is a path the caller holds or a destination the store issued; with neither
+    the write follows the context, whose place the store issued when it was built.
+    """
+    if where is None:
+        return Path(context.contacts_root)
+    if isinstance(where, storage.Destination):
+        if not storage.is_issued(where):
+            raise TypeError("a Destination must be issued by the store (athenaeum.storage.place)")
+        return where.root
+    return Path(where)
+
+
 def log_attribution_verdict(
     context: AttributionContext,
     verdict: AttributionVerdict,
@@ -1591,6 +1584,7 @@ def log_attribution_verdict(
     target_uid: str,
     writer: str,
     mode: str = "observe",
+    where: "storage.Destination | Path | None" = None,
 ) -> None:
     """Append one row to the attribution log. Carries no value (design §4.3).
 
@@ -1609,14 +1603,17 @@ def log_attribution_verdict(
         "mode": mode,
         "at": now_iso(),
     }
-    _append_row(default_attribution_log_path(context.contacts_root), row)
+    _append_row(default_attribution_log_path(_where_root(context, where)), row)
 
 
 def _suspect_path(
-    context: AttributionContext, verdict: AttributionVerdict, target_uid: str
+    context: AttributionContext,
+    verdict: AttributionVerdict,
+    target_uid: str,
+    where: "storage.Destination | Path | None" = None,
 ) -> Path:
     return (
-        Path(context.contacts_root)
+        _where_root(context, where)
         / ATTRIBUTION_SUSPECTS_DIRNAME
         / f"{verdict.value_key}-{target_uid}.md"
     )
@@ -1632,8 +1629,12 @@ def park_suspect(
     writer: str,
     source_ref: str | dict[str, Any] | None,
     shadow: bool,
+    where: "storage.Destination | Path | None" = None,
 ) -> Path:
     """Park *value* for *target_uid* on the excluded surface (design §4.3).
+
+    *where* is a path the caller holds or a destination the store issued; by
+    default the file goes under the context's contacts surface.
 
     One file per (value, target) pair, at ``<contacts_root>/_attribution/
     suspects/<value_key>-<target_uid>.md``. Idempotent: re-parking the SAME
@@ -1645,7 +1646,7 @@ def park_suspect(
     merged result is byte-identical to what is already on disk writes
     nothing.
     """
-    path = _suspect_path(context, verdict, target_uid)
+    path = _suspect_path(context, verdict, target_uid, where)
 
     def plan(existing_text: str | None) -> str | None:
         existing_meta: dict[str, Any] = {}
@@ -3906,7 +3907,7 @@ def _escalate_suspect_inner(
             )
 
         placement = pii.place_contact_value(
-            context.contacts_root,
+            context.contacts_place,
             value,
             verdict=judgement.verdict,
             target_uid=target_uid,
@@ -4169,7 +4170,7 @@ def record_attribution_audit_review(
             return check_contact_attribution(recheck_value, context=context, **kwargs)
 
         placement = pii.place_contact_value(
-            context.contacts_root,
+            context.contacts_place,
             suspect.value,
             verdict=human_verdict,
             target_uid=suspect.target_uid,

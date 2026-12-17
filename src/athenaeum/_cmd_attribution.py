@@ -94,7 +94,7 @@ from typing import TYPE_CHECKING, Any
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import facade_for
+from athenaeum.storage import Destination, facade_for
 from athenaeum.storage import local as _local_storage
 from athenaeum.storage import read_file as _read_file
 
@@ -169,24 +169,34 @@ def _parse_as_form(raw: str) -> tuple[str, str | None, str | None]:
     return "alias", None, argument
 
 
-def _resolve_roots(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | None, Path]:
-    """``(knowledge_root, config, contacts_root)``, config-resolved.
+def _root_path(place: "Destination | Path") -> Path:
+    """The directory of a place: a store-issued destination's root, or the path itself."""
+    return place.root if isinstance(place, Destination) else place
+
+
+def _resolve_roots(
+    args: argparse.Namespace,
+) -> tuple[Path, dict[str, Any] | None, "Destination | Path"]:
+    """``(knowledge_root, config, contacts_place)``, config-resolved.
+
+    *contacts_place* is the destination the store issues for the contacts surface, or
+    the ``--contacts-root`` path when one is given.
 
     ``--contacts-root`` is accepted for the same reason
     ``_cmd_pii_restore`` accepts one: an operator inspecting a surface that
     is not the one this machine's config resolves to.
     """
-    from athenaeum.pii import contacts_surface_root
-    from athenaeum.storage import load_config
+    from athenaeum.pii import PII_ENTITY_CLASS
+    from athenaeum.storage import load_config, record_destination
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
-    contacts_root = (
+    contacts_place: "Destination | Path" = (
         _local_storage.probe(args.contacts_root.expanduser()).resolved
         if getattr(args, "contacts_root", None)
-        else contacts_surface_root(knowledge_root, config)
+        else record_destination(knowledge_root, config, page_type=PII_ENTITY_CLASS)
     )
-    return knowledge_root, config, contacts_root
+    return knowledge_root, config, contacts_place
 
 
 def _suspect_to_json(suspect: Any) -> dict[str, Any]:
@@ -249,7 +259,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
     from athenaeum.pii import ExcludedSurfaceUnavailable
     from athenaeum.pii_attribution import SuspectIdError, read_suspect
 
-    _knowledge_root, _config, contacts_root = _resolve_roots(args)
+    _knowledge_root, _config, contacts_place = _resolve_roots(args)
+    contacts_root = _root_path(contacts_place)
     try:
         suspect = read_suspect(contacts_root, args.suspect_id)
     except SuspectIdError as exc:
@@ -281,7 +292,8 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     """
     from athenaeum import pii_attribution
 
-    knowledge_root, config, contacts_root = _resolve_roots(args)
+    knowledge_root, config, contacts_place = _resolve_roots(args)
+    contacts_root = _root_path(contacts_place)
 
     lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
     if isinstance(lock, int):
@@ -402,7 +414,8 @@ def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum.pii import ExcludedSurfaceUnavailable
     from athenaeum.storage import content_reader_for, load_entity_index
 
-    knowledge_root, config, contacts_root = _resolve_roots(args)
+    knowledge_root, config, contacts_place = _resolve_roots(args)
+    contacts_root = _root_path(contacts_place)
     wiki_root = knowledge_root / "wiki"
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
@@ -451,7 +464,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         owner_name = str(raw_name).strip() if isinstance(raw_name, str) else owner_uid
 
     context = pii_attribution.build_attribution_context(
-        knowledge_root, config, entity_index=index, contacts_root=contacts_root
+        knowledge_root, config, entity_index=index, contacts_root=contacts_place
     )
 
     # Design §7.2's re-check. For the two forms design §9.4's rollback covers
@@ -494,7 +507,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         return lock
     try:
         placement = pii.place_contact_value(
-            contacts_root,
+            contacts_place,
             suspect.value,
             verdict=verdict,
             target_uid=suspect.target_uid,

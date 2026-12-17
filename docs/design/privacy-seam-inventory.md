@@ -89,7 +89,7 @@ behaviour change. Read for each:
 | `src/athenaeum/_cmd_storage.py:_scrub_merge_sidecar` | wb21-storage-ops | CLI only: inside `storage migrate-pii` | Calls `scrub_pending_merges` with the values that run just migrated. | Removed from the migrate run once proposals are screened at write; the standalone backfill covers old proposals. Step 5. |
 | `src/athenaeum/_cmd_merges.py:_cmd_scrub_pii` | wb04-pending-merges | CLI `athenaeum decisions scrub-pii` | Command entry for the sweep. | Stays, documented as a backfill. Step 5. |
 | `src/athenaeum/storage_migrate.py:plan_pii_migration` | wb21-storage-ops | CLI only: `storage migrate-pii` | Detects contact values on a live page, moves them to the excluded surface and redacts the page with the legacy marker. | Already a one-time migration. Its record write moves onto the declared field routes (step 4); it stays a backfill command. Steps 4 and 5. |
-| `src/athenaeum/pii_attribution.py:scrub_compiled_contact_tokens` | wb03-pii-attribution | **Normal compile run** (every tier-3 create and merge, sync and batch) | Removes every email/phone token from a compiled body *before* it reaches disk. Not fully enforced (the default): parks every token as a shadow suspect on the contacts surface (`park_suspect`). Fully enforced: files a passing token on the subject's record with `pii.record_contact_value`, mirrors it with `_mirror_contact_value` when the target type and wiki root are known, and parks the rest. | Not an after-the-fact scrubber: it is a pre-write redactor plus a contact-field writer. Removing it from the run is a behaviour change unless the seam's page screening removes the same tokens. Step 5 must first show the seam's screen of a compiled page drops the same tokens; the attribution parking stays as a classifier input. See section 9. |
+| `src/athenaeum/pii_attribution.py:scrub_compiled_contact_tokens` | wb03-pii-attribution | **Normal compile run** (every tier-3 create and merge, sync and batch) | Removes every email/phone token from a compiled body *before* it reaches disk. Not fully enforced (the default): parks every token as a shadow suspect on the contacts surface (`park_suspect`). Fully enforced: files a passing token on the subject's record with `pii.record_contact_value`, and parks the rest. | Not an after-the-fact scrubber: it is a pre-write redactor plus a contact-field writer. Removing it from the run is a behaviour change unless the seam's page screening removes the same tokens. Step 5 must first show the seam's screen of a compiled page drops the same tokens; the attribution parking stays as a classifier input. See section 9. |
 | `src/athenaeum/tiers.py:_scrub_prose_compile_body` | wb01-tiers | **Normal compile run** (`src/athenaeum/tiers.py:tier3_entity_from_response`, `src/athenaeum/tiers.py:parse_merge_ops_response`, `src/athenaeum/tiers.py:tier3_merge_full`) | Thin wrapper over the above; passes the body through when no attribution context is supplied. | Goes with the above. Step 5. |
 
 ## 4. Group C: caller-side routing
@@ -181,7 +181,6 @@ disk.
 | `src/athenaeum/pii.py:mark_bounced` | wb02-pii | Writes a bounce mark on a record. | As above. Step 4. |
 | `src/athenaeum/pii.py:fold_orphaned_bounce_marks` | wb02-pii | Re-files orphaned bounce marks through `mark_bounced`. | As above. Step 4. |
 | `src/athenaeum/pii.py:append_observation` | wb02-pii | Appends to the observation ledger under the contacts surface. | As above. Step 4. |
-| `src/athenaeum/pii_attribution.py:_mirror_contact_value` | wb03-pii-attribution | Mirrors a compiled token onto the contact record. | As above. Step 4. |
 | `src/athenaeum/pii_attribution.py:park_suspect` | wb03-pii-attribution | Writes the raw value to `<contacts_root>/_attribution/suspects/`, a path it chooses. | As above. Step 4. |
 | `src/athenaeum/pii_attribution.py:_escalate_suspect_inner` | wb03-pii-attribution | Places an escalated value with `place_contact_value`. | As above. Step 4. |
 | `src/athenaeum/pii_attribution.py:record_attribution_audit_review` | wb03-pii-attribution | Places a reviewed value with `place_contact_value`. | As above. Step 4. |
@@ -301,7 +300,7 @@ requires an open store).
    on every tier-3 compile before the body is written. In the default (not fully
    enforced) mode it parks every removed token on the contacts surface through
    `park_suspect`; fully enforced, it also files passing tokens with
-   `pii.record_contact_value` and `_mirror_contact_value`. Demoting it to a
+   `pii.record_contact_value`. Demoting it to a
    backfill changes behaviour unless the seam's page screen removes the same
    email and phone tokens, and today it does not: the storage package has no
    email or phone recognizer, and its screen does nothing unless value routing
@@ -356,7 +355,7 @@ is by dependency.
 4. **Privacy seam (4a/5): contact-field writes through declared routes.** Scope:
    `pii.py` write functions, `corrections.py`, `librarian.py` contact writers,
    `contact_record_fold.py`, `contact_record_repair.py`, `pii_attribution.py`
-   (`_mirror_contact_value`, `park_suspect` and the two `place_contact_value`
+   (`park_suspect` and the two `place_contact_value`
    callers), `_cmd_attribution.py`, `contact_index_cache.erase_contact_record`,
    `retire_targets._apply_contacts`, `storage_migrate.py` record write. Lanes
    wb02, wb08, wl1-wl3, wb11, wb03, wb27, wb17, wb09, wb21. Probably needs
