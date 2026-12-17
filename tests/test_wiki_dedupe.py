@@ -14,6 +14,23 @@ from typing import Any
 
 import pytest
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 _BODY_A = "Kromatic is Tristan's primary venture and main business focus."
 _BODY_B = "Tristan's primary venture is Kromatic, his main company."
 _BODY_C = "The main venture Tristan runs day to day is Kromatic."
@@ -93,7 +110,7 @@ class TestDiscoverCandidates:
         _write_page(wiki_root, "c.md", page_type="principle", body="c")
         _write_page(wiki_root, "person.md", page_type="person", body="d")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        candidates = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"a.md", "b.md", "c.md"}
 
@@ -104,7 +121,7 @@ class TestDiscoverCandidates:
         _write_page(wiki_root, "live.md", body="live")
         _write_page(wiki_root, "old.md", tags=["archived"], body="old")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        candidates = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 
@@ -115,7 +132,7 @@ class TestDiscoverCandidates:
         _write_page(wiki_root, "live.md", body="live")
         _write_page(wiki_root, "old.md", superseded_by="live", body="old")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        candidates = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 
@@ -128,7 +145,7 @@ class TestDiscoverCandidates:
         (wiki_root / "_pending_merges.md").write_text("# Pending Merges\n")
         _write_page(wiki_root, "real.md", body="real")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        candidates = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"real.md"}
 
@@ -184,7 +201,7 @@ class TestProposeWikiPageMerges:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config={},
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -214,7 +231,7 @@ class TestProposeWikiPageMerges:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -239,7 +256,7 @@ class TestProposeWikiPageMerges:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             first = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -250,7 +267,7 @@ class TestProposeWikiPageMerges:
             call_count_after_first = client.messages.create.call_count
 
             second = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -268,7 +285,7 @@ class TestProposeWikiPageMerges:
 
         client = _fake_llm_client(_content_payload("equivalent"))
         results = propose_wiki_page_merges(
-            duplicate_topic_wiki,
+            _store(duplicate_topic_wiki),
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
@@ -291,7 +308,7 @@ class TestProposeWikiPageMerges:
 
         client = _fake_llm_client(_content_payload("equivalent"))
         results = propose_wiki_page_merges(
-            duplicate_topic_wiki,
+            _store(duplicate_topic_wiki),
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
@@ -309,7 +326,7 @@ class TestProposeWikiPageMerges:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -323,7 +340,7 @@ class TestProposeWikiPageMerges:
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         results = propose_wiki_page_merges(
-            tmp_path, config=_COMPARATOR_CONFIG, threshold=0.8
+            _store(tmp_path), config=_COMPARATOR_CONFIG, threshold=0.8
         )
         assert results == []
 
@@ -339,7 +356,7 @@ class TestProposeWikiPageMerges:
             raise AssertionError("embedder should not be invoked for <2 candidates")
 
         results = propose_wiki_page_merges(
-            tmp_path,
+            _store(tmp_path),
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_boom,
@@ -380,7 +397,7 @@ class TestProposeWikiPageMerges:
         lock = RunLock(knowledge_root)
         with lock:
             results = propose_wiki_page_merges(
-                knowledge_root,
+                _store(knowledge_root),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -445,7 +462,7 @@ class TestResolveWikiEmbeddingsObservability:
         wiki_root = tmp_path / "knowledge" / "wiki"
         _write_page(wiki_root, "a.md", body=_BODY_A)
         _write_page(wiki_root, "b.md", body=_BODY_B)
-        files = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        files = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
 
         caplog.set_level(logging.WARNING, logger="athenaeum.wiki_dedupe")
         embeddings, sources = _resolve_wiki_embeddings(
@@ -474,7 +491,9 @@ class TestResolveWikiEmbeddingsObservability:
         wiki_root = tmp_path / "knowledge" / "wiki"
         _write_page(wiki_root, "a.md", body=_BODY_A)
         _write_page(wiki_root, "b.md", body=_BODY_B)
-        files = wiki_dedupe_module.discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        files = wiki_dedupe_module.discover_wiki_dedupe_candidates(
+            _wiki_store(wiki_root), reader=content_reader
+        )
 
         def _none_provider(texts: list[str]) -> list[list[float]] | None:
             return None
@@ -521,7 +540,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
             _write_page(wiki_root, f"chain-{i}.md", body=body)
 
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.9, embedding_provider=_circle_provider(bodies)
+            _wiki_store(wiki_root), threshold=0.9, embedding_provider=_circle_provider(bodies)
         )
 
         assert all(len(c.member_paths) < 5 for c in clusters)
@@ -540,7 +559,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
             _write_page(wiki_root, f"chain-{i}.md", body=body)
 
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.9, embedding_provider=_circle_provider(bodies)
+            _wiki_store(wiki_root), threshold=0.9, embedding_provider=_circle_provider(bodies)
         )
 
         multi = [c for c in clusters if len(c.member_paths) > 1]
@@ -573,7 +592,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
         lock = RunLock(knowledge_root)
         with lock:
             results = propose_wiki_page_merges(
-                knowledge_root,
+                _store(knowledge_root),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.9,
                 embedding_provider=_circle_provider(bodies),
@@ -617,7 +636,7 @@ class TestRejectedPairSplitFromCluster:
         _write_page(wiki_root, "venture-c.md", name="Venture C", body=_BODY_C)
 
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.8, embedding_provider=_fake_embed
+            _wiki_store(wiki_root), threshold=0.8, embedding_provider=_fake_embed
         )
 
         for cluster in clusters:
@@ -649,7 +668,7 @@ class TestRejectedPairSplitFromCluster:
         _write_page(wiki_root, "venture-b.md", name="Venture B", body=_BODY_B)
 
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.8, embedding_provider=_fake_embed
+            _wiki_store(wiki_root), threshold=0.8, embedding_provider=_fake_embed
         )
         assert clusters == []
 
@@ -838,7 +857,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
         def stub_provider(texts: list[str]) -> list[list[float]]:
             return [vector_map[t] for t in texts]
 
-        files = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        files = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         by_name = {am.path.name: am for am in files}
         embeddings, sources = _resolve_wiki_embeddings(
             files, embedding_provider=stub_provider
@@ -871,7 +890,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
             return [vector_map[t] for t in texts]
 
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.55, embedding_provider=stub_provider
+            _wiki_store(wiki_root), threshold=0.55, embedding_provider=stub_provider
         )
         assert clusters == []
 
@@ -961,7 +980,10 @@ class TestWikiDedupeMinBodyCharsKnob:
 
         # No config at all (existing call sites) ...
         names = {
-            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+            c.path.name
+            for c in discover_wiki_dedupe_candidates(
+                _wiki_store(wiki_root), reader=content_reader
+            )
         }
         assert names == {"short.md", "long.md"}
 
@@ -969,7 +991,7 @@ class TestWikiDedupeMinBodyCharsKnob:
         names = {
             c.path.name
             for c in discover_wiki_dedupe_candidates(
-                wiki_root, config={"librarian": {}}, reader=content_reader
+                _wiki_store(wiki_root), config={"librarian": {}}, reader=content_reader
             )
         }
         assert names == {"short.md", "long.md"}
@@ -985,7 +1007,7 @@ class TestWikiDedupeMinBodyCharsKnob:
 
         config = {"librarian": {"wiki_dedupe_min_body_chars": 200}}
         candidates = discover_wiki_dedupe_candidates(
-            wiki_root, config=config, reader=content_reader
+            _wiki_store(wiki_root), config=config, reader=content_reader
         )
         names = {c.path.name for c in candidates}
         assert names == {"long.md"}
@@ -1019,7 +1041,7 @@ class TestWikiDedupeMinBodyCharsKnob:
 
         config = {"librarian": {"wiki_dedupe_min_body_chars": 200}}
         clusters = find_wiki_page_clusters(
-            wiki_root, threshold=0.55, embedding_provider=_stub_provider, config=config
+            _wiki_store(wiki_root), threshold=0.55, embedding_provider=_stub_provider, config=config
         )
         all_members = {name for c in clusters for name in c.member_paths}
         assert "short-a.md" not in all_members
@@ -1077,7 +1099,7 @@ def _run_pass(knowledge_root: Path, **kw):
     kw.setdefault("client", None)
     lock = RunLock(knowledge_root)
     with lock:
-        return propose_wiki_page_merges(knowledge_root, lock=lock, **kw)
+        return propose_wiki_page_merges(_store(knowledge_root), lock=lock, **kw)
 
 
 class TestNoAttributionLedgerWritten:
@@ -1651,7 +1673,7 @@ class TestRunLevelCapsBoundThePairLoop:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1687,7 +1709,7 @@ class TestRunLevelCapsBoundThePairLoop:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1722,7 +1744,7 @@ class TestRunLevelCapsBoundThePairLoop:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             results = propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1751,7 +1773,7 @@ class TestRunLevelCapsBoundThePairLoop:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -1793,7 +1815,7 @@ class TestGate2CallsCountAgainstTheRunBudget:
         lock = RunLock(duplicate_topic_wiki)
         with lock:
             propose_wiki_page_merges(
-                duplicate_topic_wiki,
+                _store(duplicate_topic_wiki),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,

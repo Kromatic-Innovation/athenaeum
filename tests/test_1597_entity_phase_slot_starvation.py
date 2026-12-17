@@ -74,6 +74,10 @@ import pytest
 from athenaeum.librarian import run
 from athenaeum.status import format_status, status
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "athenaeum_1597"
 
@@ -204,9 +208,9 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_files=10,
             max_api_calls=100,
         )
@@ -246,9 +250,9 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         )
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_files=10,
             max_api_calls=100,
             # The caller names the ENTIRE tree, mirroring
@@ -285,9 +289,9 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
             run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=_store_over(root),
+                wiki_store=_store_over(root),
+                store=_store_over(root),
                 max_files=50,
                 max_api_calls=100,
             )

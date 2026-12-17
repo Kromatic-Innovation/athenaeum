@@ -28,6 +28,7 @@ import inspect
 import subprocess
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -43,6 +44,19 @@ from athenaeum.decay_sweep import (
 )
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade_for, find_undo, restore_undo
+
+
+def _root_store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 
 def _ledger(knowledge_root: Path) -> list[dict[str, object]]:
@@ -158,7 +172,7 @@ class TestDiscoverDailyBucketPages:
 class TestBuildSweepReport:
     def test_kill_and_retain_lists(self, wiki_with_bucket_pages: Path) -> None:
         wiki = wiki_with_bucket_pages / "wiki"
-        report = build_sweep_report(wiki)
+        report = build_sweep_report(_wiki_store(wiki))
         kill_names = {c.path.name for c in report.kill}
         retain_names = {p.name for p, _ in report.retained}
 
@@ -171,7 +185,7 @@ class TestBuildSweepReport:
 
     def test_every_kill_has_a_reason(self, wiki_with_bucket_pages: Path) -> None:
         wiki = wiki_with_bucket_pages / "wiki"
-        report = build_sweep_report(wiki)
+        report = build_sweep_report(_wiki_store(wiki))
         for cand in report.kill:
             assert cand.reason
 
@@ -179,14 +193,14 @@ class TestBuildSweepReport:
         # Rewinding to a date before status-monday's valid_until means it
         # was NOT yet expired at that point in history.
         wiki = wiki_with_bucket_pages / "wiki"
-        report = build_sweep_report(wiki, as_of=date(2019, 1, 1))
+        report = build_sweep_report(_wiki_store(wiki), as_of=date(2019, 1, 1))
         assert report.kill == []
 
     def test_never_touches_weekly_or_durable_or_unbucketed(
         self, wiki_with_bucket_pages: Path
     ) -> None:
         wiki = wiki_with_bucket_pages / "wiki"
-        report = build_sweep_report(wiki)
+        report = build_sweep_report(_wiki_store(wiki))
         kill_names = {c.path.name for c in report.kill}
         assert "weekly-report.md" not in kill_names
         assert "durable-fact.md" not in kill_names
@@ -199,8 +213,8 @@ class TestApplySweep:
         wiki = knowledge_root / "wiki"
         retained_bytes = (wiki / "status-open.md").read_bytes()
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.committed is True
         assert not (wiki / "status-monday.md").exists()
@@ -214,8 +228,8 @@ class TestApplySweep:
     def test_removal_is_git_recoverable(self, wiki_with_bucket_pages: Path) -> None:
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        apply_sweep(_root_store(knowledge_root), report)
 
         # The page is gone from HEAD (the archive commit) but recoverable
         # from the commit immediately before it -- no Commit A snapshot was
@@ -232,8 +246,8 @@ class TestApplySweep:
         unrelated.write_text("pre-staged work\n", encoding="utf-8")
         _git(knowledge_root, "add", "unrelated.md")
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
         assert report.committed is True
 
         names = _git(knowledge_root, "show", "--name-only", "--format=", "HEAD")
@@ -253,8 +267,8 @@ class TestApplySweep:
         _git_init(knowledge_root)
         head_before = _git(knowledge_root, "rev-parse", "HEAD").stdout.strip()
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.kill == []
         assert report.committed is False
@@ -269,8 +283,8 @@ class TestApplySweep:
             _page(name="x", bucket="daily", valid_until="2020-01-01", body="expired"),
             encoding="utf-8",
         )
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.errors == []
         assert report.applied is True
@@ -295,8 +309,8 @@ class TestApplySweep:
             encoding="utf-8",
         )
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
         assert report.committed is True
 
         # Recoverable from the immediately-preceding commit (the snapshot),
@@ -336,8 +350,8 @@ class TestContactRecordSettle:
             encoding="utf-8",
         )
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report, config=self._config())
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report, config=self._config())
 
         assert report.committed is True
         assert not record.exists()
@@ -359,8 +373,8 @@ class TestContactRecordSettle:
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.committed is True
         assert not (wiki / "status-monday.md").exists()
@@ -376,8 +390,8 @@ class TestSweepLedger:
     def test_one_record_per_archived_page(self, wiki_with_bucket_pages: Path) -> None:
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
         assert report.committed is True
 
         records = _ledger(knowledge_root)
@@ -396,12 +410,12 @@ class TestSweepLedger:
         and nothing lands in the cache dir (athenaeum#3662)."""
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        apply_sweep(_root_store(knowledge_root), report)
 
         assert (wiki / SWEEP_LEDGER_FILENAME).is_file()
         assert not (resolve_cache_dir() / SWEEP_LEDGER_FILENAME).exists()
-        again = build_sweep_report(wiki)
+        again = build_sweep_report(_wiki_store(wiki))
         swept = [c.path for c in again.kill] + [p for p, _ in again.retained]
         assert wiki / SWEEP_LEDGER_FILENAME not in swept
 
@@ -411,8 +425,8 @@ class TestSweepLedger:
         """"That-and-why, never content" (issue athenaeum#969 AC1)."""
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        apply_sweep(_root_store(knowledge_root), report)
 
         raw = (wiki / SWEEP_LEDGER_FILENAME).read_text(encoding="utf-8")
         assert "Monday's status, long expired" not in raw
@@ -431,8 +445,8 @@ class TestSweepLedger:
         )
         _git_init(knowledge_root)
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
         assert report.committed is True
 
         records = _ledger(knowledge_root)
@@ -447,8 +461,8 @@ class TestSweepLedger:
         assumes ``HEAD~1``, just asks git to recover from the recorded SHA)."""
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        apply_sweep(_root_store(knowledge_root), report)
 
         rec = _ledger(knowledge_root)[0]
         recovering_sha = rec["recovering_commit"]
@@ -484,8 +498,8 @@ class TestSweepLedger:
             encoding="utf-8",
         )
 
-        report = build_sweep_report(wiki)
-        apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        apply_sweep(_root_store(knowledge_root), report)
 
         rec = _ledger(knowledge_root)[0]
         recovering_sha = rec["recovering_commit"]
@@ -504,8 +518,8 @@ class TestSweepLedger:
 
         head_before = _git(knowledge_root, "rev-parse", "HEAD").stdout.strip()
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.committed is False
         assert report.errors
@@ -532,8 +546,8 @@ class TestSweepLedger:
 
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.committed is False
         assert report.errors
@@ -550,8 +564,8 @@ class TestSweepLedger:
         )
         _git_init(knowledge_root)
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
 
         assert report.committed is False
         assert not (wiki / SWEEP_LEDGER_FILENAME).exists()
@@ -565,8 +579,8 @@ class TestSweepLedger:
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
 
-        report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report)
+        report = build_sweep_report(_wiki_store(wiki))
+        report = apply_sweep(_root_store(knowledge_root), report)
         assert report.committed is True
 
         assert [r["page"] for r in _ledger(knowledge_root)] == ["wiki/status-monday.md"]
@@ -672,7 +686,9 @@ class TestSweepUndoArea:
         page = root / "wiki" / "status-monday.md"
         original = page.read_bytes()
 
-        report = apply_sweep(root, build_sweep_report(root / "wiki"), config=config)
+        report = apply_sweep(
+            _root_store(root), build_sweep_report(_wiki_store(root / "wiki")), config=config
+        )
 
         assert report.errors == []
         assert report.applied is True
@@ -703,7 +719,9 @@ class TestSweepUndoArea:
         page = root / "wiki" / "status-monday.md"
         head = _git(root, "rev-parse", "HEAD").stdout.strip() if kind == "git" else None
 
-        report = apply_sweep(root, build_sweep_report(root / "wiki"), config=config)
+        report = apply_sweep(
+            _root_store(root), build_sweep_report(_wiki_store(root / "wiki")), config=config
+        )
 
         assert report.applied is False
         assert any("undo copy could not be written" in e for e in report.errors)
@@ -767,9 +785,9 @@ class TestStoreReferenceArguments:
         assert [p.name for p in discover_daily_bucket_pages(wiki_root=wiki)] == ["old.md"]
         assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
         for report in (
-            build_sweep_report(wiki),
+            build_sweep_report(_wiki_store(wiki)),
             build_sweep_report(wiki_root=wiki),
-            build_sweep_report(wiki, knowledge_root=tmp_path),
+            build_sweep_report(_wiki_store(wiki), knowledge_root=tmp_path),
         ):
             assert [c.path.name for c in report.kill] == ["old.md"]
 
@@ -786,7 +804,9 @@ class TestStoreReferenceArguments:
             store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
             try:
                 assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
-                report = build_sweep_report(wiki, knowledge_root=tmp_path / "knowledge")
+                report = build_sweep_report(
+                    _wiki_store(wiki), knowledge_root=tmp_path / "knowledge"
+                )
                 assert [c.path.name for c in report.kill] == ["old.md"]
                 assert report.errors == []
             finally:

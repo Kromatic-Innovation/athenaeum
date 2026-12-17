@@ -28,6 +28,7 @@ import logging
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -48,6 +49,16 @@ from athenaeum.contact_record_repair import (
 )
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.models import FOLDED_INTO_FIELD, parse_frontmatter
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 CANON = "c0ffee01"
 ABSORBED = "abad1dea"
@@ -681,7 +692,9 @@ class TestMergePathsCallTheHook:
             match_signal="name_exact",
         )
 
-        report = merge_duplicate_persons([pair], apply=True, wiki_root=wiki, contacts_root=root)
+        report = merge_duplicate_persons(
+            [pair], apply=True, store=_wiki_store(wiki), contacts_root=root
+        )
 
         assert report.merged == 1
         assert report.contact_records_folded == 1
@@ -713,7 +726,9 @@ class TestMergePathsCallTheHook:
             match_signal="name_exact",
         )
 
-        report = merge_duplicate_persons([pair], apply=True, wiki_root=wiki, contacts_root=root)
+        report = merge_duplicate_persons(
+            [pair], apply=True, store=_wiki_store(wiki), contacts_root=root
+        )
 
         assert report.merged == 1
         # The D1-narrow value is never carried onto the canonical record.
@@ -741,7 +756,7 @@ class TestMergePathsCallTheHook:
             match_signal="name_exact",
         )
 
-        merge_duplicate_persons([pair], apply=False, wiki_root=wiki, contacts_root=root)
+        merge_duplicate_persons([pair], apply=False, store=_wiki_store(wiki), contacts_root=root)
 
         log_path = pii_attribution.default_attribution_log_path(root)
         assert not log_path.exists()
@@ -762,7 +777,7 @@ class TestMergePathsCallTheHook:
             match_signal="name_exact",
         )
 
-        merge_duplicate_persons([pair], apply=True, wiki_root=wiki)
+        merge_duplicate_persons([pair], apply=True, store=_wiki_store(wiki))
 
         assert absorbed.exists()
 
@@ -791,7 +806,7 @@ class TestMergePathsCallTheHook:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        return resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        return resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
     def test_fold_into_existing_approve_folds_the_absorbed_record(self, tmp_path: Path) -> None:
         (tmp_path / "athenaeum.yaml").write_text(

@@ -22,6 +22,7 @@ Plus the concrete 2026-08-02 incident replayed as a regression test.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,6 +37,15 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from tests.conftest import init_git_repo
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_wiki_page(path: Path, *, name: str, body: str = "body\n") -> None:
@@ -277,7 +287,7 @@ class TestResolveRechecksFoldTarget:
             write_kind="fold-into-existing",
         )
 
-        result = resolve_merge(merges, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "fold_target_missing"
@@ -334,7 +344,7 @@ class TestTargetPageNeverDeleted:
             confidence=0.9,
         )
         pm_id = parse_pending_merges(merges)[0].id
-        result = resolve_merge(merges, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         # Canonical page preserved with its (rewritten) content, never deleted.
@@ -388,7 +398,7 @@ class TestAugust2Regression:
             write_kind="fold-into-existing",
         )
 
-        result = resolve_merge(merges, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(wiki))
 
         # Refused, not silently destructive.
         assert result["ok"] is False
@@ -518,7 +528,7 @@ class TestIdentityTargetResolution:
         pm = parse_pending_merges(merges)[0]
         assert pm.write_kind == "fold-into-existing"
 
-        result = resolve_merge(merges, pm.id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges, pm.id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert canonical.exists()
@@ -566,7 +576,7 @@ class TestIdentityTargetResolution:
             write_kind="create-merged",
         )
 
-        result = resolve_merge(merges, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "target_exists"

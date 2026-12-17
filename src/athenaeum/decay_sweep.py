@@ -117,6 +117,7 @@ from athenaeum.storage import (
     repository,
     undo_operation,
 )
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -359,12 +360,12 @@ def build_sweep_report(
 
     report = SweepReport()
     try:
-        policy = load_relevance_policy(wiki_path)
+        policy = load_relevance_policy(_wiki_arg(res, wiki_path))
     except RelevancePolicyError as exc:
         # Fail closed: with an unreadable policy nothing may be proposed for removal.
         report.errors.append(f"relevance policy invalid - nothing swept: {exc}")
         return report
-    for path in discover_daily_bucket_pages(wiki_path):
+    for path in discover_daily_bucket_pages(_wiki_arg(res, wiki_path)):
         report.scanned += 1
         try:
             text = _read_text(path)

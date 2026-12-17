@@ -741,7 +741,9 @@ def apply_plan(
 
     contacts = plan.of_store(STORE_CONTACT)
     if contacts:
-        _apply_contacts(kdir, contacts, reason, cache_dir, config, force, report)
+        _apply_contacts(
+            kdir, contacts, reason, cache_dir, config, force, report, store=res.store
+        )
         if report.errors:
             return report
 
@@ -759,12 +761,15 @@ def _apply_contacts(
     config: dict[str, Any] | None,
     force: bool,
     report: RetireRunReport,
+    *,
+    store: storage.StoreArg | None = None,
 ) -> None:
     try:
         # athenaeum#3477: the configured erasure key source, resolved before anything is
-        # retired so a refused configuration retires nothing.
+        # retired so a refused configuration retires nothing. *store* is the store of
+        # *kdir* when the caller holds it (athenaeum#3919).
         key_source = key_source_from_config(
-            config, knowledge_root=kdir, cache_dir=cache_dir
+            config, store if store is not None else kdir, cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         report.errors.append(

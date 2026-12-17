@@ -47,6 +47,10 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile
 from athenaeum.quarantine import list_pending_quarantine, quarantine_file, release_quarantine
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # Reuse the deadline suite's run harness — the quarantine loop lives in the
 # same per-file entity phase and must be exercised against the same scaffold.
@@ -234,9 +238,9 @@ def test_oversized_file_is_quarantined_after_n_runs(
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,
@@ -296,9 +300,9 @@ def test_dry_run_byte_bound_hit_records_nothing_and_moves_nothing(
 
     stats: dict = {}
     run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         dry_run=True,
         max_api_calls=100,
         max_runtime=0,
@@ -339,9 +343,9 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
 
     def _run(out_stats: dict | None = None) -> int:
         return run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=out_stats,
@@ -499,9 +503,9 @@ def test_budget_looping_file_lands_partial_progress_and_is_quarantined_after_n_r
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=1000,
             max_runtime=0,
             out_run_stats=stats,
@@ -657,9 +661,9 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=0,
             out_run_stats=stats,
@@ -747,9 +751,9 @@ def test_release_quarantine_returns_file_to_discovery_set(
     raw_file.write_text("x" * 500, encoding="utf-8")
 
     run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=0,
     )

@@ -21,6 +21,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
+    read_store,
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
@@ -92,8 +93,11 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
+    # The report is read-only: with an invalid storage configuration it still reads the
+    # paths (``None`` here), as before (athenaeum#3919).
+    store = read_store(lambda: facade_for(knowledge_root, cfg), None)
     report = build_sweep_report(
-        wiki_root, as_of=args.as_of, knowledge_root=knowledge_root, config=cfg
+        store if store is not None else wiki_root, as_of=args.as_of, config=cfg
     )
 
     mode = "APPLY" if args.apply else "DRY RUN"
@@ -136,7 +140,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 2 if (report.kill or report.routed_off_corpus) else 0
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(store if store is not None else knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
     try:

@@ -27,6 +27,11 @@ from typing import Any
 
 import pytest
 
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
+
 # ---------------------------------------------------------------------------
 # Self-contained git-init helpers (parallel to test_librarian_push.py)
 # ---------------------------------------------------------------------------
@@ -272,13 +277,13 @@ class TestMaybePullBeforeRunGating:
         assert calls == []
 
     def test_noop_without_git_repo(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.librarian import _maybe_pull_before_run
 
         calls = _patch_git_pull(monkeypatch)
         _maybe_pull_before_run(
-            tmp_path, config=None, pull_before_run=True, dry_run=False
+            store, config=None, pull_before_run=True, dry_run=False
         )
         assert calls == []
 
@@ -354,9 +359,9 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
         )
         assert rc == 0
@@ -387,9 +392,9 @@ class TestRunPullIntegration:
         monkeypatch.setattr(librarian, "_capture_head", spy_capture_head)
 
         rc = librarian.run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )
@@ -403,9 +408,9 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
             dry_run=True,
             pull_before_run=True,
@@ -420,9 +425,9 @@ class TestRunPullIntegration:
 
         calls = _patch_git_pull(monkeypatch, succeed=False)
         rc = run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )
@@ -440,9 +445,9 @@ class TestRunPullIntegration:
         )
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
             # No explicit pull_before_run — must resolve via yaml.
         )
@@ -460,9 +465,9 @@ class TestRunPullIntegration:
         )
         calls = _patch_git_pull(monkeypatch)
         rc = run(
-            raw_root=pull_root / "raw",
-            wiki_root=pull_root / "wiki",
-            knowledge_root=pull_root,
+            raw_store=_store_over(pull_root),
+            wiki_store=_store_over(pull_root),
+            store=_store_over(pull_root),
             merge_only=True,
             pull_before_run=True,
         )

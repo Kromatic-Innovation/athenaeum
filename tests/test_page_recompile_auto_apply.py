@@ -56,6 +56,16 @@ from athenaeum.status import build_page_recompile_backlog
 from tests.test_page_recompile_apply import _BODY, _SUMMARY, _unit_ids, _write_page
 from tests.test_page_recompile_nightly import _client_for, _labels_payload, _StubClient
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Fixtures. See tests/test_page_recompile_nightly.py's own comment for why
 # these figures are pinned the way they are.
@@ -101,7 +111,7 @@ def _run(
     **kwargs: Any,
 ) -> PageRecompileRunSummary:
     return run_nightly_page_recompile(
-        wiki,
+        _wiki_store(wiki),
         client=client if client is not None else _StubClient(),
         config=config if config is not None else _config(),
         **kwargs,
@@ -195,9 +205,9 @@ class TestAC2AutoAppliesStructureOnly:
         assert summary.auto_apply_class == "structure-only"
         assert summary.applied == 1
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
         assert (wiki / f"{uids[0]}.md").read_text(encoding="utf-8") != before
-        kinds = {r.get("kind") for r in read_page_recompile_ledger(wiki)}
+        kinds = {r.get("kind") for r in read_page_recompile_ledger(_wiki_store(wiki))}
         assert APPLY_KIND in kinds
 
     def test_class_none_queues_every_plan_instead(self, wiki: Path) -> None:
@@ -208,7 +218,7 @@ class TestAC2AutoAppliesStructureOnly:
 
         assert summary.applied == 0
         assert summary.queued == 1
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
         assert (wiki / f"{uids[0]}.md").read_text(encoding="utf-8") == before
 
 
@@ -229,7 +239,7 @@ class TestAC3CrossPageNeverAutoApplied:
 
         assert summary.applied == 0
         assert summary.queued == 1
-        items = list_pending_page_recompile_plans(wiki)
+        items = list_pending_page_recompile_plans(_wiki_store(wiki))
         assert len(items) == 1
         assert items[0].get("scope") == "cross-page"
         # Not even the structure-only two-thirds of it landed on disk.
@@ -254,7 +264,7 @@ class TestAC4InvalidPlanNeitherAppliedNorQueued:
         assert summary.invalid == 1
         assert summary.applied == 0
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
 
     def test_the_page_is_skipped_until_its_content_hash_changes(self, wiki: Path) -> None:
         uids = _seed(wiki, count=1)
@@ -277,7 +287,7 @@ class TestAC4InvalidPlanNeitherAppliedNorQueued:
         assert second.skipped_invalid == 1
         assert second_client.call_count == 0
         assert (
-            invalid_plan_skip_reason(wiki, uid=uids[0], body=_BODY) != ""
+            invalid_plan_skip_reason(_wiki_store(wiki), uid=uids[0], body=_BODY) != ""
         )
 
         # Editing the page clears the skip: the hash no longer matches. The
@@ -323,7 +333,7 @@ class TestAC5MaxAutoAppliesPerRun:
         assert summary.skipped_auto_apply_budget == 1
         # The deferred plan became neither an apply NOR a decision item.
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -371,12 +381,12 @@ class TestAC6RunSummaryListAndStatus:
         _seed(wiki, count=1)
         _run(wiki, config=_config())
 
-        scan = find_recompile_candidates(wiki, _config())
+        scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
             scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
         )
         assert block["applied_last_7_days"] == 1
-        assert applied_last_7_days(wiki) == 1
+        assert applied_last_7_days(_wiki_store(wiki)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +411,7 @@ class TestAC7UndoWorksOnAnAutoApply:
         plan_id = summary.applied_plans[0]["plan_id"]
         assert _page_bytes(wiki) != before  # the auto-apply really did write
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.ok
@@ -441,7 +451,7 @@ class TestAC8NeverAutoTypes:
 
         assert summary.applied == 0
         assert summary.queued == 1
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_an_unlisted_type_still_auto_applies(self, wiki: Path) -> None:
         _write_page(wiki, uid="page0001", name="Acme 0", body=_BODY, type="reference")
@@ -532,7 +542,7 @@ class TestFinding1AutoApplyExceptionDoesNotAbortTheRun:
         assert len(summary.errors) == 2
         assert all("RuntimeError" in error for error in summary.errors)
         # Not silently swallowed into a false "applied" either.
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +583,7 @@ class TestFinding2DeterministicApplyRefusalIsSuppressed:
         # same per-run budget check `planned` does.
         assert summary.invalid == 0
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
 
     def test_the_refused_page_is_skipped_until_its_content_hash_changes(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
@@ -586,7 +596,7 @@ class TestFinding2DeterministicApplyRefusalIsSuppressed:
 
         first = _run(wiki, config=_config())
         assert first.apply_refused == 1
-        assert invalid_plan_skip_reason(wiki, uid=uids[0], body=_BODY) != ""
+        assert invalid_plan_skip_reason(_wiki_store(wiki), uid=uids[0], body=_BODY) != ""
 
         # Second run, same bytes, same deterministic refusal in force: no
         # model call at all -- the page is skipped instead of being
@@ -631,13 +641,13 @@ class TestFinding2DeterministicApplyRefusalIsSuppressed:
         chash = page_content_hash(_BODY)
 
         record_apply_refusal(
-            wiki,
+            _wiki_store(wiki),
             plan_id="stale-refusal",
             uid=uid,
             content_hash=chash,
             reason="target already has a parent",
         )
-        assert invalid_plan_skip_reason(wiki, uid=uid, body=_BODY) != ""
+        assert invalid_plan_skip_reason(_wiki_store(wiki), uid=uid, body=_BODY) != ""
 
         ids = _unit_ids(_BODY)
         _record_plan(
@@ -654,7 +664,7 @@ class TestFinding2DeterministicApplyRefusalIsSuppressed:
             ],
         )
 
-        assert invalid_plan_skip_reason(wiki, uid=uid, body=_BODY) == ""
+        assert invalid_plan_skip_reason(_wiki_store(wiki), uid=uid, body=_BODY) == ""
 
 
 class TestAConflictingApplyIsSkippedNotSuppressed:

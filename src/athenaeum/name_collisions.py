@@ -652,7 +652,10 @@ def resolve_name_collisions(
     # and consulted BEFORE any write, so a ruled-on group costs no
     # ``write_pending_merge`` call, no audit-on-touch re-audit of its pages
     # and no comparator confidence computation.
-    rulings = load_prior_rulings(wiki_path)
+    # athenaeum#3919: the store when *res* names its default wiki; a surface keeps its path.
+    rulings = load_prior_rulings(
+        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    )
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
 
     if dry_run:

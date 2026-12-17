@@ -23,6 +23,7 @@ path, so the archive format under test is the one production writes.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,6 +38,16 @@ from athenaeum.pending_merges import (
     source_content_digest,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 #: A confidence floor the name-collision scan's own proposals always fail:
 #: `_content_comparator_confidence` scores 0.0 without an LLM client, and
@@ -88,7 +99,7 @@ class TestNameCollisionScanHonoursPriorRulings:
             proposal.id,
             "reject",
             note="two genuinely different programmes",
-            wiki_root=wiki,
+            store=_wiki_store(wiki),
             answered_at="2026-11-12T09:00:00Z",
         )["ok"]
         # The resolved block leaves the live sidecar on this tick, exactly
@@ -113,7 +124,7 @@ class TestNameCollisionScanHonoursPriorRulings:
             _unresolved(wiki)[0].id,
             "reject",
             note="no",
-            wiki_root=wiki,
+            store=_wiki_store(wiki),
             answered_at="2026-11-12T09:00:00Z",
         )["ok"]
         ingest_resolved_merges(merges)
@@ -135,7 +146,7 @@ class TestNameCollisionScanHonoursPriorRulings:
             _unresolved(wiki)[0].id,
             "reject",
             note="not the same",
-            wiki_root=wiki,
+            store=_wiki_store(wiki),
             answered_at="2020-01-01T00:00:00Z",
         )["ok"]
         ingest_resolved_merges(merges)
@@ -208,7 +219,7 @@ class TestArchivedProposalsAreNotReproposed:
         assert SOURCE_DIGEST_LINE_PREFIX in (
             wiki / "_pending_merges_archive.md"
         ).read_text(encoding="utf-8")
-        assert archived.source_digest == source_content_digest(sources, wiki_root=wiki)
+        assert archived.source_digest == source_content_digest(sources, store=_wiki_store(wiki))
         assert archived.archived_at
         assert archived.decision == ""
 
@@ -311,7 +322,7 @@ class TestArchivedProposalsAreNotReproposed:
         assert len(result.withdrawn) == 1
 
         (archived,) = parse_pending_merges(wiki / "_pending_merges_archive.md")
-        assert archived.source_digest == source_content_digest(sources, wiki_root=wiki)
+        assert archived.source_digest == source_content_digest(sources, store=_wiki_store(wiki))
         (ruling,) = load_prior_rulings(wiki)
         assert ruling.decision == "archived"
         assert ruling.sources_changed is False

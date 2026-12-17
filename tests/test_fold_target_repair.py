@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.fold_target_repair import repair_dangling_fold_targets
@@ -15,6 +16,15 @@ from athenaeum.models import parse_frontmatter, tombstone_target
 from athenaeum.provenance import default_merge_provenance_path, read_merge_provenance
 from athenaeum.unfold import _path_for_slug, can_unfold_directly, find_fold_record
 from athenaeum.verdicts import content_hash
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_page(path: Path, *, name: str, uid: str | None = None, body: str = "") -> None:
@@ -60,7 +70,7 @@ class TestDryRunDefault:
             tombstone, name="Old Checklist", folded_into="release-checklist"
         )
 
-        report = repair_dangling_fold_targets(wiki, apply=False)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=False)
 
         assert report.dangling == 1
         assert len(report.changes) == 1
@@ -89,7 +99,7 @@ class TestApplyRewritesDanglingValue:
             body="tombstoned body\n",
         )
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.dangling == 1
         assert report.repaired == 1
@@ -114,7 +124,7 @@ class TestApplyRewritesDanglingValue:
             tombstone, name="Old Checklist", folded_into="1a2b3c4d-release-checklist"
         )
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.dangling == 0
         assert report.changes == []
@@ -129,7 +139,7 @@ class TestApplyRewritesDanglingValue:
         tombstone = wiki / "old-a.md"
         _write_tombstone(tombstone, name="Old A", folded_into="canonical")
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.dangling == 0
         assert report.changes == []
@@ -142,7 +152,7 @@ class TestAmbiguousIsReportedNotRewritten:
         tombstone = wiki / "orphan.md"
         _write_tombstone(tombstone, name="Orphan", folded_into="nowhere")
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.dangling == 1
         assert report.changes == []
@@ -168,7 +178,7 @@ class TestAmbiguousIsReportedNotRewritten:
         tombstone = wiki / "old-shared.md"
         _write_tombstone(tombstone, name="Old Shared", folded_into="shared")
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.dangling == 1
         assert report.changes == []
@@ -229,7 +239,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
     def test_apply_rewrites_ledger_canonical_slug_to_match(self, tmp_path: Path) -> None:
         wiki, _canonical, tombstone, _hash = self._fixture(tmp_path)
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
         assert report.repaired == 1
         assert report.ledger_records_updated == 1
@@ -244,7 +254,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
     def test_dry_run_reports_ledger_count_without_writing(self, tmp_path: Path) -> None:
         wiki, _canonical, _tombstone, _hash = self._fixture(tmp_path)
 
-        report = repair_dangling_fold_targets(wiki, apply=False)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=False)
 
         assert report.ledger_records_updated == 1
         records = read_merge_provenance(wiki)
@@ -257,7 +267,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
         canonical, exactly as it would have for a bare-slug one."""
         wiki, canonical, tombstone, _hash = self._fixture(tmp_path)
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
         assert report.repaired == 1
         assert report.ledger_records_updated == 1
 
@@ -266,7 +276,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
         canonical_path = _path_for_slug(wiki, canonical_slug)
         assert canonical_path == canonical
 
-        record = find_fold_record(wiki, tombstone, canonical_slug)
+        record = find_fold_record(_wiki_store(wiki), tombstone, canonical_slug)
         assert record is not None
         ok, _reason = can_unfold_directly(record, canonical_path)
         assert ok is True
@@ -280,7 +290,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
         with ledger_path.open("a", encoding="utf-8") as f:
             f.write("{not valid json\n")
 
-        report = repair_dangling_fold_targets(wiki, apply=True)
+        report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
         assert report.ledger_records_updated == 1
 
         lines = ledger_path.read_text(encoding="utf-8").splitlines()

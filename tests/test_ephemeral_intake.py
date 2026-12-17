@@ -12,11 +12,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.librarian import discover_auto_memory_files
 from athenaeum.merge import AUTO_WIKI_PREFIX, merge_clusters_to_wiki
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 LEGIT_SCOPE = "-Users-alice-Code-projectx"
 EPHEMERAL_SCOPE = (
@@ -122,7 +131,7 @@ class TestMergeSecondaryGuard:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(intake_root)
+        entries = merge_clusters_to_wiki(_store(intake_root))
         # No entry compiled for the ephemeral member.
         assert entries == []
         wiki = intake_root / "wiki"

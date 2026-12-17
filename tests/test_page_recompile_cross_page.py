@@ -75,6 +75,16 @@ from athenaeum.page_recompile_undo import (
 from athenaeum.page_relations import read_relations
 from athenaeum.storage import load_entity_index
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Fixtures. The source page has FOUR units, one of which carries no citation
 # at all -- AC3 needs both directions and a body where every unit is cited
@@ -195,10 +205,10 @@ def _record_plan(
         content_hash=page_content_hash(_BODY),
         known_uids=["target01", "other001"],
     )
-    plan_id = append_plan_record(plan, wiki)
+    plan_id = append_plan_record(plan, _wiki_store(wiki))
     if queue:
         queue_plan_for_approval(
-            wiki,
+            _wiki_store(wiki),
             plan_id=plan_id,
             plan=plan,
             outline=build_plan_outline(
@@ -296,7 +306,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
 
@@ -313,7 +325,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
         lines = body.splitlines()
         heading_at = lines.index("## Pricing")
@@ -327,7 +341,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
         before_meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         after_meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
 
         # `updated` is bookkeeping and `needs_split` is AC4; every identity
@@ -349,7 +365,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
 
         # The target's own `src-2` keeps its own definition...
@@ -375,7 +393,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
             ],
         )
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
         assert _BETA in body
         assert "[^src-3]: **Source:** doc-c" in body
@@ -387,7 +407,9 @@ class TestAC1MoveInsertsVerbatimBeforeTheFootnoteBlock:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
         assert "Beta Corp resells widgets in several European markets.[^src-2]" in body
 
@@ -403,7 +425,9 @@ class TestAC2WiderTargetAccessRefusesTheMove:
         before = target.read_bytes()
         _plan, plan_id = _move_one_section(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["move-target-access-wider"]
@@ -416,7 +440,9 @@ class TestAC2WiderTargetAccessRefusesTheMove:
         )
         _plan, plan_id = _move_one_section(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["move-target-access-wider"]
@@ -427,7 +453,9 @@ class TestAC2WiderTargetAccessRefusesTheMove:
         _source, target, _other = _seed(wiki, target_extra={"audience": ["partner"]})
         _plan, plan_id = _move_one_section(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["move-target-access-wider"]
@@ -437,12 +465,16 @@ class TestAC2WiderTargetAccessRefusesTheMove:
         pass on a function that refused every move."""
         _source, _target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
     def test_a_narrower_target_is_allowed(self, wiki: Path) -> None:
         _source, _target, _other = _seed(wiki, target_extra={"access": "confidential"})
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
     def test_an_unreadable_target_access_fails_closed(self) -> None:
         """A target whose `access:` cannot be established is treated as
@@ -471,7 +503,9 @@ class TestAC3RelocationFootnoteOnlyForUncitedUnits:
             ],
         )
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
 
         label = f"reloc-{plan_id}"
@@ -486,7 +520,9 @@ class TestAC3RelocationFootnoteOnlyForUncitedUnits:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, body = parse_frontmatter(target.read_text(encoding="utf-8"))
 
         assert "reloc-" not in body
@@ -525,9 +561,9 @@ class TestAC3RelocationFootnoteOnlyForUncitedUnits:
             content_hash=page_content_hash(body),
             known_uids=["target02"],
         )
-        plan_id = append_plan_record(plan, wiki)
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
         queue_plan_for_approval(
-            wiki,
+            _wiki_store(wiki),
             plan_id=plan_id,
             plan=plan,
             outline=build_plan_outline(
@@ -535,7 +571,9 @@ class TestAC3RelocationFootnoteOnlyForUncitedUnits:
             ),
         )
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
         _meta, target_body = parse_frontmatter(target.read_text(encoding="utf-8"))
         label = f"reloc-{plan_id}"
         assert target_body.count(f"[^{label}]:") == 1
@@ -562,7 +600,10 @@ class TestAC4OversizedTargetIsFlaggedNotRefused:
         _plan, plan_id = _move_one_section(wiki)
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=self._SMALL_THRESHOLD, verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=self._SMALL_THRESHOLD,
+            verdict=VERDICT_APPROVE,
         )
 
         assert outcome.ok is True, (outcome.reason, outcome.issues)
@@ -575,7 +616,10 @@ class TestAC4OversizedTargetIsFlaggedNotRefused:
         _plan, plan_id = _move_one_section(wiki)
 
         assert write_apply(
-            wiki, plan_id=plan_id, config=self._SMALL_THRESHOLD, verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=self._SMALL_THRESHOLD,
+            verdict=VERDICT_APPROVE,
         ).ok
 
         after_meta, after_body = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -590,10 +634,13 @@ class TestAC4OversizedTargetIsFlaggedNotRefused:
         _source, _target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
         assert write_apply(
-            wiki, plan_id=plan_id, config=self._SMALL_THRESHOLD, verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=self._SMALL_THRESHOLD,
+            verdict=VERDICT_APPROVE,
         ).ok
 
-        scan = find_recompile_candidates(wiki, self._SMALL_THRESHOLD)
+        scan = find_recompile_candidates(_wiki_store(wiki), self._SMALL_THRESHOLD)
         found = {c.uid: c for c in scan.candidates}
         assert "target01" in found
         assert found["target01"].flagged is True
@@ -601,7 +648,9 @@ class TestAC4OversizedTargetIsFlaggedNotRefused:
     def test_a_target_that_stays_under_the_threshold_is_not_flagged(self, wiki: Path) -> None:
         _source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         after_meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
         assert "needs_split" not in after_meta
@@ -642,7 +691,9 @@ class TestAC5StandalonePageCreation:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 1
 
@@ -661,7 +712,9 @@ class TestAC5StandalonePageCreation:
     def test_it_has_no_relation_to_the_source_page(self, wiki: Path, content_reader) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
         created = _page_by_uid(wiki, outcome.created_uids[0], content_reader=content_reader)
@@ -680,7 +733,9 @@ class TestAC5StandalonePageCreation:
         _source, _target, _other = _seed(wiki, source_extra={"type": "not-a-declared-type"})
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["standalone-type-not-declared"]
@@ -697,7 +752,9 @@ class TestAC5StandalonePageCreation:
         )
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is True, (outcome.reason, outcome.issues)
 
@@ -721,12 +778,14 @@ class TestAC5StandalonePageCreation:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(plan, wiki)
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
         queue_plan_for_approval(
-            wiki, plan_id=plan_id, plan=plan, outline={"page_name": "Acme"}
+            _wiki_store(wiki), plan_id=plan_id, plan=plan, outline={"page_name": "Acme"}
         )
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["standalone-missing-name"]
@@ -863,7 +922,9 @@ class TestAC5NameResolutionConvertsToAMove:
         _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Beta Corp")
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["standalone-name-already-exists"]
@@ -887,7 +948,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
         source, _target, other = _seed(wiki)
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach:other001"])
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
 
@@ -902,7 +965,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
         source, _target, other = _seed(wiki)
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach-self-under:other001"])
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
@@ -917,7 +982,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
         _meta, before_body = parse_frontmatter(other.read_text(encoding="utf-8"))
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach:other001"])
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         _meta, after_body = parse_frontmatter(other.read_text(encoding="utf-8"))
         from athenaeum.page_relations import strip_breadcrumb
@@ -931,7 +998,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
         before_meta, _ = parse_frontmatter(other.read_text(encoding="utf-8"))
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach:other001"])
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         after_meta, _ = parse_frontmatter(other.read_text(encoding="utf-8"))
         assert after_meta["name"] == before_meta["name"] == "Gamma Ltd"
@@ -940,7 +1009,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
     def test_the_source_page_renders_a_sub_pages_section(self, wiki: Path) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach:other001"])
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         _meta, body = parse_frontmatter(source.read_text(encoding="utf-8"))
         assert "## Sub-pages" in body
@@ -956,7 +1027,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
         before = source.read_bytes()
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach-self-under:dead0001"])
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["attach-parent-inactive"]
@@ -982,7 +1055,9 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
             page_actions=["attach-self-under:other001"],
         )
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["attach-would-nest-three-levels"]
@@ -1003,10 +1078,12 @@ class TestAC6AttachSetsTheRelationThroughTheWriter:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(plan, wiki)
-        queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
+        queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["attach-unknown-page"]
@@ -1022,7 +1099,9 @@ class TestAC7AttachSelfUnderOnlyLeavesNeedsSplitAsItWas:
         source, _target, _other = _seed(wiki, source_extra={"needs_split": True})
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach-self-under:other001"])
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
         after_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
@@ -1031,7 +1110,9 @@ class TestAC7AttachSelfUnderOnlyLeavesNeedsSplitAsItWas:
     def test_an_unflagged_page_stays_unflagged(self, wiki: Path) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach-self-under:other001"])
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         after_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
         assert "needs_split" not in after_meta
@@ -1043,7 +1124,9 @@ class TestAC7AttachSelfUnderOnlyLeavesNeedsSplitAsItWas:
         content LEFT the page, which is what the flag is about."""
         source, _target, _other = _seed(wiki, source_extra={"needs_split": True})
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         after_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
         assert "needs_split" not in after_meta
@@ -1123,7 +1206,7 @@ class TestAC8CrossPageClassingAndTheApprovalInterlock:
             "librarian": {"page_recompile": {"min_parent_chars": 1, "mode": mode}}
         }
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=config)
+        outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, config=config)
 
         assert outcome.ok is False
         assert "approved page-recompile decision item" in outcome.reason
@@ -1135,7 +1218,7 @@ class TestAC8CrossPageClassingAndTheApprovalInterlock:
         before = _page_bytes(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict="reject")
+        outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict="reject")
 
         assert outcome.ok is False
         assert _page_bytes(wiki) == before
@@ -1147,7 +1230,9 @@ class TestAC8CrossPageClassingAndTheApprovalInterlock:
         before = _page_bytes(wiki)
         _plan, plan_id = _move_one_section(wiki, queue=False)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert "no page-recompile decision item was ever raised" in outcome.reason
@@ -1186,7 +1271,7 @@ class TestAC8CrossPageClassingAndTheApprovalInterlock:
             queue=False,
         )
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, config=_CONFIG).ok
 
 
 class TestAC8TheNightlyPhaseInModeAutoRaisesAndWritesNothing:
@@ -1285,20 +1370,22 @@ class TestAC8TheNightlyPhaseInModeAutoRaisesAndWritesNothing:
         before = _page_bytes(wiki)
 
         summary = run_nightly_page_recompile(
-            wiki, client=self._client(), config=self._config("auto")
+            _wiki_store(wiki), client=self._client(), config=self._config("auto")
         )
 
         assert summary.mode == "auto"
         assert summary.queued >= 1, (summary.to_dict(), summary.errors)
-        assert len(list_pending_page_recompile_plans(wiki)) >= 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) >= 1
         # The whole point: an item was raised and NOTHING was written.
         assert _page_bytes(wiki) == before
 
     def test_the_plan_it_recorded_is_classed_cross_page(self, wiki: Path) -> None:
         _seed(wiki)
-        run_nightly_page_recompile(wiki, client=self._client(), config=self._config("auto"))
+        run_nightly_page_recompile(
+            _wiki_store(wiki), client=self._client(), config=self._config("auto")
+        )
 
-        items = list_pending_page_recompile_plans(wiki)
+        items = list_pending_page_recompile_plans(_wiki_store(wiki))
         assert items
         assert all(item.get("scope") == SCOPE_CROSS_PAGE for item in items)
 
@@ -1331,7 +1418,10 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         _plan, plan_id = self._mixed_plan(wiki)
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE_STRUCTURE_ONLY
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_CONFIG,
+            verdict=VERDICT_APPROVE_STRUCTURE_ONLY,
         )
 
         assert outcome.ok, (outcome.reason, outcome.issues)
@@ -1349,7 +1439,10 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         _plan, plan_id = self._mixed_plan(wiki)
 
         assert write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE_STRUCTURE_ONLY
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_CONFIG,
+            verdict=VERDICT_APPROVE_STRUCTURE_ONLY,
         ).ok
 
         assert target.read_bytes() == before
@@ -1359,7 +1452,10 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         _plan, plan_id = self._mixed_plan(wiki)
 
         assert write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE_STRUCTURE_ONLY
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_CONFIG,
+            verdict=VERDICT_APPROVE_STRUCTURE_ONLY,
         ).ok
 
         _meta, body = parse_frontmatter(source.read_text(encoding="utf-8"))
@@ -1373,7 +1469,10 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         _plan, plan_id = self._mixed_plan(wiki)
 
         assert write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE_STRUCTURE_ONLY
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_CONFIG,
+            verdict=VERDICT_APPROVE_STRUCTURE_ONLY,
         ).ok
 
         assert other.read_bytes() == before
@@ -1426,9 +1525,9 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
             known_uids=["target03"],
         )
         assert plan.issues == ()
-        plan_id = append_plan_record(plan, wiki)
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
         queue_plan_for_approval(
-            wiki,
+            _wiki_store(wiki),
             plan_id=plan_id,
             plan=plan,
             outline=build_plan_outline(
@@ -1439,7 +1538,7 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         client = _VerifyStubClient()
 
         outcome = write_apply(
-            wiki,
+            _wiki_store(wiki),
             plan_id=plan_id,
             client=client,
             config=_CONFIG,
@@ -1473,7 +1572,7 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         _plan, plan_id = self._mixed_plan(wiki)
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
         )
 
         assert outcome.ok, (outcome.reason, outcome.issues)
@@ -1510,10 +1609,12 @@ class TestAC10ConservationAndTheLedger:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(plan, wiki)
-        queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
+        queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [(i.code, i.detail) for i in outcome.issues] == [
@@ -1541,10 +1642,12 @@ class TestAC10ConservationAndTheLedger:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(plan, wiki)
-        queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
+        queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         codes = {i.code for i in outcome.issues}
@@ -1553,7 +1656,9 @@ class TestAC10ConservationAndTheLedger:
     def test_a_conserving_cross_page_plan_is_accepted(self, wiki: Path) -> None:
         _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
     def test_the_ledger_records_every_target_page_with_pre_and_post_hash(
         self, wiki: Path
@@ -1562,10 +1667,12 @@ class TestAC10ConservationAndTheLedger:
         _meta, target_body_before = parse_frontmatter(target.read_text(encoding="utf-8"))
         _plan, plan_id = _standalone_and_move_plan(wiki)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         rows = {row["uid"]: row for row in record["pages"]}
 
@@ -1599,9 +1706,11 @@ class TestAC10ConservationAndTheLedger:
         _source, target, _other = _seed(wiki)
         pre_bytes = target.read_bytes()
         _plan, plan_id = _move_one_section(wiki)
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         row = next(r for r in record["pages"] if r["uid"] == "target01")
         expected = subprocess.run(
@@ -1617,10 +1726,12 @@ class TestAC10ConservationAndTheLedger:
         _plan, plan_id = _all_parent_plan(
             wiki, page_actions=["attach:other001", f"{ALIAS_MOVE_VERB}:target01:Beta Metrics"]
         )
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         assert record["attachments"] == [
             {
@@ -1674,7 +1785,9 @@ class TestAC11UndoCoversTheseActions:
             _plan, plan_id = _standalone_and_move_plan(wiki)
         else:
             _plan, plan_id = _all_parent_plan(wiki, page_actions=page_actions)
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
         assert outcome.snapshot_sha
@@ -1684,7 +1797,7 @@ class TestAC11UndoCoversTheseActions:
         plan_id, before = self._applied(wiki)
         assert _page_bytes(wiki) != before
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
@@ -1694,7 +1807,7 @@ class TestAC11UndoCoversTheseActions:
         target = wiki / "target01.md"
         assert _PRICING.replace("[^src-2]", "[^src-2-2]") in target.read_text(encoding="utf-8")
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert "target01" in outcome.restored_uids
@@ -1704,7 +1817,7 @@ class TestAC11UndoCoversTheseActions:
 
     def test_a_created_standalone_page_is_removed(self, wiki: Path) -> None:
         plan_id, _before = self._applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created = [uid for uid in record["created_uids"]]
         assert created
@@ -1713,7 +1826,7 @@ class TestAC11UndoCoversTheseActions:
         ]
         assert all(p.is_file() for p in created_paths)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert set(outcome.deleted_uids) == set(created)
@@ -1724,7 +1837,7 @@ class TestAC11UndoCoversTheseActions:
         other_meta, _ = parse_frontmatter((wiki / "other001.md").read_text(encoding="utf-8"))
         assert read_relations(other_meta).parent is not None
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         after_meta, after_body = parse_frontmatter(
@@ -1743,7 +1856,7 @@ class TestAC11UndoCoversTheseActions:
         source_meta, _ = parse_frontmatter((wiki / "page0001.md").read_text(encoding="utf-8"))
         assert source_meta["aliases"] == ["Acme Corp"]
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
@@ -1765,7 +1878,7 @@ class TestAC11UndoCoversTheseActions:
             "athenaeum.page_recompile_undo.remove_relation", _boom
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
@@ -1792,12 +1905,12 @@ class TestAC11UndoCoversTheseActions:
         monkeypatch.setattr("athenaeum.page_recompile_apply.set_relation", _refuse)
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
         )
 
         assert outcome.ok is True
         assert [i.code for i in outcome.post_write_issues] == ["attach-refused"]
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         assert record["attachments"] == []
 
@@ -1811,7 +1924,7 @@ class TestAC11UndoCoversTheseActions:
         )
         after_edit = target.read_bytes()
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_QUEUED
         assert [b.uid for b in outcome.blocked] == ["target01"]
@@ -1831,7 +1944,9 @@ class TestAC12AliasesStayOnTheParent:
         source, target, _other = _seed(wiki)
         _plan, plan_id = _move_one_section(wiki)
 
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
         target_meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1841,7 +1956,9 @@ class TestAC12AliasesStayOnTheParent:
     def test_a_standalone_page_takes_no_alias(self, wiki: Path, content_reader) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
@@ -1856,7 +1973,9 @@ class TestAC12AliasesStayOnTheParent:
     def test_an_attach_leaves_every_alias_on_the_parent(self, wiki: Path) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _all_parent_plan(wiki, page_actions=["attach:other001"])
-        assert write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        ).ok
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
         assert source_meta["aliases"] == ["Acme Corp", "Beta Metrics"]
@@ -1867,7 +1986,9 @@ class TestAC12AliasesStayOnTheParent:
             wiki, page_actions=[f"{ALIAS_MOVE_VERB}:target01:Beta Metrics"]
         )
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
@@ -1884,7 +2005,9 @@ class TestAC12AliasesStayOnTheParent:
             wiki, page_actions=[f"{ALIAS_MOVE_VERB}:target01:Not An Alias"]
         )
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["alias-move-alias-not-on-the-page"]
@@ -1899,7 +2022,9 @@ class TestAC12AliasesStayOnTheParent:
             wiki, page_actions=[f"{ALIAS_MOVE_VERB}:target01:Beta Metrics"]
         )
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["alias-move-target-access-wider"]
@@ -1959,7 +2084,9 @@ class TestMoveTargetConcurrentChange:
         _plan, plan_id = _move_one_section(wiki)
         state = self._race(monkeypatch, times=1)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert state["puts"] == 2
@@ -1978,7 +2105,9 @@ class TestMoveTargetConcurrentChange:
         _plan, plan_id = _move_one_section(wiki)
         state = self._race(monkeypatch, times=10_000)
 
-        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+        outcome = write_apply(
+            _wiki_store(wiki), plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE
+        )
 
         assert outcome.ok is False
         assert outcome.reason.startswith(apply_mod.REASON_CONFLICT)
