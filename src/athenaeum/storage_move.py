@@ -208,7 +208,7 @@ def validate_move_target(
         )
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     root_path = storage.legacy_path(res, "knowledge_root")
-    root = adapter.resolve_root(root_path)
+    root = storage.location_destination(res.store, config, location=target_name).root
     wiki_root = local.probe(storage.legacy_path(res, "wiki_root")).resolved
     resolved_root = local.probe(root).resolved
     if resolved_root == wiki_root or wiki_root in resolved_root.parents:
