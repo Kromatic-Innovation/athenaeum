@@ -259,12 +259,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         # the owner-address guard in the merge (issue athenaeum#1739). Without it
         # the guard exists but nothing reaches it from the CLI.
         owner = resolve_owner(cfg)
-        from athenaeum.contact_record_fold import resolve_contacts_root
+        from athenaeum.contact_record_fold import resolve_contacts_destination
 
         # Issue athenaeum#2472, as on the --find path above: ``None`` leaves the
         # engine's shipped default in place, an explicit ``[]`` disables vendor
         # strong identifiers, and a configured list replaces them.
         sid_keys = resolve_strong_identifier_keys(cfg)
+        contacts_where = resolve_contacts_destination(wiki_root.parent, cfg)
         merge_report = merge_duplicate_persons(
             pairs,
             apply=True,
@@ -274,7 +275,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             owner=owner,
             # Issue athenaeum#2184: fold each absorbed uid's contact record.
             # None (no fold) when `pii` is not mapped to an excluded surface.
-            contacts_root=resolve_contacts_root(wiki_root.parent, cfg),
+            contacts_root=contacts_where.root if contacts_where is not None else None,
         )
     finally:
         lock.release()

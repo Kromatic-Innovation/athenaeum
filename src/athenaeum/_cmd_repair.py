@@ -472,8 +472,8 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
         2 — dry-run found orphaned pairs that WOULD be folded (CI gate
             signal).
     """
-    from athenaeum.pii import contacts_surface_root, fold_orphaned_bounce_marks
-    from athenaeum.storage import load_config
+    from athenaeum.pii import PII_ENTITY_CLASS, fold_orphaned_bounce_marks
+    from athenaeum.storage import load_config, record_destination
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     cfg = load_config(knowledge_root)
@@ -483,11 +483,13 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     refused = refuse_if_undeclared(cfg, knowledge_root)
     if refused is not None:
         return refused
-    contacts_root = (
+    # An explicit --contacts-root is a path; the default is the place the store issues.
+    contacts_where = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else contacts_surface_root(knowledge_root, cfg)
+        else record_destination(knowledge_root, cfg, page_type=PII_ENTITY_CLASS)
     )
+    contacts_root = contacts_where if isinstance(contacts_where, Path) else contacts_where.root
     if not local.probe(contacts_root).is_dir:
         print(f"Contacts root not found: {contacts_root}", file=sys.stderr)
         return 1
@@ -504,7 +506,7 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         try:
-            report = fold_orphaned_bounce_marks(contacts_root, dry_run=not args.apply)
+            report = fold_orphaned_bounce_marks(contacts_where, dry_run=not args.apply)
         except Exception as exc:  # noqa: BLE001 — surface a clean CLI error
             print(f"ERR bounce-fold ({type(exc).__name__}): {exc}", file=sys.stderr)
             return 1
@@ -671,7 +673,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
         1 — errors encountered.
         2 — dry-run found records it WOULD fold or retire.
     """
-    from athenaeum.contact_record_fold import resolve_contacts_root
+    from athenaeum.contact_record_fold import resolve_contacts_destination
     from athenaeum.contact_record_repair import (
         apply_contact_record_repair,
         plan_contact_record_repair,
@@ -686,12 +688,13 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     refused = refuse_if_undeclared(cfg, knowledge_root)
     if refused is not None:
         return refused
-    contacts_root = (
+    # An explicit --contacts-root is a path; the default is the place the store issues.
+    contacts_where = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else resolve_contacts_root(knowledge_root, cfg)
+        else resolve_contacts_destination(knowledge_root, cfg)
     )
-    if contacts_root is None:
+    if contacts_where is None:
         print(
             "The `pii` class is not mapped to an excluded surface "
             "(storage.mapping.pii); there is no contacts surface to repair. "
@@ -699,6 +702,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    contacts_root = contacts_where if isinstance(contacts_where, Path) else contacts_where.root
     if local.probe(contacts_root).resolved == local.probe(knowledge_root / "wiki").resolved:
         print("Refusing: the contacts root is the wiki root.", file=sys.stderr)
         return 1
@@ -736,7 +740,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
             return 2 if plan.actionable else 0
 
         result = apply_contact_record_repair(
-            plan, contacts_root, retire_pageless=getattr(args, "retire_pageless", False)
+            plan, contacts_where, retire_pageless=getattr(args, "retire_pageless", False)
         )
         print(f"  duplicates_retired: {result.duplicates_retired}")
         print(f"  divergent_duplicates_folded: {result.duplicates_folded.copies_folded}")
