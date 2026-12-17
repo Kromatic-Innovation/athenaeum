@@ -62,7 +62,13 @@ from athenaeum.access.policy import PolicyError, load_policy
 from athenaeum.access.principals import PrincipalsError, load_configured_principals
 from athenaeum.access.vocab import Right
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import ConflictError, dir_view, local, repository, target_root
+from athenaeum.storage import (
+    ConflictError,
+    dir_view,
+    local,
+    location_destination,
+    repository,
+)
 
 log = logging.getLogger(__name__)
 
@@ -418,9 +424,9 @@ def store_root_for(store_id: str, config: Mapping[str, Any] | None, knowledge_ro
     """
     location = store_location(store_id, config)
     try:
-        return target_root(
-            str(location), dict(config) if config is not None else None, knowledge_root
-        )
+        return location_destination(
+            knowledge_root, dict(config) if config is not None else None, location=str(location)
+        ).root
     except Exception as exc:
         raise WritersError(f"cannot find where store {store_id!r} is held: {exc}") from exc
 
