@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from athenaeum.merge import MergedWikiEntry
 from athenaeum.retire import _move_eligibility
@@ -46,6 +47,16 @@ from athenaeum.verdicts import (
     make_pair_key,
     page_id_for_path,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 
 def _entry() -> MergedWikiEntry:
@@ -84,7 +95,7 @@ def _write_verdict(
     )
     if stale:
         entry = replace(entry, stale=True, stale_reason=stale_reason)
-    append_verdict(wiki_root, entry, lock=lock)
+    append_verdict(_wiki_store(wiki_root), entry, lock=lock)
 
 
 def _pair_key(wiki_root: Path, a: Path, b: Path) -> str:

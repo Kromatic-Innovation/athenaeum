@@ -37,6 +37,16 @@ from athenaeum.storage import (
     resolve_indexed_surfaces,
 )
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 RECIPES_CFG: dict[str, Any] = {
     "storage": {
         "adapters": {
@@ -267,7 +277,7 @@ class TestPageRecompile:
     def test_sub_page_lands_on_the_surface_its_type_maps_to(self, tmp_path: Path) -> None:
         cfg = _cfg("reference", "recipes")
         wiki = self._setup(tmp_path, "reference")
-        outcome = write_apply(wiki, uid="page0001", client=None, config=cfg)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=cfg)
         assert outcome.ok, outcome.issues
         sub_uid = outcome.created_uids[0]
         assert next((wiki.parent / "recipes").glob(f"{sub_uid}*.md"))
@@ -277,7 +287,7 @@ class TestPageRecompile:
         cfg = _cfg("reference", "excluded")
         wiki = self._setup(tmp_path, "reference")
         before = sorted(p.name for p in wiki.iterdir())
-        outcome = write_apply(wiki, uid="page0001", client=None, config=cfg)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=cfg)
         assert not outcome.ok
         assert any(i.code == "surface-not-indexed" for i in outcome.issues)
         assert sorted(p.name for p in wiki.iterdir()) == before
@@ -285,7 +295,9 @@ class TestPageRecompile:
 
     def test_no_mapping_writes_the_sub_page_into_wiki(self, tmp_path: Path) -> None:
         wiki = self._setup(tmp_path, "reference")
-        outcome = write_apply(wiki, uid="page0001", client=None, config=_cfg("other", "recipes"))
+        outcome = write_apply(
+            _wiki_store(wiki), uid="page0001", client=None, config=_cfg("other", "recipes")
+        )
         assert outcome.ok, outcome.issues
         assert next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
         assert not (wiki.parent / "recipes").exists()
@@ -407,7 +419,7 @@ class TestSharedPageOnAMappedSurface:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=self._cfg(), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=self._cfg(), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -425,7 +437,7 @@ class TestSharedPageOnAMappedSurface:
             parent = read_relations(meta).parent
             assert parent is not None and parent.uid == shared_uid
 
-        undone = write_undo(wiki, plan_id=plan_id, config=self._cfg())
+        undone = write_undo(_wiki_store(wiki), plan_id=plan_id, config=self._cfg())
         assert undone.action == UNDO_DIRECT, (undone.action, undone.reason, undone.blocked)
         assert shared_uid in undone.deleted_uids
         assert not shared_path.exists()

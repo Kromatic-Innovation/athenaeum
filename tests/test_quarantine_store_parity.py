@@ -54,6 +54,23 @@ _RAW_SURFACE = quarantine._RAW_SURFACE
 # ---------------------------------------------------------------------------
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw directory is *raw* (``<root>/raw``) (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert raw.name == "raw", raw
+    return facade_for(raw.parent)
+
+
 def _make_filesystem_store(tmp_path: Path) -> Store:
     wiki_root = tmp_path / "wiki"
     raw_root = tmp_path / "raw"
@@ -120,8 +137,8 @@ class TestQuarantineFileParity:
 
         record = quarantine.quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_wiki_store(wiki_root),
+            raw_store=_raw_store(raw_root),
             bound="bytes",
             detail="d",
             violations=2,
@@ -143,8 +160,8 @@ class TestQuarantineFileParity:
 
         record = quarantine.quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_wiki_store(wiki_root),
+            raw_store=_raw_store(raw_root),
             bound="llm_calls",
             detail="12 call(s) > 8-call limit",
             violations=3,
@@ -180,8 +197,8 @@ class TestQuarantineFileParity:
         with pytest.raises(OSError, match="simulated disk-full"):
             quarantine.quarantine_file(
                 raw,
-                wiki_root=wiki_root,
-                raw_root=raw_root,
+                wiki_store=_wiki_store(wiki_root),
+                raw_store=_raw_store(raw_root),
                 bound="bytes",
                 detail="d",
                 violations=2,
@@ -207,8 +224,8 @@ class TestReleaseQuarantineParity:
         raw = _seed_raw(store, wiki_root, raw_root, rel_key="sessions/x.md", content=b"c")
         return quarantine.quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_wiki_store(wiki_root),
+            raw_store=_raw_store(raw_root),
             bound="bytes",
             detail="d",
             violations=2,
@@ -294,8 +311,8 @@ class TestDiscardParity:
         raw = _seed_raw(store, wiki_root, raw_root, rel_key="sessions/x.md", content=b"c")
         record = quarantine.quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_wiki_store(wiki_root),
+            raw_store=_raw_store(raw_root),
             bound="bytes",
             detail="d",
             violations=2,

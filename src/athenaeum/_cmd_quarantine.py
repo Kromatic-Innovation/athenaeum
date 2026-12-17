@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
@@ -89,14 +90,14 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
             print(f"  would move {rec.get('quarantine_path')} -> raw/{rec.get('original_path')}")
             return 0
         config = load_config(knowledge_root)
-        facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under the store
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        store = facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under it
+        acquired = _acquire_or_exit(store, args, config)
         if isinstance(acquired, int):
             return acquired
         try:
             release_quarantine(
-                wiki_root,
-                knowledge_root / "raw",
+                store,
+                store,
                 quarantine_id=str(args.id),
                 note="released by operator via `athenaeum quarantine release`",
             )
@@ -109,15 +110,19 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         return 0
 
     lock: RunLock | None = None
+    # A dry run opens no store and reads the paths, as before (athenaeum#3919).
+    wiki_arg: Any = wiki_root
+    raw_arg: Any = knowledge_root / "raw"
     if args.apply:
         config = load_config(knowledge_root)
-        facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under the store
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        store = facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under it
+        acquired = _acquire_or_exit(store, args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired
+        wiki_arg = raw_arg = store
     try:
-        rows = requeue_legacy_quarantine(wiki_root, knowledge_root / "raw", apply=args.apply)
+        rows = requeue_legacy_quarantine(wiki_arg, raw_arg, apply=args.apply)
     finally:
         if lock is not None:
             lock.release()

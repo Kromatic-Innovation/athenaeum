@@ -13,11 +13,20 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import merge, storage
 from athenaeum.merge import MergedWikiEntry, _route_merged_entry_write
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 _TAINTED = (
     "---\nname: Derived\n---\n## Inference\n**Basis**: [[fact-a]]\n**Confidence**: 0.8\nA claim.\n"
@@ -148,7 +157,7 @@ def test_a_refused_page_does_not_stop_the_merge_run(
 
     stats: dict = {}
     with caplog.at_level(logging.ERROR, logger="athenaeum.merge"):
-        merge.merge_clusters_to_wiki(root, out_stats=stats)
+        merge.merge_clusters_to_wiki(_store(root), out_stats=stats)
 
     assert stats["erasure_refused"] == 1
     assert stats["entries_merged"] == 0, "a refused page is not counted as merged"
@@ -188,7 +197,7 @@ def _merge_then_retire(root: Path, config: dict | None) -> tuple[list, object]:
     from athenaeum.store_decisions import open_store_scope
 
     with open_store_scope(root, config):
-        entries = merge.merge_clusters_to_wiki(root, config=config)
+        entries = merge.merge_clusters_to_wiki(_store(root), config=config)
     with open_store_scope(root, config):
         report = run_retire_pass(entries, root, config=config, live_session_guard=False)
     return entries, report

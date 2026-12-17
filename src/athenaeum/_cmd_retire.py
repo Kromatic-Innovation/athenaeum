@@ -297,11 +297,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
     # athenaeum#3858: the page, contact-record and ledger writes of the retirement run
     # under the store of the knowledge root. The cascade itself is unchanged (operator
     # ruling on athenaeum#3858).
-    facade_for(knowledge_root, cfg)
+    store = facade_for(knowledge_root, cfg)
     try:
         cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
         report = apply_plan(
-            knowledge_root,
+            store,
             plan,
             reason=args.reason,
             cache_dir=cache_dir,
@@ -356,9 +356,9 @@ def _cmd_retire_reversible(
         return 1
     tokens = _read_uids(args.uids)
     if restoring:
-        plan = plan_restore(knowledge_path, tokens)
+        plan = plan_restore(res.store, tokens)
     else:
-        plan = plan_tombstone_retirement(knowledge_path, tokens, cfg, force=args.force_retire)
+        plan = plan_tombstone_retirement(res.store, tokens, cfg, force=args.force_retire)
     for msg in (*plan.errors, *plan.refused):
         print(f"  ERR {msg}", file=sys.stderr)
     if plan.blocked:
@@ -397,16 +397,16 @@ def _cmd_retire_reversible(
                 print(f"    {line}")
     if not args.apply:
         return 2
-    lock = _acquire_or_exit(knowledge_path, args, cfg)
+    lock = _acquire_or_exit(res.store, args, cfg)
     if isinstance(lock, int):
         return lock
-    facade_for(knowledge_path)  # athenaeum#3858: the tombstone and restore writes
+    writer = facade_for(knowledge_path)  # athenaeum#3858: the tombstone and restore writes
     try:
         if restoring:
-            report = apply_restore(knowledge_path, plan, index_rebuilder=rebuild_index)
+            report = apply_restore(writer, plan, index_rebuilder=rebuild_index)
         else:
             report = apply_tombstone_retirement(
-                knowledge_path,
+                writer,
                 plan,
                 reason=args.reason,
                 config=cfg,

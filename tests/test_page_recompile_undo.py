@@ -71,6 +71,16 @@ from athenaeum.page_recompile_undo import (
 from athenaeum.page_relations import read_relations
 from athenaeum.storage import purge_undo
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Stub client -- identical shape to tests/test_page_recompile_apply.py's.
 # ---------------------------------------------------------------------------
@@ -283,7 +293,7 @@ def _record_plan(
         known_uids=(),
     )
     assert plan.valid, plan.issues
-    return append_plan_record(plan, wiki)
+    return append_plan_record(plan, _wiki_store(wiki))
 
 
 def _simple_plan(wiki: Path, *, uid: str = "page0001", body: str = _BODY) -> str:
@@ -352,7 +362,7 @@ def _applied(
     else:
         plan_id = _simple_plan(wiki, uid=uid, body=body)
         client = None
-    outcome = write_apply(wiki, plan_id=plan_id, client=client, config=None)
+    outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, client=client, config=None)
     assert outcome.ok, (outcome.reason, outcome.issues)
     assert not outcome.post_write_issues, outcome.post_write_issues
     assert outcome.snapshot_sha
@@ -368,7 +378,7 @@ class TestAC1DirectUndoRestoresTheWiki:
         plan_id, before, _snapshot = _applied(wiki)
         assert _page_bytes(wiki) != before  # the apply really did change it
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.restored_uids == ("page0001",)
@@ -398,9 +408,9 @@ class TestAC1DirectUndoRestoresTheWiki:
         raw_before = page.read_bytes()
 
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None).ok
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
@@ -408,7 +418,7 @@ class TestAC1DirectUndoRestoresTheWiki:
 
     def test_the_created_sub_page_file_is_gone(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created = record["created_uids"]
         assert created
@@ -417,7 +427,7 @@ class TestAC1DirectUndoRestoresTheWiki:
         ]
         assert all(p.is_file() for p in created_paths)
 
-        write_undo(wiki, plan_id=plan_id, config=None)
+        write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert not any(p.exists() for p in created_paths)
 
@@ -427,7 +437,7 @@ class TestAC1DirectUndoRestoresTheWiki:
         meta_after_apply, _ = parse_frontmatter(parent.read_text(encoding="utf-8"))
         assert read_relations(meta_after_apply).children, "the apply should have linked a child"
 
-        write_undo(wiki, plan_id=plan_id, config=None)
+        write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         meta_after_undo, body_after_undo = parse_frontmatter(parent.read_text(encoding="utf-8"))
         assert read_relations(meta_after_undo).children == ()
@@ -452,9 +462,9 @@ class TestAC1DirectUndoRestoresTheWiki:
         before = _page_bytes(wiki)
 
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None).ok
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
@@ -478,7 +488,7 @@ class TestAC2MergedSectionComesBackByteForByte:
     def test_undo_brings_each_original_unit_back_byte_for_byte(self, wiki: Path) -> None:
         plan_id, before, _snapshot = _applied(wiki, body=_MERGE_BODY, merge=True)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         restored = (wiki / "page0001.md").read_text(encoding="utf-8")
@@ -523,7 +533,7 @@ class TestAC3ChangedPageQueuesADiff:
         store AFTER the apply has rewritten the page and committed its own
         snapshot, and its bytes hash back to the recorded id."""
         plan_id, before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         row = next(r for r in record["pages"] if r["uid"] == "page0001")
         blob_id = row["pre_blob_id"]
@@ -545,7 +555,7 @@ class TestAC3ChangedPageQueuesADiff:
         ledger field could otherwise restore a page from bytes that are not
         the recorded pre-image. The hash-back check is what refuses it."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         full_id = next(r["pre_blob_id"] for r in record["pages"] if r["uid"] == "page0001")
         abbreviated = full_id[:12]
@@ -560,7 +570,7 @@ class TestAC3ChangedPageQueuesADiff:
         (wiki / "page0001.md").unlink()
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PAGE_MISSING
@@ -576,13 +586,13 @@ class TestAC3ChangedPageQueuesADiff:
         _init_git_repo(knowledge)
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None).ok
         parent = wiki / "page0001.md"
         meta, body = parse_frontmatter(parent.read_text(encoding="utf-8"))
         parent.write_text(render_frontmatter(meta) + "\n" + body + "\nEdited.\n", encoding="utf-8")
         _age_out_undo_area()  # no undo copy and no git blob: the pre-image is gone
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, dry_run=True)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, dry_run=True)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PAGE_CHANGED
@@ -603,7 +613,7 @@ class TestAC3ChangedPageQueuesADiff:
         after_edit = _page_bytes(wiki)
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PAGE_CHANGED
@@ -634,7 +644,7 @@ class TestAC3ChangedPageQueuesADiff:
         empty string by construction, so its diff shows the whole page as an
         addition -- what undo would delete."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         child = Path(next(r["path"] for r in record["pages"] if r["uid"] == created_uid))
@@ -646,7 +656,7 @@ class TestAC3ChangedPageQueuesADiff:
         after_edit = _page_bytes(wiki)
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_QUEUED
         assert [b.uid for b in outcome.blocked] == [created_uid]
@@ -666,19 +676,19 @@ class TestAC3ChangedPageQueuesADiff:
         _init_git_repo(knowledge)
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None).ok
         _age_out_undo_area()
         after_apply = _page_bytes(wiki)
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PRE_IMAGE_UNREADABLE
         assert _page_bytes(wiki) == after_apply
         text = pending.read_text(encoding="utf-8")
         assert REASON_PRE_IMAGE_UNREADABLE in text
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         blob_id = next(r["pre_blob_id"] for r in record["pages"] if r["uid"] == "page0001")
         assert blob_id in text
@@ -694,9 +704,9 @@ class TestAC3ChangedPageQueuesADiff:
         page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         before = page.read_bytes()
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None).ok
+        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None).ok
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT
         assert page.read_bytes() == before
@@ -712,12 +722,14 @@ class TestAC3ChangedPageQueuesADiff:
         before = page.read_bytes()
         cache = tmp_path / "elsewhere"
         plan_id = _simple_plan(wiki)
-        assert write_apply(wiki, plan_id=plan_id, client=None, config=None, cache_dir=cache).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, client=None, config=None, cache_dir=cache
+        ).ok
         assert list((cache / "undo").glob("*.undo"))
         default_area = Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo"
         assert not list(default_area.glob("*.undo"))
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, cache_dir=cache)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, cache_dir=cache)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert page.read_bytes() == before
@@ -742,7 +754,7 @@ class TestAC3ChangedPageQueuesADiff:
         self._rewrite_apply_row(wiki, "page0001", pre_blob_id=bad_blob_id)
         after_apply = _page_bytes(wiki)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, dry_run=True)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, dry_run=True)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PRE_IMAGE_UNREADABLE
@@ -757,7 +769,7 @@ class TestAC3ChangedPageQueuesADiff:
         (wiki / "page0001.md").write_bytes(b"---\nuid: page0001\n---\n\n\xff\xfe\n")
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_QUEUED
         assert outcome.reason == REASON_PAGE_UNREADABLE
@@ -780,7 +792,10 @@ class TestAC3ChangedPageQueuesADiff:
         parent.write_text(human_edit, encoding="utf-8")
 
         outcome = write_undo(
-            wiki, plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -801,7 +816,10 @@ class TestAC3ChangedPageQueuesADiff:
         after_apply = _page_bytes(wiki)
 
         outcome = write_undo(
-            wiki, plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -810,7 +828,7 @@ class TestAC3ChangedPageQueuesADiff:
 
     def test_no_apply_record_is_refused_not_queued(self, wiki: Path) -> None:
         wiki.mkdir(parents=True)
-        outcome = write_undo(wiki, plan_id="nosuchplan", config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id="nosuchplan", config=None)
         assert outcome.action == UNDO_REFUSED
         assert outcome.reason == REASON_NO_APPLY_RECORD
         assert outcome.ok is False
@@ -825,13 +843,13 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
 
     def test_a_wikilink_from_a_later_page_refuses_with_a_count(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         self._link_source(wiki, f"Written later, citing [[{created_uid}|Acme Pricing]].\n")
         after_link = _page_bytes(wiki)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.reason == "created_sub_page_has_inbound_links"
@@ -842,7 +860,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
 
     def test_the_count_adds_up_across_kinds_and_occurrences(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         _write_page(
@@ -853,7 +871,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             related=[{"uid": created_uid, "role": "see-also"}],
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.inbound_link_count == 3
@@ -868,7 +886,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         wikilinks refused almost nothing and deleted pages other pages still
         pointed at -- the exact harm AC4 exists to prevent."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         created_name = Path(
@@ -883,7 +901,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         )
         after_link = _page_bytes(wiki)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED, (outcome.reason, outcome.action)
         assert outcome.reason == "created_sub_page_has_inbound_links"
@@ -908,7 +926,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         """The shapes a hand-written or generated link actually uses. The last
         one is a real corpus sample whose LABEL is a bare uid."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         created_name = Path(
@@ -921,7 +939,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             body=template.format(name=created_name, uid=created_uid),
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED, (outcome.reason, template)
         assert outcome.inbound_link_count >= 1
@@ -938,7 +956,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             "[the web](https://example.com/page.md).\n",
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.inbound_link_count == 0
@@ -951,7 +969,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         `read_relations` normalises them to one -- so it is one reference,
         not two."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         _write_page(
@@ -970,7 +988,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         relations = read_relations(meta)
         assert relations.parent is not None and relations.parent.uid == created_uid
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.inbound_link_count == 1
@@ -980,7 +998,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         """The other side of the de-duplication: a `see-also` row and a body
         link are two different references, not two spellings of one."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         created_name = Path(
@@ -994,7 +1012,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             related=[{"uid": created_uid, "role": "see-also"}],
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.inbound_link_count == 2
@@ -1011,7 +1029,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         yes-answer cannot be carried out, because the link refusal stands
         regardless of how they answer the diff."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         created_name = Path(
@@ -1023,7 +1041,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         parent.write_text(render_frontmatter(meta) + "\n" + body + "\nEdited.\n", encoding="utf-8")
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.reason == "created_sub_page_has_inbound_links"
@@ -1036,7 +1054,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         """Not only wikilinks: a later page that adopts a created sub-page as
         its own parent is just as broken by deleting it."""
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         _write_page(
@@ -1047,7 +1065,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             parent=created_uid,
         )
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.inbound_link_count == 1
@@ -1071,7 +1089,7 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
             raise AssertionError("the corpus walk ran for an empty created set")
 
         monkeypatch.setattr(undo_mod, "_discover_wiki_pages", _must_not_be_called)
-        assert find_inbound_links(wiki, {}, exclude=set()) == ()
+        assert find_inbound_links(_wiki_store(wiki), {}, exclude=set()) == ()
 
     def test_the_parents_own_links_to_its_children_are_not_counted(self, wiki: Path) -> None:
         """The control: the recompiled parent links to every sub-page it
@@ -1079,11 +1097,11 @@ class TestAC4RefusedWhenALaterPageLinksToACreatedSubPage:
         those would refuse every undo there is."""
         plan_id, _before, _snapshot = _applied(wiki)
         parent_text = (wiki / "page0001.md").read_text(encoding="utf-8")
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         assert record["created_uids"][0] in parent_text  # the links really are there
 
-        computed = compute_undo(wiki, plan_id=plan_id)
+        computed = compute_undo(_wiki_store(wiki), plan_id=plan_id)
 
         assert computed.inbound_links == ()
         assert computed.action == UNDO_DIRECT
@@ -1131,7 +1149,7 @@ class TestAC5LockAndOneSnapshotCommit:
         plan_id, _before, apply_sha = _applied(wiki)
         knowledge = wiki.parent
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.snapshot_sha
@@ -1147,7 +1165,10 @@ class TestAC5LockAndOneSnapshotCommit:
         parent.write_text(render_frontmatter(meta) + "\n" + body + "\nEdited.\n", encoding="utf-8")
 
         outcome = write_undo(
-            wiki, plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -1189,7 +1210,7 @@ class TestAC6LedgerRecordAndThePlannerSkip:
     def test_the_undo_record_references_the_plan_id(self, wiki: Path) -> None:
         plan_id, before, _snapshot = _applied(wiki)
 
-        write_undo(wiki, plan_id=plan_id, config=None)
+        write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         records = self._undo_records(wiki)
         assert len(records) == 1
@@ -1206,7 +1227,7 @@ class TestAC6LedgerRecordAndThePlannerSkip:
 
     def test_the_next_planning_pass_does_not_draft_the_same_plan(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        assert write_undo(wiki, plan_id=plan_id, config=None).action == UNDO_DIRECT
+        assert write_undo(_wiki_store(wiki), plan_id=plan_id, config=None).action == UNDO_DIRECT
 
         client = _StubClient(default={})
         result = plan_page(wiki_root=wiki, uid="page0001", client=client, config=None)
@@ -1219,20 +1240,20 @@ class TestAC6LedgerRecordAndThePlannerSkip:
 
     def test_the_skip_lifts_once_the_page_changes_again(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        assert write_undo(wiki, plan_id=plan_id, config=None).action == UNDO_DIRECT
+        assert write_undo(_wiki_store(wiki), plan_id=plan_id, config=None).action == UNDO_DIRECT
         restored_body = parse_frontmatter((wiki / "page0001.md").read_text(encoding="utf-8"))[1]
 
-        assert undone_page_skip_reason(wiki, uid="page0001", body=restored_body)
+        assert undone_page_skip_reason(_wiki_store(wiki), uid="page0001", body=restored_body)
         assert not undone_page_skip_reason(
-            wiki, uid="page0001", body=restored_body + "\nA later edit.\n"
+            _wiki_store(wiki), uid="page0001", body=restored_body + "\nA later edit.\n"
         )
         # Another page's planning is never affected.
-        assert not undone_page_skip_reason(wiki, uid="other001", body=restored_body)
+        assert not undone_page_skip_reason(_wiki_store(wiki), uid="other001", body=restored_body)
 
     def test_no_undo_record_means_no_skip(self, wiki: Path) -> None:
         _plan_id, _before, _snapshot = _applied(wiki)
         body = parse_frontmatter((wiki / "page0001.md").read_text(encoding="utf-8"))[1]
-        assert not undone_page_skip_reason(wiki, uid="page0001", body=body)
+        assert not undone_page_skip_reason(_wiki_store(wiki), uid="page0001", body=body)
 
 
 class TestAC7DryRunReportsAndWritesNothing:
@@ -1244,7 +1265,7 @@ class TestAC7DryRunReportsAndWritesNothing:
         after_apply = _page_bytes(wiki)
         ledger_before = (wiki / "_page_recompiles.jsonl").read_bytes()
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, dry_run=True)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, dry_run=True)
 
         assert outcome.dry_run is True
         assert outcome.action == UNDO_DIRECT
@@ -1267,7 +1288,7 @@ class TestAC7DryRunReportsAndWritesNothing:
         pending = wiki / "_pending_questions.md"
 
         outcome = write_undo(
-            wiki, plan_id=plan_id, config=None, pending_path=pending, dry_run=True
+            _wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending, dry_run=True
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -1278,12 +1299,12 @@ class TestAC7DryRunReportsAndWritesNothing:
 
     def test_a_dry_run_reports_refused_and_the_count(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         _write_page(wiki, uid="later001", name="Later", body=f"[[{created_uid}]]\n")
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, dry_run=True)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, dry_run=True)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.inbound_link_count == 1
@@ -1339,7 +1360,7 @@ class TestAC7DryRunReportsAndWritesNothing:
         self, wiki: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         _write_page(wiki, uid="later001", name="Later", body=f"[[{created_uid}]]\n")
@@ -1415,7 +1436,7 @@ class TestOutOfScopeAndDefensive:
             rewritten.append(json.dumps(record, sort_keys=True))
         ledger.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.reason != "plan_scope_not_structure_only"
@@ -1425,12 +1446,12 @@ class TestOutOfScopeAndDefensive:
         """Undo wanted to delete it and someone already did: there is nothing
         left to write and nothing for a human to adjudicate."""
         plan_id, before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         created_uid = record["created_uids"][0]
         Path(next(r["path"] for r in record["pages"] if r["uid"] == created_uid)).unlink()
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.deleted_uids == ()
@@ -1443,10 +1464,10 @@ class TestOutOfScopeAndDefensive:
         whose diff is EMPTY (the page already holds the pre-image) under the
         false reason "someone edited this"."""
         plan_id, before, _snapshot = _applied(wiki)
-        assert write_undo(wiki, plan_id=plan_id, config=None).action == UNDO_DIRECT
+        assert write_undo(_wiki_store(wiki), plan_id=plan_id, config=None).action == UNDO_DIRECT
         pending = wiki / "_pending_questions.md"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None, pending_path=pending)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None, pending_path=pending)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.reason == REASON_ALREADY_UNDONE
@@ -1461,21 +1482,21 @@ class TestOutOfScopeAndDefensive:
         reverse -- and the restored page matches the plan's pinned hash
         again, so the re-apply really does go through."""
         plan_id, before, _snapshot = _applied(wiki)
-        assert write_undo(wiki, plan_id=plan_id, config=None).action == UNDO_DIRECT
-        assert last_action_for_plan(plan_id, wiki) == UNDO_KIND
+        assert write_undo(_wiki_store(wiki), plan_id=plan_id, config=None).action == UNDO_DIRECT
+        assert last_action_for_plan(plan_id, _wiki_store(wiki)) == UNDO_KIND
 
-        re_applied = write_apply(wiki, plan_id=plan_id, client=None, config=None)
+        re_applied = write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None)
         assert re_applied.ok, (re_applied.reason, re_applied.issues)
-        assert last_action_for_plan(plan_id, wiki) == "apply"
+        assert last_action_for_plan(plan_id, _wiki_store(wiki)) == "apply"
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert _page_bytes(wiki) == before
 
     def test_last_action_for_an_unknown_plan_id_is_empty(self, wiki: Path) -> None:
         _plan_id, _before, _snapshot = _applied(wiki)
-        assert last_action_for_plan("nosuchplan", wiki) == ""
+        assert last_action_for_plan("nosuchplan", _wiki_store(wiki)) == ""
 
     def test_the_last_apply_record_for_a_plan_id_is_the_one_undone(self, wiki: Path) -> None:
         """The ledger is append-only, so a re-applied plan has two apply
@@ -1497,10 +1518,10 @@ class TestOutOfScopeAndDefensive:
         ]
         ledger.write_text("\n".join(rebuilt) + "\n", encoding="utf-8")
 
-        found = find_apply_record(plan_id, wiki)
+        found = find_apply_record(plan_id, _wiki_store(wiki))
         assert found is not None
         assert found["pages"][0]["post_content_hash"] != "stale"
-        assert compute_undo(wiki, plan_id=plan_id).action == UNDO_DIRECT
+        assert compute_undo(_wiki_store(wiki), plan_id=plan_id).action == UNDO_DIRECT
 
 
 # ---------------------------------------------------------------------------
@@ -1538,7 +1559,7 @@ class TestConcurrentChange:
 
         monkeypatch.setattr(undo_mod, "_put_page", racing)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         # The refused restore was re-decided: the page changed since the apply, so the
         # undo is queued with a diff and the late addition survives.
@@ -1563,7 +1584,7 @@ class TestConcurrentChange:
 
         monkeypatch.setattr(undo_mod, "_put_page", racing)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_REFUSED
         assert outcome.reason == undo_mod.REASON_CONFLICT
@@ -1575,8 +1596,8 @@ class TestConcurrentChange:
         assert {k: v for k, v in after.items() if k != "page0001.md"} == {
             k: v for k, v in pages_before.items() if k != "page0001.md"
         }
-        assert find_apply_record(plan_id, wiki) is not None
-        assert last_action_for_plan(plan_id, wiki) != UNDO_KIND
+        assert find_apply_record(plan_id, _wiki_store(wiki)) is not None
+        assert last_action_for_plan(plan_id, _wiki_store(wiki)) != UNDO_KIND
 
     def test_a_created_page_edited_before_the_delete_is_left_in_place(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
@@ -1593,13 +1614,15 @@ class TestConcurrentChange:
 
         monkeypatch.setattr(undo_mod, "_delete_page", racing)
 
-        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+        outcome = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
 
         assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
         assert outcome.deleted_uids == ()
         (name,) = edited
         assert (wiki / name).read_text(encoding="utf-8") == edited[name]
-        record = [r for r in read_page_recompile_ledger(wiki) if r.get("kind") == UNDO_KIND][-1]
+        record = [
+            r for r in read_page_recompile_ledger(_wiki_store(wiki)) if r.get("kind") == UNDO_KIND
+        ][-1]
         assert record["deleted"] == []
 
     def test_a_storage_refusal_reading_a_blob_is_not_turned_into_no_pre_image(
@@ -1608,7 +1631,7 @@ class TestConcurrentChange:
         from athenaeum.storage import AccessDenied
 
         plan_id, _before, _snapshot = _applied(wiki)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         blob_id = str(record["pages"][0]["pre_blob_id"])
         assert read_git_blob(wiki.parent, blob_id) is not None
@@ -1639,10 +1662,10 @@ class TestUndoAreaOnEveryStoreKind:
         before = page.read_bytes()
         plan_id = _simple_plan(wiki)
 
-        applied = write_apply(wiki, plan_id=plan_id, client=None, config=config)
+        applied = write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=config)
 
         assert applied.ok, (applied.reason, applied.issues)
-        record = find_apply_record(plan_id, wiki)
+        record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         rows = {r["uid"]: r for r in record["pages"]}
         assert rows["page0001"]["undo_id"]
@@ -1651,7 +1674,7 @@ class TestUndoAreaOnEveryStoreKind:
         # Only a git store has a pre-apply commit to read a blob from; this one has none.
         assert read_git_blob(knowledge, rows["page0001"]["pre_blob_id"]) is None
 
-        undone = write_undo(wiki, plan_id=plan_id, config=config)
+        undone = write_undo(_wiki_store(wiki), plan_id=plan_id, config=config)
 
         assert undone.action == UNDO_DIRECT, (undone.reason, undone.blocked)
         assert page.read_bytes() == before
@@ -1678,9 +1701,9 @@ class TestUndoAreaOnEveryStoreKind:
             raise OSError("undo area is read-only")
 
         monkeypatch.setattr(apply_mod, "put_undo_for_path", _refuse)
-        applied = write_apply(wiki, plan_id=plan_id, client=None, config=config)
+        applied = write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=config)
 
         assert applied.ok is False
         assert "undo copy could not be written" in applied.reason
         assert page.read_bytes() == before
-        assert find_apply_record(plan_id, wiki) is None
+        assert find_apply_record(plan_id, _wiki_store(wiki)) is None
