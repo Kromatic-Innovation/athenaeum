@@ -575,7 +575,7 @@ class DuplicateFoldSummary:
 
 
 def fold_duplicate_record(
-    contacts_root: Path,
+    contacts_root: storage.Destination | Path,
     uid: str,
     copy_path: Path,
     keep_path: Path,
@@ -591,10 +591,8 @@ def fold_duplicate_record(
     """
     summary = DuplicateFoldSummary()
     # Issue athenaeum#2621: a read-only contacts surface is never folded into.
-    require_writable_paths(
-        [keep_path, copy_path], Path(contacts_root).parent, op="contact-record fold"
-    )
-    root = Path(contacts_root)
+    root = contacts_directory(contacts_root)
+    require_writable_paths([keep_path, copy_path], root.parent, op="contact-record fold")
     for attempt in range(_MAX_RETRIES):
         keep_text, keep_version = _read_record(root, keep_path)
         copy_text, _copy_version = _read_record(root, copy_path)
@@ -629,7 +627,7 @@ def fold_duplicate_record(
     if dry_run:
         return summary
     pii.retire_contact_record(
-        Path(contacts_root),
+        contacts_root,
         copy_path,
         folded_into=uid,
         reason=REASON_DUPLICATE_FOLD,
@@ -761,7 +759,7 @@ def _plan_canonical_fold(
 
 
 def fold_contact_record(
-    contacts_root: Path,
+    contacts_root: storage.Destination | Path,
     absorbed_path: Path,
     *,
     canonical_uid: str,
@@ -787,7 +785,7 @@ def fold_contact_record(
     below actually happens — never under *dry_run*, matching every other
     write this function makes.
     """
-    root = Path(contacts_root)
+    root = contacts_directory(contacts_root)
     # Issue athenaeum#2621: a read-only contacts surface is never folded into.
     require_writable_paths([root], root.parent, op="contact-record fold")
     summary = ContactFoldSummary()
@@ -849,7 +847,7 @@ def fold_contact_record(
                 shadow=not pii_attribution.should_enforce_verdict(verdict, attribution_context),
             )
     pii.retire_contact_record(
-        root,
+        contacts_root,
         absorbed_path,
         folded_into=canonical_uid,
         reason=reason,
@@ -859,7 +857,7 @@ def fold_contact_record(
 
 
 def fold_absorbed_contact_records(
-    contacts_root: Path,
+    contacts_root: storage.Destination | Path,
     absorbed_to_canonical: Iterable[tuple[str, str]],
     *,
     index: pii.ExcludedRecordIndex | None = None,
@@ -879,7 +877,7 @@ def fold_absorbed_contact_records(
     entirely, so every existing caller is byte-identical.
     """
     summary = ContactFoldSummary()
-    root = Path(contacts_root)
+    root = contacts_directory(contacts_root)
     if not local.probe(root).is_dir:
         return summary
     idx = index if index is not None else pii.ExcludedRecordIndex(root)
@@ -892,7 +890,7 @@ def fold_absorbed_contact_records(
             try:
                 summary.add(
                     fold_contact_record(
-                        root,
+                        contacts_root,
                         path,
                         canonical_uid=canonical,
                         index=idx,
@@ -910,23 +908,46 @@ def fold_absorbed_contact_records(
     return summary
 
 
+def contacts_directory(where: storage.Destination | Path) -> Path:
+    """The directory of the contacts surface: a store-issued destination's root, or the
+    path given (the explicit ``--contacts-root`` override of a command)."""
+    if isinstance(where, storage.Destination):
+        if not storage.is_issued(where):
+            raise TypeError("a Destination must be issued by the store (athenaeum.storage.place)")
+        return where.root
+    return Path(where)
+
+
+def resolve_contacts_destination(
+    store: storage.StoreArg | None = None,
+    config: dict[str, Any] | None = None,
+) -> storage.Destination | None:
+    """Where the contact records are kept, or ``None`` when ``pii`` is not excluded.
+
+    The store answers (:func:`athenaeum.storage.record_destination` for the ``pii``
+    class). An UNMAPPED ``pii`` class resolves to the wiki root itself; a fold that
+    scanned the wiki as if it were the contacts surface would retire wiki pages, so
+    every caller here goes through this gate instead.
+    """
+    if not pii.is_pii_class_excluded(config):
+        return None
+    return storage.record_destination(store, config, page_type=pii.PII_ENTITY_CLASS)
+
+
 def resolve_contacts_root(
     store: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     *,
     knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
-    """The configured contacts surface, or ``None`` when ``pii`` is not excluded.
+    """The configured contacts surface as a path, or ``None`` when ``pii`` is not excluded.
 
-    :func:`athenaeum.pii.contacts_surface_root` resolves an UNMAPPED ``pii``
-    class to the wiki root itself (documented there as a no-op convenience).
-    A fold that scanned the wiki as if it were the contacts surface would
-    retire wiki pages, so every caller here goes through this gate instead.
+    The path form of :func:`resolve_contacts_destination`, kept for the read sites that
+    still hold a path.
     """
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    if not pii.is_pii_class_excluded(config):
-        return None
-    return pii.contacts_surface_root(storage.legacy_path(res, "knowledge_root"), config)
+    dest = resolve_contacts_destination(res.store, config)
+    return None if dest is None else dest.root
 
 
 def _joins_contact_surface(page_type: str, config: dict[str, Any] | None) -> bool:
@@ -962,7 +983,7 @@ def fold_contact_records_after_merge(
     merge that absorbed none — a concept fold — returns before scanning the
     contacts surface at all.
 
-    Resolves the contacts surface through :func:`resolve_contacts_root`
+    Resolves the contacts surface through :func:`resolve_contacts_destination`
     (loading the knowledge root's config when *config* is ``None``), so no
     merge path hand-crafts a surface path, and a deployment that has not
     mapped ``pii`` to an excluded surface is a no-op. A failure is logged and returned in
@@ -986,7 +1007,7 @@ def fold_contact_records_after_merge(
             ]
             if not pairs:
                 return ContactFoldSummary()
-        root = resolve_contacts_root(kpath, config)
+        root = resolve_contacts_destination(kpath, config)
         if root is None:
             return ContactFoldSummary()
         # Issue athenaeum#2210: this IS the real production entry point every
@@ -1045,7 +1066,7 @@ class SettleSummary:
 
 
 def settle_removed_uid_records(
-    contacts_root: Path,
+    contacts_root: storage.Destination | Path,
     uid: str,
     *,
     successor_uid: str | None,
@@ -1072,7 +1093,6 @@ def settle_removed_uid_records(
     rest, mirroring :func:`fold_absorbed_contact_records`.
     """
     summary = SettleSummary()
-    root = Path(contacts_root)
     wanted = str(uid or "").strip()
     if not wanted:
         return summary
@@ -1084,7 +1104,7 @@ def settle_removed_uid_records(
         try:
             if successor is not None:
                 fold_summary = fold_contact_record(
-                    root,
+                    contacts_root,
                     path,
                     canonical_uid=successor,
                     index=index,
@@ -1100,7 +1120,7 @@ def settle_removed_uid_records(
             else:
                 summary.records_retired += 1
                 if not dry_run:
-                    pii.retire_contact_record(root, path, folded_into=None, reason=reason)
+                    pii.retire_contact_record(contacts_root, path, folded_into=None, reason=reason)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             summary.errors.append(f"{type(exc).__name__} settling a removed uid's record")
             log.warning(
@@ -1125,7 +1145,7 @@ def settle_removed_uid_records_after_removal(
     settle, never raise.
 
     Mirrors :func:`fold_contact_records_after_merge`'s shape exactly: resolves
-    the contacts surface through :func:`resolve_contacts_root` (loading the
+    the contacts surface through :func:`resolve_contacts_destination` (loading the
     knowledge root's config when *config* is ``None``), so none of
     :mod:`athenaeum.retire_pages`, :mod:`athenaeum.decay_sweep`, or
     :mod:`athenaeum.tiers` hand-crafts a surface path, and a deployment that
@@ -1143,7 +1163,7 @@ def settle_removed_uid_records_after_removal(
             from athenaeum.storage import load_config
 
             config = load_config(kpath)
-        root = resolve_contacts_root(kpath, config)
+        root = resolve_contacts_destination(kpath, config)
         if root is None:
             return SettleSummary()
         summary = settle_removed_uid_records(
@@ -1151,7 +1171,7 @@ def settle_removed_uid_records_after_removal(
             wanted,
             successor_uid=successor_uid,
             reason=reason,
-            index=pii.ExcludedRecordIndex(root),
+            index=pii.ExcludedRecordIndex(contacts_directory(root)),
             dry_run=dry_run,
         )
     except Exception as exc:  # noqa: BLE001 — must never fail the removal
