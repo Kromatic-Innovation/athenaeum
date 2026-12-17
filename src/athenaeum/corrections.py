@@ -172,7 +172,6 @@ from athenaeum.storage import (
     repository,
     route_for,
     routes_yaml,
-    target_root,
     undo_operation,
     write_file,
 )
@@ -4531,7 +4530,7 @@ def drop_pending_value(
         names = [
             n
             for n in sorted(pii._rule_target_names(config))
-            if _is_dir(target_root(n, config, kpath))
+            if _is_dir(storage.location_destination(res.store, config, location=n).root)
         ]
     for name in names:
         pii.delete_record_section(
