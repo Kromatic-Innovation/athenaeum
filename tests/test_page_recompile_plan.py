@@ -50,6 +50,16 @@ from athenaeum.page_recompile_plan import (
 )
 from athenaeum.storage import load_entity_index
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Stub client (the ACs' "stub client that counts calls").
 # ---------------------------------------------------------------------------
@@ -944,10 +954,10 @@ class TestAC9VerifyFailsClosedWhenAttempted:
         unusable = verify_summary(
             self._plan(segment), segment, _StubClient([{"sentences": []}])
         )
-        append_plan_record(not_requested, wiki_root)
-        append_plan_record(unusable, wiki_root)
+        append_plan_record(not_requested, _wiki_store(wiki_root))
+        append_plan_record(unusable, _wiki_store(wiki_root))
         records = [
-            r for r in read_page_recompile_ledger(wiki_root) if r.get("kind") == PLAN_KIND
+            r for r in read_page_recompile_ledger(_wiki_store(wiki_root)) if r.get("kind") == PLAN_KIND
         ]
         assert [r["plan"]["verified"] for r in records] == [None, None]
         assert [r["plan"]["verify_attempted"] for r in records] == [False, True]
@@ -1020,7 +1030,7 @@ class TestAC11LedgerAndCli:
         assert result.plan is not None
         records = [
             r
-            for r in read_page_recompile_ledger(wiki_root)
+            for r in read_page_recompile_ledger(_wiki_store(wiki_root))
             if r.get("kind") == PLAN_KIND
         ]
         assert len(records) == 1
@@ -1076,11 +1086,11 @@ class TestAC11LedgerAndCli:
 
     def test_find_plan_record_round_trips(self, wiki_root: Path, segment) -> None:
         plan = _validate(_valid_payload(segment), segment)
-        plan_id = append_plan_record(plan, wiki_root)
-        found = find_plan_record(plan_id, wiki_root)
+        plan_id = append_plan_record(plan, _wiki_store(wiki_root))
+        found = find_plan_record(plan_id, _wiki_store(wiki_root))
         assert found is not None
         assert found["plan"]["summary"] == plan.summary
-        assert find_plan_record("nosuchplanid", wiki_root) is None
+        assert find_plan_record("nosuchplanid", _wiki_store(wiki_root)) is None
 
     def test_cli_plan_then_show(self, tmp_path: Path, monkeypatch, capsys) -> None:
         import argparse

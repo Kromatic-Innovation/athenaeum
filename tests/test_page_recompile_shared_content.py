@@ -37,6 +37,16 @@ from athenaeum.page_recompile_queue import VERDICT_APPROVE, queue_plan_for_appro
 from athenaeum.page_recompile_undo import UNDO_DIRECT, compute_undo, write_undo
 from athenaeum.page_relations import read_relations
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 _LEAD = "Acme builds widgets and has operated for over a decade.[^src-1]"
 _SHARED = (
     "Rule A and Rule B are sequential, not competing: Rule A applies first, "
@@ -118,8 +128,8 @@ def _shared_plan(
         issues=(),
         verified=None,
     )
-    plan_id = append_plan_record(plan, wiki)
-    queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+    plan_id = append_plan_record(plan, _wiki_store(wiki))
+    queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
     return plan, plan_id
 
 
@@ -189,7 +199,7 @@ class TestAC1SharedPageRouting:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -221,7 +231,7 @@ class TestAC1SharedPageRouting:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
@@ -258,7 +268,7 @@ class TestAC2DefaultOffLeavesBehaviourUnchanged:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type=None), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type=None), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 1
@@ -297,7 +307,7 @@ class TestAC3RecallShowsTheLink:
         _source, subject_a, _subject_b = _seed(wiki)
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         shared_uid = outcome.created_uids[0]
@@ -319,7 +329,7 @@ class TestAC3RecallShowsTheLink:
         _source, _subject_a, _subject_b = _seed(wiki)
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         shared_uid = outcome.created_uids[0]
@@ -350,7 +360,7 @@ class TestAC4SingleSubjectCounterExample:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["shared-group-too-few-subjects"]
@@ -374,11 +384,11 @@ class TestAC4SingleSubjectCounterExample:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(plan, wiki)
-        queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
+        queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert outcome.created_uids == ()
@@ -406,7 +416,7 @@ class TestSharedPageUndoRecordsThePostAttachHash:
 
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -421,11 +431,11 @@ class TestSharedPageUndoRecordsThePostAttachHash:
 
         # The real undo path -- this is what settles it, not a hash
         # comparison in isolation.
-        computed = compute_undo(wiki, plan_id=plan_id)
+        computed = compute_undo(_wiki_store(wiki), plan_id=plan_id)
         assert computed.action == UNDO_DIRECT, (computed.action, computed.reason, computed.blocked)
         assert computed.blocked == ()
 
-        result = write_undo(wiki, plan_id=plan_id)
+        result = write_undo(_wiki_store(wiki), plan_id=plan_id)
         assert result.action == UNDO_DIRECT, (result.action, result.reason, result.blocked)
         assert shared_uid in result.deleted_uids
         assert set(result.restored_uids) == {"page0001", "subjecta1", "subjectb1"}
@@ -450,7 +460,7 @@ class TestSharedGroupClearsStaleNeedsSplitFlag:
 
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
@@ -507,8 +517,8 @@ def _two_group_plan(
         issues=(),
         verified=None,
     )
-    plan_id = append_plan_record(plan, wiki)
-    queue_plan_for_approval(wiki, plan_id=plan_id, plan=plan, outline={})
+    plan_id = append_plan_record(plan, _wiki_store(wiki))
+    queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
     return plan, plan_id
 
 
@@ -528,7 +538,7 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
         _plan, plan_id = _two_group_plan(wiki, second_group_subjects=["subjecta1", "subjectc1"])
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["shared-subject-claimed-by-another-group"]
@@ -553,7 +563,7 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
         )
 
         outcome = write_apply(
-            wiki, plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 2

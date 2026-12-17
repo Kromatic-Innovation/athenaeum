@@ -101,6 +101,16 @@ from athenaeum.page_recompile_queue import (
 )
 from tests.test_page_recompile_apply import _BODY, _SUMMARY, _unit_ids, _write_page
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Stub client: dispatches on the SYSTEM prompt, counts calls.
 # ---------------------------------------------------------------------------
@@ -299,7 +309,7 @@ def _run(
     **kwargs: Any,
 ) -> PageRecompileRunSummary:
     return run_nightly_page_recompile(
-        wiki,
+        _wiki_store(wiki),
         client=client if client is not None else _StubClient(),
         config=config if config is not None else _config(),
         usage=usage if usage is not None else TokenUsage(),
@@ -566,12 +576,12 @@ class TestAC2Modes:
 
         assert summary.planned == 1
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
         assert (wiki / f"{uids[0]}.md").read_text(encoding="utf-8") == before
         assert sorted(p.name for p in wiki.glob("*.md")) == pages_before
         # It DID record the plan -- that is the difference between `shadow`
         # and `off`.
-        kinds = {r.get("kind") for r in read_page_recompile_ledger(wiki)}
+        kinds = {r.get("kind") for r in read_page_recompile_ledger(_wiki_store(wiki))}
         assert PLAN_KIND in kinds
         assert QUEUE_KIND not in kinds
 
@@ -580,7 +590,7 @@ class TestAC2Modes:
         summary = _run(wiki, config=_config(mode="queue"))
         assert summary.planned == 1
         assert summary.queued == 1
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_auto_applies_a_structure_only_plan_unattended(self, wiki: Path) -> None:
         """Superseded by issue athenaeum#2549: through athenaeum#2548,
@@ -596,7 +606,7 @@ class TestAC2Modes:
         summary = _run(wiki, config=_config(mode="auto"))
         assert summary.applied == 1
         assert summary.queued == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
         assert (wiki / f"{uids[0]}.md").read_text(encoding="utf-8") != before
 
 
@@ -726,7 +736,7 @@ class TestAC4BudgetKeys:
         _seed(wiki, count=1)
         first = _StubClient()
         _run(wiki, client=first, config=_config(max_open_items=1))
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
         assert first.call_count > 0
 
         # A second page appears; the cap is already reached.
@@ -738,7 +748,7 @@ class TestAC4BudgetKeys:
         assert summary.queued == 0
         assert summary.skipped_open_items == 2
         assert second.call_count == 0
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_max_input_chars_per_run_skips_a_page_that_does_not_fit(
         self, wiki: Path
@@ -1033,7 +1043,7 @@ class TestAC8Answers:
         _seed(wiki, count=1)
         summary = _run(wiki)
         assert summary.queued == 1
-        return str(list_pending_page_recompile_plans(wiki)[0]["id"])
+        return str(list_pending_page_recompile_plans(_wiki_store(wiki))[0]["id"])
 
     def test_approve_applies_the_plan_through_the_applier(self, wiki: Path) -> None:
         plan_id = self._queue_one(wiki)
@@ -1045,8 +1055,8 @@ class TestAC8Answers:
         pages_after = sorted(p.name for p in wiki.glob("*.md"))
         assert len(pages_after) == len(pages_before) + 1
         # The item left the queue, recorded as approved.
-        assert list_pending_page_recompile_plans(wiki) == []
-        kinds = [r.get("kind") for r in read_page_recompile_ledger(wiki)]
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
+        kinds = [r.get("kind") for r in read_page_recompile_ledger(_wiki_store(wiki))]
         assert APPROVE_KIND in kinds
 
     def test_approve_structure_only_also_applies_a_structure_only_plan(
@@ -1061,7 +1071,7 @@ class TestAC8Answers:
         )
         assert outcome.applied is True, outcome.message
         approve = next(
-            r for r in read_page_recompile_ledger(wiki) if r.get("kind") == APPROVE_KIND
+            r for r in read_page_recompile_ledger(_wiki_store(wiki)) if r.get("kind") == APPROVE_KIND
         )
         assert approve["verdict"] == VERDICT_APPROVE_STRUCTURE_ONLY
 
@@ -1078,7 +1088,7 @@ class TestAC8Answers:
         assert outcome.error_code == "lock_required"
         assert sorted(p.name for p in wiki.glob("*.md")) == pages_before
         # Refused, so the item is still answerable.
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_reject_writes_nothing_and_needs_no_lock(self, wiki: Path) -> None:
         plan_id = self._queue_one(wiki)
@@ -1088,8 +1098,8 @@ class TestAC8Answers:
 
         assert outcome.applied is True, outcome.message
         assert sorted(p.name for p in wiki.glob("*.md")) == pages_before
-        assert list_pending_page_recompile_plans(wiki) == []
-        kinds = [r.get("kind") for r in read_page_recompile_ledger(wiki)]
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
+        kinds = [r.get("kind") for r in read_page_recompile_ledger(_wiki_store(wiki))]
         assert REJECT_KIND in kinds
 
     def test_reject_skips_the_page_until_its_content_hash_changes(
@@ -1104,7 +1114,7 @@ class TestAC8Answers:
         assert summary.skipped_suppressed == 1
         assert summary.planned == 0
         assert suppressed.call_count == 0
-        assert list_pending_page_recompile_plans(wiki) == []
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
 
         # Once the page genuinely moves, the suppression lifts on its own --
         # it is a hash comparison, not a permanent block.
@@ -1114,7 +1124,7 @@ class TestAC8Answers:
             render_frontmatter(meta) + "\n" + body + "\nA newly added line.[^src-1]\n",
             encoding="utf-8",
         )
-        assert rejected_page_skip_reason(wiki, uid="page0000", body=body) != ""
+        assert rejected_page_skip_reason(_wiki_store(wiki), uid="page0000", body=body) != ""
         _meta2, edited = parse_frontmatter(path.read_text(encoding="utf-8"))
         after = _run(wiki, client=_client_for(edited))
         assert after.skipped_suppressed == 0
@@ -1142,12 +1152,12 @@ class TestAC8Answers:
         assert outcome.error_code == "plan_stale"
         assert sorted(p.name for p in wiki.glob("*.md")) == pages_before
         # The stale draft left the queue...
-        assert list_pending_page_recompile_plans(wiki) == []
-        kinds = [r.get("kind") for r in read_page_recompile_ledger(wiki)]
+        assert list_pending_page_recompile_plans(_wiki_store(wiki)) == []
+        kinds = [r.get("kind") for r in read_page_recompile_ledger(_wiki_store(wiki))]
         assert STALE_KIND in kinds
         assert REJECT_KIND not in kinds
         # ...and the page is re-planned rather than suppressed.
-        assert rejected_page_skip_reason(wiki, uid="page0000", body=edited) == ""
+        assert rejected_page_skip_reason(_wiki_store(wiki), uid="page0000", body=edited) == ""
         again = _run(wiki, client=_client_for(edited))
         assert again.planned == 1
         assert again.queued == 1
@@ -1163,7 +1173,7 @@ class TestAC8Answers:
         outcome = _answer(wiki, decision_id=plan_id, verdict="maybe")
         assert outcome.applied is False
         assert outcome.error_code == "invalid_decision"
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_an_already_answered_item_is_refused(self, wiki: Path) -> None:
         plan_id = self._queue_one(wiki)
@@ -1225,9 +1235,9 @@ class TestAC8MergeCarryingPlanIsVerifiable:
         # Record the plan too, not just the queue item: `write_apply`
         # resolves the plan by id out of the SAME ledger, so a queued item
         # with no plan record behind it would refuse for the wrong reason.
-        plan_id = append_plan_record(plan, wiki)
+        plan_id = append_plan_record(plan, _wiki_store(wiki))
         record = queue_plan_for_approval(
-            wiki, plan_id=plan_id, plan=plan, outline=outline
+            _wiki_store(wiki), plan_id=plan_id, plan=plan, outline=outline
         )
         return str(record["id"])
 
@@ -1236,7 +1246,7 @@ class TestAC8MergeCarryingPlanIsVerifiable:
         from athenaeum.page_recompile_queue import find_queued_plan
 
         plan_id = self._queue_merge_plan(wiki)
-        item = find_queued_plan(wiki, plan_id=plan_id)
+        item = find_queued_plan(_wiki_store(wiki), plan_id=plan_id)
         assert item is not None
         sentinel = object()
         with patch(
@@ -1255,8 +1265,8 @@ class TestAC8MergeCarryingPlanIsVerifiable:
 
         _seed(wiki, count=1)
         _run(wiki)
-        plan_id = str(list_pending_page_recompile_plans(wiki)[0]["id"])
-        item = find_queued_plan(wiki, plan_id=plan_id)
+        plan_id = str(list_pending_page_recompile_plans(_wiki_store(wiki))[0]["id"])
+        item = find_queued_plan(_wiki_store(wiki), plan_id=plan_id)
         assert item is not None
         with patch("athenaeum.provider.build_llm_client") as mock_build:
             assert _page_recompile_verify_client(item, _config()) is None
@@ -1300,7 +1310,7 @@ class TestAC8MergeCarryingPlanIsVerifiable:
         assert outcome.applied is False
         assert outcome.error_code == "apply_refused"
         assert "merge-verify-unavailable" in outcome.message
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
 
 class TestAlreadyQueuedPageCostsNothing:
@@ -1322,7 +1332,7 @@ class TestAlreadyQueuedPageCostsNothing:
         assert summary.skipped_already_queued == 1
         assert summary.planned == 0
         assert second.call_count == 0
-        assert len(list_pending_page_recompile_plans(wiki)) == 1
+        assert len(list_pending_page_recompile_plans(_wiki_store(wiki))) == 1
 
     def test_the_budget_still_reaches_the_rest_of_the_backlog(
         self, wiki: Path
@@ -1339,7 +1349,7 @@ class TestAlreadyQueuedPageCostsNothing:
         assert summary.planned == 1
         assert summary.queued == 1
         queued_uids = {
-            str(r.get("uid")) for r in list_pending_page_recompile_plans(wiki)
+            str(r.get("uid")) for r in list_pending_page_recompile_plans(_wiki_store(wiki))
         }
         assert queued_uids == {"page0000", "page0001"}
 
@@ -1493,7 +1503,7 @@ class TestAC10SpendRunSummaryAndStatus:
         _seed(wiki, count=1)
         _run(wiki)
 
-        scan = find_recompile_candidates(wiki, _config())
+        scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
             scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
         )
@@ -1508,7 +1518,7 @@ class TestAC10SpendRunSummaryAndStatus:
         from athenaeum.status import build_page_recompile_backlog
 
         _seed(wiki, count=1)
-        scan = find_recompile_candidates(wiki, _config())
+        scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
             scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
         )
@@ -1520,15 +1530,15 @@ class TestAC10SpendRunSummaryAndStatus:
     ) -> None:
         _seed(wiki, count=1)
         _run(wiki)
-        plan_id = str(list_pending_page_recompile_plans(wiki)[0]["id"])
+        plan_id = str(list_pending_page_recompile_plans(_wiki_store(wiki))[0]["id"])
         _answer(wiki, decision_id=plan_id, verdict=VERDICT_REJECT)
-        assert plans_awaiting_approval(wiki) == 0
+        assert plans_awaiting_approval(_wiki_store(wiki)) == 0
 
     def test_nights_since_progress_counts_whole_days(self, wiki: Path) -> None:
         _seed(wiki, count=1)
         _run(wiki)
-        assert nights_since_progress(wiki, now=date.today()) == 0
-        assert nights_since_progress(wiki, now=date.today() + timedelta(days=4)) == 4
+        assert nights_since_progress(_wiki_store(wiki), now=date.today()) == 0
+        assert nights_since_progress(_wiki_store(wiki), now=date.today() + timedelta(days=4)) == 4
 
     def test_the_status_render_shows_the_filled_figures(self, wiki: Path) -> None:
         from athenaeum.status import format_status, status

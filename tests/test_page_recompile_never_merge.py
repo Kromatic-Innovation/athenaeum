@@ -27,6 +27,16 @@ from athenaeum.page_recompile_queue import build_plan_outline, queue_plan_for_ap
 from athenaeum.page_recompile_undo import write_undo
 from athenaeum.wiki_dedupe import find_wiki_page_clusters
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 _LEAD = (
     "Acme builds widgets and has operated in the European market for over a "
     "decade, serving manufacturers across the continent with a broad "
@@ -120,8 +130,8 @@ def _split(wiki: Path, **parent_extra: Any) -> Any:
     _write_page(wiki, uid="page0001", name="Acme", body=_BODY, **parent_extra)
     _write_page(wiki, uid="page0002", name="Acme Holdings", body="Unrelated holding company.")
     _commit_all(wiki)
-    plan_id = append_plan_record(_validated(uid="page0001", assignments=_split_assignments()), wiki)
-    outcome = write_apply(wiki, plan_id=plan_id, client=None, config=None)
+    plan_id = append_plan_record(_validated(uid="page0001", assignments=_split_assignments()), _wiki_store(wiki))
+    outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None)
     assert outcome.ok, (outcome.reason, outcome.issues)
     return plan_id, outcome
 
@@ -203,13 +213,13 @@ class TestAC2CrossPageMovesAreFlagged:
         plan = self._stub_plan(wiki)
         meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
 
-        rulings = find_never_merge_rulings(plan, wiki, meta)
+        rulings = find_never_merge_rulings(plan, _wiki_store(wiki), meta)
         assert [r["target_uid"] for r in rulings] == ["page0002"]
         assert rulings[0]["target_name"] == "Acme Holdings"
         assert rulings[0]["via"] == ["move"]
 
         outline = build_plan_outline(plan, segment_page(_BODY).units, never_merge_rulings=rulings)
-        record = queue_plan_for_approval(wiki, plan_id="plan-x", plan=plan, outline=outline)
+        record = queue_plan_for_approval(_wiki_store(wiki), plan_id="plan-x", plan=plan, outline=outline)
         item = page_recompile_plan_to_decision(record)
 
         assert item["payload"]["outline"]["never_merge_rulings"] == rulings
@@ -226,7 +236,7 @@ class TestAC2CrossPageMovesAreFlagged:
         )
         plan = self._stub_plan(wiki)
         meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
-        rulings = find_never_merge_rulings(plan, wiki, meta)
+        rulings = find_never_merge_rulings(plan, _wiki_store(wiki), meta)
         assert [(r["target_uid"], r["via"]) for r in rulings] == [("page0003", ["attach"])]
 
     def test_no_ruling_means_no_flag(self, wiki: Path) -> None:
@@ -234,7 +244,7 @@ class TestAC2CrossPageMovesAreFlagged:
         _write_page(wiki, uid="page0002", name="Acme Holdings", body="x")
         _write_page(wiki, uid="page0003", name="Widget Guide", body="y")
         meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
-        assert find_never_merge_rulings(self._stub_plan(wiki), wiki, meta) == []
+        assert find_never_merge_rulings(self._stub_plan(wiki), _wiki_store(wiki), meta) == []
         outline = build_plan_outline(self._stub_plan(wiki), segment_page(_BODY).units)
         assert outline["never_merge_rulings"] == []
 
@@ -247,7 +257,7 @@ class TestAC3UndoRemovesInheritedLinks:
         parent_before_undo = (wiki / "page0001.md").read_text(encoding="utf-8")
         assert "Acme Holdings" in subs[0].read_text(encoding="utf-8")
 
-        undone = write_undo(wiki, plan_id=plan_id, config=None)
+        undone = write_undo(_wiki_store(wiki), plan_id=plan_id, config=None)
         assert undone.action == "direct", (undone.reason, undone.blocked)
 
         assert not any(p.exists() for p in subs)

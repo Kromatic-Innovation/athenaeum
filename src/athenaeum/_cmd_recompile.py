@@ -51,7 +51,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, exit_when_compile_disabled
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    exit_when_compile_disabled,
+    read_store,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -242,8 +247,8 @@ def _cmd_generic_headings(args: argparse.Namespace) -> int:
 
     written = 0
     if args.apply:
-        facade_for(knowledge_root, config)  # athenaeum#3850: the flag write runs under the store
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        store = facade_for(knowledge_root, config)  # athenaeum#3850: the flag write runs under it
+        acquired = _acquire_or_exit(store, args, config)
         if isinstance(acquired, int):
             return acquired
         try:
@@ -284,7 +289,7 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
     Exit codes: 0 clean run; 1 wiki root missing.
     """
     from athenaeum.page_recompile import find_recompile_candidates
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -293,7 +298,7 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    scan = find_recompile_candidates(wiki_root, cfg)
+    scan = find_recompile_candidates(read_store(lambda: facade_for(knowledge_root, cfg), wiki_root), cfg)
 
     reason_counts: dict[str, int] = {}
     for blocked in scan.blocked:
@@ -336,7 +341,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.provider import build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
-    from athenaeum.storage import load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -359,7 +364,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         return 1
 
     result = plan_page(
-        wiki_root=wiki_root,
+        store=read_store(lambda: facade_for(knowledge_root, config), wiki_root),
         uid=args.uid,
         client=client,
         config=config,
@@ -390,12 +395,15 @@ def _cmd_show(args: argparse.Namespace) -> int:
     import json as _json
 
     from athenaeum.page_recompile_plan import find_plan_record
+    from athenaeum.storage import facade_for
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
         return 1
+    knowledge_root = wiki_root.parent
+    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
 
-    record = find_plan_record(args.plan_id, wiki_root)
+    record = find_plan_record(args.plan_id, store)
     if record is None:
         print(f"error: no plan with id {args.plan_id}", file=sys.stderr)
         return 1
@@ -430,7 +438,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
-    facade_for(knowledge_root, config)  # athenaeum#3856: page and journal writes
+    store = facade_for(knowledge_root, config)  # athenaeum#3856: page and journal writes
 
     # A client is only ever USED when the plan carries a `merge` group
     # (AC7(d)'s verify call); a structure-only plan with no merge applies
@@ -442,13 +450,13 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         allowed_providers=store_allowed_providers(config),
     )
 
-    acquired = _acquire_or_exit(knowledge_root, args, config)
+    acquired = _acquire_or_exit(store, args, config)
     if isinstance(acquired, int):
         return acquired
     lock = acquired
     try:
         outcome = write_apply(
-            wiki_root,
+            store,
             uid=args.uid or "",
             plan_id=args.plan_id or "",
             client=client,
@@ -517,15 +525,15 @@ def _cmd_undo(args: argparse.Namespace) -> int:
         return 1
     knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
-    facade_for(knowledge_root, config)  # athenaeum#3856: the page restores run under the store
+    store = facade_for(knowledge_root, config)  # athenaeum#3856: the page restores run under it
 
-    acquired = _acquire_or_exit(knowledge_root, args, config)
+    acquired = _acquire_or_exit(store, args, config)
     if isinstance(acquired, int):
         return acquired
     lock = acquired
     try:
         outcome = write_undo(
-            wiki_root,
+            store,
             plan_id=args.plan_id,
             config=config,
             dry_run=args.dry_run,
@@ -595,6 +603,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_apply import APPLY_KIND
     from athenaeum.page_recompile_plan import read_page_recompile_ledger
+    from athenaeum.storage import facade_for
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -607,7 +616,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return 1
 
     rows: list[dict[str, object]] = []
-    for record in read_page_recompile_ledger(wiki_root):
+    knowledge_root = wiki_root.parent
+    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
+    for record in read_page_recompile_ledger(store):
         if record.get("kind") != APPLY_KIND:
             continue
         rows.append(

@@ -41,6 +41,16 @@ from athenaeum.page_recompile_plan import (
 )
 from athenaeum.page_relations import read_relations
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 # ---------------------------------------------------------------------------
 # Stub client -- identical shape to tests/test_page_recompile_plan.py's.
 # ---------------------------------------------------------------------------
@@ -198,7 +208,7 @@ def _record_plan(
         content_hash=page_content_hash(body),
         known_uids=(),
     )
-    plan_id = append_plan_record(plan, wiki)
+    plan_id = append_plan_record(plan, _wiki_store(wiki))
     return plan, plan_id
 
 
@@ -241,7 +251,7 @@ def _record_forced_valid_plan(
         issues=(),
         verified=None,
     )
-    return append_plan_record(plan, wiki)
+    return append_plan_record(plan, _wiki_store(wiki))
 
 
 @pytest.fixture
@@ -298,7 +308,7 @@ class TestAC1ApplyLockAndStaleness:
             encoding="utf-8",
         )
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok is False
         assert "stale" in outcome.reason
 
@@ -306,14 +316,14 @@ class TestAC1ApplyLockAndStaleness:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok is True
         assert outcome.reason == "applied"
         assert len(outcome.created_uids) == 1
 
     def test_refuses_an_unknown_uid(self, wiki: Path) -> None:
         wiki.mkdir(parents=True)
-        outcome = write_apply(wiki, uid="nosuchuid", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="nosuchuid", client=None, config=None)
         assert outcome.ok is False
 
 
@@ -331,7 +341,7 @@ class TestAC2ParentFrontmatterAllowlist:
         before_meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
         after_meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -353,7 +363,7 @@ class TestAC2ParentFrontmatterAllowlist:
         path = _write_page(wiki, uid="page0001", name="Acme", body=_BODY, needs_split=True)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
         after_meta, after_body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -379,7 +389,7 @@ class TestAC2ParentFrontmatterAllowlist:
             summary="",
         )
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok is False
         assert any(i.code == "parent-too-thin" for i in outcome.issues)
         # Nothing written: the only .md file is still the original parent.
@@ -403,7 +413,7 @@ class TestAC3MinimumCitedProse:
             summary="Hi.",
         )
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok is False
         assert any(i.code == "parent-too-thin" for i in outcome.issues)
 
@@ -411,7 +421,7 @@ class TestAC3MinimumCitedProse:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
     def test_configurable_minimum_is_honoured(self, wiki: Path) -> None:
@@ -421,7 +431,7 @@ class TestAC3MinimumCitedProse:
         _simple_plan(wiki)
 
         strict_config = {"librarian": {"page_recompile": {"min_parent_chars": 100_000}}}
-        outcome = write_apply(wiki, uid="page0001", client=None, config=strict_config)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=strict_config)
         assert outcome.ok is False
         assert any(i.code == "parent-too-thin" for i in outcome.issues)
 
@@ -441,7 +451,7 @@ class TestAC4SubPageCreation:
         )
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         assert len(outcome.created_uids) == 1
         sub_uid = outcome.created_uids[0]
@@ -462,7 +472,7 @@ class TestAC4SubPageCreation:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY, access="personal")
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
         sub_meta, _ = parse_frontmatter(sub_path.read_text(encoding="utf-8"))
@@ -473,7 +483,7 @@ class TestAC4SubPageCreation:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         sub_uid = outcome.created_uids[0]
 
@@ -496,7 +506,7 @@ class TestAC5UnitConservationAndByteIdentity:
         ids = _unit_ids(_BODY)
         units = {u.unit_id: u for u in segment_page(_BODY).units}
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
         parent_body = parse_frontmatter((wiki / "page0001.md").read_text(encoding="utf-8"))[1]
@@ -548,8 +558,8 @@ class TestAC5UnitConservationAndByteIdentity:
         )
         from athenaeum.page_recompile_plan import append_plan_record
 
-        bogus_id = append_plan_record(bogus_plan, wiki)
-        outcome = write_apply(wiki, plan_id=bogus_id, client=None, config=None)
+        bogus_id = append_plan_record(bogus_plan, _wiki_store(wiki))
+        outcome = write_apply(_wiki_store(wiki), plan_id=bogus_id, client=None, config=None)
         assert outcome.ok is False
         assert any(i.code == "unit-accounted-for-twice" for i in outcome.issues)
 
@@ -557,7 +567,7 @@ class TestAC5UnitConservationAndByteIdentity:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         assert outcome.post_write_issues == ()
 
@@ -587,7 +597,7 @@ class TestAC5UnitConservationAndByteIdentity:
         _write_page(wiki, uid="page0001", name="Acme", body=body)
         _simple_plan(wiki, body=body)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         assert outcome.post_write_issues == ()
 
@@ -636,7 +646,7 @@ class TestAC5FootnoteLabelCollisionGuard:
 
         monkeypatch.setattr(apply_mod, "parse_footnote_definitions", _fake_parse)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok is False
         assert any(
             i.code == "footnote-label-collision" and i.detail.startswith("shared1")
@@ -651,7 +661,7 @@ class TestAC6FootnoteMarkersResolveOnPage:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
         parent_body = parse_frontmatter((wiki / "page0001.md").read_text(encoding="utf-8"))[1]
@@ -700,7 +710,7 @@ class TestAC7MergedSections:
         )
 
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok, outcome.issues
         assert client.call_count == 1
 
@@ -731,7 +741,7 @@ class TestAC7MergedSections:
         )
 
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok is False
         assert any(i.code == "merge-dropped-citation" for i in outcome.issues)
         # No write at all -- not even the sub-page.
@@ -828,7 +838,7 @@ class TestAC7MergedSections:
             merges=[{"group": "g1", "text": merged_text}],
         )
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok is False
         assert any(i.code == "merge-dangling-citation" for i in outcome.issues)
 
@@ -851,7 +861,7 @@ class TestAC7MergedSections:
             merges=[{"group": "g1", "text": too_long}],
         )
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok is False
         assert any(i.code == "merge-too-long" for i in outcome.issues)
 
@@ -876,7 +886,7 @@ class TestAC7MergedSections:
             merges=[{"group": "g1", "text": merged_text}],
         )
         client = _StubClient(responses=[{"sentences": [{"index": 0, "verdict": "unsupported"}]}])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok is False
         assert any(i.code == "merge-unverified" for i in outcome.issues)
 
@@ -918,9 +928,9 @@ class TestAC8ConservationBucketing:
             issues=(),
             verified=None,
         )
-        plan_id = append_plan_record(bogus_plan, wiki)
+        plan_id = append_plan_record(bogus_plan, _wiki_store(wiki))
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, plan_id=plan_id, client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, client=client, config=None)
         assert outcome.ok is False
         assert any(i.code == "unit-accounted-for-twice" for i in outcome.issues)
 
@@ -949,7 +959,7 @@ class TestAC9LedgerAndSnapshot:
         ).stdout.strip()
 
         _simple_plan(wiki)
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         assert outcome.snapshot_sha is not None
         assert outcome.snapshot_sha != before_sha
@@ -1012,7 +1022,7 @@ class TestAC9LedgerAndSnapshot:
         ).stdout.strip()
 
         _simple_plan(wiki)
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
 
         records = [
@@ -1048,7 +1058,7 @@ class TestAC9LedgerAndSnapshot:
             merges=[{"group": "g1", "text": merged_text}],
         )
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok, outcome.issues
 
         records = [
@@ -1092,7 +1102,7 @@ class TestAC10AllOrNothing:
 
         monkeypatch.setattr(apply_mod, "_put_page", _failing_write)
         with pytest.raises(OSError):
-            write_apply(wiki, uid="page0001", client=None, config=None)
+            write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         after = self._wiki_hashes(wiki)
         assert after == before
@@ -1118,7 +1128,7 @@ class TestAC10AllOrNothing:
 
         monkeypatch.setattr(apply_mod, "_put_page", _failing_write)
         with pytest.raises(OSError):
-            write_apply(wiki, uid="page0001", client=None, config=None)
+            write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         after = self._wiki_hashes(wiki)
         assert after == before
@@ -1144,7 +1154,7 @@ class TestAC10AllOrNothing:
             encoding="utf-8",
         )
 
-        rollback_stale_journal(wiki)
+        rollback_stale_journal(_wiki_store(wiki))
 
         assert not bogus_sub.exists()
         assert not journal.exists()
@@ -1170,7 +1180,7 @@ class TestAC10AllOrNothing:
             encoding="utf-8",
         )
 
-        rollback_stale_journal(wiki)
+        rollback_stale_journal(_wiki_store(wiki))
 
         assert new_sub.exists()
         assert not journal.exists()
@@ -1193,7 +1203,7 @@ class TestAC10AllOrNothing:
             encoding="utf-8",
         )
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
         assert outcome.ok, outcome.issues
         assert not orphan.exists()
 
@@ -1226,7 +1236,7 @@ class TestAC11MergeNearDuplicates:
             merges=[{"group": "g1", "text": merged_text}],
         )
         client = _StubClient(responses=[_all_supported(1)])
-        outcome = write_apply(wiki, uid="page0001", client=client, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=client, config=None)
         assert outcome.ok, outcome.issues
         assert client.call_count == 1
         sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
@@ -1262,7 +1272,7 @@ class TestOversizeNoticeArchivedOnApply:
         _simple_plan(wiki)
         pending = _write_pending_block(wiki, self._oversize_block("Acme"))
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True
         after_pending = pending.read_text(encoding="utf-8")
@@ -1289,7 +1299,7 @@ class TestOversizeNoticeArchivedOnApply:
             wiki, self._oversize_block("Acme", conflict_type=conflict_type)
         )
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True, conflict_type
         assert conflict_type not in pending.read_text(encoding="utf-8")
@@ -1299,7 +1309,7 @@ class TestOversizeNoticeArchivedOnApply:
         _simple_plan(wiki)
         pending = _write_pending_block(wiki, self._oversize_block("Some Other Page"))
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True
         assert "Some Other Page" in pending.read_text(encoding="utf-8")
@@ -1322,7 +1332,7 @@ class TestOversizeNoticeArchivedOnApply:
         )
         pending = _write_pending_block(wiki, block)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True
         after_pending = pending.read_text(encoding="utf-8")
@@ -1336,7 +1346,7 @@ class TestOversizeNoticeArchivedOnApply:
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True
         assert not (wiki / "_pending_questions_archive.md").exists()
@@ -1394,7 +1404,7 @@ class TestOversizeNoticeArchivedOnApply:
 
         monkeypatch.setattr(tiers_module, "archive_pending_blocks", _raise)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is True
         assert any(
@@ -1477,7 +1487,7 @@ class TestConcurrentChange:
         _simple_plan(wiki)
         state = self._race(monkeypatch, wiki, times=1)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert state["puts"] == 2  # the refused write, then the re-planned one
@@ -1499,7 +1509,7 @@ class TestConcurrentChange:
 
         state = self._race(monkeypatch, wiki, times=1, edit=edit_body)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is False
         assert outcome.reason.startswith("stale")
@@ -1516,7 +1526,7 @@ class TestConcurrentChange:
         _simple_plan(wiki)
         state = self._race(monkeypatch, wiki, times=10_000)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok is False
         assert outcome.reason.startswith(apply_mod.REASON_CONFLICT)
@@ -1536,7 +1546,7 @@ class TestPagesAreReadWithUniversalNewlines:
         page.write_bytes(page.read_bytes().replace(b"\n", b"\r\n"))
         _simple_plan(wiki)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -1568,7 +1578,7 @@ class TestScreenedWriteUsesStoredVersion:
         _simple_plan(wiki)
         self._screen_sub_pages(monkeypatch)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert outcome.ok, outcome.issues
         sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
@@ -1602,6 +1612,6 @@ class TestScreenedWriteUsesStoredVersion:
 
         monkeypatch.setattr(apply_mod, "_archive_oversize_notices_for_applied_plan", corrupting)
 
-        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=None)
 
         assert any(i.code == "post-write-byte-mismatch" for i in outcome.post_write_issues)
