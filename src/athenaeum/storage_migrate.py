@@ -100,9 +100,9 @@ from athenaeum.storage import (
     dir_view,
     erase_file,
     read_file,
+    record_destination,
     redact_file,
     require_writable_paths,
-    surface_root_for_class,
 )
 
 
@@ -684,9 +684,7 @@ def plan_pii_migration(
     name_field_pii = bool(name_pii_values)
 
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    excluded_root = surface_root_for_class(
-        PII_ENTITY_CLASS, config, storage.legacy_path(res, "knowledge_root")
-    )
+    excluded_root = record_destination(res.store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / page_path.name
     target_uid = str(meta.get("uid") or "")
     raw_target_name = meta.get("name")
@@ -758,7 +756,7 @@ def plan_pii_migration(
     new_record = _build_excluded_record(meta, record_emails, record_phones)
     # Only attempt a merge when 'pii' is actually mapped to a distinct
     # excluded surface. When it is NOT (is_pii_class_excluded is False),
-    # surface_root_for_class falls back to the default wiki surface — so
+    # the store's record destination falls back to the default wiki surface — so
     # excluded_page_path can equal page_path itself, and treating the ORIGIN
     # page's own frontmatter as if it were a prior excluded record would
     # manufacture a bogus conflict on every dry-run preview. --apply is
@@ -981,9 +979,7 @@ def plan_name_email_rename(
     rewritten_page_text = render_frontmatter(new_meta) + "\n" + body
 
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    excluded_root = surface_root_for_class(
-        PII_ENTITY_CLASS, config, storage.legacy_path(res, "knowledge_root")
-    )
+    excluded_root = record_destination(res.store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / new_filename
     excluded_page_text = _render_excluded_record(
         {"uid": meta.get("uid"), "name": display_name}, [email], []
