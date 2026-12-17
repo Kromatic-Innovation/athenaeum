@@ -2,7 +2,7 @@
 
 # Privacy seam inventory: every function outside the storage package that detects, redacts, scrubs or routes a private value
 
-**Status:** INVENTORY ONLY (Plan step 1 of athenaeum#3526). No source behaviour changes with this document. Read at develop `564f47ef`.
+**Status:** Plan step 1 of athenaeum#3526 wrote this inventory (read at develop `564f47ef`); steps 2 to 4 have since replaced the rows marked Done below, and `tests/test_no_caller_side_routing.py` is the gate that keeps them replaced. The scrubber rows moved out of 0.36.0.
 
 The storage epic's privacy decision (athenaeum#3221) puts classification and
 routing of private values in the storage write seam (`src/athenaeum/storage/`).
@@ -82,15 +82,15 @@ behaviour change. Read for each:
 
 | Symbol | Lane | Runs from | Today | Replacement |
 |---|---|---|---|---|
-| `src/athenaeum/pending_merges_pii.py:scrub_pending_merges` | wb04-pending-merges | CLI only: `athenaeum decisions scrub-pii` and `storage migrate-pii` | Redacts contact values from `_pending_merges.md`, because a proposal's `draft_merged_body` is a verbatim, unscreened copy of page text. | Merge-proposal writes go through the facade and are screened. The function stays as a backfill command for proposals written before the switch. Step 5. |
-| `src/athenaeum/pending_merges_pii.py:_scrub_one_block` | wb04-pending-merges | Inside the above | Per-proposal redaction. | Same as above. Step 5. |
-| `src/athenaeum/pending_merges_pii.py:_detect_values` | wb04-pending-merges | Inside the above | Detector pass (`find_inline_emails` / `find_inline_phones`) for the standalone sweep. | Kept for the backfill. Step 5. |
-| `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_single` and `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_bulk` | wb21-storage-ops | CLI `storage migrate-pii` | Run the migration, then `_scrub_merge_sidecar`. | Stay as backfill commands. Step 5. |
-| `src/athenaeum/_cmd_storage.py:_scrub_merge_sidecar` | wb21-storage-ops | CLI only: inside `storage migrate-pii` | Calls `scrub_pending_merges` with the values that run just migrated. | Removed from the migrate run once proposals are screened at write; the standalone backfill covers old proposals. Step 5. |
-| `src/athenaeum/_cmd_merges.py:_cmd_scrub_pii` | wb04-pending-merges | CLI `athenaeum decisions scrub-pii` | Command entry for the sweep. | Stays, documented as a backfill. Step 5. |
-| `src/athenaeum/storage_migrate.py:plan_pii_migration` | wb21-storage-ops | CLI only: `storage migrate-pii` | Detects contact values on a live page, moves them to the excluded surface and redacts the page with the legacy marker. | Already a one-time migration. Its record write moves onto the declared field routes (step 4); it stays a backfill command. Steps 4 and 5. |
-| `src/athenaeum/pii_attribution.py:scrub_compiled_contact_tokens` | wb03-pii-attribution | **Normal compile run** (every tier-3 create and merge, sync and batch) | Removes every email/phone token from a compiled body *before* it reaches disk. Not fully enforced (the default): parks every token as a shadow suspect on the contacts surface (`park_suspect`). Fully enforced: files a passing token on the subject's record with `pii.record_contact_value`, and parks the rest. | Not an after-the-fact scrubber: it is a pre-write redactor plus a contact-field writer. Removing it from the run is a behaviour change unless the seam's page screening removes the same tokens. Step 5 must first show the seam's screen of a compiled page drops the same tokens; the attribution parking stays as a classifier input. See section 9. |
-| `src/athenaeum/tiers.py:_scrub_prose_compile_body` | wb01-tiers | **Normal compile run** (`src/athenaeum/tiers.py:tier3_entity_from_response`, `src/athenaeum/tiers.py:parse_merge_ops_response`, `src/athenaeum/tiers.py:tier3_merge_full`) | Thin wrapper over the above; passes the body through when no attribution context is supplied. | Goes with the above. Step 5. |
+| `src/athenaeum/pending_merges_pii.py:scrub_pending_merges` | wb04-pending-merges | CLI only: `athenaeum decisions scrub-pii` and `storage migrate-pii` | Redacts contact values from `_pending_merges.md`, because a proposal's `draft_merged_body` is a verbatim, unscreened copy of page text. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/pending_merges_pii.py:_scrub_one_block` | wb04-pending-merges | Inside the above | Per-proposal redaction. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/pending_merges_pii.py:_detect_values` | wb04-pending-merges | Inside the above | Detector pass (`find_inline_emails` / `find_inline_phones`) for the standalone sweep. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_single` and `src/athenaeum/_cmd_storage.py:_cmd_storage_migrate_pii_bulk` | wb21-storage-ops | CLI `storage migrate-pii` | Run the migration, then `_scrub_merge_sidecar`. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/_cmd_storage.py:_scrub_merge_sidecar` | wb21-storage-ops | CLI only: inside `storage migrate-pii` | Calls `scrub_pending_merges` with the values that run just migrated. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/_cmd_merges.py:_cmd_scrub_pii` | wb04-pending-merges | CLI `athenaeum decisions scrub-pii` | Command entry for the sweep. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/storage_migrate.py:plan_pii_migration` | wb21-storage-ops | CLI only: `storage migrate-pii` | Detects contact values on a live page, moves them to the excluded surface and redacts the page with the legacy marker. | Done for the record write (athenaeum#4023: the place comes from `record_destination`); it stays a backfill command. The scrubber step is moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/pii_attribution.py:scrub_compiled_contact_tokens` | wb03-pii-attribution | **Normal compile run** (every tier-3 create and merge, sync and batch) | Removes every email/phone token from a compiled body *before* it reaches disk. Not fully enforced (the default): parks every token as a shadow suspect on the contacts surface (`park_suspect`). Fully enforced: files a passing token on the subject's record with `pii.record_contact_value`, and parks the rest. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
+| `src/athenaeum/tiers.py:_scrub_prose_compile_body` | wb01-tiers | **Normal compile run** (`src/athenaeum/tiers.py:tier3_entity_from_response`, `src/athenaeum/tiers.py:parse_merge_ops_response`, `src/athenaeum/tiers.py:tier3_merge_full`) | Thin wrapper over the above; passes the body through when no attribution context is supplied. | Moved to the post-0.36.0 classification epic (athenaeum#3997). |
 
 ## 4. Group C: caller-side routing
 
@@ -139,8 +139,8 @@ rebuilds `src/athenaeum/_cmd_index.py:_rebuild_off_corpus_index_if_live` and
 
 These resolve `contacts_surface_root` or `excluded_surface_root` and hand the
 path to a reader or to one of the writers in section 5a. They write nothing
-themselves; in step 4 the ones that feed a writer pass the facade instead of a
-path: `src/athenaeum/_cmd_attribution.py:_resolve_roots`,
+themselves. Done (athenaeum#4018 to athenaeum#4024): the ones that fed a writer now take the
+store's destination, and the reads ask the store through `records_root_for_read`: `src/athenaeum/_cmd_attribution.py:_resolve_roots`,
 `src/athenaeum/_cmd_decisions.py:_cmd_scan_retractions`,
 `src/athenaeum/_cmd_pii_restore.py:cmd_pii_restore`,
 `src/athenaeum/_cmd_repair.py:_cmd_repair_bounce_fold`,
@@ -169,46 +169,46 @@ disk.
 
 | Symbol | Lane | Today | Replacement |
 |---|---|---|---|
-| `src/athenaeum/pii.py:contacts_surface_root` | wb02-pii | The path callers write contact records under. More than fifteen callers resolve it themselves. | Resolved only by the declared route. Step 4. |
-| `src/athenaeum/pii.py:excluded_surface_root` | wb02-pii | Root of the excluded surface for a class. | As above. Step 4. |
-| `src/athenaeum/pii.py:record_contact_value` | wb02-pii | Writes an identifier onto a uid's contact record, minting it if needed. | A field write through the facade on the declared route. Step 4. |
-| `src/athenaeum/pii.py:record_observed_contact_value` | wb02-pii | Records an observed contact value. | As above. Step 4. |
-| `src/athenaeum/pii.py:place_contact_value` | wb02-pii | Places a value on a record by classification. | As above. Step 4. |
-| `src/athenaeum/pii.py:write_record_section` | wb02-pii | Writes a payload to a record section on each target. | As above. Step 4. |
-| `src/athenaeum/pii.py:delete_record_section` | wb02-pii | Deletes a record section. | As above. Step 4. |
-| `src/athenaeum/pii.py:write_surface_record` | wb02-pii | Writes a whole record file. | As above. Step 4. |
-| `src/athenaeum/pii.py:retire_contact_record` | wb02-pii | Moves a record to the retired area. | As above. Step 4. |
-| `src/athenaeum/pii.py:mark_bounced` | wb02-pii | Writes a bounce mark on a record. | As above. Step 4. |
-| `src/athenaeum/pii.py:fold_orphaned_bounce_marks` | wb02-pii | Re-files orphaned bounce marks through `mark_bounced`. | As above. Step 4. |
-| `src/athenaeum/pii.py:append_observation` | wb02-pii | Appends to the observation ledger under the contacts surface. | As above. Step 4. |
-| `src/athenaeum/pii_attribution.py:park_suspect` | wb03-pii-attribution | Writes the raw value to `<contacts_root>/_attribution/suspects/`, a path it chooses. | As above. Step 4. |
-| `src/athenaeum/pii_attribution.py:_escalate_suspect_inner` | wb03-pii-attribution | Places an escalated value with `place_contact_value`. | As above. Step 4. |
-| `src/athenaeum/pii_attribution.py:record_attribution_audit_review` | wb03-pii-attribution | Places a reviewed value with `place_contact_value`. | As above. Step 4. |
-| `src/athenaeum/_cmd_attribution.py:_cmd_place` | wb27-cli-ledgers | CLI that places a value with `place_contact_value`. | As above. Step 4. |
-| `src/athenaeum/retire_targets.py:_apply_contacts` | wb09-retire-erasure | Retires and erases the contact records of the retire targets, resolving the erasure key source itself. | Erasure through the facade on the routed location. Step 4. |
-| `src/athenaeum/contact_index_cache.py:erase_contact_record` | wb17-recall-surfaces | Erases a contact record and its index entry. | Erasure through the facade on the routed location. Step 4. |
-| `src/athenaeum/librarian.py:_record_correspondent_contact` | wl1-wl3-librarian | Records a correspondent's address on a page the compile created. | As above. Step 4. |
-| `src/athenaeum/librarian.py:tier0_bounce_mark` | wl1-wl3-librarian | Writes bounce marks during tier 0. | As above. Step 4. |
-| `src/athenaeum/corrections.py:store_pending_value` | wb08-corrections | Stores a withheld correction value on the record. | As above. Step 4. |
-| `src/athenaeum/corrections.py:store_withheld_corrections` | wb08-corrections | Keeps allowlist-withheld values in a vault. | As above. Step 4. |
-| `src/athenaeum/corrections.py:pending_vault_targets` | wb08-corrections | Chooses the vault targets for a correction. | The declared route. Step 4. |
-| `src/athenaeum/corrections.py:_write_surface_record` | wb08-corrections | Local writer of a surface record. | As above. Step 4. |
-| `src/athenaeum/corrections.py:discard_pending_value` and `src/athenaeum/corrections.py:drop_pending_value` | wb08-corrections | Delete a pending value's record section. | As above. Step 4. |
-| `src/athenaeum/contact_record_fold.py:fold_contact_record` | wb11-fold-repair | Folds a duplicate record and retires the loser. | As above. Step 4. |
-| `src/athenaeum/contact_record_fold.py:fold_duplicate_record` and `src/athenaeum/contact_record_fold.py:settle_removed_uid_records` | wb11-fold-repair | Retire records through `retire_contact_record`. | As above. Step 4. |
-| `src/athenaeum/contact_record_repair.py:apply_contact_record_repair` | wb11-fold-repair | Repairs records in place. | As above. Step 4. |
-| `src/athenaeum/storage_migrate.py:plan_pii_migration` | wb21-storage-ops | Also listed in section 3: writes the excluded record. | As above. Step 4. |
+| `src/athenaeum/pii.py:contacts_surface_root` | wb02-pii | The path callers write contact records under. More than fifteen callers resolve it themselves. | Done (athenaeum#4018, athenaeum#4019, athenaeum#4020, athenaeum#4021, athenaeum#4022, athenaeum#4023): it stays as the read wrapper. No writer resolves it: the callers left are reads, each named in the allowlist of `tests/test_no_caller_side_routing.py`. |
+| `src/athenaeum/pii.py:excluded_surface_root` | wb02-pii | Root of the excluded surface for a class. | Done, as above: the read wrapper over the store's answer. No writer resolves it: the callers left are reads, each named in the allowlist of `tests/test_no_caller_side_routing.py`. |
+| `src/athenaeum/pii.py:record_contact_value` | wb02-pii | Writes an identifier onto a uid's contact record, minting it if needed. | Done (athenaeum#4020): takes a `Destination` the store issued (or a `Path` from an explicit override); the callers no longer resolve the place. |
+| `src/athenaeum/pii.py:record_observed_contact_value` | wb02-pii | Records an observed contact value. | Done (athenaeum#4018, athenaeum#4020): as above. |
+| `src/athenaeum/pii.py:place_contact_value` | wb02-pii | Places a value on a record by classification. | Done (athenaeum#4020): the callers hand it the `pii` class destination the store issued; it picks the field and uid inside. |
+| `src/athenaeum/pii.py:write_record_section` | wb02-pii | Writes a payload to a record section on each target. | Done (athenaeum#4022: one destination, no copy loop; athenaeum#3526 gate lane: the location is opened through `location_destination`, which issues the `Destination`). |
+| `src/athenaeum/pii.py:delete_record_section` | wb02-pii | Deletes a record section. | Done, as above (athenaeum#4022, athenaeum#3526 gate lane). |
+| `src/athenaeum/pii.py:write_surface_record` | wb02-pii | Writes a whole record file. | It takes the record's file path and chooses nothing; the writers that build that path take its root from a `Destination` the store issued (athenaeum#4018 to athenaeum#4022). |
+| `src/athenaeum/pii.py:retire_contact_record` | wb02-pii | Moves a record to the retired area. | Done (athenaeum#4019, athenaeum#4021): takes a `Destination | Path`; the fold and retire callers hand it the store's destination. |
+| `src/athenaeum/pii.py:mark_bounced` | wb02-pii | Writes a bounce mark on a record. | Done (athenaeum#4018): the bounce mark's destination comes from `record_destination`. |
+| `src/athenaeum/pii.py:fold_orphaned_bounce_marks` | wb02-pii | Re-files orphaned bounce marks through `mark_bounced`. | Done (athenaeum#4021): the repair command's default root comes from the store. |
+| `src/athenaeum/pii.py:append_observation` | wb02-pii | Appends to the observation ledger under the contacts surface. | Done: takes a `Destination | Path` and has no caller outside `pii.py`; nothing resolves its place. |
+| `src/athenaeum/pii_attribution.py:park_suspect` | wb03-pii-attribution | Writes the raw value to `<contacts_root>/_attribution/suspects/`, a path it chooses. | Done (athenaeum#4020): the default follows the attribution context, which holds the destination the store issued; `where=` accepts a `Destination | Path`. |
+| `src/athenaeum/pii_attribution.py:_escalate_suspect_inner` | wb03-pii-attribution | Places an escalated value with `place_contact_value`. | Done (athenaeum#4020). |
+| `src/athenaeum/pii_attribution.py:record_attribution_audit_review` | wb03-pii-attribution | Places a reviewed value with `place_contact_value`. | Done (athenaeum#4020). |
+| `src/athenaeum/_cmd_attribution.py:_cmd_place` | wb27-cli-ledgers | CLI that places a value with `place_contact_value`. | Done (athenaeum#4020): `--contacts-root` stays as an explicit override. |
+| `src/athenaeum/retire_targets.py:_apply_contacts` | wb09-retire-erasure | Retires and erases the contact records of the retire targets, resolving the erasure key source itself. | Done (athenaeum#4019): the cache invalidation root comes from `record_destination`; a refused placement retires nothing. |
+| `src/athenaeum/contact_index_cache.py:erase_contact_record` | wb17-recall-surfaces | Erases a contact record and its index entry. | Done (athenaeum#4019): accepts the destination the store issued. It has no production caller; only tests call it. |
+| `src/athenaeum/librarian.py:_record_correspondent_contact` | wl1-wl3-librarian | Records a correspondent's address on a page the compile created. | Done (athenaeum#4018): `field_destination` for the address, the `pii` class destination when no rule places it; the copy-to-every-destination mirror is gone. |
+| `src/athenaeum/librarian.py:tier0_bounce_mark` | wl1-wl3-librarian | Writes bounce marks during tier 0. | Done (athenaeum#4018): `record_destination` for the `pii` class. |
+| `src/athenaeum/corrections.py:store_pending_value` | wb08-corrections | Stores a withheld correction value on the record. | Done (athenaeum#4022): one routed destination; the vault is opened through `location_destination` (athenaeum#3526 gate lane). |
+| `src/athenaeum/corrections.py:store_withheld_corrections` | wb08-corrections | Keeps allowlist-withheld values in a vault. | Done, as above. |
+| `src/athenaeum/corrections.py:pending_vault_targets` | wb08-corrections | Chooses the vault targets for a correction. | Done (athenaeum#4022): refuses a placement that names several locations. |
+| `src/athenaeum/corrections.py:_write_surface_record` | wb08-corrections | Local writer of a surface record. | Done (athenaeum#4022): the surface root comes from `field_destination`. |
+| `src/athenaeum/corrections.py:discard_pending_value` and `src/athenaeum/corrections.py:drop_pending_value` | wb08-corrections | Delete a pending value's record section. | Done for `discard_pending_value` (athenaeum#4022). OPEN for `drop_pending_value`: it still removes a stale entry from every location a rule names (one removal each), because the rules may have moved since the block was written. The gate lists that loop by name in `OPEN_WRITE_LOOPS`, not as a read; it needs a ruling (athenaeum#3526). |
+| `src/athenaeum/contact_record_fold.py:fold_contact_record` | wb11-fold-repair | Folds a duplicate record and retires the loser. | Done (athenaeum#4021): `resolve_contacts_destination` returns the store's destination. |
+| `src/athenaeum/contact_record_fold.py:fold_duplicate_record` and `src/athenaeum/contact_record_fold.py:settle_removed_uid_records` | wb11-fold-repair | Retire records through `retire_contact_record`. | Done (athenaeum#4021). |
+| `src/athenaeum/contact_record_repair.py:apply_contact_record_repair` | wb11-fold-repair | Repairs records in place. | Done (athenaeum#4021). |
+| `src/athenaeum/storage_migrate.py:plan_pii_migration` | wb21-storage-ops | Also listed in section 3: writes the excluded record. | Done (athenaeum#4023): the excluded record's place comes from `record_destination`; the record is still written with `redact_file` at the planned path. |
 
 ### 5b. Read join
 
 | Symbol | Lane | Today | Replacement |
 |---|---|---|---|
-| `src/athenaeum/pii.py:assemble_excluded_read` | wb02-pii | Joins a page with its contact record on a sensitive read. | The facade's vault join. Step 4. |
-| `src/athenaeum/pii.py:read_entity` | wb02-pii | Sensitive entity read over the contacts surface. | As above. Step 4. |
-| `src/athenaeum/pii.py:read_entities` | wb02-pii | Batch form. | As above. Step 4. |
-| `src/athenaeum/pii.py:read_identifier_facts` | wb02-pii | Reads identifier facts from records. | As above. Step 4. |
-| `src/athenaeum/pii.py:resolve_excluded_fields` | wb02-pii | Which record fields are data, per surface class. | Field list of the declared route. Step 4. |
-| `src/athenaeum/pii.py:vault_page_path` | wb02-pii | Path of a vault page. | The facade's vault resolution. Step 4. |
+| `src/athenaeum/pii.py:assemble_excluded_read` | wb02-pii | Joins a page with its contact record on a sensitive read. | Not a location chooser (the gate finds no root-choosing call in it); athenaeum#4024 moved its callers' record lookups onto the store's read seam. |
+| `src/athenaeum/pii.py:read_entity` | wb02-pii | Sensitive entity read over the contacts surface. | Done (athenaeum#4024): records are located through `records_root_for_read`. |
+| `src/athenaeum/pii.py:read_entities` | wb02-pii | Batch form. | Done (athenaeum#4024), as above. |
+| `src/athenaeum/pii.py:read_identifier_facts` | wb02-pii | Reads identifier facts from records. | Done (athenaeum#4024), as above. |
+| `src/athenaeum/pii.py:resolve_excluded_fields` | wb02-pii | Which record fields are data, per surface class. | Unchanged: it reads the declared field list and resolves no location. |
+| `src/athenaeum/pii.py:vault_page_path` | wb02-pii | Path of a vault page. | Done for the delivery edges (athenaeum#4024: `mcp_server` no longer calls it). It stays public for the whole-page reads of `pii`. |
 
 ## 6. Detectors: classifier inputs to the seam (stay)
 
@@ -360,10 +360,12 @@ is by dependency.
    `retire_targets._apply_contacts`, `storage_migrate.py` record write. Lanes
    wb02, wb08, wl1-wl3, wb11, wb03, wb27, wb17, wb09, wb21. Probably needs
    a further split by caller family (more than fifteen `contacts_surface_root`
-   callers). After 3.
+   callers). After 3. **Done** (athenaeum#4018, athenaeum#4019, athenaeum#4020,
+   athenaeum#4021, athenaeum#4022, athenaeum#4023), gated by `tests/test_no_caller_side_routing.py`.
+   One loop stays open: `corrections.py:drop_pending_value` (section 5a).
 5. **Privacy seam (4b/5): contact-field read join through the facade.** Scope:
-   `pii.py` read functions, `mcp_server.py` sensitive reads. After 4.
-6. **Privacy seam (5/5): scrubbers to backfills.** Last. Two sub-steps, in order:
+   `pii.py` read functions, `mcp_server.py` sensitive reads. After 4. **Done** (athenaeum#4024).
+6. **Privacy seam (5/5): scrubbers to backfills.** Moved to the post-0.36.0 classification epic (athenaeum#3997). Not part of 0.36.0 (operator ruling, 2026-12-15). The two sub-steps below stay as the plan for that epic, in order:
    - **6a, prove then extend (first).** Per the finding 3 ruling, write the test
      that a compiled page carrying an email and a phone number, put through the
      store, comes out without them. It fails today: the storage package has no
