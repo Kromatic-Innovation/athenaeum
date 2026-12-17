@@ -470,14 +470,16 @@ def test_retiring_contact_records_passes_the_configured_key_source_to_the_invali
     record.parent.mkdir(parents=True)
     record.write_text("x", encoding="utf-8")
     named = tmp_path / "secrets" / "erasure.key"
-    config = {"erasure": {"key_source": {"path": str(named)}}}
+    config = {
+        "erasure": {"key_source": {"path": str(named)}},
+        "storage": {"mapping": {"pii": "excluded"}},
+    }
 
     class Committed:
         committed = True
         errors: list[str] = []
 
     monkeypatch.setattr(rt, "archive_via_two_commit_git_rm", lambda *a, **k: Committed())
-    monkeypatch.setattr(rt, "resolve_contacts_root", lambda root, cfg: kr / "excluded")
     seen: list[Any] = []
     monkeypatch.setattr(rt, "invalidate_with_key_source", lambda cr, cd, p, ks: seen.append(ks))
     report = rt.RetireRunReport()

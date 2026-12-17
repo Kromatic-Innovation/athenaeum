@@ -36,7 +36,6 @@ relevance_policy_edit::_read_jsonl:1
 resolutions::_build_sibling_index:1
 resolutions::_build_sibling_index:2
 retire_targets::_apply_off_corpus:1
-retire_targets::_secondary_refusals:1
 rules::_unlink_quietly:1
 rules::preserve_raw_file:1
 rules::preserved_log_source_pointer:1
