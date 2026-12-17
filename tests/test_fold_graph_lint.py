@@ -9,6 +9,7 @@ exactly one live canonical per connected fold set. See
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.fold_graph_lint import (
     VIOLATION_AMBIGUOUS_LIVE_CANONICAL,
@@ -18,6 +19,15 @@ from athenaeum.fold_graph_lint import (
     scan_fold_graph,
 )
 from athenaeum.models import render_frontmatter, slugify, stamp_tombstone
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_live(path: Path, *, name: str, body: str = "body\n") -> None:
@@ -35,7 +45,7 @@ class TestCleanCorpus:
         wiki.mkdir()
         _write_live(wiki / "a.md", name="A")
         _write_live(wiki / "b.md", name="B")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert report.ok
         assert report.pages_scanned == 2
         assert report.tombstones == 0
@@ -45,7 +55,7 @@ class TestCleanCorpus:
         wiki.mkdir()
         _write_live(wiki / "canonical.md", name="Canonical")
         _write_tombstone(wiki / "source.md", name="Source", folded_into="canonical")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert report.ok
         assert report.tombstones == 1
 
@@ -57,7 +67,7 @@ class TestCleanCorpus:
         _write_live(wiki / "canonical.md", name="Canonical")
         _write_tombstone(wiki / "intermediate.md", name="Intermediate", folded_into="canonical")
         _write_tombstone(wiki / "source.md", name="Source", folded_into="intermediate")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert report.ok
 
     def test_underscore_prefixed_sidecars_are_skipped(self, tmp_path: Path) -> None:
@@ -65,7 +75,7 @@ class TestCleanCorpus:
         wiki.mkdir()
         _write_live(wiki / "canonical.md", name="Canonical")
         (wiki / "_pending_questions.md").write_text("not a page\n", encoding="utf-8")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert report.ok
         assert report.pages_scanned == 1
 
@@ -75,7 +85,7 @@ class TestAcyclicInvariant:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_tombstone(wiki / "a.md", name="A", folded_into="a")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert not report.ok
         kinds = {v.kind for v in report.violations}
         assert VIOLATION_CYCLE in kinds
@@ -85,7 +95,7 @@ class TestAcyclicInvariant:
         wiki.mkdir()
         _write_tombstone(wiki / "a.md", name="A", folded_into="b")
         _write_tombstone(wiki / "b.md", name="B", folded_into="a")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert not report.ok
         cycle_violations = [v for v in report.violations if v.kind == VIOLATION_CYCLE]
         assert len(cycle_violations) == 1
@@ -97,7 +107,7 @@ class TestAcyclicInvariant:
         _write_tombstone(wiki / "a.md", name="A", folded_into="b")
         _write_tombstone(wiki / "b.md", name="B", folded_into="c")
         _write_tombstone(wiki / "c.md", name="C", folded_into="a")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         cycle_violations = [v for v in report.violations if v.kind == VIOLATION_CYCLE]
         assert len(cycle_violations) == 1
         assert set(cycle_violations[0].members) == {"a", "b", "c"}
@@ -108,7 +118,7 @@ class TestExactlyOneLiveCanonicalInvariant:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_tombstone(wiki / "a.md", name="A", folded_into="ghost")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert not report.ok
         missing = [v for v in report.violations if v.kind == VIOLATION_MISSING_LIVE_CANONICAL]
         assert len(missing) == 1
@@ -121,7 +131,7 @@ class TestExactlyOneLiveCanonicalInvariant:
         # not exist either) -- the whole chain has no live page anywhere.
         _write_tombstone(wiki / "a.md", name="A", folded_into="b")
         _write_tombstone(wiki / "b.md", name="B", folded_into="c")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         missing = [v for v in report.violations if v.kind == VIOLATION_MISSING_LIVE_CANONICAL]
         assert len(missing) == 1
         assert set(missing[0].members) == {"a", "b", "c"}
@@ -138,7 +148,7 @@ class TestExactlyOneLiveCanonicalInvariant:
         _write_live(wiki / "canonical.md", name="Canonical")
         _write_tombstone(wiki / "source-a.md", name="Source A", folded_into="canonical")
         _write_tombstone(wiki / "source-b.md", name="Source B", folded_into="canonical")
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
         assert report.ok
 
     def test_ambiguous_two_live_members_in_one_component(self, tmp_path: Path) -> None:
@@ -191,7 +201,7 @@ class TestExactlyOneLiveCanonicalInvariant:
         tombstone = wiki / "old-checklist.md"
         _write_tombstone(tombstone, name="Old Checklist", folded_into=stem)
 
-        report = scan_fold_graph(wiki)
+        report = scan_fold_graph(_wiki_store(wiki))
 
         assert report.ok, report.violations
 class TestReadOnly:
@@ -203,7 +213,7 @@ class TestReadOnly:
         _write_live(canonical_path, name="Canonical")
         _write_tombstone(source_path, name="Source", folded_into="ghost")
         before = {p: p.read_bytes() for p in wiki.glob("*.md")}
-        scan_fold_graph(wiki)
+        scan_fold_graph(_wiki_store(wiki))
         after = {p: p.read_bytes() for p in wiki.glob("*.md")}
         assert before == after
         assert set(wiki.iterdir()) == {canonical_path, source_path}

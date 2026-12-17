@@ -56,6 +56,15 @@ from tests.conftest import init_git_repo
 from tests.test_librarian_run_phases import _make_ctx
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _fail_page_reads(monkeypatch: pytest.MonkeyPatch, should_fail: Any) -> None:
     """Make a read of a page raise ``OSError`` when ``should_fail(path)`` is true.
 
@@ -139,7 +148,7 @@ class TestScanNameCollisions:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company")
-        collisions = scan_name_collisions(wiki)
+        collisions = scan_name_collisions(_wiki_store(wiki))
         assert len(collisions) == 1
         assert collisions[0].name == "Acme"
         assert collisions[0].type == "company"
@@ -150,10 +159,10 @@ class TestScanNameCollisions:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company")
-        assert len(scan_name_collisions(wiki)) == 1
+        assert len(scan_name_collisions(_wiki_store(wiki))) == 1
         dup = wiki / "acme-dup.md"
         dup.write_text(dup.read_text().replace("uid: u2", "uid: u2\nstatus: retired"))
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_case_insensitive_grouping(self, tmp_path: Path) -> None:
         # athenaeum#2123: filenames differ by more than case (the scanner
@@ -163,26 +172,26 @@ class TestScanNameCollisions:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
         _write_page(wiki, "acme-alt.md", uid="u2", name="ACME", type_="company")
-        collisions = scan_name_collisions(wiki)
+        collisions = scan_name_collisions(_wiki_store(wiki))
         assert len(collisions) == 1
 
     def test_same_name_different_type_is_not_a_collision(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "tristankromer-p.md", uid="u1", name="tristankromer", type_="project")
         _write_page(wiki, "tristankromer-h.md", uid="u2", name="tristankromer", type_="person")
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_single_page_is_not_a_collision(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_underscore_prefixed_sidecars_are_skipped(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
         (wiki / "_pending_merges.md").write_text("# Pending Merges\n", encoding="utf-8")
         (wiki / "_pending_questions.md").write_text("# Pending Questions\n", encoding="utf-8")
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_unparseable_or_frontmatter_less_file_is_skipped_not_raised(
         self, tmp_path: Path
@@ -193,20 +202,20 @@ class TestScanNameCollisions:
         (wiki / "acme.md").write_text(
             "---\nname: Acme\n---\n", encoding="utf-8"
         )  # only one -- no collision, but must not raise on the sibling
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_page_with_no_name_key_is_skipped(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "no-name.md").write_text("---\ntype: company\n---\nbody\n", encoding="utf-8")
         (wiki / "acme.md").write_text("---\nname: Acme\n---\nbody\n", encoding="utf-8")
-        assert scan_name_collisions(wiki) == []
+        assert scan_name_collisions(_wiki_store(wiki)) == []
 
     def test_untyped_pages_group_under_none(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme")
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme")
-        collisions = scan_name_collisions(wiki)
+        collisions = scan_name_collisions(_wiki_store(wiki))
         assert len(collisions) == 1
         assert collisions[0].type is None
 
@@ -216,7 +225,7 @@ class TestScanNameCollisions:
         _write_page(wiki, "zeta-1.md", uid="u2", name="Zeta", type_="concept")
         _write_page(wiki, "alpha-2.md", uid="u3", name="Alpha", type_="concept")
         _write_page(wiki, "alpha-1.md", uid="u4", name="Alpha", type_="concept")
-        collisions = scan_name_collisions(wiki)
+        collisions = scan_name_collisions(_wiki_store(wiki))
         assert [c.name for c in collisions] == ["Alpha", "Zeta"]
         assert [str(p.path) for p in collisions[0].pages] == sorted(
             str(p.path) for p in collisions[0].pages
@@ -249,7 +258,7 @@ class TestCanonicalPageAndClassify:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company", body="Real content.")
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company", body="")
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert classify_collision(collision) == "unambiguous"
 
     def test_unambiguous_when_other_body_is_substring_of_canonical(
@@ -264,7 +273,7 @@ class TestCanonicalPageAndClassify:
             wiki, "acme-dup.md", uid="u2", name="Acme", type_="company",
             body="Acme is a widget company",
         )
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert classify_collision(collision) == "unambiguous"
 
     def test_ambiguous_when_two_pages_have_distinct_content(self, tmp_path: Path) -> None:
@@ -273,14 +282,14 @@ class TestCanonicalPageAndClassify:
         _write_page(
             wiki, "acme-dup.md", uid="u2", name="Acme", type_="company", body="Content B."
         )
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert classify_collision(collision) == "ambiguous"
 
     def test_ambiguous_when_type_is_none(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", body="")
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", body="")
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert collision.type is None
         assert classify_collision(collision) == "ambiguous"
 
@@ -294,7 +303,7 @@ class TestCanonicalPageAndClassify:
             "---\nuid: u2\nname: Acme\ntype: company\naccess: confidential\n---\n\n",
             encoding="utf-8",
         )
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert classify_collision(collision) == "ambiguous"
 
     def test_ignored_identity_keys_do_not_trigger_ambiguous(self, tmp_path: Path) -> None:
@@ -311,7 +320,7 @@ class TestCanonicalPageAndClassify:
             "aliases:\n  - AcmeCo\n---\n\n",
             encoding="utf-8",
         )
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         assert classify_collision(collision) == "unambiguous"
 
 
@@ -355,7 +364,7 @@ class TestFrontmatterReadFailureIsFailSafe:
 
         _fail_page_reads(monkeypatch, _fail_after_first)
 
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
 
         assert result["collisions"] == 1
         assert result["ambiguous"] == 1
@@ -391,7 +400,7 @@ class TestFrontmatterReadFailureIsFailSafe:
             body="Acme is a widget company.",
         )
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company", body="")
-        collision = scan_name_collisions(wiki)[0]
+        collision = scan_name_collisions(_wiki_store(wiki))[0]
         canonical = canonical_page(collision)
         assert canonical.path.name == "acme.md"
 
@@ -569,7 +578,7 @@ class TestEntityTemplateAutomergeIsTheRealisticCase:
         )
         init_git_repo(wiki)
 
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
 
         assert result["merged"] == 1
         assert result["ambiguous"] == 0
@@ -607,7 +616,7 @@ class TestFoldTargetSafetyGuard:
         _write_page(wiki, "weird-dup.md", uid="u2", name="Weird", type_="company", body="")
         init_git_repo(wiki)
 
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
 
         assert result["merged"] == 0
         assert result["ambiguous"] == 1
@@ -646,7 +655,7 @@ class TestAutoMergeFailureModesAreLogged:
         with patch(
             "athenaeum.name_collisions._find_open_merge_id", return_value=None
         ), caplog.at_level(logging.WARNING):
-            result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+            result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
 
         assert result["unambiguous"] == 1
         assert result["merged"] == 0
@@ -681,7 +690,7 @@ class TestAutoMergeFailureModesAreLogged:
         monkeypatch.setattr("athenaeum.storage.undo._put_entry", _undo_area_full)
 
         with caplog.at_level(logging.WARNING):
-            result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+            result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
 
         assert result["unambiguous"] == 1
         assert result["merged"] == 0
@@ -801,7 +810,7 @@ class TestResolveNameCollisionsSkipsVanishedPair:
             "athenaeum.name_collisions.scan_name_collisions",
             return_value=[stale_collision],
         ):
-            result = resolve_name_collisions(wiki, auto_merge=False, dry_run=False)
+            result = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=False)
 
         assert result["collisions"] == 1
         assert result["vanished"] == 1
@@ -826,14 +835,14 @@ class TestResolveNameCollisionsIdempotency:
         )
         init_git_repo(wiki)
 
-        first = resolve_name_collisions(wiki, auto_merge=False, dry_run=False)
+        first = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=False)
         assert first["collisions"] == 1
         merges_path = wiki / "_pending_merges.md"
         first_text = merges_path.read_text(encoding="utf-8")
         first_blocks = parse_pending_merges(merges_path)
         assert len(first_blocks) == 1
 
-        second = resolve_name_collisions(wiki, auto_merge=False, dry_run=False)
+        second = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=False)
         assert second["collisions"] == 1
         second_text = merges_path.read_text(encoding="utf-8")
         second_blocks = parse_pending_merges(merges_path)
@@ -868,7 +877,7 @@ class TestResolveNameCollisionsIdempotency:
         _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company", body="")
         init_git_repo(wiki)
 
-        first = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        first = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
         assert first["merged"] == 1
         assert (wiki / "acme-dup.md").exists()  # tombstoned, not deleted
         dup_meta, _ = parse_frontmatter((wiki / "acme-dup.md").read_text(encoding="utf-8"))
@@ -877,7 +886,7 @@ class TestResolveNameCollisionsIdempotency:
         corpus_before = (wiki / "acme.md").read_text(encoding="utf-8")
         merges_before = (wiki / "_pending_merges.md").read_text(encoding="utf-8")
 
-        second = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        second = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
         # Corrected behavior: the tombstoned source is invisible to the
         # scanner, so its (now singleton) group is not a collision at all —
         # not merely reclassified ambiguous.
@@ -921,7 +930,7 @@ class TestResolveNameCollisionsReversibility:
         )
         original_dup_content = dup_path.read_text(encoding="utf-8")
 
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
         assert result["merged"] == 1
         # Issue athenaeum#716: tombstoned in place, never deleted.
         assert dup_path.exists()
@@ -986,7 +995,7 @@ class TestResolveNameCollisionsAmbiguousQueue:
         )
         init_git_repo(wiki)
 
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
         assert result["ambiguous"] == 1
         assert result["merged"] == 0
 
@@ -1036,7 +1045,7 @@ class TestResolveNameCollisionsAliasSurvival:
         )
 
         init_git_repo(wiki)
-        result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=True, dry_run=False)
         assert result["merged"] == 1
         assert dup_path.exists()  # tombstoned, not deleted (issue athenaeum#716)
         dup_meta, _ = parse_frontmatter(dup_path.read_text(encoding="utf-8"))
@@ -1119,7 +1128,7 @@ class TestResolveNameCollisionsAuditOnTouch:
         # still on disk (and both audited) after the call, regardless of
         # classify_collision's unambiguous/ambiguous verdict.
         result = resolve_name_collisions(
-            wiki,
+            _wiki_store(wiki),
             auto_merge=False,
             dry_run=False,
             audit_client=client,
@@ -1158,7 +1167,7 @@ class TestResolveNameCollisionsAuditOnTouch:
         counters = AuditOnTouchCounters()
 
         result = resolve_name_collisions(
-            wiki,
+            _wiki_store(wiki),
             auto_merge=False,
             dry_run=False,
             audit_client=None,
@@ -1186,7 +1195,7 @@ class TestResolveNameCollisionsAuditOnTouch:
         counters = AuditOnTouchCounters()
 
         resolve_name_collisions(
-            wiki,
+            _wiki_store(wiki),
             auto_merge=False,
             dry_run=True,
             audit_client=client,
@@ -1249,7 +1258,7 @@ class TestContentComparatorConfidence:
         wiki = tmp_path / "wiki"
         self._two_distinct_pages(wiki)
 
-        result = resolve_name_collisions(wiki, auto_merge=False, dry_run=False)
+        result = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=False)
 
         assert result["ambiguous"] == 1
         assert result["merged"] == 0
@@ -1275,7 +1284,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=VERDICT_DISTINCT),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["merged"] == 0
@@ -1300,7 +1309,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["ambiguous"] == 1  # classify_collision's own verdict, unchanged
@@ -1334,7 +1343,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_OFF
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_OFF
             )
 
         assert result["merged"] == 0
@@ -1365,7 +1374,7 @@ class TestContentComparatorConfidence:
             "athenaeum.name_collisions.compare_pages",
             return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
         ):
-            result = resolve_name_collisions(wiki, auto_merge=False, dry_run=False)
+            result = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=False)
 
         assert result["merged"] == 0
         pms = parse_pending_merges(wiki / "_pending_merges.md")
@@ -1388,7 +1397,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=VERDICT_UNDERDETERMINED),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["merged"] == 0
@@ -1419,7 +1428,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=None, reason="llm-unavailable"),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["merged"] == 0
@@ -1455,7 +1464,7 @@ class TestContentComparatorConfidence:
             return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
         ):
             result = resolve_name_collisions(
-                wiki,
+                _wiki_store(wiki),
                 auto_merge=True,
                 dry_run=False,
                 config=self._AUTO_APPLY_ON,
@@ -1486,7 +1495,7 @@ class TestContentComparatorConfidence:
             caplog.at_level(logging.WARNING),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["merged"] == 0
@@ -1519,7 +1528,7 @@ class TestContentComparatorConfidence:
             caplog.at_level(logging.WARNING),
         ):
             result = resolve_name_collisions(
-                wiki, auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
+                _wiki_store(wiki), auto_merge=False, dry_run=False, config=self._AUTO_APPLY_ON
             )
 
         assert result["merged"] == 0

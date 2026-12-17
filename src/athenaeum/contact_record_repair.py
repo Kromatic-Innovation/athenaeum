@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from athenaeum import pii, storage
 from athenaeum.contact_record_fold import (
@@ -98,6 +99,9 @@ class _WikiFacts:
     slug_to_uid: dict[str, str] = field(default_factory=dict)
     provenance_folds: list[tuple[str, str]] = field(default_factory=list)  # (stem, slug)
     wiki_root: Path | None = None
+    #: What :func:`resolve_target_page` is handed: the store when the wiki is its
+    #: default one, else *wiki_root* (athenaeum#3919).
+    wiki: Any = None
     reader: ContentReader | None = None
     _slug_cache: dict[str, str | None] = field(default_factory=dict)
 
@@ -115,7 +119,7 @@ class _WikiFacts:
             return self._slug_cache[slug]
         uid: str | None = None
         if self.wiki_root is not None and self.reader is not None and slug:
-            page = resolve_target_page(slug, self.wiki_root)
+            page = resolve_target_page(slug, self.wiki if self.wiki is not None else self.wiki_root)
             if page is not None:
                 parsed = EntityIndex.read_page_record(page, reader=self.reader)
                 if parsed is not None and str(parsed[0].uid or "").strip():
@@ -134,9 +138,14 @@ def _read_wiki_facts(store: storage.StoreArg) -> _WikiFacts:
     rule ``EntityIndex`` uses — never inferred from a filename. A tombstone
     (``status: folded``) is NOT live, though ``EntityIndex`` indexes it.
     """
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    res = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(res, "wiki_root")
     reader = content_reader_for(wiki_root.parent)
-    facts = _WikiFacts(wiki_root=wiki_root, reader=reader)
+    facts = _WikiFacts(
+        wiki_root=wiki_root,
+        wiki=res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else None,
+        reader=reader,
+    )
     if not local.probe(wiki_root).is_dir:
         return facts
     names = sorted(

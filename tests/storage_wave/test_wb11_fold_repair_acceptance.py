@@ -23,6 +23,16 @@ import pytest
 
 from tests.storage_wave.support import assert_lane_clean
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 LANE = "wb11-fold-repair"
 
 
@@ -163,7 +173,7 @@ def test_fold_target_repair_page_replans_on_conflict(
     _tombstone(tomb, "release-checklist")
     attempts = _inject_before_put(monkeypatch, tomb, _append(tomb, "added meanwhile\n"))
 
-    report = repair_dangling_fold_targets(wiki, apply=True)
+    report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
     assert len(attempts) == 2
     assert report.repaired == 1 and not report.errors
@@ -190,7 +200,7 @@ def test_fold_target_repair_ledger_replans_on_conflict(
     ledger.write_text(first + "\n", encoding="utf-8")
     attempts = _inject_before_put(monkeypatch, ledger, _append(ledger, second + "\n"))
 
-    report = repair_dangling_fold_targets(wiki, apply=True)
+    report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
     assert len(attempts) == 2
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
@@ -211,7 +221,7 @@ def test_repair_tag_indent_replans_on_conflict(
     page.write_text("---\nname: P\ntags:\n- a\n- b\n---\nbody\n", encoding="utf-8")
     attempts = _inject_before_put(monkeypatch, page, _append(page, "added meanwhile\n"))
 
-    report = repair_tag_indent(wiki, apply=True)
+    report = repair_tag_indent(_wiki_store(wiki), apply=True)
 
     assert len(attempts) == 2
     assert report.files_changed == 1 and not report.errors
@@ -230,7 +240,7 @@ def test_repair_value_quoting_replans_on_conflict(
     page.write_text("---\nname: P\ntitle: [bad] value\n---\nbody\n", encoding="utf-8")
     attempts = _inject_before_put(monkeypatch, page, _append(page, "added meanwhile\n"))
 
-    report = repair_value_quoting(wiki, apply=True)
+    report = repair_value_quoting(_wiki_store(wiki), apply=True)
 
     assert len(attempts) == 2
     assert report.files_changed == 1 and not report.errors
@@ -249,7 +259,7 @@ def test_legacy_source_migration_replans_on_conflict(
     page.write_text("---\nname: P\nsource: extended-tier-build\n---\nbody\n", encoding="utf-8")
     attempts = _inject_before_put(monkeypatch, page, _append(page, "added meanwhile\n"))
 
-    report = migrate_legacy_source_slugs(wiki, apply=True)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert len(attempts) == 2
     assert report.rewrites_applied == 1 and not report.errors
@@ -394,4 +404,4 @@ def test_refusal_on_a_repair_write_propagates(
     monkeypatch.setattr(wiki_dir._Pages, "put", refuse)
 
     with pytest.raises(AccessDenied):
-        repair_tag_indent(wiki, apply=True)
+        repair_tag_indent(_wiki_store(wiki), apply=True)
