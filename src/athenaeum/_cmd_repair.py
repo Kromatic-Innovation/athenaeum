@@ -41,7 +41,6 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     _resolve_knowledge_root,
-    read_store,
 )
 from athenaeum.storage import facade_for, local
 
@@ -274,7 +273,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
     # `run`, so it takes the run lock. A dry-run reads only — no lock.
     # athenaeum#3919: the lock and the passes take the root's store. An explicit
     # --wiki-root keeps naming its own directory (the store alone names its default
-    # wiki); a dry run opens no store when the storage configuration is invalid.
+    # wiki); a dry run opens no store, so it keeps the path.
     lock: RunLock | int | None = None
     wiki: Any = wiki_root
     if args.apply:
@@ -287,8 +286,6 @@ def cmd_repair(args: argparse.Namespace) -> int:
             return lock
         if args.wiki_root is None:
             wiki = store
-    elif args.wiki_root is None:
-        wiki = read_store(lambda: facade_for(wiki_root.parent), wiki_root)
     try:
         # The legacy-source-slugs pass uses a different report shape, so it
         # runs through a dedicated branch instead of the RepairReport pipeline.
@@ -581,8 +578,6 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
             return lock
         if args.wiki_root is None:
             wiki = store
-    elif args.wiki_root is None:
-        wiki = read_store(lambda: facade_for(wiki_root.parent), wiki_root)
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         report = repair_dangling_fold_targets(wiki, apply=args.apply)
@@ -645,8 +640,6 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             return lock
         if args.wiki_root is None:
             wiki = store
-    elif args.wiki_root is None:
-        wiki = read_store(lambda: facade_for(wiki_root.parent), wiki_root)
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         if getattr(args, "tombstone_status", False):
@@ -741,15 +734,14 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # race a concurrent `run`, so it takes the run lock (issue athenaeum#309).
     # A dry-run reads only — no lock.
     # athenaeum#3919: the lock and the plan take the root's store; a dry run opens
-    # none when the storage configuration is invalid.
+    # no store, so it keeps the path.
     lock: RunLock | int | None = None
+    store: Any = knowledge_root
     if args.apply:
-        store: Any = facade_for(knowledge_root, cfg)  # the writes below run under it
+        store = facade_for(knowledge_root, cfg)  # the writes below run under it
         lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock
-    else:
-        store = read_store(lambda: facade_for(knowledge_root, cfg), knowledge_root)
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         try:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -337,7 +338,14 @@ def test_apply_opens_the_store_and_a_dry_run_does_not(
     """The handler opens the store itself, once, before the first write of an ``--apply``."""
     argv, _, _ = _SCENARIOS[mode](tmp_path)
     opened: list[Path] = []
-    monkeypatch.setattr(_cmd_repair, "facade_for", lambda root, cfg=None: opened.append(root))
+    real = _cmd_repair.facade_for
+
+    def spy(root: Path, cfg: Any = None) -> Any:
+        opened.append(root)
+        return real(root, cfg)
+
+    # athenaeum#3919: the lock takes the store the handler opened, so the spy returns it.
+    monkeypatch.setattr(_cmd_repair, "facade_for", spy)
     main([a for a in argv if a != "--apply"])
     assert opened == []
     main(argv)
