@@ -9,12 +9,15 @@ from typing import Any
 import pytest
 
 from athenaeum import pii
+from athenaeum.config import StorageConfigError
 from athenaeum.storage import (
     Destination,
     DiscardedPlacement,
     PlacementConflictError,
     append_ledger,
     field_destination,
+    is_issued,
+    location_destination,
     move_record,
     put_record,
     record_destination,
@@ -155,6 +158,19 @@ def test_record_destination_asks_the_table(tmp_path: Path) -> None:
     other = record_destination(tmp_path, cfg, page_type="company")
     assert other.location == "wiki-markdown-embedded"
     assert other.root == tmp_path / "wiki"
+
+
+def test_location_destination_issues_the_named_location_and_refuses_an_unknown_one(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg()
+    dest = location_destination(tmp_path, cfg, location="vault2")
+    assert is_issued(dest)
+    assert (dest.location, dest.root) == ("vault2", tmp_path / "vault2")
+    # It asks no rule: a location no route names still answers.
+    assert location_destination(tmp_path, cfg, location="archive").root == tmp_path / "archive"
+    with pytest.raises(StorageConfigError, match="unknown storage location 'nosuch'"):
+        location_destination(tmp_path, cfg, location="nosuch")
 
 
 def test_value_class_destination_is_the_class_vault_or_none(tmp_path: Path) -> None:
