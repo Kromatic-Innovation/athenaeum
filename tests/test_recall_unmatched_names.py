@@ -17,6 +17,7 @@ recorded in ``docs/measurements/abstention-cost-2026-11-21.md``.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,16 @@ from athenaeum.recall_overflow import (
     render_unmatched_names_line,
     unmatched_name_terms,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 # ---------------------------------------------------------------------------
 # unmatched_name_terms
@@ -209,26 +220,28 @@ def wiki(tmp_path: Path) -> Path:
 
 
 def test_recall_appends_the_line_when_the_named_person_is_on_no_page(wiki: Path) -> None:
-    text = recall_search(wiki, "Yusuf Adeyemi responsible", search_backend="keyword")
+    text = recall_search(_wiki_store(wiki), "Yusuf Adeyemi responsible", search_backend="keyword")
     assert text.startswith("Found ")
     assert text.rstrip().endswith(render_unmatched_names_line(["Yusuf", "Adeyemi"]))
 
 
 def test_recall_adds_nothing_when_the_named_person_is_shown(wiki: Path) -> None:
-    text = recall_search(wiki, "Amir Osei responsible", search_backend="keyword")
+    text = recall_search(_wiki_store(wiki), "Amir Osei responsible", search_backend="keyword")
     assert "Amir Osei" in text
     assert "No page shown above mentions" not in text
 
 
 def test_recall_adds_nothing_for_a_lowercase_topic_query(wiki: Path) -> None:
-    text = recall_search(wiki, "who is responsible for analytics", search_backend="keyword")
+    text = recall_search(
+        _wiki_store(wiki), "who is responsible for analytics", search_backend="keyword",
+    )
     assert text.startswith("Found ")
     assert "No page shown above mentions" not in text
 
 
 def test_unprompted_push_path_never_carries_the_line(wiki: Path) -> None:
     text = recall_search(
-        wiki, "Yusuf Adeyemi responsible", search_backend="keyword", unprompted=True
+        _wiki_store(wiki), "Yusuf Adeyemi responsible", search_backend="keyword", unprompted=True
     )
     assert "No page shown above mentions" not in text
 
@@ -236,6 +249,6 @@ def test_unprompted_push_path_never_carries_the_line(wiki: Path) -> None:
 def test_no_hit_result_is_unchanged(wiki: Path) -> None:
     """With no hits the existing "no pages matched" message already says
     the store has nothing; it gets no second line."""
-    text = recall_search(wiki, "Zanzibar", search_backend="keyword")
+    text = recall_search(_wiki_store(wiki), "Zanzibar", search_backend="keyword")
     assert text.startswith("No wiki pages matched")
     assert "No page shown above mentions" not in text

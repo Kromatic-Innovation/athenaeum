@@ -43,6 +43,16 @@ from tests.test_vault_read_grant import (
     CONFIG as GRANT_CONFIG,
 )
 
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
+
 # Fixtures used here by name; imported so pytest registers them in this module.
 __all__ = ["_fresh_rights", "_no_ambient_serve_auth_env", "issuer"]
 
@@ -198,8 +208,7 @@ class TestStdioUnchanged:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            _root_store(knowledge / "raw", knowledge / "wiki"),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             audit_log_path=knowledge.parent / "audit.jsonl",
@@ -248,8 +257,7 @@ class TestEveryToolReadingVaultValuesIsGated:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            _root_store(knowledge / "raw", knowledge / "wiki"),
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )

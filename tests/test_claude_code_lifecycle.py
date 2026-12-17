@@ -21,6 +21,22 @@ from athenaeum import claude_code_lifecycle as lc
 from athenaeum.storage import local, repository
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """No deployment variable leaks in; the home directory is a temp one."""
@@ -154,7 +170,7 @@ def test_drift_reports_untracked_and_modified_memory(drift_root: Path) -> None:
     (drift_root / "raw" / "auto-memory" / "new.md").write_text("x", encoding="utf-8")
     (drift_root / "wiki" / "a.md").write_text("changed", encoding="utf-8")
     (drift_root / "elsewhere.md").write_text("not covered", encoding="utf-8")
-    report = lc.drift_report(drift_root)
+    report = lc.drift_report(_store(drift_root))
     assert report.startswith("[Knowledge warning] Memory drift: 2 file(s)")
     assert "  untracked  raw/auto-memory/new.md" in report
     assert "  modified   wiki/a.md" in report
@@ -164,12 +180,12 @@ def test_drift_reports_untracked_and_modified_memory(drift_root: Path) -> None:
 
 
 def test_drift_is_silent_when_clean(drift_root: Path) -> None:
-    assert lc.drift_report(drift_root) == ""
+    assert lc.drift_report(_store(drift_root)) == ""
 
 
 def test_drift_is_silent_outside_a_repository(kroot: Path) -> None:
     (kroot / "wiki" / "x.md").write_text("x", encoding="utf-8")
-    assert lc.drift_report(kroot) == ""
+    assert lc.drift_report(_store(kroot)) == ""
 
 
 def test_drift_is_silent_for_a_missing_store(tmp_path: Path) -> None:
@@ -179,7 +195,7 @@ def test_drift_is_silent_for_a_missing_store(tmp_path: Path) -> None:
 def test_live_lock_suppresses_the_report(drift_root: Path) -> None:
     (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
     (drift_root / ".athenaeum.lock").write_text(f"pid: {os.getpid()}\n", encoding="utf-8")
-    assert lc.drift_report(drift_root) == ""
+    assert lc.drift_report(_store(drift_root)) == ""
 
 
 def test_dead_lock_does_not_suppress_and_is_named(drift_root: Path) -> None:
@@ -187,14 +203,14 @@ def test_dead_lock_does_not_suppress_and_is_named(drift_root: Path) -> None:
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     (drift_root / ".athenaeum.lock").write_text(f'"pid": {dead.pid}\n', encoding="utf-8")
-    report = lc.drift_report(drift_root)
+    report = lc.drift_report(_store(drift_root))
     assert f"(pid {dead.pid}) is DEAD" in report
 
 
 def test_unreadable_lock_holder_does_not_suppress(drift_root: Path) -> None:
     (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
     (drift_root / ".athenaeum.lock").write_text("nobody\n", encoding="utf-8")
-    assert "holder PID could not be read" in lc.drift_report(drift_root)
+    assert "holder PID could not be read" in lc.drift_report(_store(drift_root))
 
 
 def test_lock_directory_with_a_pid_file_is_read(
@@ -205,7 +221,7 @@ def test_lock_directory_with_a_pid_file_is_read(
     (lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
     monkeypatch.setenv("KNOWLEDGE_LOCK_PATH", str(lock))
     (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
-    assert lc.drift_report(drift_root) == ""
+    assert lc.drift_report(_store(drift_root)) == ""
 
 
 def test_lock_holder_parses_the_tolerated_shapes(tmp_path: Path) -> None:
@@ -225,7 +241,7 @@ def test_drift_list_is_capped(drift_root: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("KNOWLEDGE_DRIFT_MAX_LIST", "2")
     for n in range(5):
         (drift_root / "raw" / "retros" / f"{n}.md").write_text("x", encoding="utf-8")
-    report = lc.drift_report(drift_root)
+    report = lc.drift_report(_store(drift_root))
     assert report.count("  untracked  ") == 2
     assert "  ... and 3 more" in report
 
@@ -236,7 +252,7 @@ def test_drift_check_never_writes_the_index(drift_root: Path) -> None:
     page = drift_root / "wiki" / "a.md"
     past = page.stat().st_mtime - 50
     os.utime(page, (past, past))  # stale stat cache: a plain `git status` would rewrite the index
-    lc.drift_report(drift_root)
+    lc.drift_report(_store(drift_root))
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 
 
@@ -247,7 +263,7 @@ def test_a_failed_scan_is_no_report(drift_root: Path, monkeypatch: pytest.Monkey
         raise RuntimeError("git timed out")
 
     monkeypatch.setattr(type(repository(drift_root)), "status", boom)
-    assert lc.drift_report(drift_root) == ""
+    assert lc.drift_report(_store(drift_root)) == ""
 
 
 def test_drift_check_command_writes_stderr_and_exits_zero(
@@ -297,7 +313,7 @@ def test_sidecar_lists_matching_pages(kroot: Path) -> None:
     _page(wiki, "_index.md", "---\nname: Index\n---\nwidgetworks\n")
     _page(wiki, "c.md", "---\ntype: x\n---\nwidgetworks but no name\n")
     _page(wiki, "d.md", "\n" * 40 + "widgetworks too deep\nname: Deep\n")
-    text = lc.sidecar_context("/projects/widgetworks", wiki)
+    text = lc.sidecar_context("/projects/widgetworks", _wiki_store(wiki))
     assert text.splitlines() == [
         "[Knowledge context for widgetworks]",
         "Relevant wiki pages (use `recall` MCP tool for details):",
@@ -309,7 +325,7 @@ def test_sidecar_match_is_case_insensitive_and_capped_at_three(kroot: Path) -> N
     wiki = kroot / "wiki"
     for n in range(5):
         _page(wiki, f"p{n}.md", f"---\nname: Page {n}\n---\nGADGETRON\n")
-    text = lc.sidecar_context("/x/gadgetron", wiki)
+    text = lc.sidecar_context("/x/gadgetron", _wiki_store(wiki))
     assert [line for line in text.splitlines() if line.startswith("  - ")] == [
         "  - Page 0",
         "  - Page 1",
@@ -321,7 +337,7 @@ def test_sidecar_summary_starts_after_the_third_dash_line(kroot: Path) -> None:
     wiki = kroot / "wiki"
     _page(wiki, "a.md", "---\nname: Alpha\n---\n\nfirst para\n")
     _page(wiki, "b.md", "---\nname: Beta\n---\nintro\n---\n# Heading\n\nsummary here\n")
-    text = lc.sidecar_context("/x/alpha-beta", wiki)
+    text = lc.sidecar_context("/x/alpha-beta", _wiki_store(wiki))
     assert "  - Alpha" in text.splitlines()
     assert "  - Beta: summary here" in text.splitlines()
 
@@ -331,8 +347,8 @@ def test_sidecar_is_silent_without_a_wiki_or_keywords_or_matches(
 ) -> None:
     assert lc.sidecar_context("/x/widget", tmp_path / "no-wiki") == ""
     _page(kroot / "wiki", "a.md", "---\nname: A\n---\nwidget\n")
-    assert lc.sidecar_context("/src/lib", kroot / "wiki") == ""
-    assert lc.sidecar_context("/x/unrelated", kroot / "wiki") == ""
+    assert lc.sidecar_context("/src/lib", _wiki_store(kroot / "wiki")) == ""
+    assert lc.sidecar_context("/x/unrelated", _wiki_store(kroot / "wiki")) == ""
 
 
 def test_sidecar_command_emits_session_start_json(
@@ -712,7 +728,7 @@ class FakeAthenaeum:
 
 def _rebuild(kroot: Path, cache: Path, fake: FakeAthenaeum, **kw: Any) -> lc.Rebuild:
     opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""} | kw
-    return lc.Rebuild(knowledge_root=kroot, cache_dir=cache, runner=fake, **opts)
+    return lc.Rebuild(store=_store(kroot), cache_dir=cache, runner=fake, **opts)
 
 
 def _log(cache: Path) -> str:

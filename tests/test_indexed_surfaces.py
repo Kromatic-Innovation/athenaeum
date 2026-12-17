@@ -28,6 +28,15 @@ from athenaeum.storage import (
 )
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(directory: Path, name: str, marker: str, extra_fm: str = "") -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / name
@@ -179,7 +188,9 @@ class TestIndexContents:
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
         for backend in ("fts5", "vector"):
             cache = kb / f"cache-{backend}"
-            get_backend(backend).build_index(kb / "wiki", cache, indexed_roots=roots, config=cfg)
+            get_backend(backend).build_index(
+                _wiki_store(kb / "wiki"), cache, indexed_roots=roots, config=cfg
+            )
         assert query_fts5_index("hushmarker", kb / "cache-fts5") == []
         hits = query_vector_index("hushmarker", kb / "cache-vector", n=5)
         assert all("secret" not in name for name, *_ in hits)
@@ -190,7 +201,9 @@ class TestIndexContents:
         _page(kb / "notes", "flagged.md", "flagmarker", extra_fm="pii: true\n")
         cfg = _cfg({"notes": _surface("notes", True)})
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
-        FTS5Backend().build_index(kb / "wiki", kb / "cache", indexed_roots=roots, config=cfg)
+        FTS5Backend().build_index(
+            _wiki_store(kb / "wiki"), kb / "cache", indexed_roots=roots, config=cfg
+        )
         assert query_fts5_index("flagmarker", kb / "cache") == []
 
     @pytest.mark.parametrize("backend", ["fts5", "vector"])
@@ -204,11 +217,13 @@ class TestIndexContents:
         cfg = _cfg({"projects": _surface("projects-notes", True)})
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
         cache = kb / "cache"
-        get_backend(backend).build_index(kb / "wiki", cache, indexed_roots=roots, config=cfg)
+        get_backend(backend).build_index(
+            _wiki_store(kb / "wiki"), cache, indexed_roots=roots, config=cfg
+        )
         manifest = "fts5-manifest.json" if backend == "fts5" else "vector-manifest.json"
         assert "projects/sub/roadmap.md" in _names(cache, manifest)
         rendered = recall_search(
-            kb / "wiki",
+            _wiki_store(kb / "wiki"),
             "zephyrmarker",
             top_k=3,
             search_backend=backend,
@@ -244,11 +259,13 @@ class TestByteIdenticalManifestWithoutSurfaces:
 
         legacy = kb / "cache-legacy"
         get_backend(backend).build_index(
-            kb / "wiki", legacy, indexed_roots=[extra.resolve()], config=cfg
+            _wiki_store(kb / "wiki"), legacy, indexed_roots=[extra.resolve()], config=cfg
         )
         resolved = kb / "cache-resolved"
         roots = resolve_indexed_surfaces(kb, cfg)
-        get_backend(backend).build_index(kb / "wiki", resolved, indexed_roots=roots, config=cfg)
+        get_backend(backend).build_index(
+            _wiki_store(kb / "wiki"), resolved, indexed_roots=roots, config=cfg
+        )
 
         assert _stable_manifest_bytes(legacy / manifest) == _stable_manifest_bytes(
             resolved / manifest
@@ -290,7 +307,7 @@ class TestReloadedClassIsStillASurface:
         _page(root, "n1.md", "zebrafinch")
         cache = kb / "cache"
         build_fts5_index(
-            kb / "wiki",
+            _wiki_store(kb / "wiki"),
             cache,
             indexed_roots=[OtherIndexedSurface(prefix="notes", root=root)],  # type: ignore[list-item]
         )

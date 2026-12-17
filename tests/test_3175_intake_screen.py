@@ -24,6 +24,25 @@ from athenaeum.storage import (
 )
 from athenaeum.storage.value_routing import screen_note_for_intake
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+
+def _store(root: Path, config: dict[str, Any] | None = None) -> Any:
+    """The store of the knowledge root *root*, opened with *config* as ``remember``
+    opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 ROUTED = "zz-routed-3175@example.invalid"
 DISCARDED = "zz-discarded-3175-token"
 FIELD_ROUTED = "zz-field-routed-3175"
@@ -95,13 +114,11 @@ def _all_files(*roots: Path) -> list[Path]:
 
 def _remember(kb: Path, content: str, cfg: dict[str, Any] | None) -> str:
     return remember_write(
-        kb / "raw",
+        _store(kb, cfg),
         content,
         "sessions",
-        wiki_root=kb / "wiki",
         sources="user-stated:test",
         config=cfg,
-        knowledge_root=kb,
     )
 
 
@@ -132,7 +149,7 @@ def test_recall_does_not_return_routed_or_discarded_values(tmp_path: Path) -> No
 
     kb = _kb(tmp_path)
     _remember(kb, f"Mail {ROUTED} about {DISCARDED}.", CFG)
-    out = recall_search(kb / "wiki", "zz-routed-3175 zz-discarded-3175", top_k=5)
+    out = recall_search(_wiki_store(kb / "wiki"), "zz-routed-3175 zz-discarded-3175", top_k=5)
     assert ROUTED not in out and DISCARDED not in out
 
 

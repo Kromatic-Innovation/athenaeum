@@ -22,6 +22,16 @@ import httpx
 from athenaeum._cmd_serve import http_host_origin_kwargs
 from athenaeum.mcp_server import create_server
 
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
+
 MCP_PATH = "/mcp"
 HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 INIT_BODY = {
@@ -42,8 +52,7 @@ def _exercise(tmp_path: Path) -> dict[str, Any]:
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
     server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
+        _root_store(knowledge / "raw", knowledge / "wiki"),
         cache_dir=tmp_path / "cache",
     )
     app = server.http_app(path=MCP_PATH, **http_host_origin_kwargs(authenticated=False))

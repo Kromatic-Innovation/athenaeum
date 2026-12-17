@@ -31,12 +31,31 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import mcp_server, pii
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import content_reader_for
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 #: `pii` routed off-corpus; every other class stays on the default wiki
 #: surface — the shape of the live `~/knowledge/athenaeum.yaml`.
@@ -92,7 +111,7 @@ def corpus(tmp_path: Path) -> Path:
     knowledge = tmp_path / "knowledge"
     _write_page(knowledge / "wiki", "alex", name="Alex Widget")
     _write_record(
-        pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+        pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
         "alex-contact.md",
         uid="alex",
         fields="emails:\n  - alex@example.org\n",
@@ -111,21 +130,21 @@ class TestDefaultPathIsFreeAndUnchanged:
 
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
-        result = recall_search(corpus / "wiki", "widget", config=EXCLUDED_CONFIG)
+        result = recall_search(_wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG)
 
         assert "Alex Widget" in result
 
     def test_default_output_is_byte_identical_to_with_pii_false(self, corpus: Path) -> None:
-        implicit = recall_search(corpus / "wiki", "widget", config=EXCLUDED_CONFIG)
+        implicit = recall_search(_wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG)
         explicit = recall_search(
-            corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=False
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=False
         )
 
         assert implicit == explicit
         assert "alex@example.org" not in implicit
 
     def test_default_path_never_renders_an_excluded_value(self, corpus: Path) -> None:
-        result = recall_search(corpus / "wiki", "widget", config=EXCLUDED_CONFIG)
+        result = recall_search(_wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG)
 
         assert "alex@example.org" not in result
         assert "redacted" not in result
@@ -134,7 +153,7 @@ class TestDefaultPathIsFreeAndUnchanged:
 class TestJoinReusesTheAssemblySeam:
     def test_with_pii_renders_the_excluded_fields(self, corpus: Path) -> None:
         result = recall_search(
-            corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "Alex Widget" in result
@@ -156,7 +175,7 @@ class TestJoinReusesTheAssemblySeam:
         monkeypatch.setattr(pii, "load_entity_index", _explode)
 
         result = recall_search(
-            corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "alex@example.org" in result
@@ -171,7 +190,7 @@ class TestJoinReusesTheAssemblySeam:
         monkeypatch.setattr(pii, "read_entities", _explode)
 
         result = recall_search(
-            corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "alex@example.org" in result
@@ -179,12 +198,12 @@ class TestJoinReusesTheAssemblySeam:
     def test_usage_classes_filter_is_threaded_to_the_join(self, corpus: Path) -> None:
         """`with_pii` is not usage-class-blind (security-posture.md §2.3)."""
         unfiltered = recall_search(
-            corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(corpus / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
         # The record carries no classification, so its value is `unclassified`;
         # asking only for `observed` must drop it.
         filtered = recall_search(
-            corpus / "wiki",
+            _wiki_store(corpus / "wiki"),
             "widget",
             config=EXCLUDED_CONFIG,
             with_pii=True,
@@ -201,7 +220,7 @@ class TestJoinReusesTheAssemblySeam:
         _write_page(knowledge / "wiki", "sam", name="Sam Widget")
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "Sam Widget" in result
@@ -303,7 +322,7 @@ class TestPageClassToSurfaceClassMapping:
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "Atlas Widget" in result
@@ -342,7 +361,7 @@ class TestLayerOrdering:
         }
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, config),
+            pii.contacts_surface_root(_store(knowledge), config),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -356,7 +375,7 @@ class TestLayerOrdering:
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=config, with_pii=True
+            _wiki_store(knowledge / "wiki"), "widget", config=config, with_pii=True
         )
 
         assert "Alex Widget" not in result
@@ -368,7 +387,7 @@ class TestOneIndexPerCall:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         for uid in ("alex", "sam", "kim"):
             _write_page(knowledge / "wiki", uid, name=f"{uid.title()} Widget")
             _write_record(
@@ -389,7 +408,7 @@ class TestOneIndexPerCall:
         monkeypatch.setattr(pii, "iter_contact_records", _counting)
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            _wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         # One rendered `emails:` line per hit. Counting the LINES, not raw
@@ -420,7 +439,7 @@ class TestNoUidHit:
 
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
-        result = recall_search(wiki, "widget", config=EXCLUDED_CONFIG, with_pii=True)
+        result = recall_search(_wiki_store(wiki), "widget", config=EXCLUDED_CONFIG, with_pii=True)
 
         assert "Loose Widget" in result
         assert "redacted" not in result
@@ -445,7 +464,7 @@ class TestHandleShapedPathFieldParity:
             extra="do_not_email: true\ndo_not_email_reason: family request\n",
         )
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -457,7 +476,8 @@ class TestHandleShapedPathFieldParity:
 
         payload = json.loads(
             recall_search(
-                knowledge / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+                _wiki_store(knowledge / "wiki"),
+                "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
             )
         )
 
@@ -475,7 +495,8 @@ class TestHandleShapedPathFieldParity:
     ) -> None:
         payload = json.loads(
             recall_search(
-                corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+                _wiki_store(corpus / "wiki"),
+                "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
             )
         )
 
@@ -500,7 +521,9 @@ class TestHandleShapedPathFieldParity:
         knowledge = self._corpus_marked(tmp_path)
 
         payload = json.loads(
-            recall_search(knowledge / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
+            recall_search(
+                _wiki_store(knowledge / "wiki"), "alex@example.org", config=EXCLUDED_CONFIG,
+            )
         )
 
         assert payload["with_pii"] is False
@@ -515,7 +538,8 @@ class TestHandleShapedPathFieldParity:
 
         handle_payload = json.loads(
             recall_search(
-                knowledge / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+                _wiki_store(knowledge / "wiki"),
+                "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
             )
         )
         entity_read = pii.read_entity(
@@ -535,7 +559,8 @@ class TestHandleShapedPathFieldParity:
     ) -> None:
         handle_payload = json.loads(
             recall_search(
-                corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
+                _wiki_store(corpus / "wiki"),
+                "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
             )
         )
         entity_read = pii.read_entity(

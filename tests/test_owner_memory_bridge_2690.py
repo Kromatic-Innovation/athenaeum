@@ -32,6 +32,14 @@ from athenaeum.owner_memory_bridge import (
 )
 from athenaeum.storage import dir_view, load_config
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 OWNER_NAME = "Riley Quill"
 FACT_BODY = "The user said: I prefer oat milk in coffee.\n"
 FACT_LINE = "- Prefers oat milk in coffee."
@@ -111,9 +119,9 @@ class _Env:
 
         _git_commit(self.knowledge)
         return run(
-            raw_root=self.knowledge / "raw",
-            wiki_root=self.knowledge / "wiki",
-            knowledge_root=self.knowledge,
+            raw_store=_store(self.knowledge),
+            wiki_store=_store(self.knowledge),
+            store=_store(self.knowledge),
             **kwargs,
         )
 

@@ -50,10 +50,38 @@ import json
 import re
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.models import parse_frontmatter
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
 
 #: Session-id variables ``push_metrics.resolve_session_id`` reads. Cleared or
 #: set explicitly by :func:`_claude_session_env` — never inherited, or a
@@ -124,8 +152,7 @@ def _server(corpus_root: Path, **kwargs: object):
 
     kwargs.setdefault("config", {})
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        _root_store(corpus_root / "raw", corpus_root / "wiki"),
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )
@@ -160,7 +187,7 @@ def _build_fts5_index(corpus_root: Path, *indexed_roots: Path) -> None:
     from athenaeum.search import FTS5Backend
 
     FTS5Backend().build_index(
-        corpus_root / "wiki",
+        _wiki_store(corpus_root / "wiki"),
         corpus_root.parent / "cache",
         indexed_roots=list(indexed_roots),
     )
@@ -636,7 +663,7 @@ class TestConcurrentRememberAndRecall:
             at_the_door.wait(timeout=JOIN_TIMEOUT_S)
             mcp_server._refresh_extra_root_index(
                 "fts5",
-                wiki_root=corpus / "wiki",
+                _store(corpus),
                 cache_dir=corpus.parent / "cache",
                 config=_config("raw/remote-session"),
             )

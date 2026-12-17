@@ -21,8 +21,18 @@ from __future__ import annotations
 import asyncio
 import inspect
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
 
 
 def _build_server(tmp_path: Path):
@@ -33,7 +43,7 @@ def _build_server(tmp_path: Path):
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    return create_server(raw_root=raw, wiki_root=wiki)
+    return create_server(_root_store(raw, wiki))
 
 
 def _tool(server, name: str):

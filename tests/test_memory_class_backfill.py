@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,6 +32,15 @@ from athenaeum.schemas import (
     memory_class_for_type,
 )
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _page(root: Path, name: str, frontmatter: str, body: str = "Body text.\n") -> Path:
@@ -140,7 +150,7 @@ class TestMechanicalBackfill:
         _page(wiki, "b.md", "uid: '2'\ntype: principle\nname: B")
         _page(wiki, "c.md", "uid: '3'\ntype: reference\nname: C")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
 
         assert report.scanned == 3
         assert report.counts_by_class() == {"entity": 1, "guideline": 1, "reference": 1}
@@ -149,7 +159,7 @@ class TestMechanicalBackfill:
         path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
         before = path.read_text(encoding="utf-8")
 
-        build_backfill_report(wiki)
+        build_backfill_report(_wiki_store(wiki))
 
         assert path.read_text(encoding="utf-8") == before
 
@@ -177,7 +187,7 @@ class TestMechanicalBackfill:
         path = _page(wiki, "a.md", rich.rstrip("\n"))
         original = path.read_text(encoding="utf-8")
 
-        apply_backfill(build_backfill_report(wiki))
+        apply_backfill(build_backfill_report(_wiki_store(wiki)))
         after_first = path.read_text(encoding="utf-8")
 
         # Exactly one added line, everything else byte-for-byte.
@@ -185,7 +195,7 @@ class TestMechanicalBackfill:
         assert after_first.replace("memory_class: entity\n", "") == original
         assert "aliases:\n  - sample-person" in after_first
 
-        apply_backfill(build_backfill_report(wiki))
+        apply_backfill(build_backfill_report(_wiki_store(wiki)))
         assert path.read_text(encoding="utf-8") == after_first
 
     def test_never_overwrites_an_existing_value(self, wiki: Path) -> None:
@@ -193,7 +203,7 @@ class TestMechanicalBackfill:
             wiki, "a.md", "uid: '1'\ntype: person\nname: A\nmemory_class: decision"
         )
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         apply_backfill(report)
 
         assert report.counts_by_reason()["already-classed"] == 1
@@ -203,20 +213,20 @@ class TestMechanicalBackfill:
     def test_unknown_type_is_reported_not_guessed(self, wiki: Path) -> None:
         _page(wiki, "a.md", "uid: '1'\ntype: spaceship\nname: A")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
 
         assert report.counts_by_reason() == {"unmapped-type": 1}
         assert report.assignments == []
 
     def test_infra_ledgers_are_not_pages(self, wiki: Path) -> None:
         _page(wiki, "_pending_questions.md", "uid: '1'\ntype: person\nname: A")
-        assert discover_wiki_pages(wiki) == []
+        assert discover_wiki_pages(_wiki_store(wiki)) == []
 
     def test_makes_no_llm_calls(self, wiki: Path) -> None:
         _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
         client = FakeLLMClient(text="[]")
 
-        build_backfill_report(wiki, client=client)
+        build_backfill_report(_wiki_store(wiki), client=client)
 
         assert client.calls == []
 
@@ -250,7 +260,7 @@ class TestApplyConflict:
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         edited = "---\nuid: '1'\ntype: person\nname: A\nnote: kept\n---\nBody text.\n"
         reads = self._edit_after_first_read(monkeypatch, path, edited)
 
@@ -265,7 +275,7 @@ class TestApplyConflict:
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         edited = "---\nuid: '1'\ntype: person\nname: A\nmemory_class: decision\n---\nBody text.\n"
         self._edit_after_first_read(monkeypatch, path, edited)
 
@@ -278,7 +288,7 @@ class TestFrontmatterlessPages:
         bare = wiki / "bare.md"
         bare.write_text("Just prose, no frontmatter at all.\n", encoding="utf-8")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         apply_backfill(report)
 
         assert report.counts_by_reason() == {"no-frontmatter": 1}
@@ -290,7 +300,7 @@ class TestFrontmatterlessPages:
         path = _page(wiki, "broken.md", "uid: '1'\n  type: [unclosed\nname: A")
         original = path.read_text(encoding="utf-8")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         apply_backfill(report)
 
         assert report.counts_by_reason() == {"unparseable-frontmatter": 1}
@@ -303,7 +313,7 @@ class TestFrontmatterlessPages:
         path.write_text("---\n\n---\nBody.\n", encoding="utf-8")
         original = path.read_text(encoding="utf-8")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
         apply_backfill(report)
 
         assert report.counts_by_reason() == {"empty-frontmatter": 1}
@@ -320,7 +330,7 @@ class TestClassifierResidual:
     def test_residual_is_undecided_without_the_classifier(self, wiki: Path) -> None:
         _page(wiki, "m.md", "uid: '1'\ntype: auto-memory\nname: M")
 
-        report = build_backfill_report(wiki)
+        report = build_backfill_report(_wiki_store(wiki))
 
         assert report.counts_by_reason() == {"residual-undecided": 1}
 
@@ -336,7 +346,7 @@ class TestClassifierResidual:
             )
         )
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
 
         assert report.classifier_calls == 1
         assert report.counts_by_class() == {"fact": 1, "guideline": 1}
@@ -347,7 +357,7 @@ class TestClassifierResidual:
         client = FakeLLMClient(text="[]")
 
         report = build_backfill_report(
-            wiki, use_classifier=True, client=client, batch_size=2
+            _wiki_store(wiki), use_classifier=True, client=client, batch_size=2
         )
 
         assert report.classifier_calls == 3  # 2 + 2 + 1, not 5
@@ -359,7 +369,7 @@ class TestClassifierResidual:
         _page(wiki, "u.md", "uid: '1'\nname: U")
         client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "fact"}]))
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
 
         assert report.counts_by_class() == {"fact": 1}
 
@@ -371,7 +381,7 @@ class TestClassifierResidual:
         original = path.read_text(encoding="utf-8")
         client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "axiom"}]))
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
         changed = apply_backfill(report)
 
         assert report.classifier_rejected == 1
@@ -383,7 +393,7 @@ class TestClassifierResidual:
         _page(wiki, "m.md", "uid: '1'\ntype: auto-memory\nname: M")
         client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "vibes"}]))
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
 
         assert report.classifier_rejected == 1
         assert report.assignments == []
@@ -392,7 +402,7 @@ class TestClassifierResidual:
         _page(wiki, "m.md", "uid: '1'\ntype: auto-memory\nname: M")
         client = FakeLLMClient(raises=RuntimeError("upstream 500"))
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
 
         assert report.classifier_calls == 0
         assert report.counts_by_reason() == {"residual-undecided": 1}
@@ -401,7 +411,7 @@ class TestClassifierResidual:
         _page(wiki, "m.md", "uid: '1'\ntype: auto-memory\nname: M\nretired: true")
         client = FakeLLMClient(text="[]")
 
-        report = build_backfill_report(wiki, use_classifier=True, client=client)
+        report = build_backfill_report(_wiki_store(wiki), use_classifier=True, client=client)
 
         assert report.counts_by_reason() == {"retired": 1}
         assert client.calls == []
@@ -411,7 +421,7 @@ class TestClassifierResidual:
         client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "fact"}]))
 
         report = build_backfill_report(
-            wiki, use_classifier=True, client=client, include_retired=True
+            _wiki_store(wiki), use_classifier=True, client=client, include_retired=True
         )
 
         assert report.counts_by_class() == {"fact": 1}
@@ -521,7 +531,7 @@ class TestClassifierSpendRecording:
         client = FakeLLMClient(text="[]")
 
         report = build_backfill_report(
-            wiki, use_classifier=True, client=client, batch_size=1
+            _wiki_store(wiki), use_classifier=True, client=client, batch_size=1
         )
 
         assert client.calls == []  # ceiling tripped before the very first batch

@@ -15,11 +15,21 @@ compiled entity, then verify the full read/write gate.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.cli import main
 from athenaeum.mcp_server import recall_search, remember_write
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def test_init_remember_rebuild_recall(
@@ -81,7 +91,7 @@ def test_init_remember_rebuild_recall(
     #    would miss this tmp cache — passing it through is the contract
     #    ``athenaeum serve`` also relies on.
     output = recall_search(
-        knowledge / "wiki",
+        _wiki_store(knowledge / "wiki"),
         "Acme fintech client",
         top_k=5,
         search_backend="fts5",
@@ -115,7 +125,7 @@ def test_remember_raw_is_visible_to_keyword_backend_without_cache(
     )
 
     output = recall_search(
-        knowledge / "wiki",
+        _wiki_store(knowledge / "wiki"),
         "lean startup methodology",
         top_k=5,
         search_backend="keyword",

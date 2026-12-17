@@ -22,6 +22,16 @@ from athenaeum.cli import main
 from athenaeum.mcp_server import create_server
 from athenaeum.serve_auth import build_serve_auth
 
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
+
 MCP_PATH = "/mcp"
 PUBLIC_HOST = "memory.example.invalid"
 ISSUER = "https://issuer.example.invalid"
@@ -74,8 +84,7 @@ def _post(corpus: Path, *, authenticated: bool, headers: dict[str, str]) -> int:
         else None
     )
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        _root_store(corpus / "raw", corpus / "wiki"),
         cache_dir=corpus.parent / "cache",
         serve_auth=serve_auth,
     )

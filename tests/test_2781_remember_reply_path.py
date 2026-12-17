@@ -5,8 +5,18 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
 
 
 @pytest.fixture
@@ -22,8 +32,7 @@ def _remember(corpus: Path, transport: str | None, **kwargs: object) -> str:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        _root_store(corpus / "raw", corpus / "wiki"),
         cache_dir=corpus.parent / "cache",
         config={},
         transport=transport,

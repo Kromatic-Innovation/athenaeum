@@ -51,6 +51,7 @@ import asyncio
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -60,6 +61,16 @@ from athenaeum.mcp_server import (
     remote_server_instructions,
 )
 from athenaeum.remote_policy import REMOTE_PROFILE, build_remote_policy
+
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -189,8 +200,7 @@ def _capture_served_text(knowledge: Path, cache_dir: Path) -> dict[str, str]:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
+        _root_store(knowledge / "raw", knowledge / "wiki"),
         cache_dir=cache_dir,
     )
     return {
@@ -221,8 +231,7 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        _root_store(corpus_root / "raw", corpus_root / "wiki"),
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )

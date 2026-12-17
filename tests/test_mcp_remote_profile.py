@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -49,6 +50,23 @@ from athenaeum.remote_policy import (
     RemotePolicyError,
     build_remote_policy,
 )
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _root_store(raw: Path, wiki: Path) -> Any:
+    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
+    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
+    return facade_for(wiki.parent)
+
 
 #: `pii` routed off-corpus; the shape of the live `~/knowledge/athenaeum.yaml`
 #: and of `tests/test_recall_with_pii.py`'s own fixture config.
@@ -241,7 +259,7 @@ def corpus(tmp_path: Path) -> Path:
         "Alex Widget works on widget calibration.\n",
         encoding="utf-8",
     )
-    records = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    records = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
     records.mkdir(parents=True, exist_ok=True)
     (records / "alex-contact.md").write_text(
         "---\nuid: alex\npii: true\nemails:\n"
@@ -257,8 +275,7 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        _root_store(corpus_root / "raw", corpus_root / "wiki"),
         cache_dir=corpus_root.parent / "cache",
         config=EXCLUDED_CONFIG,
         **kwargs,

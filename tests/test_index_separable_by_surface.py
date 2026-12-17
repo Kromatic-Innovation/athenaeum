@@ -32,6 +32,15 @@ from athenaeum.search import (
 from athenaeum.storage import local
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _page(root: Path, rel: str, name: str, body: str) -> None:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,7 +63,9 @@ def corpus(tmp_path: Path) -> dict[str, Path]:
 
 def _build(c: dict[str, Path], **kw: Any) -> FTS5Backend:
     backend = FTS5Backend()
-    backend.build_index(c["wiki"], c["cache"], indexed_roots=[c["notes"], c["shared"]], **kw)
+    backend.build_index(
+        _wiki_store(c["wiki"]), c["cache"], indexed_roots=[c["notes"], c["shared"]], **kw
+    )
     return backend
 
 
@@ -147,7 +158,7 @@ def test_one_surface_install_unchanged(tmp_path: Path) -> None:
     _page(wiki, "a.md", "Alpha", "alphaword")
     cache = tmp_path / "cache"
     backend = FTS5Backend()
-    assert backend.build_index(wiki, cache) == 1
+    assert backend.build_index(_wiki_store(wiki), cache) == 1
     assert [r[-1] for r in _rows(cache)] == ["wiki"]
     assert [h[0] for h in backend.query("alphaword", cache)] == ["a.md"]
 
@@ -407,6 +418,6 @@ def test_manifest_write_in_a_store_location_is_refused_not_swallowed(tmp_path: P
     local.register_store_location(cache)
     try:
         with pytest.raises(local.LocalRefusal):
-            FTS5Backend().build_index(tmp_path / "wiki", cache)
+            FTS5Backend().build_index(_wiki_store(tmp_path / "wiki"), cache)
     finally:
         local._reset_store_locations()
