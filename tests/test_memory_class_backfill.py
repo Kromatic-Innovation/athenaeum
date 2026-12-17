@@ -594,6 +594,56 @@ class TestCli:
         assert rc == 0
         assert path.read_text(encoding="utf-8") == original
 
+    def test_apply_with_invalid_storage_config_fails_before_any_classifier_call(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--apply`` opens the store before the report (athenaeum#3919), so an invalid
+        storage configuration stops the run before the classifier is asked anything."""
+        from athenaeum import provider
+        from athenaeum.config import StorageConfigError
+
+        path = _residual_page(wiki, "m.md", 0)
+        original = path.read_text(encoding="utf-8")
+        (wiki.parent / "athenaeum.yaml").write_text(
+            "storage:\n  history: bogus-value\n", encoding="utf-8"
+        )
+        client = FakeLLMClient(text=json.dumps([{"i": 0, "memory_class": "fact"}]))
+        monkeypatch.setattr(provider, "build_llm_client", lambda *a, **k: client)
+
+        with pytest.raises(StorageConfigError):
+            main(
+                [
+                    "memory-class",
+                    "backfill",
+                    "--path",
+                    str(wiki.parent),
+                    "--classifier",
+                    "--apply",
+                ]
+            )
+
+        assert client.calls == []
+        assert path.read_text(encoding="utf-8") == original
+
+    def test_dry_run_with_invalid_storage_config_reads_the_wiki_path(
+        self, wiki: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A report-only run falls back to the wiki path when the storage configuration
+        is invalid (``_cli_shared.read_store``), and still writes nothing."""
+        path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
+        original = path.read_text(encoding="utf-8")
+        (wiki.parent / "athenaeum.yaml").write_text(
+            "storage:\n  history: bogus-value\n", encoding="utf-8"
+        )
+
+        rc = main(["memory-class", "backfill", "--path", str(wiki.parent), "--json"])
+
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["counts_by_class"] == {"entity": 1}
+        assert payload["files_changed"] == 0
+        assert path.read_text(encoding="utf-8") == original
+
     def test_missing_subcommand_prints_usage(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

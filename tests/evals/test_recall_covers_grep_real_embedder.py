@@ -70,7 +70,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -87,16 +86,6 @@ from tests.evals.test_recall_covers_grep import (
     _probe_by_id,
     _recall_ranked_uids,
 )
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
 
 try:
     import chromadb  # noqa: F401
@@ -211,8 +200,8 @@ def real_scale_fixture(
     root = tmp_path_factory.mktemp(f"real-corpus-{scale}")
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
-    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
-    get_backend("vector").build_index(_wiki_store(wiki_root), cache_dir)
+    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("vector").build_index(wiki_root, cache_dir)
 
     hook_home = root / "hook-home"
     hook_ready = _hook_session_ready(root, hook_home)

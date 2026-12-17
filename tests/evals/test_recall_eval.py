@@ -163,16 +163,6 @@ from tests.evals.harness import (
 )
 from tests.evals.metrics import grade_abstention, mrr, recall_at_k, uids_from_recall_output
 
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
 pytestmark = pytest.mark.eval
 
 # "small" (not "core"): adds the distractor tier built from each probe's own
@@ -298,8 +288,8 @@ def _recall_corpus(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path
     root = tmp_path_factory.mktemp("athenaeum-1572-corpus")
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
-    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
-    get_backend("vector").build_index(_wiki_store(wiki_root), cache_dir)
+    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("vector").build_index(wiki_root, cache_dir)
     return wiki_root, cache_dir
 
 
@@ -400,7 +390,7 @@ def test_recall_case(
     query = " ".join(topics) if topics else probe.query
 
     output = recall_search(
-        _wiki_store(wiki_root),
+        wiki_root,
         query,
         top_k=5,
         search_backend=backend,

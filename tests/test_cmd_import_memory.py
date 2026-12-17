@@ -190,8 +190,10 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
+        # Kept on the path form on purpose: the legacy keyword alone still works
+        # (athenaeum#3919 wave 1).
         rc = run_import(
-            store=_store(knowledge_root),
+            knowledge_root=knowledge_root,
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -212,8 +214,11 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
+        # Kept on the store-plus-legacy-root form on purpose: the store is the scope
+        # gate and the root comes from the keyword (athenaeum#3919 wave 1).
         rc = run_import(
             store=_store(knowledge_root),
+            knowledge_root=knowledge_root,
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
