@@ -522,7 +522,7 @@ def _one_store(ctx: Any, *, raw: bool = True) -> Any:
     ``raw=False`` the raw root is not compared (a callee that reads no raw files).
     """
     names = ("knowledge_res", "wiki_res") + (("raw_res",) if raw else ())
-    res = [getattr(ctx, name, None) for name in names]
+    res: list[Any] = [getattr(ctx, name, None) for name in names]
     if any(r is None or r.location not in _DEFAULT_LOCATIONS for r in res):
         return None
     store = res[0].store

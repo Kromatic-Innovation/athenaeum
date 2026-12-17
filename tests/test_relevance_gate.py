@@ -20,8 +20,10 @@ from athenaeum.relevance_policy import (
 )
 from athenaeum.storage import facade_for
 from tests.reader_support import reader_over
-from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse: the batch helpers open stores under it)
-from tests.test_batch_mode import _store_over
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: the batch helpers open stores under it)
+    _store_over,
+)
 
 POLICY = (
     "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -178,14 +180,25 @@ def _run(root: Path, monkeypatch, *, batch: bool):
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
-    store = _store_over(root)
-    return run(
-        raw_store=store,
-        wiki_store=store,
-        store=store,
-        max_api_calls=100,
-        batch_mode=batch,
-    ), client
+    # A store over the root, opened and closed here (not with ``_store_over``), so a
+    # module that imports this helper needs no store fixture (athenaeum#3919).
+    from athenaeum import storage
+    from athenaeum.request_context import RequestContext
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+        try:
+            return run(
+                raw_store=store,
+                wiki_store=store,
+                store=store,
+                max_api_calls=100,
+                batch_mode=batch,
+            ), client
+        finally:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["sync", "batch"])
