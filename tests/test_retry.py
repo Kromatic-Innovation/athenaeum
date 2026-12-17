@@ -28,6 +28,10 @@ from athenaeum._retry import (
 )
 from athenaeum.models import RawFile
 from athenaeum.tiers import tier2_classify
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers — build authentic SDK exceptions
@@ -354,9 +358,9 @@ class TestRunDistinctGiveUpLog:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         messages = [r.getMessage() for r in caplog.records]
@@ -394,9 +398,9 @@ class TestRunDistinctGiveUpLog:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         messages = [r.getMessage() for r in caplog.records]

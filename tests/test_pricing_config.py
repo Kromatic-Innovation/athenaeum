@@ -30,6 +30,10 @@ from athenaeum.models import (
     model_has_price,
 )
 from athenaeum.storage import load_config
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # resolve_model_rates -- yaml `pricing:` section parsing
@@ -395,9 +399,9 @@ class TestRunPreflightsPricing:
         caplog.set_level(logging.ERROR, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             dry_run=True,
         )
 
@@ -419,9 +423,9 @@ class TestRunPreflightsPricing:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             dry_run=True,
         )
 
@@ -446,9 +450,9 @@ class TestRunPreflightsPricing:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             dry_run=True,
         )
 

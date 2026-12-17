@@ -741,7 +741,7 @@ class TestEscalationDedup:
 
 class TestRatifiedApplyRoundTrip:
     def test_ratified_answer_applies_a_real_escalated_correction(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Issue athenaeum#1850: binds `answers.parse_escalated_correction`
         to the RENDERER `_escalate_one` actually writes, not a hand-typed
@@ -810,7 +810,7 @@ class TestRatifiedApplyRoundTrip:
         answered = pending_text.replace("- [ ]", "- [x]", 1) + "\nratify\n"
         pending.write_text(answered)
 
-        count = ingest_answers(pending, tmp_path / "raw", config=config)
+        count = ingest_answers(pending, store, config=config)
         assert count == 1
         assert 'Entity: "A"' not in pending.read_text()
 
@@ -825,7 +825,7 @@ class TestRatifiedApplyRoundTrip:
 
 
     def test_removed_key_refuses_before_any_block_is_processed(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """athenaeum#3162: with the removed ``librarian.corrections.sensitive_fields``
         key set, a run that would ratify a field correction is refused BEFORE
@@ -894,7 +894,7 @@ class TestRatifiedApplyRoundTrip:
 
         config["librarian"]["corrections"]["sensitive_fields"] = {"emails": "pii"}
         with pytest.raises(RemovedCorrectionsConfigError):
-            ingest_answers(pending, tmp_path / "raw", config=config)
+            ingest_answers(pending, store, config=config)
 
         # Nothing was processed: the file is untouched, nothing archived, no
         # answer intake written, and the page keeps its old value.

@@ -28,6 +28,10 @@ from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 from athenaeum.wiki_dedupe import propose_wiki_page_merges
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # Reuse the deadline suite's run harness verbatim (same convention
 # `test_librarian_entity_share.py` follows) — driving `run()` end-to-end with
@@ -222,7 +226,7 @@ def _fake_comparator_client() -> MagicMock:
 
 class TestWikiDedupeHeartbeat:
     def test_propose_wiki_page_merges_emits_start_and_done(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, store, caplog: pytest.LogCaptureFixture
     ) -> None:
         from athenaeum.storage.runlock import RunLock
 
@@ -234,7 +238,7 @@ class TestWikiDedupeHeartbeat:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                tmp_path,
+                store,
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed,
@@ -249,14 +253,14 @@ class TestWikiDedupeHeartbeat:
         assert any("status=done" in line for line in dedupe_lines)
 
     def test_no_candidates_still_emits_start_and_done(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, store, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.INFO, logger="athenaeum")
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir(parents=True)
 
         results = propose_wiki_page_merges(
-            tmp_path,
+            store,
             config=_COMPARATOR_CONFIG,
             threshold=0.8,
             embedding_provider=_fake_embed,
@@ -416,9 +420,9 @@ class TestEntityHeartbeat:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -458,9 +462,9 @@ class TestEntityHeartbeat:
         raw_ref = "20240410T120000Z-aabbccd0.md"
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -490,9 +494,9 @@ class TestEntityHeartbeat:
         monkeypatch.setattr("athenaeum.librarian.process_one", _boom_process_one)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -547,9 +551,9 @@ class TestEntityHeartbeat:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )

@@ -12,6 +12,10 @@ import pytest
 
 from athenaeum.models import RawFile, RawFileTooLargeError
 from athenaeum.storage import load_entity_index
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -51,17 +55,17 @@ def raw_dir(tmp_path: Path) -> Path:
 
 
 class TestDiscoverRawFiles:
-    def test_finds_all_files(self, raw_dir: Path, content_reader) -> None:
+    def test_finds_all_files(self, raw_dir: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         # 3 standard + 1 non-standard = 4 (skips .gitkeep)
         assert len(files) == 4
 
-    def test_extracts_metadata(self, raw_dir: Path, content_reader) -> None:
+    def test_extracts_metadata(self, raw_dir: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         standard = [f for f in files if f.timestamp]
         assert len(standard) == 3
         session_files = [f for f in standard if f.source == "sessions"]
@@ -69,18 +73,18 @@ class TestDiscoverRawFiles:
         import_files = [f for f in standard if f.source == "imports"]
         assert len(import_files) == 1
 
-    def test_non_standard_filename(self, raw_dir: Path, content_reader) -> None:
+    def test_non_standard_filename(self, raw_dir: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         non_standard = [f for f in files if not f.timestamp]
         assert len(non_standard) == 1
         assert non_standard[0].path.name == "random-notes.md"
 
-    def test_skips_gitkeep(self, raw_dir: Path, content_reader) -> None:
+    def test_skips_gitkeep(self, raw_dir: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         names = [f.path.name for f in files]
         assert ".gitkeep" not in names
 
@@ -119,7 +123,7 @@ class TestDiscoverRawFiles:
         assert len(files) == 1
 
     def test_unconfigured_non_intake_sources_is_unchanged(
-        self, raw_dir: Path, content_reader
+        self, raw_dir: Path, store, content_reader
     ) -> None:
         """Issue athenaeum#843: no config key set => byte-identical to before.
 
@@ -129,15 +133,15 @@ class TestDiscoverRawFiles:
         """
         from athenaeum.librarian import discover_raw_files
 
-        baseline = discover_raw_files(raw_dir, reader=content_reader)
+        baseline = discover_raw_files(store, reader=content_reader)
         assert len(baseline) == 4  # same corpus the sibling tests assert
 
         def refs(files: list[RawFile]) -> list[Path]:
             return sorted(f.path for f in files)
 
-        assert refs(discover_raw_files(raw_dir, None, reader=content_reader)) == refs(baseline)
-        assert refs(discover_raw_files(raw_dir, {}, reader=content_reader)) == refs(baseline)
-        assert refs(discover_raw_files(raw_dir, {"librarian": {}}, reader=content_reader)) == refs(
+        assert refs(discover_raw_files(store, None, reader=content_reader)) == refs(baseline)
+        assert refs(discover_raw_files(store, {}, reader=content_reader)) == refs(baseline)
+        assert refs(discover_raw_files(store, {"librarian": {}}, reader=content_reader)) == refs(
             baseline
         )
 
@@ -217,7 +221,7 @@ class TestDiscoverRawFiles:
         assert files == []
 
     def test_max_content_bytes_defaults_resolved_onto_every_file(
-        self, raw_dir: Path, content_reader
+        self, raw_dir: Path, store, content_reader
     ) -> None:
         """Issue athenaeum#898: discover_raw_files is the ONE place that resolves
         the byte bound (env > yaml > default) and sets it on every RawFile it
@@ -225,15 +229,15 @@ class TestDiscoverRawFiles:
         uniformly."""
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert files  # sanity: the fixture is non-empty
         assert all(f.max_content_bytes == 5 * 1024 * 1024 for f in files)
 
-    def test_max_content_bytes_honours_config(self, raw_dir: Path, content_reader) -> None:
+    def test_max_content_bytes_honours_config(self, raw_dir: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         files = discover_raw_files(
-            raw_dir, {"librarian": {"raw_file_max_bytes": 10}}, reader=content_reader
+            store, {"librarian": {"raw_file_max_bytes": 10}}, reader=content_reader
         )
         assert files
         assert all(f.max_content_bytes == 10 for f in files)
@@ -253,7 +257,7 @@ class TestDiscoverRawFiles:
         assert files == []
 
     def test_characterization_md_corpus_unchanged_by_jsonl_widening(
-        self, raw_dir: Path, content_reader
+        self, raw_dir: Path, store, content_reader
     ) -> None:
         """Regression pin (issue athenaeum#797): widening the glob/regex to also
         accept `.jsonl` must not change discovery output over the existing
@@ -264,7 +268,7 @@ class TestDiscoverRawFiles:
         """
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert len(files) == 4
         assert {f.path.name for f in files} == {
             "20240406T120000Z-aabb0011.md",
@@ -301,30 +305,30 @@ class TestDiscoverRawFilesCorrections:
         (raw / "graph-writer").mkdir(parents=True)
         return raw
 
-    def test_valid_envelope_batch_is_skipped(self, tmp_path: Path, content_reader) -> None:
+    def test_valid_envelope_batch_is_skipped(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-9f3ac1d2.jsonl"
         batch.write_text(self._VALID_ENVELOPE)
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert files == []
 
-    def test_not_json_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
+    def test_not_json_reaches_ordinary_intake(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-11111111.jsonl"
         batch.write_text("this is not json at all\nsecond line\n")
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-11111111.jsonl"]
         assert files[0].timestamp == "20260806T140211Z"
         assert files[0].uuid8 == "11111111"
 
     def test_valid_json_wrong_record_reaches_ordinary_intake(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         from athenaeum.librarian import discover_raw_files
 
@@ -332,11 +336,11 @@ class TestDiscoverRawFilesCorrections:
         batch = raw / "graph-writer" / "20260806T140211Z-22222222.jsonl"
         batch.write_text('{"record":"note","text":"just a note"}\n')
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-22222222.jsonl"]
 
     def test_unknown_schema_version_is_set_aside_not_compiled(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """A batch header declaring an unaccepted `schema_version` is set aside
         (athenaeum#3316): it is neither claimed as a batch nor compiled as
@@ -353,22 +357,26 @@ class TestDiscoverRawFilesCorrections:
         )
 
         unsupported: list[str] = []
-        files = discover_raw_files(raw, reader=content_reader, unsupported=unsupported)
+        files = discover_raw_files(store, reader=content_reader, unsupported=unsupported)
         assert files == []
         assert unsupported == ["graph-writer/20260806T140211Z-33333333.jsonl"]
         assert batch.exists()
 
-    def test_zero_byte_jsonl_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
+    def test_zero_byte_jsonl_reaches_ordinary_intake(
+        self, tmp_path: Path, store, content_reader
+    ) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-44444444.jsonl"
         batch.write_text("")
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-44444444.jsonl"]
 
-    def test_missing_batch_id_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_batch_id_reaches_ordinary_intake(
+        self, tmp_path: Path, store, content_reader
+    ) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
@@ -378,11 +386,11 @@ class TestDiscoverRawFilesCorrections:
             '"created_at":"2026-08-06T14:02:11Z"}\n'
         )
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-55555555.jsonl"]
 
     def test_malformed_batch_alongside_ordinary_md_both_discovered(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store, content_reader
     ) -> None:
         """A malformed batch must not eclipse ordinary sibling intake, and
         must itself still be discovered (not seen by nothing)."""
@@ -396,7 +404,7 @@ class TestDiscoverRawFilesCorrections:
         valid_batch = raw / "graph-writer" / "20260806T160000Z-88888888.jsonl"
         valid_batch.write_text(self._VALID_ENVELOPE)
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(store, reader=content_reader)
         names = {f.path.name for f in files}
         assert names == {
             "20260806T140211Z-66666666.jsonl",
@@ -613,14 +621,14 @@ class TestTier0Passthrough:
             path=path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
         )
 
-    def test_promotes_prestructured_verbatim(self, tmp_path: Path, content_reader) -> None:
+    def test_promotes_prestructured_verbatim(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
         index = load_entity_index(wiki, reader=content_reader)
 
-        entity = tier0_passthrough(raw, index, wiki, ["person"])
+        entity = tier0_passthrough(raw, index, store, ["person"])
 
         assert entity is not None
         assert entity.uid == "35297ed5"
@@ -642,21 +650,21 @@ class TestTier0Passthrough:
         # Body preserved
         assert "# Nadia Sorensen" in written
 
-    def test_registers_in_index(self, tmp_path: Path, content_reader) -> None:
+    def test_registers_in_index(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
         index = load_entity_index(wiki, reader=content_reader)
 
-        tier0_passthrough(raw, index, wiki, ["person"])
+        tier0_passthrough(raw, index, store, ["person"])
 
         # Subsequent lookups should find the new entity
         hit = index.lookup("Nadia Sorensen")
         assert hit is not None
         assert hit[0] == "35297ed5"
 
-    def test_idempotent_on_existing_uid(self, tmp_path: Path, content_reader) -> None:
+    def test_idempotent_on_existing_uid(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
@@ -670,14 +678,14 @@ class TestTier0Passthrough:
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
         index = load_entity_index(wiki, reader=content_reader)
 
-        result = tier0_passthrough(raw, index, wiki, ["person"])
+        result = tier0_passthrough(raw, index, store, ["person"])
 
         # Already in index — caller falls through to Tier 1/2/3.
         assert result is None
         # Existing wiki page untouched.
         assert "Nicole" in existing.read_text()
 
-    def test_falls_through_when_unstructured(self, tmp_path: Path, content_reader) -> None:
+    def test_falls_through_when_unstructured(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
@@ -688,11 +696,13 @@ class TestTier0Passthrough:
         )
         index = load_entity_index(wiki, reader=content_reader)
 
-        assert tier0_passthrough(raw, index, wiki, ["person"]) is None
+        assert tier0_passthrough(raw, index, store, ["person"]) is None
         # No wiki file written.
         assert list(wiki.glob("*.md")) == []
 
-    def test_falls_through_when_type_not_in_schema(self, tmp_path: Path, content_reader) -> None:
+    def test_falls_through_when_type_not_in_schema(
+        self, tmp_path: Path, store, content_reader
+    ) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
@@ -703,9 +713,9 @@ class TestTier0Passthrough:
         )
         index = load_entity_index(wiki, reader=content_reader)
 
-        assert tier0_passthrough(raw, index, wiki, ["person"]) is None
+        assert tier0_passthrough(raw, index, store, ["person"]) is None
 
-    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, store, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
@@ -715,7 +725,7 @@ class TestTier0Passthrough:
         entity = tier0_passthrough(
             raw,
             index,
-            wiki,
+            store,
             ["person"],
             dry_run=True,
         )
@@ -723,7 +733,9 @@ class TestTier0Passthrough:
         assert entity is not None  # caller still gets the entity descriptor
         assert list(wiki.glob("*.md")) == []  # but nothing on disk
 
-    def test_provenance_round_trips_byte_for_byte(self, tmp_path: Path, content_reader) -> None:
+    def test_provenance_round_trips_byte_for_byte(
+        self, tmp_path: Path, store, content_reader
+    ) -> None:
         """source + field_sources must round-trip raw → wiki unchanged."""
         from athenaeum.librarian import tier0_passthrough
 
@@ -748,7 +760,7 @@ class TestTier0Passthrough:
         raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
         index = load_entity_index(wiki, reader=content_reader)
 
-        entity = tier0_passthrough(raw, index, wiki, ["person"])
+        entity = tier0_passthrough(raw, index, store, ["person"])
         assert entity is not None
 
         out = (wiki / "7a8b9c01-sourced-sam.md").read_text(encoding="utf-8")
@@ -759,7 +771,9 @@ class TestTier0Passthrough:
         assert "  emails: api:apollo:2026-05-07" in out
         assert "  current_title: linkedin:sourced-sam-1234" in out
 
-    def test_per_value_field_sources_round_trip(self, tmp_path: Path, content_reader) -> None:
+    def test_per_value_field_sources_round_trip(
+        self, tmp_path: Path, store, content_reader
+    ) -> None:
         """Per-value field_sources list shape (athenaeum#102) must round-trip
         byte-for-byte through tier0_passthrough — the shape contract in
         docs/design/provenance-shape.md §3."""
@@ -788,7 +802,7 @@ class TestTier0Passthrough:
         raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
         index = load_entity_index(wiki, reader=content_reader)
 
-        entity = tier0_passthrough(raw, index, wiki, ["person"])
+        entity = tier0_passthrough(raw, index, store, ["person"])
         assert entity is not None
 
         out_path = wiki / "9b8c7d61-per-value-pat.md"
@@ -1890,9 +1904,9 @@ class TestRunIntegration:
         # Set max_api_calls=2 — processing first file uses ~2 calls (1 classify + 1 create)
         # so the second file should be skipped
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=2,
         )
 
@@ -1932,7 +1946,7 @@ class TestRunIntegration:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: mock_client)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
-        run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+        run(raw_store=_store_over(root), wiki_store=_store_over(root), store=_store_over(root))
 
         call_args = mock_client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -1969,9 +1983,9 @@ class TestRunIntegration:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key")
 
         run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         assert captured_kwargs.get("max_retries") == 3
@@ -2010,9 +2024,9 @@ class TestRunIntegration:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         # Contract 1: raw intake preserved for retry on next run
@@ -2096,9 +2110,9 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         assert exit_code == 0
@@ -2142,9 +2156,9 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         assert exit_code == 0
@@ -2202,9 +2216,9 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         assert exit_code == 0
@@ -2255,9 +2269,9 @@ class TestRunIntegration:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
         )
 
         # The run completes (does not raise, returns 0) and logs the degrade.
@@ -2339,10 +2353,10 @@ class TestStoreArgument:
         raw.mkdir()
         assert _raw_target_ref(raw, raw / "s" / "x.md") == "s/x.md"
 
-    def test_wiki_and_raw_with_no_store_open(self, tmp_path: Path) -> None:
+    def test_wiki_and_raw_with_no_store_open(self, tmp_path: Path, store) -> None:
         from athenaeum.librarian import _load_quarantine_candidates, resolve_raw_targets
 
-        assert _load_quarantine_candidates(tmp_path / "wiki") == {}
+        assert _load_quarantine_candidates(store) == {}
         raw = tmp_path / "raw"
         (raw / "s").mkdir(parents=True)
         (raw / "s" / "x.md").write_text("x")

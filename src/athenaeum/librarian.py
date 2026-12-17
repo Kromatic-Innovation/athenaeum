@@ -442,6 +442,95 @@ def _root_arg(store: Any, legacy: Any, kind: str, *, default: Any = _MISSING) ->
     raise ValueError(f"kind must be knowledge_root, wiki_root or raw_root, not {kind!r}")
 
 
+#: The locations a store alone stands for: a surface's root needs its directory passed.
+_DEFAULT_LOCATIONS = (None, _storage.DEFAULT_ADAPTER_NAME)
+
+
+def _root_res(store: Any, legacy: Any, kind: str) -> Any:
+    """The ``Resolved`` behind :func:`_root_arg`'s directory, ``None`` with neither given.
+
+    athenaeum#3919: a caller that keeps it can pass a callee the store (or, for a
+    surface, the directory) instead of the directory alone.
+    """
+    if store is _MISSING:
+        store = None
+    if store is None and legacy is None:
+        return None
+    return _storage.merge_legacy(store, kind=kind, **{kind: legacy})
+
+
+def _given_store_res(store: Any, legacy: Any, kind: str) -> Any:
+    """:func:`_root_res` when the root was given as a store, else ``None`` (athenaeum#3919)."""
+    if not isinstance(_fwd(store, legacy), _storage.StorageFacade):
+        return None
+    return _root_res(store, legacy, kind)
+
+
+def _fwd(store: Any, legacy: Any) -> Any:
+    """The argument a converted function was given for its root, as it was given.
+
+    athenaeum#3919: forwarded to a callee of the same kind, a store stays a store and a
+    path stays the path, so the callee resolves exactly what this function did.
+    """
+    if store is _MISSING or store is None:
+        return legacy
+    return store
+
+
+def _knowledge_arg(ctx: Any) -> Any:
+    """What a phase hands a ``knowledge_root`` callee: the run's store, else the path.
+
+    athenaeum#3919. *ctx* is a :class:`RunContext`, or any object with its root
+    attributes (a test's stand-in); one without the resolved roots gets the path.
+    """
+    res = getattr(ctx, "knowledge_res", None)
+    return ctx.knowledge_root if res is None else res.store
+
+
+def _wiki_arg(ctx: Any) -> Any:
+    """What a phase hands a ``wiki_root`` callee: the store, else the path (athenaeum#3919).
+
+    The store only when it is the knowledge root's store and the wiki is its default
+    one: a wiki path no store owns resolves to a store rooted at the wiki directory, and
+    a callee reading its knowledge root from that store would read ``<root>/wiki``.
+    """
+    return _same_store(ctx, getattr(ctx, "wiki_res", None), ctx.wiki_root)
+
+
+def _raw_arg(ctx: Any) -> Any:
+    """What a phase hands a ``raw_root`` callee; see :func:`_wiki_arg` (athenaeum#3919)."""
+    return _same_store(ctx, getattr(ctx, "raw_res", None), ctx.raw_root)
+
+
+def _same_store(ctx: Any, res: Any, path: Path) -> Any:
+    knowledge = getattr(ctx, "knowledge_res", None)
+    if (
+        res is None
+        or knowledge is None
+        or res.location not in _DEFAULT_LOCATIONS
+        or res.store is not knowledge.store
+    ):
+        return path
+    return res.store
+
+
+def _one_store(ctx: Any, *, raw: bool = True) -> Any:
+    """The store the run's roots all name at its default locations, else ``None``.
+
+    athenaeum#3919: a callee that takes one store for its knowledge, wiki and raw
+    directories gets it only then; otherwise it is given the directories. With
+    ``raw=False`` the raw root is not compared (a callee that reads no raw files).
+    """
+    names = ("knowledge_res", "wiki_res") + (("raw_res",) if raw else ())
+    res = [getattr(ctx, name, None) for name in names]
+    if any(r is None or r.location not in _DEFAULT_LOCATIONS for r in res):
+        return None
+    store = res[0].store
+    if any(r.store is not store for r in res[1:]):
+        return None
+    return store
+
+
 def _require(function: str, **given: Any) -> None:
     """Raise ``TypeError`` as Python does for a required argument left at ``_MISSING``.
 
@@ -1039,7 +1128,7 @@ def _capture_surface_heads(
 ) -> None:
     """Record each syncable surface repo's HEAD (call right after the pre-run pull)."""
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
-    for repo in _surface_sync_repos(knowledge_root, config, surface_sync):
+    for repo in _surface_sync_repos(_fwd(store, knowledge_root), config, surface_sync):
         surface_sync.heads_at_start[repo] = _capture_head(repo)
 
 
@@ -1109,7 +1198,7 @@ def _maybe_pull_before_run(
     # (and this install has not narrowed) is synced by the integrate sequence
     # instead of ``git pull --ff-only``; every other repository is unchanged.
     integrated = (
-        _integrate_before_compile(knowledge_root, config, surface_sync)
+        _integrate_before_compile(_fwd(store, knowledge_root), config, surface_sync)
         if surface_sync is not None
         else set()
     )
@@ -1124,7 +1213,9 @@ def _maybe_pull_before_run(
         )
     if surface_sync is None:
         return
-    for repo, surfaces in _surface_sync_repos(knowledge_root, config, surface_sync).items():
+    for repo, surfaces in _surface_sync_repos(
+        _fwd(store, knowledge_root), config, surface_sync
+    ).items():
         if _resolved(repo) in integrated:
             continue
         # branch=None: a surface repo syncs its OWN current branch/upstream.
@@ -1182,9 +1273,9 @@ def _push_after_run(
     # returns early), each with its outcome recorded per surface.
     integrated: set[Path] = set()
     if surface_sync is not None:
-        integrated = _integrate_push(knowledge_root, config, surface_sync)
+        integrated = _integrate_push(_fwd(store, knowledge_root), config, surface_sync)
         _push_surface_repos(
-            knowledge_root, config=config, surface_sync=surface_sync, skip=integrated
+            _fwd(store, knowledge_root), config=config, surface_sync=surface_sync, skip=integrated
         )
     if _resolved(knowledge_root) in integrated:
         return  # pushed (or reported) by the integrate sequence, athenaeum#2935
@@ -1220,7 +1311,7 @@ def _push_surface_repos(
     """Push each own-repo surface whose HEAD moved this run; record every outcome."""
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     for repo, surfaces in _surface_sync_repos(
-        knowledge_root, config, surface_sync, for_push=True
+        _fwd(store, knowledge_root), config, surface_sync, for_push=True
     ).items():
         if skip and _resolved(repo) in skip:
             continue
@@ -1256,7 +1347,7 @@ def _integrate_plans(
     """
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     try:
-        plans = sync_integrate.plan_repo_syncs(knowledge_root, config)
+        plans = sync_integrate.plan_repo_syncs(_fwd(store, knowledge_root), config)
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
         surface_sync.record(("*",), "integrate-plan", "failed", type(exc).__name__)
@@ -1311,7 +1402,7 @@ def _integrate_before_compile(
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     handled: set[Path] = set()
     try:
-        every = sync_integrate.plan_repo_syncs(knowledge_root, config)
+        every = sync_integrate.plan_repo_syncs(_fwd(store, knowledge_root), config)
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
         surface_sync.record(("*",), "integrate-plan", "failed", type(exc).__name__)
@@ -1333,7 +1424,9 @@ def _integrate_before_compile(
             surface_sync.record((plan.label,), "integrate", "skipped", "detached-head")
             continue
         report = sync_integrate.sync_before_compile(
-            plan.repo, plan.branch, _settings_with_held_filing(knowledge_root, config, plan)
+            plan.repo,
+            plan.branch,
+            _settings_with_held_filing(_fwd(store, knowledge_root), config, plan),
         )
         _report_sync(surface_sync, plan, report)
     return handled
@@ -1371,9 +1464,9 @@ def _settings_with_held_filing(
         filer = sync_integrate.make_held_filer(
             plan.repo,
             roots,
-            knowledge_root=knowledge_root,
+            knowledge_root=_fwd(store, knowledge_root),
             store_id=declaration.store_id,
-            mounts=resolve_mounts(knowledge_root, config),
+            mounts=resolve_mounts(_fwd(store, knowledge_root), config),
             asserter=resolve_owner_asserter(config),
         )
 
@@ -1425,10 +1518,10 @@ def _filing_checks_after_push(
                 plan.repo,
                 outcome,
                 roots,
-                knowledge_root=knowledge_root,
+                knowledge_root=_fwd(store, knowledge_root),
                 store_id=declaration.store_id,
                 report=report,
-                mounts=resolve_mounts(knowledge_root, config),
+                mounts=resolve_mounts(_fwd(store, knowledge_root), config),
                 asserter=resolve_owner_asserter(config),
             )
     except Exception as exc:  # noqa: BLE001 - never fail the sync for a check
@@ -1451,16 +1544,19 @@ def _integrate_push(
     """
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     handled: set[Path] = set()
-    for plan in _integrate_plans(knowledge_root, config, surface_sync):
+    for plan in _integrate_plans(_fwd(store, knowledge_root), config, surface_sync):
         handled.add(_resolved(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "push", "skipped", "detached-head")
             continue
         report = sync_integrate.SyncReport()
         outcome = sync_integrate.push_after_compile(
-            plan.repo, plan.branch, _settings_with_held_filing(knowledge_root, config, plan), report
+            plan.repo,
+            plan.branch,
+            _settings_with_held_filing(_fwd(store, knowledge_root), config, plan),
+            report,
         )
-        _filing_checks_after_push(knowledge_root, config, plan, outcome, report)
+        _filing_checks_after_push(_fwd(store, knowledge_root), config, plan, outcome, report)
         _report_sync(surface_sync, plan, report)
         if outcome.ok:
             log.info("Pushed %s to %s", plan.label, plan.settings.remote)
@@ -3059,7 +3155,7 @@ def _apply_tier3_results(
     for _update_idx, (_update_path, _update_content) in enumerate(pending_updates):
         _update_meta, _ = parse_frontmatter(_update_content)
         _update_admitted, _ = guard_entity_field_constraints(
-            wiki_root,
+            _fwd(store, wiki_root),
             _update_path.name,
             _update_content,
             _update_meta or {},
@@ -3083,7 +3179,7 @@ def _apply_tier3_results(
         correspondent_uid=resolved_correspondent_uid(
             raw,
             index=index,
-            wiki_root=wiki_root,
+            wiki_root=_fwd(store, wiki_root),
             config=config,
             excluded_index=excluded_index,
         ),
@@ -3132,7 +3228,7 @@ def _apply_tier3_results(
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
         if not admit_page_write(
-            wiki_root, _update_path, _update_content, index=index, config=config,
+            _fwd(store, wiki_root), _update_path, _update_content, index=index, config=config,
             source="tier3-merge",
         ):
             result.store_link_rejected += 1
@@ -3217,7 +3313,7 @@ def _apply_tier3_results(
         rendered_meta, _ = parse_frontmatter(rendered)
         validate_wiki_meta(
             rendered_meta,
-            declared_types=resolve_admitted_wiki_types(wiki_root),
+            declared_types=resolve_admitted_wiki_types(_fwd(store, wiki_root)),
             config=config,
         )
         # Write-boundary type guard (issue athenaeum#1196): a backstop BEHIND
@@ -3228,7 +3324,7 @@ def _apply_tier3_results(
         # wiki_root/_type_rejected/ and ledgered, never applied to wiki/, and
         # never counted in result.created.
         if not guard_entity_write_type(
-            wiki_root, entity.filename, rendered, rendered_meta, source="tier3-create"
+            _fwd(store, wiki_root), entity.filename, rendered, rendered_meta, source="tier3-create"
         ):
             result.type_rejected += 1
             continue
@@ -3247,7 +3343,7 @@ def _apply_tier3_results(
             _create_admitted,
             _create_violations,
         ) = guard_entity_field_constraints(
-            wiki_root, entity.filename, rendered, rendered_meta, source="tier3-create"
+            _fwd(store, wiki_root), entity.filename, rendered, rendered_meta, source="tier3-create"
         )
         if not _create_admitted:
             result.field_constraint_rejected += 1
@@ -3266,7 +3362,12 @@ def _apply_tier3_results(
         # Store-boundary link guard (athenaeum#2619): refuse a page that links
         # to a page on a more private surface than the one it lands on.
         if not admit_page_write(
-            wiki_root, page_path, rendered, index=index, config=config, source="tier3-create"
+            _fwd(store, wiki_root),
+            page_path,
+            rendered,
+            index=index,
+            config=config,
+            source="tier3-create",
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
@@ -3300,7 +3401,7 @@ def _apply_tier3_results(
         raw=raw,
         created_people=_created_people,
         escalations=escalations,
-        wiki_root=wiki_root,
+        wiki_root=_fwd(store, wiki_root),
         index=index,
         config=config,
         excluded_index=excluded_index,
@@ -3358,6 +3459,9 @@ def _apply_tier3_results(
             escalations,
             wiki_root / "_pending_questions.md",
             config=config if config is not None else load_config(wiki_root.parent),
+            # athenaeum#3919: a store's wiki is ``<root>/wiki``, so its root is the
+            # knowledge root the pending path implies.
+            store=store if isinstance(store, _storage.StorageFacade) else None,
         )
 
 
@@ -3593,7 +3697,7 @@ def process_one(
     passthrough = tier0_passthrough(
         raw,
         index,
-        wiki_root,
+        _fwd(store, wiki_root),
         valid_types,
         dry_run=dry_run,
         person_registry=person_registry,
@@ -3614,7 +3718,7 @@ def process_one(
     # applied is REFUSED: recorded as skipped, left on disk, and never passed
     # on to the uid-bind path or the LLM tiers.
     su_outcome = tier0_structured_upsert(
-        raw, index, wiki_root, valid_types, config=config, dry_run=dry_run
+        raw, index, _fwd(store, wiki_root), valid_types, config=config, dry_run=dry_run
     )
     if su_outcome is not None:
         if su_outcome.status == STRUCTURED_UPSERT_REFUSED:
@@ -3633,7 +3737,7 @@ def process_one(
                 # function already guards the same way.
                 record_field_group_misfits(
                     su_outcome.field_group_misfits,
-                    wiki_root=wiki_root,
+                    wiki_root=_fwd(store, wiki_root),
                     uid=su_outcome.uid,
                 )
         elif su_outcome.status == STRUCTURED_UPSERT_APPLIED:
@@ -3649,7 +3753,7 @@ def process_one(
         upsert = tier0_handle_upsert(
             raw,
             index,
-            wiki_root,
+            _fwd(store, wiki_root),
             valid_types,
             dry_run=dry_run,
             person_registry=person_registry,
@@ -3685,7 +3789,7 @@ def process_one(
     # 4.x code, missing observed_at/source) falls through to Tier 1/2/3
     # completely unchanged.
     bounce_fact = tier0_bounce_mark(
-        raw, wiki_root, config=config, dry_run=dry_run, excluded_index=excluded_index
+        raw, _fwd(store, wiki_root), config=config, dry_run=dry_run, excluded_index=excluded_index
     )
     if bounce_fact is not None:
         log.info(
@@ -3713,7 +3817,7 @@ def process_one(
     # completely unchanged.
     try:
         verdict_upsert = tier0_bounce_verdict_mark(
-            raw, index, wiki_root, dry_run=dry_run, config=config
+            raw, index, _fwd(store, wiki_root), dry_run=dry_run, config=config
         )
     except ReadOnlySurfaceError as exc:
         return _retain_raw_on_read_only(result, exc)
@@ -3747,7 +3851,7 @@ def process_one(
     # no matching existing page) falls through to Tier 1/2/3 unchanged.
     try:
         dne_upsert = tier0_do_not_email_mark(
-            raw, index, wiki_root, dry_run=dry_run, config=config
+            raw, index, _fwd(store, wiki_root), dry_run=dry_run, config=config
         )
     except ReadOnlySurfaceError as exc:
         return _retain_raw_on_read_only(result, exc)
@@ -3921,7 +4025,7 @@ def process_one(
         # Issue athenaeum#2653: the candidate list (literal registry hits plus
         # the owner's reserved slot) is built by ONE helper shared with the
         # batch transport -- see athenaeum.person_hints.build_person_hints.
-        hint_set = build_person_hints(raw, wiki_root, index, person_registry, config)
+        hint_set = build_person_hints(raw, _fwd(store, wiki_root), index, person_registry, config)
         person_hints = hint_set.candidates
         hint_uids = hint_set.uids
 
@@ -4001,7 +4105,7 @@ def process_one(
             valid_tags,
             valid_access,
             client,
-            wiki_root=wiki_root,
+            wiki_root=_fwd(store, wiki_root),
             usage=usage,
             config=config,
             stats=t2_stats,
@@ -4060,7 +4164,7 @@ def process_one(
         address_outcome = resolve_address_named_classifications(
             classified,
             knowledge_root=wiki_root.parent,
-            wiki_root=wiki_root,
+            wiki_root=_fwd(store, wiki_root),
             config=config,
             excluded_index=excluded_index,
             entity_index=index,
@@ -4240,7 +4344,7 @@ def process_one(
                     pending_updates=[],
                     updated_uids=[],
                     escalations=address_escalations,
-                    wiki_root=wiki_root,
+                    wiki_root=_fwd(store, wiki_root),
                     index=index,
                     config=config,
                     incoming_handles=incoming_handles,
@@ -4278,7 +4382,7 @@ def process_one(
             raw,
             actions,
             index,
-            wiki_root,
+            _fwd(store, wiki_root),
             effective_write_client,
             usage=usage,
             config=config,
@@ -4311,7 +4415,7 @@ def process_one(
             pending_updates=exc.pending_updates,
             updated_uids=exc.updated_uids,
             escalations=address_escalations + exc.escalations,
-            wiki_root=wiki_root,
+            wiki_root=_fwd(store, wiki_root),
             index=index,
             config=config,
             raw=raw,
@@ -4342,7 +4446,7 @@ def process_one(
         pending_updates=pending_updates,
         updated_uids=updated_uids,
         escalations=address_escalations + escalations,
-        wiki_root=wiki_root,
+        wiki_root=_fwd(store, wiki_root),
         index=index,
         config=config,
         incoming_handles=incoming_handles,
@@ -4373,7 +4477,9 @@ def _write_cluster_report_and_prune(
             timestamped,
         )
         if timestamped is not None:
-            retention = resolve_rotation_retention(knowledge_root, config=resolved_config)
+            retention = resolve_rotation_retention(
+                _fwd(store, knowledge_root), config=resolved_config
+            )
             try:
                 pruned = prune_cluster_rotations(output_path, keep=retention)
                 if pruned:
@@ -4433,7 +4539,7 @@ def _run_cluster_pass(
         log.info("cluster pass: no extra intake roots configured — skipping")
         return None
 
-    threshold = resolve_cluster_threshold(knowledge_root, config=resolved_config)
+    threshold = resolve_cluster_threshold(_fwd(store, knowledge_root), config=resolved_config)
 
     # Issue athenaeum#370: a dry-run must not cluster at all — ``cluster_auto_memory_files``
     # opens the chromadb collection (loading ONNX) to fetch embeddings. Return
@@ -4449,7 +4555,7 @@ def _run_cluster_pass(
         return None
 
     cache_dir = _resolve_cache_dir_config()
-    output_path = resolve_cluster_output_path(knowledge_root, config=resolved_config)
+    output_path = resolve_cluster_output_path(_fwd(store, knowledge_root), config=resolved_config)
 
     # Issue athenaeum#370 PR2: delta-scoped cluster pass. Only reachable when a caller
     # threads ``changed_paths`` (ingest / session_end); the nightly ``run``
@@ -4465,7 +4571,7 @@ def _run_cluster_pass(
             indexed_roots=indexed_roots,
             cache_dir=cache_dir,
             threshold=threshold,
-            knowledge_root=knowledge_root,
+            knowledge_root=_fwd(store, knowledge_root),
             resolved_config=resolved_config,
             out_embedder_counts=out_embedder_counts,
         )
@@ -4490,7 +4596,7 @@ def _run_cluster_pass(
     )
 
     _write_cluster_report_and_prune(
-        clusters, output_path, knowledge_root, resolved_config
+        clusters, output_path, _fwd(store, knowledge_root), resolved_config
     )
     return None
 
@@ -4569,7 +4675,7 @@ def _delta_cluster_pass(
         len(spliced),
     )
     _write_cluster_report_and_prune(
-        spliced, output_path, knowledge_root, resolved_config
+        spliced, output_path, _fwd(store, knowledge_root), resolved_config
     )
     return recompile_ids
 
@@ -4594,7 +4700,7 @@ def _delta_slug_collision(
     reads the (already spliced) report and needs no re-clustering.
     """
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
-    output_path = resolve_cluster_output_path(knowledge_root, config=config)
+    output_path = resolve_cluster_output_path(_fwd(store, knowledge_root), config=config)
     rows = read_cluster_rows(output_path)
     slug_to_ids: dict[str, set[str]] = {}
     for row in rows:
@@ -4710,7 +4816,7 @@ def _compile_auto_memory(
 
     only_cluster_ids = _run_cluster_pass(
         auto_memory_files,
-        knowledge_root,
+        _fwd(store, knowledge_root),
         config=config,
         dry_run=dry_run,
         changed_paths=changed_paths if delta_eligible else None,
@@ -4722,7 +4828,7 @@ def _compile_auto_memory(
     # final slug than the whole-corpus merge — fall back to a full compile, which
     # resolves the collision deterministically.
     if only_cluster_ids is not None and _delta_slug_collision(
-        knowledge_root, config, only_cluster_ids
+        _fwd(store, knowledge_root), config, only_cluster_ids
     ):
         log.warning(
             "delta: affected slug collides run-globally (F6) — re-running "
@@ -4735,7 +4841,7 @@ def _compile_auto_memory(
             out_embedder_counts.clear()
         _run_cluster_pass(
             auto_memory_files,
-            knowledge_root,
+            _fwd(store, knowledge_root),
             config=config,
             dry_run=dry_run,
             out_embedder_counts=out_embedder_counts,
@@ -4760,7 +4866,7 @@ def _compile_auto_memory(
     # nothing, so it opens nothing.
     with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
         return merge_clusters_to_wiki(
-            knowledge_root,
+            _fwd(store, knowledge_root),
             auto_memory_files=auto_memory_files,
             config=config,
             dry_run=dry_run,
@@ -4804,6 +4910,8 @@ def _run_retire(
         # The pass's deletes, index sweep and page writes are gated by the open store
         # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
         with open_store_scope(knowledge_root, config):
+            # The path, not the store: given a store, run_retire_pass reads its
+            # capabilities as a Store's (athenaeum#3919 leaves that to retire's lane).
             return run_retire_pass(
                 merged_entries,
                 knowledge_root,
@@ -5394,7 +5502,7 @@ def _load_stuck_ledger(
     Issue athenaeum#1597: delegates to
     :func:`athenaeum.stuck_ledger.load_stuck_ledger`."""
     wiki_root = _root_arg(store, wiki_root, "wiki_root")
-    return stuck_ledger_mod.load_stuck_ledger(wiki_root)
+    return stuck_ledger_mod.load_stuck_ledger(_fwd(store, wiki_root))
 
 
 def _write_stuck_ledger(
@@ -5414,7 +5522,7 @@ def _write_stuck_ledger(
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(wiki_root.parent, config):
-        stuck_ledger_mod.write_stuck_ledger(wiki_root, ledger)
+        stuck_ledger_mod.write_stuck_ledger(_fwd(store, wiki_root), ledger)
 
 
 def _load_never_ingest_holdouts(
@@ -5427,7 +5535,7 @@ def _load_never_ingest_holdouts(
     Delegates to :func:`athenaeum.stuck_ledger.load_never_ingest_holdouts` —
     same shared-leaf rationale as :func:`_load_stuck_ledger`."""
     wiki_root = _root_arg(store, wiki_root, "wiki_root")
-    return stuck_ledger_mod.load_never_ingest_holdouts(wiki_root)
+    return stuck_ledger_mod.load_never_ingest_holdouts(_fwd(store, wiki_root))
 
 
 def _write_never_ingest_holdouts(
@@ -5446,7 +5554,7 @@ def _write_never_ingest_holdouts(
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
     with open_store_scope(wiki_root.parent, config):
-        stuck_ledger_mod.write_never_ingest_holdouts(wiki_root, ledger)
+        stuck_ledger_mod.write_never_ingest_holdouts(_fwd(store, wiki_root), ledger)
 
 
 def _record_stuck_failure(
@@ -5982,8 +6090,8 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     """
     if ctx.dry_run:
         return (0, 0, 0)
-    ledger = _load_stuck_ledger(ctx.wiki_root)
-    ni_ledger = _load_never_ingest_holdouts(ctx.wiki_root)
+    ledger = _load_stuck_ledger(_wiki_arg(ctx))
+    ni_ledger = _load_never_ingest_holdouts(_wiki_arg(ctx))
     if not ledger and not ni_ledger:
         return (0, 0, 0)
     # Issue athenaeum#1604: an entry whose raw file no longer exists on disk
@@ -5999,7 +6107,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     # in-memory copy this function does not share with that loop. The
     # never-ingest holdout ledger gets the identical treatment -- same
     # orphan pathology, same leaf primitive.
-    ledger, n_reaped = stuck_ledger_mod.reap_orphaned_entries(ledger, ctx.raw_root)
+    ledger, n_reaped = stuck_ledger_mod.reap_orphaned_entries(ledger, _raw_arg(ctx))
     if n_reaped:
         log.info(
             "librarian-stuck-ledger-reap: dropped %d orphaned stuck-ledger "
@@ -6007,8 +6115,8 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_reaped,
             "y" if n_reaped == 1 else "ies",
         )
-        _write_stuck_ledger(ctx.wiki_root, ledger, config=ctx.config)
-    ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, ctx.raw_root)
+        _write_stuck_ledger(_wiki_arg(ctx), ledger, config=ctx.config)
+    ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, _raw_arg(ctx))
     if n_ni_reaped:
         log.info(
             "librarian-never-ingest-holdout-reap: dropped %d orphaned "
@@ -6017,7 +6125,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_ni_reaped,
             "y" if n_ni_reaped == 1 else "ies",
         )
-        _write_never_ingest_holdouts(ctx.wiki_root, ni_ledger, config=ctx.config)
+        _write_never_ingest_holdouts(_wiki_arg(ctx), ni_ledger, config=ctx.config)
     if not ledger and not ni_ledger:
         return (0, 0, 0)
     threshold = librarian_stuck_file_threshold(ctx.config)
@@ -7058,6 +7166,13 @@ class RunContext:
     audit_on_touch_client: Any = None
     audit_on_touch_client_resolved: bool = False
     audit_on_touch_model: str = ""
+    #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
+    #: location), kept so a phase hands a callee the store instead of the directory.
+    #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
+    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_arg`, :func:`_one_store`.
+    knowledge_res: _storage.Resolved | None = None
+    wiki_res: _storage.Resolved | None = None
+    raw_res: _storage.Resolved | None = None
 
     def content_reader(self) -> ContentReader:
         """The reader of this run's store content, opened once (athenaeum#3486)."""
@@ -7185,7 +7300,7 @@ class RunContext:
         if not self.targeted:
             return
         path = target.path if isinstance(target, RawFile) else target
-        rel = _raw_target_ref(self.raw_root, path)
+        rel = _raw_target_ref(_raw_arg(self), path)
         self.file_outcomes.append(
             {
                 "ref": target.ref if isinstance(target, RawFile) else rel,
@@ -7388,7 +7503,7 @@ class RunContext:
         # key, never raises.
         try:
             frag_state: "dict[str, tuple[str, bool]] | None" = schema_fragment_state(
-                self.wiki_root
+                _wiki_arg(self)
             )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive; helper is hardened
             log.debug("run-summary: schema_fragment_state skipped: %s", exc)
@@ -7396,14 +7511,14 @@ class RunContext:
         # Issue athenaeum#2590: per-type guidance attribution, same
         # never-raise posture as the fragment state above.
         try:
-            type_guidance: "dict[str, str] | None" = type_guidance_state(self.wiki_root)
+            type_guidance: "dict[str, str] | None" = type_guidance_state(_wiki_arg(self))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: type_guidance_state skipped: %s", exc)
             type_guidance = None
         try:
             from athenaeum.relevance_policy import policy_hash_token
 
-            relevance_hash: "str | None" = policy_hash_token(self.wiki_root)
+            relevance_hash: "str | None" = policy_hash_token(_wiki_arg(self))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: relevance policy hash skipped: %s", exc)
             relevance_hash = None
@@ -8203,9 +8318,9 @@ def _rekey_content_records(
     def _fp_hash(fingerprint: str) -> str:
         return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
 
-    stuck = _load_stuck_ledger(wiki_root)
-    quarantine = _load_quarantine_candidates(wiki_root)
-    holdouts = _load_never_ingest_holdouts(wiki_root)
+    stuck = _load_stuck_ledger(_fwd(store, wiki_root))
+    quarantine = _load_quarantine_candidates(_fwd(store, wiki_root))
+    holdouts = _load_never_ingest_holdouts(_fwd(store, wiki_root))
     changed = {"stuck": False, "quarantine": False, "holdout": False}
     for rw in rewrites:
         old_hash = _stuck_content_hash(SimpleNamespace(content=rw.old_text))
@@ -8227,11 +8342,11 @@ def _rekey_content_records(
                 entry["hash"] = hashes[entry["hash"]]
                 changed[name] = True
     if changed["stuck"]:
-        _write_stuck_ledger(wiki_root, stuck, config=config)
+        _write_stuck_ledger(_fwd(store, wiki_root), stuck, config=config)
     if changed["quarantine"]:
-        _write_quarantine_candidates(wiki_root, quarantine, config=config)
+        _write_quarantine_candidates(_fwd(store, wiki_root), quarantine, config=config)
     if changed["holdout"]:
-        _write_never_ingest_holdouts(wiki_root, holdouts, config=config)
+        _write_never_ingest_holdouts(_fwd(store, wiki_root), holdouts, config=config)
 
 
 def _run_raw_screen_phase(ctx: RunContext) -> None:
@@ -8246,11 +8361,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(ctx.knowledge_root, ctx.raw_root)
-    raw_screening.install_raw_hold(config, ctx.knowledge_root)
+    raw_screening.register_raw_root(_knowledge_arg(ctx), ctx.raw_root)
+    raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
     if not raw_screening.rules_configured(config):
         return
-    raw_screening.emit_hold_messages(config, ctx.knowledge_root)
+    raw_screening.emit_hold_messages(config, _knowledge_arg(ctx))
     try:
         from athenaeum.store_decisions import open_store_scope
 
@@ -8258,10 +8373,10 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                ctx.knowledge_root, config, raw_root=ctx.raw_root
+                _knowledge_arg(ctx), config, raw_root=ctx.raw_root
             )
         ctx.raw_screen = report
-        _rekey_content_records(ctx.wiki_root, report.rewritten, config=ctx.config)
+        _rekey_content_records(_wiki_arg(ctx), report.rewritten, config=ctx.config)
     except Exception as exc:  # noqa: BLE001 - the run goes on; the hold keeps values out
         log.warning("raw screening: the phase failed (%s)", type(exc).__name__)
         return
@@ -8295,7 +8410,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     # the existing post-run push (issue athenaeum#284) only pushes commits THIS run
     # produced, not commits picked up by the pull.
     _maybe_pull_before_run(
-        ctx.knowledge_root,
+        _knowledge_arg(ctx),
         config=ctx.config,
         pull_before_run=ctx.pull_before_run,
         dry_run=ctx.dry_run,
@@ -8311,7 +8426,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     ctx.head_at_start = _capture_head(ctx.knowledge_root) if not ctx.dry_run else None
     if not ctx.dry_run:
         _capture_surface_heads(
-            ctx.knowledge_root, config=ctx.config, surface_sync=ctx.surface_sync
+            _knowledge_arg(ctx), config=ctx.config, surface_sync=ctx.surface_sync
         )
 
 
@@ -8520,10 +8635,12 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
         )
         _shape_rules_calls_before = ctx.usage.api_calls
+        _one = _one_store(ctx)
         summary = run_shape_rule_phase(
-            raw_root=ctx.raw_root,
-            wiki_root=ctx.wiki_root,
-            knowledge_root=ctx.knowledge_root,
+            knowledge_store=_one,
+            raw_root=ctx.raw_root if _one is None else None,
+            wiki_root=ctx.wiki_root if _one is None else None,
+            knowledge_root=ctx.knowledge_root if _one is None else None,
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -8635,7 +8752,7 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
     `docs/design/shape-rules.md` §3.5 for the full rationale (size is a reported
     condition, never a shape-rule match predicate).
     """
-    summary = check_raw_retention(ctx.raw_root, ctx.config)
+    summary = check_raw_retention(_raw_arg(ctx), ctx.config)
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
         log.warning(
@@ -8739,9 +8856,11 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
 
     # The proposal ledger append is gated by the open store (athenaeum#3863).
     with open_store_scope(ctx.knowledge_root, ctx.config):
+        _one = _one_store(ctx)
         summary = run_rule_proposal_detection(
-            wiki_root=ctx.wiki_root,
-            raw_root=ctx.raw_root,
+            store=_one,
+            wiki_root=ctx.wiki_root if _one is None else None,
+            raw_root=ctx.raw_root if _one is None else None,
             config=ctx.config,
             client=client,
             now=ctx.now,
@@ -8818,7 +8937,7 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
         # The re-audit write-back is gated by the open store (athenaeum#3859).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_nightly_drain(
-                ctx.wiki_root,
+                _wiki_arg(ctx),
                 client=ctx.classify_client,
                 model=ctx.knob_models.get("classify", ""),
                 config=ctx.config,
@@ -8962,7 +9081,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             allowed_providers=ctx.allowed_providers,
         )
         summary = run_nightly_page_recompile(
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             client=client,
             config=ctx.config,
             now=ctx.now.date() if ctx.now is not None else None,
@@ -9063,9 +9182,9 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         from athenaeum.store_decisions import open_store_scope
 
         verdict_shapes = mine_underdetermined_shapes(
-            ctx.wiki_root, config=ctx.config, now=ctx.now
+            _wiki_arg(ctx), config=ctx.config, now=ctx.now
         )
-        decision_shapes = mine_decision_shapes(ctx.wiki_root, config=ctx.config, now=ctx.now)
+        decision_shapes = mine_decision_shapes(_wiki_arg(ctx), config=ctx.config, now=ctx.now)
         shapes = verdict_shapes + decision_shapes
         # Decision-sourced shapes' `example_pairs` holds decision ids, not
         # comparator pair keys (see `coord_origins_for_decision_shapes`'s own
@@ -9084,7 +9203,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_dimension_proposal_drafting(
                 shapes,
-                wiki_root=ctx.wiki_root,
+                wiki_root=_wiki_arg(ctx),
                 config=ctx.config,
                 coord_origins_by_pair=coord_origins_by_pair,
                 dry_run=dry_run,
@@ -9164,7 +9283,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         # The proposal ledger append is gated by the open store (athenaeum#3863).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_tier_movement_proposal_drafting(
-                wiki_root=ctx.wiki_root,
+                wiki_root=_wiki_arg(ctx),
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,
@@ -9274,7 +9393,7 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_auto_apply_proposal_detection(
                 actions,
-                wiki_root=ctx.wiki_root,
+                wiki_root=_wiki_arg(ctx),
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,
@@ -9314,7 +9433,7 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             attribution_summary = run_attribution_threshold_proposal_detection(
                 question_classes,
-                wiki_root=ctx.wiki_root,
+                wiki_root=_wiki_arg(ctx),
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,
@@ -9450,7 +9569,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
             if ctx.dry_run
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
-            context = pii_attribution.build_attribution_context(ctx.knowledge_root, ctx.config)
+            context = pii_attribution.build_attribution_context(_knowledge_arg(ctx), ctx.config)
             cap = resolve_attribution_max_escalations_per_run(ctx.config)
             summary = pii_attribution.escalate_shadow_suspects(
                 context,
@@ -9478,6 +9597,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
                     ctx.wiki_root / "_pending_questions.md",
                     config=ctx.config,
                     projects_root=ctx.projects_root,
+                    store=_one_store(ctx, raw=False),
                 )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
@@ -9563,7 +9683,7 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         # The decisions and archives it writes are gated by the open store (athenaeum#3864).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = dispatch_store_intake(
-                ctx.knowledge_root, ctx.config, cache_dir=_resolve_cache_dir(None)
+                _knowledge_arg(ctx), ctx.config, cache_dir=_resolve_cache_dir(None)
             )
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
@@ -9659,7 +9779,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         if result.entity_uid and result.field and result.op:
             try:
                 vault_targets = pending_vault_targets(
-                    ctx.knowledge_root,
+                    _knowledge_arg(ctx),
                     ctx.config,
                     result.entity_uid,
                     str(result.field),
@@ -9667,7 +9787,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 )
                 if vault_targets is not None:
                     ref = find_open_pending_ref(
-                        ctx.knowledge_root,
+                        _knowledge_arg(ctx),
                         ctx.config,
                         result.entity_uid,
                         field_name=str(result.field),
@@ -9679,7 +9799,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                         return True  # already open under its reference (§8/§10.2)
                     ref = new_pending_ref()
                     store_pending_value(
-                        ctx.knowledge_root,
+                        _knowledge_arg(ctx),
                         ctx.config,
                         result.entity_uid,
                         ref,
@@ -9728,14 +9848,18 @@ def _run_correction_phase(ctx: RunContext) -> None:
         )
         try:
             tier4_escalate(
-                [item], pending_path, config=ctx.config, projects_root=ctx.projects_root
+                [item],
+                pending_path,
+                config=ctx.config,
+                projects_root=ctx.projects_root,
+                store=_one_store(ctx, raw=False),
             )
         except Exception:
             if stored_ref is not None:
                 # The block was not written: take its value back off the record.
                 try:
                     discard_pending_value(
-                        ctx.knowledge_root,
+                        _knowledge_arg(ctx),
                         ctx.config,
                         result.entity_uid,
                         stored_ref[0],
@@ -9896,7 +10020,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
         # even behind an `is not None` guard at the call site.
         _run_now = ctx.now
         counts = resolve_name_collisions(
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             auto_merge=auto_merge,
             dry_run=ctx.dry_run,
             # Issue athenaeum#2514 AC1: the scan needs the run's config to
@@ -9965,7 +10089,7 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
         from athenaeum.name_structure import propose_qualified_name_merges
 
         counts = propose_qualified_name_merges(
-            ctx.wiki_root, config=ctx.config, dry_run=ctx.dry_run
+            _wiki_arg(ctx), config=ctx.config, dry_run=ctx.dry_run
         )
         _fields = {"reason": "completed", **counts}
     except Exception:
@@ -10072,7 +10196,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
 
             with open_store_scope(ctx.knowledge_root, ctx.config):
                 _decided_pairs = propose_wiki_page_merges(
-                    ctx.knowledge_root,
+                    _knowledge_arg(ctx),
                     config=ctx.config,
                     dry_run=ctx.dry_run,
                     client=_client,
@@ -10191,7 +10315,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             ctx.merged_entries = merge_clusters_to_wiki(
-                ctx.knowledge_root,
+                _knowledge_arg(ctx),
                 config=ctx.config,
                 dry_run=ctx.dry_run,
                 deadline=ctx.run_deadline,  # issue athenaeum#396
@@ -10236,7 +10360,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         _retire_start = time.monotonic()
         _retire_report = _run_retire(
             ctx.merged_entries,
-            ctx.knowledge_root,
+            _knowledge_arg(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -10269,7 +10393,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         _reresolve_start = time.monotonic()
         _reresolve_calls_before = ctx.usage.api_calls
         _run_reresolve_pass(
-            ctx.knowledge_root,
+            _knowledge_arg(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -10287,7 +10411,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _clear_stale_deferred_manifest(ctx.wiki_root)
+        _clear_stale_deferred_manifest(_wiki_arg(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         ctx.knowledge_root,
@@ -10478,7 +10602,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     from athenaeum.store_decisions import open_store_scope
 
     valid_types, valid_tags, valid_access = _resolve_schema_lists(
-        ctx.wiki_root, ctx.content_reader()
+        _wiki_arg(ctx), ctx.content_reader()
     )
     index = load_entity_index(
         ctx.wiki_root,
@@ -10491,7 +10615,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     with open_store_scope(ctx.knowledge_root, ctx.config):
         outcome = collect_pending_batches(
             index,
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             ctx.classify_client,
             valid_types,
             valid_tags,
@@ -10607,7 +10731,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
         ctx.raw_files = discover_raw_files(
-            ctx.raw_root, ctx.config, reader=_raw_reader, unsupported=_unsupported
+            _raw_arg(ctx), ctx.config, reader=_raw_reader, unsupported=_unsupported
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
@@ -10682,7 +10806,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted:
-                _clear_stale_deferred_manifest(ctx.wiki_root)
+                _clear_stale_deferred_manifest(_wiki_arg(ctx))
                 _sweep_pending_batch_leases()
             log.info("No raw files to process. Nothing to do.")
         else:
@@ -10816,7 +10940,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 )
 
             valid_types, valid_tags, valid_access = _resolve_schema_lists(
-                ctx.wiki_root, ctx.content_reader()
+                _wiki_arg(ctx), ctx.content_reader()
             )
 
             # athenaeum#2617: the index also covers the indexed surfaces outside
@@ -10904,7 +11028,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
                     default_provider=ctx.provider,
                     files_processed=ctx.processed_count,
-                    wiki_root=ctx.wiki_root,
+                    wiki_root=_wiki_arg(ctx),
                 )
                 open_store(ctx.config, ctx.knowledge_root).snapshot(
                     f"librarian: partial run (interrupted after {ctx.processed_count} "
@@ -10965,7 +11089,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # An INVALID policy file raises (fail closed): a `never`
                     # rule that cannot be read must not silently stop being
                     # enforced. Nothing is deleted when it raises.
-                    relevance_policy = load_relevance_policy(ctx.wiki_root)
+                    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
                     # Issue athenaeum#236: phased fan-out via the Messages Batch API.
                     # The synchronous loop below is untouched when the flag
                     # is off. Issue athenaeum#337 note: `processed_count` is
@@ -10989,7 +11113,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         outcome = process_batch_run(
                             ctx.raw_files,
                             index,
-                            ctx.wiki_root,
+                            _wiki_arg(ctx),
                             classify_client,
                             valid_types,
                             valid_tags,
@@ -11056,7 +11180,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
-                                ctx.knowledge_root, ctx.config, _raw.path
+                                _knowledge_arg(ctx), ctx.config, _raw.path
                             )
                 else:
                     # Issue athenaeum#663: the persistent stuck-file ledger for this
@@ -11065,13 +11189,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # no-progress loop — it is skipped below (so it stops
                     # consuming the entity budget every night) and surfaced as
                     # run state, rather than retried identically forever.
-                    stuck_ledger = _load_stuck_ledger(ctx.wiki_root)
+                    stuck_ledger = _load_stuck_ledger(_wiki_arg(ctx))
                     # Issue athenaeum#2363 addendum: the window-scheduling
                     # sidecar ledger (never the stuck ledger above) a
                     # never-ingest refusal records into instead of
                     # `_record_stuck_failure` -- see the `retain_raw_by_design`
                     # branch below and `_hold_out_unworkable_raw`.
-                    ni_holdout_ledger = _load_never_ingest_holdouts(ctx.wiki_root)
+                    ni_holdout_ledger = _load_never_ingest_holdouts(_wiki_arg(ctx))
                     stuck_threshold = librarian_stuck_file_threshold(ctx.config)
                     # Issue athenaeum#1185: exponential backoff BETWEEN a file's
                     # consecutive failures, before it crosses stuck_threshold
@@ -11085,7 +11209,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # file that exceeds its per-file byte/LLM-call/wall-clock bound
                     # on ``quarantine_threshold`` consecutive runs is quarantined
                     # below: physically moved out of the discovery set.
-                    quarantine_candidates = _load_quarantine_candidates(ctx.wiki_root)
+                    quarantine_candidates = _load_quarantine_candidates(_wiki_arg(ctx))
                     quarantine_threshold = librarian_quarantine_threshold(ctx.config)
                     # Issue athenaeum#2075: the retry schedule for LLM-call /
                     # wall-clock trips (the byte bound keeps the plain
@@ -11138,7 +11262,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # Issue athenaeum#2644: same once-per-run policy load as the
                     # batch branch above (fail closed on an invalid file).
-                    relevance_policy = load_relevance_policy(ctx.wiki_root)
+                    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
                     # Issue athenaeum#2609: resolve the drop-ledger off switch and
                     # the delete-vs-quarantine disposition ONCE per run (mirrors
                     # never_ingest_manifest immediately above) rather than
@@ -11371,7 +11495,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # spilled a large batch earlier must not then
                                 # spend the rest of the day's allowance
                                 # synchronously as if that batch were free.
-                                wiki_root=ctx.wiki_root,
+                                wiki_root=_wiki_arg(ctx),
                             )
                             if _ceiling is not None:
                                 log.error(
@@ -11402,7 +11526,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             result = process_one(
                                 raw,
                                 index,
-                                ctx.wiki_root,
+                                _wiki_arg(ctx),
                                 classify_client,
                                 valid_types,
                                 valid_tags,
@@ -11907,7 +12031,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # without being processed is released by it.
                             if not ctx.dry_run:
                                 raw_screening.mark_processed(
-                                    ctx.knowledge_root, ctx.config, raw.path
+                                    _knowledge_arg(ctx), ctx.config, raw.path
                                 )
                             # Issue athenaeum#1295: per-source twin of
                             # `processed_count` above, read back once the loop
@@ -11939,14 +12063,14 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # run's git snapshot exactly like the deferred manifest.
                     if not ctx.dry_run:
                         _write_quarantine_candidates(
-                            ctx.wiki_root, quarantine_candidates, config=ctx.config
+                            _wiki_arg(ctx), quarantine_candidates, config=ctx.config
                         )
-                        _write_stuck_ledger(ctx.wiki_root, stuck_ledger, config=ctx.config)
+                        _write_stuck_ledger(_wiki_arg(ctx), stuck_ledger, config=ctx.config)
                         # Issue athenaeum#2363 addendum: persist the
                         # window-holdout ledger alongside, same cross-run
                         # durability contract as the stuck ledger above.
                         _write_never_ingest_holdouts(
-                            ctx.wiki_root, ni_holdout_ledger, config=ctx.config
+                            _wiki_arg(ctx), ni_holdout_ledger, config=ctx.config
                         )
                     # Issue athenaeum#2609: the pointer the run summary's
                     # `drops=N` token cannot itself carry (that line is a
@@ -12004,7 +12128,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         None
                         if ctx.targeted
                         else _write_deferred_manifest(
-                            ctx.wiki_root,
+                            _wiki_arg(ctx),
                             ctx.deferred_refs,
                             api_calls=ctx.usage.api_calls,
                             budget=ctx.max_api_calls,
@@ -12028,7 +12152,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _clear_stale_deferred_manifest(ctx.wiki_root)
+                        _clear_stale_deferred_manifest(_wiki_arg(ctx))
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -12046,7 +12170,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 # observe. Recording here would drop all of it. Both moved to
                 # the finalize section below so they reflect the WHOLE run.
                 if not ctx.dry_run and (ctx.total_created > 0 or ctx.total_updated > 0):
-                    rebuild_index(ctx.wiki_root, config=ctx.config)
+                    rebuild_index(_wiki_arg(ctx), config=ctx.config)
 
                 if not ctx.dry_run:
                     _processed_n = len(ctx.raw_files) - len(ctx.deferred_refs)
@@ -12584,7 +12708,7 @@ def _stamp_unclassified_claim_kinds(
                 continue
             try:
                 kind = stamp_claim_kind(
-                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
                 )
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
@@ -12685,7 +12809,7 @@ def _stamp_unbucketed_auto_memory(
                 continue
             try:
                 bucket = stamp_decay_bucket(
-                    path, client, config=config, usage=usage, wiki_root=wiki_root
+                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
                 )
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
@@ -12717,7 +12841,7 @@ def _bridge_owner_memories(
         return bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
-            raw_root=ctx.raw_root,
+            raw_root=_raw_arg(ctx),
             index=load_entity_index(
                 ctx.wiki_root,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
@@ -12857,7 +12981,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # on each record so the tier pipeline and the cluster pass both see
     # the same routing key.
     auto_memory_files = discover_auto_memory_files(
-        ctx.knowledge_root,
+        _knowledge_arg(ctx),
         config=ctx.config,
         projects_root=ctx.projects_root,  # issue athenaeum#1452
         lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
@@ -12887,7 +13011,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # covered file is excluded from THIS run's compilation and ledgered as a
     # drop; like never-ingest it is NEVER deleted (these files belong to the
     # host tool) and is simply re-evaluated next run. Invalid policy raises.
-    relevance_policy = load_relevance_policy(ctx.wiki_root)
+    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
     if relevance_policy.rules:
         auto_memory_files, _relevance_refused = filter_relevance_never(
             auto_memory_files, relevance_policy
@@ -12979,7 +13103,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             ctx.classify_client,
             ctx.config,
             ctx.usage,
-            wiki_root=ctx.wiki_root,
+            wiki_root=_wiki_arg(ctx),
         )
         # Issue athenaeum#1837: then stamp the decay ``bucket`` on every
         # not-yet-bucketed member, on the SAME classify-knob client. A second
@@ -12992,7 +13116,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             ctx.classify_client,
             ctx.config,
             ctx.usage,
-            wiki_root=ctx.wiki_root,
+            wiki_root=_wiki_arg(ctx),
         )
         # Issue athenaeum#2690: bridge author-typed owner notes (default
         # ``owner.bridge_memory_types: ["user"]``, ``feedback`` excluded since
@@ -13021,7 +13145,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             run_changed_paths = _auto_memory_changed_paths(
-                auto_memory_files, ctx.knowledge_root, auto_memory_manifest_path
+                auto_memory_files, _knowledge_arg(ctx), auto_memory_manifest_path
             )
         except Exception as exc:  # noqa: BLE001 — stamp read must not break the run
             log.warning(
@@ -13064,7 +13188,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     try:
         ctx.merged_entries = _compile_auto_memory(
             auto_memory_files,
-            ctx.knowledge_root,
+            _knowledge_arg(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             # Issue athenaeum#1256: C4 is retired, so only the ``classify``
@@ -13173,7 +13297,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             current_snapshot = _auto_memory_hash_snapshot(
-                auto_memory_files, ctx.knowledge_root
+                auto_memory_files, _knowledge_arg(ctx)
             )
             _write_auto_memory_manifest(auto_memory_manifest_path, current_snapshot)
         except Exception as exc:  # noqa: BLE001 — stamp write must not break the run
@@ -13205,7 +13329,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         _retire_start = time.monotonic()  # issue athenaeum#464
         _retire_report = _run_retire(
             ctx.merged_entries,
-            ctx.knowledge_root,
+            _knowledge_arg(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -13240,7 +13364,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         _reresolve_start = time.monotonic()  # issue athenaeum#464
         _reresolve_calls_before = ctx.usage.api_calls
         _run_reresolve_pass(
-            ctx.knowledge_root,
+            _knowledge_arg(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -13389,7 +13513,7 @@ def _format_budget_window_spend(ctx: "RunContext") -> str | None:
         is_subscription = (
             spend.ledger_provider(ctx.provider) == spend.PROVIDER_CLAUDE_CLI
         )
-        ledger_path = spend.resolve_ledger_path(ctx.config, wiki_root=ctx.wiki_root)
+        ledger_path = spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
         today = spend.spend_today(ledger_path, config=ctx.config)
         if is_subscription:
             token_cap = resolve_spend_max_tokens_per_day(ctx.config)
@@ -13458,7 +13582,7 @@ def _maybe_run_nightly_anchor(ctx: "RunContext") -> None:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = run_nightly_anchor(
                 resolve_default_witness_dir(),
-                ctx.wiki_root,
+                _wiki_arg(ctx),
                 config=ctx.config,
                 lock=ctx.lock,
             )
@@ -13522,7 +13646,7 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
     try:
         from athenaeum.witness_readout import build_readout
 
-        summary = build_readout(ctx.wiki_root)
+        summary = build_readout(_wiki_arg(ctx))
         class_counts = summary.incident_class_counts()
         for incident_class, count in class_counts.items():
             log.warning(
@@ -13632,7 +13756,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
             default_provider=ctx.provider,
             files_processed=ctx.files_processed_count,
-            wiki_root=ctx.wiki_root,
+            wiki_root=_wiki_arg(ctx),
         )
         if not _ledger_written and (
             ctx.usage.api_calls > 0 or ctx.usage.total_tokens > 0
@@ -13718,7 +13842,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if not ctx.dry_run:
         from athenaeum.decision_notify import maybe_notify
 
-        maybe_notify(ctx.wiki_root, ctx.config)
+        maybe_notify(_wiki_arg(ctx), ctx.config)
 
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
@@ -13769,7 +13893,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         _threshold_chars = resolve_page_size_threshold_chars(ctx.config)
         _ceiling_chars = resolve_oversize_hard_ceiling_chars(ctx.config)
         _page_walk = scan_page_backlog(
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             warn_bytes=_pw_bytes,
             flag_bytes=_pf_bytes,
             threshold_chars=_threshold_chars,
@@ -13886,10 +14010,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
 
             _advisory = build_advisory(
                 backlog=len(
-                    discover_raw_files(ctx.raw_root, ctx.config, reader=ctx.content_reader())
+                    discover_raw_files(_raw_arg(ctx), ctx.config, reader=ctx.content_reader())
                 ),
                 ledger_records=spend.read_ledger(
-                    spend.resolve_ledger_path(ctx.config, wiki_root=ctx.wiki_root)
+                    spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
                 ),
                 warn_days=resolve_drain_warn_days(ctx.config),
                 this_run_files=ctx.files_processed_count,
@@ -14251,9 +14375,9 @@ def run(
         )
     ):
         return _run_pipeline(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_root=_fwd(raw_store, raw_root),
+            wiki_root=_fwd(wiki_store, wiki_root),
+            knowledge_root=_fwd(store, knowledge_root),
             dry_run=dry_run,
             max_files=max_files,
             max_api_calls=max_api_calls,
@@ -14319,6 +14443,11 @@ def _run_pipeline(
     knowledge_root: _storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
+    # athenaeum#3919: a root given as a store is kept, so the phases hand callees the
+    # store; a root given as a path stays a path all the way down.
+    raw_res = _given_store_res(raw_store, raw_root, "raw_root")
+    wiki_res = _given_store_res(wiki_store, wiki_root, "wiki_root")
+    knowledge_res = _given_store_res(store, knowledge_root, "knowledge_root")
     raw_root = _root_arg(raw_store, raw_root, "raw_root", default=DEFAULT_RAW_ROOT)
     wiki_root = _root_arg(wiki_store, wiki_root, "wiki_root", default=DEFAULT_WIKI_ROOT)
     knowledge_root = _root_arg(
@@ -14384,6 +14513,10 @@ def _run_pipeline(
     ctx.entity_changed_paths = entity_changed_paths
     ctx.targeted = targeted
     ctx.cache_dir = cache_dir
+    # athenaeum#3919: same "set after construction" rationale.
+    ctx.knowledge_res = knowledge_res
+    ctx.wiki_res = wiki_res
+    ctx.raw_res = raw_res
     # Issue athenaeum#1135: same "set after construction" rationale as
     # ``entity_changed_paths`` above.
     ctx.allow_degraded = allow_degraded
@@ -14406,7 +14539,7 @@ def _run_pipeline(
     # is compiled or any correction is processed. The message prints the rules.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    if refuse_if_undeclared(ctx.config, knowledge_root) is not None:
+    if refuse_if_undeclared(ctx.config, _fwd(store, knowledge_root)) is not None:
         return 1
 
     # athenaeum#3178: a non-boolean librarian.hold_unscreened_raw is a configuration error.
@@ -14565,7 +14698,7 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _clear_stale_deferred_manifest(wiki_root)
+            _clear_stale_deferred_manifest(_fwd(wiki_store, wiki_root))
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
@@ -14880,7 +15013,7 @@ def _ingest_raw_targets(
     wiki_root = _root_arg(wiki_store, wiki_root, "wiki_root")
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     start = time.monotonic()
-    files, unmatched = resolve_raw_targets(raw_root, targets)
+    files, unmatched = resolve_raw_targets(_fwd(raw_store, raw_root), targets)
     outcomes: list[dict[str, Any]] = [
         {
             "ref": t,
@@ -14904,9 +15037,9 @@ def _ingest_raw_targets(
                 continue
         run_stats: dict[str, Any] = {}
         exit_code = run(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_root=_fwd(raw_store, raw_root),
+            wiki_root=_fwd(wiki_store, wiki_root),
+            knowledge_root=_fwd(store, knowledge_root),
             dry_run=dry_run,
             entity_changed_paths=set(files),
             targeted=True,
@@ -14916,7 +15049,7 @@ def _ingest_raw_targets(
         outcomes.extend(run_stats.get("file_outcomes") or [])
     known = {str(o.get("path")) for o in outcomes}
     for fpath in files:
-        ref = _raw_target_ref(raw_root, fpath)
+        ref = _raw_target_ref(_fwd(raw_store, raw_root), fpath)
         if ref not in known:
             # The run ended before reaching the file (a refusal or an early
             # return): say so rather than leave it silent.
@@ -15248,7 +15381,7 @@ def _auto_memory_changed_paths(
     stored = _load_auto_memory_manifest(manifest_path)
     if stored is None:
         return None
-    current = _auto_memory_hash_snapshot(auto_memory_files, knowledge_root)
+    current = _auto_memory_hash_snapshot(auto_memory_files, _fwd(store, knowledge_root))
     changed: set[Path] = set()
     for rel, h in current.items():
         prior_h = stored.get(rel)
@@ -15418,9 +15551,9 @@ def ingest(
     manifest_path = _resolve_cache_dir(cache_dir) / INGEST_MANIFEST_NAME
     if raw_targets is not None:
         return _ingest_raw_targets(
-            raw_root,
-            wiki_root,
-            knowledge_root,
+            _fwd(raw_store, raw_root),
+            _fwd(wiki_store, wiki_root),
+            _fwd(store, knowledge_root),
             targets=raw_targets,
             manifest_path=manifest_path,
             dry_run=dry_run,
@@ -15450,8 +15583,8 @@ def ingest(
     # leaving them in made ``new_or_changed`` unable to reach zero.
     skip_sources = _RAW_SNAPSHOT_SKIP_SOURCES | frozenset(_resolve_non_intake_sources(config))
     before = _raw_hash_snapshot(
-        raw_root,
-        knowledge_root,
+        _fwd(raw_store, raw_root),
+        _fwd(store, knowledge_root),
         session=session,
         prior_stats=raw_prior,
         out_stats=(before_all_stats if session is None else None),
@@ -15461,8 +15594,8 @@ def ingest(
         before
         if session is None
         else _raw_hash_snapshot(
-            raw_root,
-            knowledge_root,
+            _fwd(raw_store, raw_root),
+            _fwd(store, knowledge_root),
             prior_stats=raw_prior,
             out_stats=before_all_stats,
             skip_sources=skip_sources,
@@ -15544,9 +15677,9 @@ def ingest(
     # deferrals — so the stamp below is not written for a partial run.
     run_stats: dict[str, Any] = {}
     exit_code = run(
-        raw_root=raw_root,
-        wiki_root=wiki_root,
-        knowledge_root=knowledge_root,
+        raw_root=_fwd(raw_store, raw_root),
+        wiki_root=_fwd(wiki_store, wiki_root),
+        knowledge_root=_fwd(store, knowledge_root),
         dry_run=dry_run,
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,
@@ -15555,7 +15688,9 @@ def ingest(
         **run_kwargs,
     )
 
-    after_all = _raw_hash_snapshot(raw_root, knowledge_root, skip_sources=skip_sources)
+    after_all = _raw_hash_snapshot(
+        _fwd(raw_store, raw_root), _fwd(store, knowledge_root), skip_sources=skip_sources
+    )
     # Issue athenaeum#895: the per-file drained set. A raw file that was present before
     # the compile and is gone after it is one this run actually PROCESSED — the
     # entity loop unlinks each file it compiles, and the move-then-retire pass
@@ -15658,6 +15793,9 @@ def reindex(
     knowledge_root = _root_arg(
         store, knowledge_root, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    # athenaeum#3919: what the index builders are handed for the wiki -- the argument as
+    # given, else the knowledge store (its wiki is ``<root>/wiki``), else the directory.
+    wiki_arg: Any = _fwd(wiki_store, wiki_root)
     wiki_root = _root_arg(wiki_store, wiki_root, "wiki_root", default=None)
     from athenaeum.config import (
         resolve_embedding_model,
@@ -15668,6 +15806,7 @@ def reindex(
 
     if wiki_root is None:
         wiki_root = knowledge_root / "wiki"
+        wiki_arg = store if isinstance(store, _storage.StorageFacade) else wiki_root
     if config is None:
         config = load_config(knowledge_root)
     resolved_cache = _resolve_cache_dir(cache_dir)
@@ -15678,7 +15817,7 @@ def reindex(
     backend_name = backend or resolve_search_backend(config)
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
-    pull_read_only_surfaces(knowledge_root, config)
+    pull_read_only_surfaces(_fwd(store, knowledge_root), config)
     indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
@@ -15696,7 +15835,7 @@ def reindex(
         if backend_name == "vector":
             try:
                 pages = build_vector_index(
-                    wiki_root,
+                    wiki_arg,
                     resolved_cache,
                     indexed_roots=indexed_roots,
                     incremental=build_incremental,
@@ -15727,7 +15866,7 @@ def reindex(
                 )
                 backend_name = "fts5"
                 pages = build_fts5_index(
-                    wiki_root,
+                    wiki_arg,
                     resolved_cache,
                     indexed_roots=indexed_roots,
                     incremental=build_incremental,
@@ -15738,7 +15877,7 @@ def reindex(
                 )
         else:
             pages = build_fts5_index(
-                wiki_root,
+                wiki_arg,
                 resolved_cache,
                 indexed_roots=indexed_roots,
                 incremental=build_incremental,
@@ -15757,7 +15896,7 @@ def reindex(
         from athenaeum import off_corpus
 
         off_corpus.build_off_corpus_index(
-            config, knowledge_root, resolved_cache, incremental=build_incremental
+            config, _fwd(store, knowledge_root), resolved_cache, incremental=build_incremental
         )
 
     return backend_name, pages
@@ -16097,7 +16236,7 @@ def _reindex_would_change(
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
-            wiki_root,
+            _fwd(wiki_store, wiki_root),
             indexed_roots,
             include_globs=include_globs,
             exclude_globs=exclude_globs,
@@ -16434,7 +16573,7 @@ def session_end(
         from athenaeum import push_metrics
 
         push_metrics.run_reference_determination(
-            session, cache_dir=cache_dir, config=config, wiki_root=wiki_root
+            session, cache_dir=cache_dir, config=config, wiki_root=_fwd(wiki_store, wiki_root)
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's
@@ -16477,7 +16616,9 @@ def session_end(
     # `cmd_session_end` already prints on every invocation.
     from athenaeum import push_metrics
 
-    liveness = push_metrics.check_sidecar_liveness(cache_dir=cache_dir, wiki_root=wiki_root)
+    liveness = push_metrics.check_sidecar_liveness(
+        cache_dir=cache_dir, wiki_root=_fwd(wiki_store, wiki_root)
+    )
     # athenaeum#1592: STALE is warned exactly like FAIL — a ledger that has
     # stopped advancing is the same "fail loud" case as one whose recent
     # rows are untagged, just a different diagnosis. This is the automatic
