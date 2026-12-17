@@ -217,6 +217,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `athenaeum.access` gains `effective_source_token` and `effective_source`;
   `athenaeum.precedence` is unchanged.
 - `athenaeum subject-population --apply` now holds the knowledge root's open store for the whole command, so its page and registry writes run through that store (athenaeum#3851). The `measure` and `push-metrics` snapshot and report writes go to an operator-named path (default `docs/measurements/` or `measurements/`, or a temporary directory) that no store owns, and are unchanged.
+- Contact and vault reads: a reader now asks the store for a page redacted or unredacted, and the store puts back the withheld values the caller may read, finding each record from the page's own type and uid and, for a record not yet moved, at the location older stores use (`store.vault.read_page`). Contact records are located through `athenaeum.storage.records_root_for_read` instead of each command and tool working out the location itself. What a read returns, and whom it refuses, is unchanged.
 - **BREAKING:** a deployment that can admit more than one principal refuses
   to start without an `access:` policy, and without an explicit
   `access.contact_details` choice (athenaeum#3304). `athenaeum serve` counts a

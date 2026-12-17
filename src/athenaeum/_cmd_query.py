@@ -890,7 +890,7 @@ def _excluded_suffix_for_hit(
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
-            pii.excluded_surface_root(surface_class, knowledge_dir, config)
+            storage.records_root_for_read(knowledge_dir, config, surface_class=surface_class)
         )
         indexes[surface_class] = index
 
@@ -1108,8 +1108,8 @@ def _read_entity_to_stdout(
         if include_excluded and isinstance(entity_dict.get("body"), str):
             # athenaeum#3163: the same flag resolves routed-value pointers in
             # the page body, as the MCP `read_entity` tool does.
-            entity_dict["body"] = facade_for(knowledge_root, config).vault.resolve(
-                entity_dict["body"]
+            entity_dict["body"] = facade_for(knowledge_root, config).vault.read_page(
+                entity_dict["body"], entity_dict.get("frontmatter"), unredacted=True
             )
         payload = json.dumps(entity_dict, indent=2, default=json_date_default)
     except Exception as exc:  # noqa: BLE001 — deliberately broad, see docstring above

@@ -123,7 +123,7 @@ def test_no_caller_outside_storage_resolves_a_pointer() -> None:
 
     # the two delivery edges go through the one seam
     for edge in ("mcp_server.py", "_cmd_query.py"):
-        assert ".vault.resolve(" in sources[SRC / edge], edge
+        assert ".vault.read_page(" in sources[SRC / edge], edge
 
 
 # -- 2. an entitled caller who asks gets the value, with one audit row ----------------
@@ -321,7 +321,7 @@ def test_only_the_delivery_edges_consult_the_class_policy() -> None:
     def vault_value_read(func: ast.expr) -> bool:
         return (
             isinstance(func, ast.Attribute)
-            and func.attr in ("read", "resolve")
+            and func.attr in ("read", "resolve", "read_page")
             and isinstance(func.value, ast.Attribute)
             and func.value.attr == "vault"
         )

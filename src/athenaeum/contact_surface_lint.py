@@ -83,8 +83,8 @@ invocations to ever clear such a backlog.
 
 Layering: L4. Imports :mod:`athenaeum.contact_record_repair` (L4 sibling,
 for the page-less detection reuse), :mod:`athenaeum.pii_attribution` (L3),
-:mod:`athenaeum.pii` (L3), :mod:`athenaeum.contact_record_fold` (L3, for
-``resolve_contacts_root``) and :mod:`athenaeum.models` (L1). Never imported
+:mod:`athenaeum.pii` (L3) and :mod:`athenaeum.models` (L1); it asks the store where the
+contact records are read from (``athenaeum.storage.records_root_for_read``). Never imported
 by anything below L4.
 """
 
@@ -95,7 +95,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import pii, pii_attribution, storage
-from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.storage import BackendKeyError, local, read_file
@@ -514,6 +513,19 @@ class ContactSurfaceLintResult:
         return True
 
 
+def _contacts_root_for_read(
+    store: storage.StoreArg | None, config: dict[str, Any] | None
+) -> Path | None:
+    """Where the contact records are read from, ``None`` when ``pii`` is not excluded.
+
+    An unmapped ``pii`` class resolves to the wiki root, which is not a contacts surface:
+    the lint must not scan it as one, so the gate comes first.
+    """
+    if not pii.is_pii_class_excluded(config):
+        return None
+    return storage.records_root_for_read(store, config, surface_class=pii.PII_ENTITY_CLASS)
+
+
 def run_contact_surface_lint(
     store: storage.StoreArg | None,
     config: dict[str, Any] | None,
@@ -538,7 +550,7 @@ def run_contact_surface_lint(
     resolved_contacts_root = (
         Path(contacts_root)
         if contacts_root is not None
-        else resolve_contacts_root(res.store, config)
+        else _contacts_root_for_read(res.store, config)
     )
     if resolved_contacts_root is None:
         raise ContactSurfaceLintError(

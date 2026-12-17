@@ -123,7 +123,7 @@ def previous_field_list(
     if surface_class == pii.PII_ENTITY_CLASS:
         return pii.BUILTIN_CONTACT_FIELDS
     res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root = pii.excluded_surface_root(surface_class, res.store, config)
+    root = storage.records_root_for_read(res.store, config, surface_class=surface_class)
     if _is_page_root(root, res.store):
         return ()
     names: dict[str, None] = {}
