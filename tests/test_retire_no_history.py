@@ -23,6 +23,14 @@ from athenaeum.corrections import retire_batch
 from athenaeum.rules import drop_raw_file, retire_compiled_raw_file
 from athenaeum.storage import facade_for, restore_undo
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 KINDS = ["git", "synced", "plain"]
 HISTORY = {"git": "git", "synced": "none", "plain": "git"}
 
@@ -119,7 +127,7 @@ def _auto_memory_root(root: Path) -> tuple[Path, list[Any]]:
         ],
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
-    return _raw_file(root), merge_clusters_to_wiki(root)
+    return _raw_file(root), merge_clusters_to_wiki(_store(root))
 
 
 class TestHistoryNone:

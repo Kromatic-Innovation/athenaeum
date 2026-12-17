@@ -957,7 +957,9 @@ class TestAC9VerifyFailsClosedWhenAttempted:
         append_plan_record(not_requested, _wiki_store(wiki_root))
         append_plan_record(unusable, _wiki_store(wiki_root))
         records = [
-            r for r in read_page_recompile_ledger(_wiki_store(wiki_root)) if r.get("kind") == PLAN_KIND
+            r
+            for r in read_page_recompile_ledger(_wiki_store(wiki_root))
+            if r.get("kind") == PLAN_KIND
         ]
         assert [r["plan"]["verified"] for r in records] == [None, None]
         assert [r["plan"]["verify_attempted"] for r in records] == [False, True]

@@ -295,7 +295,9 @@ class TestPageRecompile:
 
     def test_no_mapping_writes_the_sub_page_into_wiki(self, tmp_path: Path) -> None:
         wiki = self._setup(tmp_path, "reference")
-        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=_cfg("other", "recipes"))
+        outcome = write_apply(
+            _wiki_store(wiki), uid="page0001", client=None, config=_cfg("other", "recipes")
+        )
         assert outcome.ok, outcome.issues
         assert next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
         assert not (wiki.parent / "recipes").exists()

@@ -125,7 +125,7 @@ from athenaeum.storage import (
     undo_operation,
 )
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
-from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path
+from athenaeum.verdicts import _wiki_arg, get_verdict_status, make_pair_key, page_id_for_path
 
 log = logging.getLogger(__name__)
 
@@ -333,12 +333,13 @@ def _move_eligibility(
         # note above.
         return True, ""
 
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wres = storage.merge_legacy(store, kind="wiki_root")
+    wiki_root = storage.legacy_path(wres, "wiki_root")
     for member_a, member_b in combinations(members, 2):
         id_a = page_id_for_path(member_a, root=wiki_root)
         id_b = page_id_for_path(member_b, root=wiki_root)
         pair_key = make_pair_key(id_a, id_b)
-        status = get_verdict_status(wiki_root, pair_key)
+        status = get_verdict_status(_wiki_arg(wres, wiki_root), pair_key)
 
         if not status["decided"]:
             # No ledger row at all. Indistinguishable, from this read alone,
@@ -943,7 +944,7 @@ def run_retire_pass(
     # repository, so no commit holds it and no index beside it is rewritten.
     declared_roots = intake_roots_in_use(resolved_config, kr)
     outside: dict[Path, tuple[IntakeRoot, str]] = {}
-    pending_text = _unresolved_pending_text(wiki_root)
+    pending_text = _unresolved_pending_text(res.store)
 
     # Issue athenaeum#1728: resolve the live-session guard (explicit arg > yaml
     # `librarian.live_session_guard` > default ON) once, up front, so every
@@ -982,7 +983,7 @@ def run_retire_pass(
     for entry in entries:
         members = _resolve_members(entry, indexed_roots)
 
-        eligible, hold_reason = _move_eligibility(entry, wiki_root, members)
+        eligible, hold_reason = _move_eligibility(entry, res.store, members)
         if not eligible:
             # HOLD: contradictory OR a degraded/absent verdict — a delete must
             # never race a pending confirmation, and a degraded verdict is not

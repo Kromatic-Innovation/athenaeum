@@ -214,6 +214,7 @@ from athenaeum.storage import (
     require_writable_paths,
     write_file,
 )
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -290,7 +291,7 @@ def find_apply_record(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") == APPLY_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
@@ -315,7 +316,7 @@ def last_action_for_plan(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     last = ""
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if str(record.get("id")) != plan_id:
             continue
         kind = record.get("kind")
@@ -483,7 +484,10 @@ def find_inbound_links(
                 names_to_uid[key] = uid
     excluded = {local.probe(p).resolved for p in exclude}
     found: list[InboundLink] = []
-    for path in [*_discover_wiki_pages(Path(wiki_path)), *_surface_pages(Path(wiki_path), config)]:
+    for path in [
+        *_discover_wiki_pages(_wiki_arg(res, Path(wiki_path))),
+        *_surface_pages(_wiki_arg(res, Path(wiki_path)), config),
+    ]:
         if local.probe(path).resolved in excluded:
             continue
         try:
@@ -723,7 +727,7 @@ def compute_undo(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    record = find_apply_record(plan_id, wiki_path, ledger_path=ledger_path)
+    record = find_apply_record(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
     if record is None:
         return ComputedUndo(
             action=UNDO_REFUSED,
@@ -731,7 +735,10 @@ def compute_undo(
             plan_id=plan_id,
         )
 
-    if last_action_for_plan(plan_id, wiki_path, ledger_path=ledger_path) == UNDO_KIND:
+    if (
+        last_action_for_plan(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
+        == UNDO_KIND
+    ):
         return ComputedUndo(
             action=UNDO_REFUSED,
             reason=REASON_ALREADY_UNDONE,
@@ -759,7 +766,7 @@ def compute_undo(
     uid = str(record.get("uid") or "")
     created = _created_uids(record)
     created_set = set(created)
-    index = _index_pages_by_uid(Path(wiki_path), config)
+    index = _index_pages_by_uid(_wiki_arg(res, Path(wiki_path)), config)
     knowledge_root = Path(wiki_path).parent
 
     restores: list[PageRestore] = []
@@ -913,7 +920,7 @@ def compute_undo(
         if row_uid in created_set:
             created_filenames[row_uid] = Path(str(row.get("path") or "")).name
     inbound = find_inbound_links(
-        Path(wiki_path),
+        _wiki_arg(res, Path(wiki_path)),
         created_filenames,
         exclude=touched_paths | {d.path for d in deletions},
         config=config,
@@ -1208,7 +1215,7 @@ def write_undo(
     wiki_path = storage.legacy_path(res, "wiki_root")
     for _attempt in range(_MAX_UNDO_ATTEMPTS):
         computed = compute_undo(
-            wiki_path,
+            _wiki_arg(res, wiki_path),
             plan_id=plan_id,
             ledger_path=ledger_path,
             config=config,
@@ -1238,7 +1245,9 @@ def write_undo(
             )
 
         if computed.action == UNDO_QUEUED:
-            item = _queue_undo_proposal(computed, wiki_path, pending_path=pending_path)
+            item = _queue_undo_proposal(
+                computed, _wiki_arg(res, wiki_path), pending_path=pending_path
+            )
             return UndoOutcome(
                 action=UNDO_QUEUED,
                 reason=computed.reason,
@@ -1261,7 +1270,9 @@ def write_undo(
         for attachment in computed.attachments:
             detached.update((attachment.child_uid, attachment.parent_uid))
             try:
-                remove_relation(wiki_path, child_uid=attachment.child_uid, config=config)
+                remove_relation(
+                    _wiki_arg(res, wiki_path), child_uid=attachment.child_uid, config=config
+                )
             except AccessDenied:
                 raise
             except (RelationError, OSError, ConflictError) as exc:
@@ -1322,7 +1333,9 @@ def write_undo(
     computed = dataclasses_replace(computed, deletions=deleted)
 
     target_ledger = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
+        ledger_path
+        if ledger_path is not None
+        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
     )
     _append_record(target_ledger, _build_ledger_record(computed))
 

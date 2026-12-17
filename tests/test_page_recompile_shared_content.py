@@ -199,7 +199,10 @@ class TestAC1SharedPageRouting:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -231,7 +234,10 @@ class TestAC1SharedPageRouting:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
@@ -268,7 +274,10 @@ class TestAC2DefaultOffLeavesBehaviourUnchanged:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type=None), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type=None),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 1
@@ -307,7 +316,10 @@ class TestAC3RecallShowsTheLink:
         _source, subject_a, _subject_b = _seed(wiki)
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         shared_uid = outcome.created_uids[0]
@@ -329,7 +341,10 @@ class TestAC3RecallShowsTheLink:
         _source, _subject_a, _subject_b = _seed(wiki)
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         shared_uid = outcome.created_uids[0]
@@ -360,7 +375,10 @@ class TestAC4SingleSubjectCounterExample:
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1"])
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["shared-group-too-few-subjects"]
@@ -388,7 +406,10 @@ class TestAC4SingleSubjectCounterExample:
         queue_plan_for_approval(_wiki_store(wiki), plan_id=plan_id, plan=plan, outline={})
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert outcome.created_uids == ()
@@ -416,7 +437,10 @@ class TestSharedPageUndoRecordsThePostAttachHash:
 
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
@@ -460,7 +484,10 @@ class TestSharedGroupClearsStaleNeedsSplitFlag:
 
         _plan, plan_id = _shared_plan(wiki, subject_uids=["subjecta1", "subjectb1"])
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
 
@@ -538,7 +565,10 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
         _plan, plan_id = _two_group_plan(wiki, second_group_subjects=["subjecta1", "subjectc1"])
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok is False
         assert [i.code for i in outcome.issues] == ["shared-subject-claimed-by-another-group"]
@@ -563,7 +593,10 @@ class TestTwoSharedGroupsClaimingTheSameSubject:
         )
 
         outcome = write_apply(
-            _wiki_store(wiki), plan_id=plan_id, config=_config(shared_type="reference"), verdict=VERDICT_APPROVE
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=_config(shared_type="reference"),
+            verdict=VERDICT_APPROVE,
         )
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 2

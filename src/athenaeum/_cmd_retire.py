@@ -27,7 +27,6 @@ from athenaeum import storage
 from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
-    read_store,
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
@@ -213,20 +212,18 @@ def cmd_retire(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    # Planning is read-only: an invalid storage configuration still plans from the path.
-    store = read_store(lambda: facade_for(knowledge_root, cfg), knowledge_root)
     if args.restore or args.mode == "tombstone":
         if args.pageless:
             print("--pageless cannot be combined with --mode tombstone/--restore", file=sys.stderr)
             return 1
-        return _cmd_retire_reversible(args, store, cfg)
+        return _cmd_retire_reversible(args, knowledge_root, cfg)
     if not args.reason:
         print("--reason is required", file=sys.stderr)
         return 1
     if args.pageless:
-        plan = plan_pageless_retirement(store, cfg)
+        plan = plan_pageless_retirement(knowledge_root, cfg)
     else:
-        plan = plan_retirement(store, _read_uids(args.uids), cfg, force=args.force_retire)
+        plan = plan_retirement(knowledge_root, _read_uids(args.uids), cfg, force=args.force_retire)
 
     if plan.blocked:
         # Nothing has been written: planning is read-only (issue athenaeum#1625
@@ -280,7 +277,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         print(f"  note: {_OFF_CORPUS_HINT}")
 
     if pages:
-        preview = preview_pages(store, plan)
+        preview = preview_pages(knowledge_root, plan)
         if preview.withdrawn_merges:
             print("\n  PENDING MERGES TO WITHDRAW:")
             for w in preview.withdrawn_merges:
@@ -294,7 +291,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(store, args, cfg)
+    lock = _acquire_or_exit(knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
     # athenaeum#3858: the page, contact-record and ledger writes of the retirement run

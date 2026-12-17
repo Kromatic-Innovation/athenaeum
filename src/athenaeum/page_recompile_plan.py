@@ -106,6 +106,7 @@ from athenaeum.storage import (
     local,
     read_file,
 )
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -1635,7 +1636,7 @@ def label_units(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    cached = read_label_cache(wiki_path, ledger_path=ledger_path)
+    cached = read_label_cache(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
     labels: dict[str, UnitLabel] = {}
     pending: list[Unit] = []
     for unit in units:
@@ -1658,7 +1659,9 @@ def label_units(
 
     model = _get_label_model(config)
     target = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
+        ledger_path
+        if ledger_path is not None
+        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
     )
     step = max(1, chunk_size)
     for start in range(0, len(pending), step):
@@ -2061,7 +2064,9 @@ def plan_page(
     # AC6 of issue athenaeum#2541: an undone apply is not re-drafted while
     # the page still holds the restored pre-image. Checked BEFORE the
     # labelling pass, so an undone page costs no model call at all.
-    undone = undone_page_skip_reason(wiki_path, uid=uid, body=body, ledger_path=ledger_path)
+    undone = undone_page_skip_reason(
+        _wiki_arg(res, wiki_path), uid=uid, body=body, ledger_path=ledger_path
+    )
     if undone:
         return PlanRunResult(plan=None, usage=usage, error=undone)
 
@@ -2072,7 +2077,7 @@ def plan_page(
     labels = label_units(
         segment.units,
         client,
-        store=wiki_path,
+        store=_wiki_arg(res, wiki_path),
         config=config,
         usage=usage,
         ledger_path=ledger_path,
@@ -2115,7 +2120,7 @@ def plan_page(
 
     plan_id = ""
     if record:
-        plan_id = append_plan_record(plan, wiki_path, ledger_path=ledger_path)
+        plan_id = append_plan_record(plan, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
     else:
         plan_id = plan.plan_id()
     return PlanRunResult(

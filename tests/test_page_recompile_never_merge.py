@@ -130,7 +130,9 @@ def _split(wiki: Path, **parent_extra: Any) -> Any:
     _write_page(wiki, uid="page0001", name="Acme", body=_BODY, **parent_extra)
     _write_page(wiki, uid="page0002", name="Acme Holdings", body="Unrelated holding company.")
     _commit_all(wiki)
-    plan_id = append_plan_record(_validated(uid="page0001", assignments=_split_assignments()), _wiki_store(wiki))
+    plan_id = append_plan_record(
+        _validated(uid="page0001", assignments=_split_assignments()), _wiki_store(wiki)
+    )
     outcome = write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None)
     assert outcome.ok, (outcome.reason, outcome.issues)
     return plan_id, outcome
@@ -219,7 +221,9 @@ class TestAC2CrossPageMovesAreFlagged:
         assert rulings[0]["via"] == ["move"]
 
         outline = build_plan_outline(plan, segment_page(_BODY).units, never_merge_rulings=rulings)
-        record = queue_plan_for_approval(_wiki_store(wiki), plan_id="plan-x", plan=plan, outline=outline)
+        record = queue_plan_for_approval(
+            _wiki_store(wiki), plan_id="plan-x", plan=plan, outline=outline
+        )
         item = page_recompile_plan_to_decision(record)
 
         assert item["payload"]["outline"]["never_merge_rulings"] == rulings

@@ -1071,7 +1071,9 @@ class TestAC8Answers:
         )
         assert outcome.applied is True, outcome.message
         approve = next(
-            r for r in read_page_recompile_ledger(_wiki_store(wiki)) if r.get("kind") == APPROVE_KIND
+            r
+            for r in read_page_recompile_ledger(_wiki_store(wiki))
+            if r.get("kind") == APPROVE_KIND
         )
         assert approve["verdict"] == VERDICT_APPROVE_STRUCTURE_ONLY
 

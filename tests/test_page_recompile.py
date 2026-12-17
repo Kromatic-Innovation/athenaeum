@@ -63,7 +63,9 @@ class TestFindRecompileCandidatesAC1:
         _write(wiki, "retd0001", over_body, needs_split=True, retired=True)
         _write(wiki, "supr0001", over_body, needs_split=True, superseded_by="active01")
 
-        scan = find_recompile_candidates(_wiki_store(wiki), {"librarian": {"page_size_threshold_chars": 10}})
+        scan = find_recompile_candidates(
+            _wiki_store(wiki), {"librarian": {"page_size_threshold_chars": 10}}
+        )
 
         assert [c.uid for c in scan.candidates] == ["active01"]
         assert scan.blocked == ()

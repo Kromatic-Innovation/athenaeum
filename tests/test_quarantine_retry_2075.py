@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import anthropic as anthropic_mod
 import pytest
@@ -51,6 +52,23 @@ _ENV = (
     "ATHENAEUM_RAW_FILE_LLM_CALLS_PER_CHUNK",
     "ATHENAEUM_RAW_FILE_MAX_RUNTIME_SECONDS",
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw directory is *raw* (``<root>/raw``) (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert raw.name == "raw", raw
+    return facade_for(raw.parent)
 
 
 @pytest.fixture(autouse=True)
@@ -308,8 +326,8 @@ def _legacy_park(tmp_path: Path, name: str, bound: str, attempts=None, *, conten
     )
     return quarantine_file(
         raw,
-        wiki_root=wiki,
-        raw_root=rawroot,
+        wiki_store=_wiki_store(wiki),
+        raw_store=_raw_store(rawroot),
         bound=bound,
         detail="d",
         violations=2,

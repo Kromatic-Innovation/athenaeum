@@ -35,6 +35,13 @@ LEDGER = erasure.REDACTION_LEDGER_FILENAME
 MACHINE = {"erasure": {"redaction_ledger": "machine"}}
 
 
+def _store(root: Path, config: Any = None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 @pytest.fixture(autouse=True)
 def _no_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ATHENAEUM_REDACTION_LEDGER", raising=False)
@@ -154,7 +161,7 @@ def test_key_source_defaults_to_local_file_in_the_cache_and_purge_shreds(tmp_pat
     root = tmp_path / "knowledge"
     spec = resolve_erasure_key_source(None)
     assert (spec.type, spec.path) == ("local-file", None)
-    source = erasure.key_source_from_config(None, knowledge_root=root, cache_dir=cache)
+    source = erasure.key_source_from_config(None, _store(root, None), cache_dir=cache)
     assert isinstance(source, erasure.LocalFileKeySource)
     key = source.load_or_create()
     assert source.load_or_create() == key
@@ -183,7 +190,7 @@ def test_a_configured_local_file_path_holds_the_key(tmp_path: Path) -> None:
     named = tmp_path / "secrets" / "erasure.key"
     config = {"erasure": {"key_source": {"type": "local-file", "path": str(named)}}}
     source = erasure.key_source_from_config(
-        config, knowledge_root=tmp_path / "knowledge", cache_dir=cache
+        config, _store(tmp_path / "knowledge", config), cache_dir=cache
     )
     key = source.load_or_create()
     assert named.read_bytes() == key.hex().encode()
@@ -216,7 +223,7 @@ def test_unimplemented_key_source_is_refused_without_fallback(
         resolve_erasure_key_source(config)
     with pytest.raises(StorageConfigError, match="no implementation"):
         erasure.key_source_from_config(
-            config, knowledge_root=tmp_path / "knowledge", cache_dir=cache
+            config, _store(tmp_path / "knowledge", config), cache_dir=cache
         )
     assert not cache.exists()  # no local file was made in its place
 
@@ -255,7 +262,7 @@ def test_every_implemented_key_source_type_has_a_class() -> None:
 
 
 def _source(config: Any, root: Path) -> erasure.ErasureKeySource:
-    return erasure.key_source_from_config(config, knowledge_root=root, cache_dir=root.parent / "c")
+    return erasure.key_source_from_config(config, _store(root, config), cache_dir=root.parent / "c")
 
 
 def test_local_file_key_in_the_ledgers_store_is_refused(tmp_path: Path) -> None:
@@ -288,9 +295,9 @@ def test_the_cache_default_inside_the_store_is_refused(
     root = tmp_path / "knowledge"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / ".cache"))
     with pytest.raises(StorageConfigError, match="store location"):
-        erasure.key_source_from_config(None, knowledge_root=root)
+        erasure.key_source_from_config(None, _store(root, None))
     with pytest.raises(StorageConfigError, match="store location"):
-        erasure.key_source_from_config(None, knowledge_root=root, cache_dir=root / "c")
+        erasure.key_source_from_config(None, _store(root, None), cache_dir=root / "c")
 
 
 def test_a_key_inside_an_adapter_surface_root_is_refused(tmp_path: Path) -> None:
@@ -319,7 +326,7 @@ def test_a_key_in_the_store_is_refused_even_with_the_retired_machine_location(
     with pytest.raises(StorageConfigError, match="store location"):
         _source(config, root)
     with pytest.raises(StorageConfigError, match="store location"):
-        erasure.refuse_local_key_inside_a_store(config, knowledge_root=root)
+        erasure.refuse_local_key_inside_a_store(config, _store(root, config))
 
 
 def test_a_key_in_a_registered_store_is_still_refused_by_the_local_face(tmp_path: Path) -> None:
@@ -503,19 +510,19 @@ def test_purge_configured_erasure_key_deletes_the_configured_file_not_the_cache_
     named = tmp_path / "secrets" / "erasure.key"
     config = {"erasure": {"key_source": {"path": str(named)}}}
     default_key = erasure.load_or_create_erasure_key(cache)
-    erasure.key_source_from_config(config, knowledge_root=root, cache_dir=cache).load_or_create()
+    erasure.key_source_from_config(config, _store(root, config), cache_dir=cache).load_or_create()
     assert named.is_file()
 
-    assert erasure.purge_configured_erasure_key(config, knowledge_root=root, cache_dir=cache)
+    assert erasure.purge_configured_erasure_key(config, _store(root, config), cache_dir=cache)
     assert not named.exists()
     assert erasure.load_or_create_erasure_key(cache) == default_key  # cache default untouched
-    assert not erasure.purge_configured_erasure_key(config, knowledge_root=root, cache_dir=cache)
+    assert not erasure.purge_configured_erasure_key(config, _store(root, config), cache_dir=cache)
 
 
 def test_purge_configured_erasure_key_refuses_a_refused_configuration(tmp_path: Path) -> None:
     config = {"erasure": {"key_source": {"type": "bogus"}}}
     with pytest.raises(StorageConfigError, match="no implementation"):
-        erasure.purge_configured_erasure_key(config, knowledge_root=tmp_path / "knowledge")
+        erasure.purge_configured_erasure_key(config, _store(tmp_path / "knowledge", config))
 
 
 def test_a_corrupt_key_error_names_the_purge_that_reaches_it(tmp_path: Path) -> None:
@@ -564,7 +571,7 @@ def test_a_case_alias_of_the_store_is_refused_for_the_cache_default(
     (root / "wiki").mkdir(parents=True)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "Knowledge" / ".cache"))
     with pytest.raises(StorageConfigError, match="store location"):
-        erasure.key_source_from_config(None, knowledge_root=root)
+        erasure.key_source_from_config(None, _store(root, None))
 
 
 def test_a_case_alias_of_a_store_not_yet_created_is_refused(tmp_path: Path) -> None:

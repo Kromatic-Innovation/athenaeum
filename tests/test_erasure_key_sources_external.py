@@ -29,9 +29,16 @@ CONFIG_1P = {"erasure": {"key_source": {"type": "1password", "ref": REF}}}
 CONFIG_KEYCHAIN = {"erasure": {"key_source": {"type": "keychain"}}}
 
 
+def _store(root: Path, config: Any = None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 def _source(config: Any, tmp_path: Path) -> erasure.ErasureKeySource:
     return erasure.key_source_from_config(
-        config, knowledge_root=tmp_path / "knowledge", cache_dir=tmp_path / "cache"
+        config, _store(tmp_path / "knowledge", config), cache_dir=tmp_path / "cache"
     )
 
 
@@ -419,7 +426,7 @@ def test_the_configured_purge_reaches_the_new_sources(
     source = _source(CONFIG_1P, tmp_path)
     source.load_or_create()
     assert erasure.purge_configured_erasure_key(
-        CONFIG_1P, knowledge_root=tmp_path / "knowledge", cache_dir=tmp_path / "cache"
+        CONFIG_1P, _store(tmp_path / "knowledge", CONFIG_1P), cache_dir=tmp_path / "cache"
     )
     assert _items(op) == []
 

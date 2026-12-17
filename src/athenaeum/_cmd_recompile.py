@@ -298,7 +298,9 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    scan = find_recompile_candidates(read_store(lambda: facade_for(knowledge_root, cfg), wiki_root), cfg)
+    scan = find_recompile_candidates(
+        read_store(lambda: facade_for(knowledge_root, cfg), wiki_root), cfg
+    )
 
     reason_counts: dict[str, int] = {}
     for blocked in scan.blocked:

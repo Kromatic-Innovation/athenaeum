@@ -722,7 +722,9 @@ class TestAC3ChangedPageQueuesADiff:
         before = page.read_bytes()
         cache = tmp_path / "elsewhere"
         plan_id = _simple_plan(wiki)
-        assert write_apply(_wiki_store(wiki), plan_id=plan_id, client=None, config=None, cache_dir=cache).ok
+        assert write_apply(
+            _wiki_store(wiki), plan_id=plan_id, client=None, config=None, cache_dir=cache
+        ).ok
         assert list((cache / "undo").glob("*.undo"))
         default_area = Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo"
         assert not list(default_area.glob("*.undo"))
@@ -790,7 +792,10 @@ class TestAC3ChangedPageQueuesADiff:
         parent.write_text(human_edit, encoding="utf-8")
 
         outcome = write_undo(
-            _wiki_store(wiki), plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -811,7 +816,10 @@ class TestAC3ChangedPageQueuesADiff:
         after_apply = _page_bytes(wiki)
 
         outcome = write_undo(
-            _wiki_store(wiki), plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -1157,7 +1165,10 @@ class TestAC5LockAndOneSnapshotCommit:
         parent.write_text(render_frontmatter(meta) + "\n" + body + "\nEdited.\n", encoding="utf-8")
 
         outcome = write_undo(
-            _wiki_store(wiki), plan_id=plan_id, config=None, pending_path=wiki / "_pending_questions.md"
+            _wiki_store(wiki),
+            plan_id=plan_id,
+            config=None,
+            pending_path=wiki / "_pending_questions.md",
         )
 
         assert outcome.action == UNDO_QUEUED
@@ -1609,7 +1620,9 @@ class TestConcurrentChange:
         assert outcome.deleted_uids == ()
         (name,) = edited
         assert (wiki / name).read_text(encoding="utf-8") == edited[name]
-        record = [r for r in read_page_recompile_ledger(_wiki_store(wiki)) if r.get("kind") == UNDO_KIND][-1]
+        record = [
+            r for r in read_page_recompile_ledger(_wiki_store(wiki)) if r.get("kind") == UNDO_KIND
+        ][-1]
         assert record["deleted"] == []
 
     def test_a_storage_refusal_reading_a_blob_is_not_turned_into_no_pre_image(

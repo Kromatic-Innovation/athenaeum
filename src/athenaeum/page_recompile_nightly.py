@@ -140,6 +140,7 @@ from athenaeum.page_recompile_queue import (
     rejected_page_skip_reason,
 )
 from athenaeum.storage import AccessDenied, read_file
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -366,7 +367,7 @@ def run_nightly_page_recompile(
         # contract rather than planning under a mode that forbids it.
         return summary
 
-    scan = find_recompile_candidates(wiki_path, config)
+    scan = find_recompile_candidates(_wiki_arg(res, wiki_path), config)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
     budget, opening = page_budget(scan.candidates, config)
@@ -384,7 +385,9 @@ def run_nightly_page_recompile(
     # file that grows with every plan ever drafted.
     open_plan_hashes: dict[str, str] = {}
     if queues_items:
-        pending = list_pending_page_recompile_plans(wiki_path, ledger_path=ledger_path)
+        pending = list_pending_page_recompile_plans(
+            _wiki_arg(res, wiki_path), ledger_path=ledger_path
+        )
         for record in pending:
             uid = str(record.get("uid") or "")
             pinned = record.get("content_hash")
@@ -451,7 +454,7 @@ def run_nightly_page_recompile(
             summary.errors.append(f"{candidate.uid}: page unreadable")
             continue
         suppressed = rejected_page_skip_reason(
-            wiki_path, uid=candidate.uid, body=body, ledger_path=ledger_path
+            _wiki_arg(res, wiki_path), uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if suppressed:
             summary.skipped_suppressed += 1
@@ -463,7 +466,7 @@ def run_nightly_page_recompile(
         # mode, not only `auto`: the spend this avoids is the planner's,
         # which every mode in `_PLANNING_MODES` pays.
         invalid_reason = invalid_plan_skip_reason(
-            wiki_path, uid=candidate.uid, body=body, ledger_path=ledger_path
+            _wiki_arg(res, wiki_path), uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if invalid_reason:
             summary.skipped_invalid += 1
@@ -545,7 +548,7 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    wiki_path,
+                    _wiki_arg(res, wiki_path),
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -619,7 +622,7 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: auto-apply refused: {outcome.reason}")
                 summary.apply_refused += 1
                 record_apply_refusal(
-                    wiki_path,
+                    _wiki_arg(res, wiki_path),
                     plan_id=result.plan_id,
                     uid=candidate.uid,
                     content_hash=page_content_hash(body),
@@ -636,10 +639,12 @@ def run_nightly_page_recompile(
                 _units_for(body),
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
-                never_merge_rulings=find_never_merge_rulings(plan, wiki_path, page_meta or {}),
+                never_merge_rulings=find_never_merge_rulings(
+                    plan, _wiki_arg(res, wiki_path), page_meta or {}
+                ),
             )
             queue_plan_for_approval(
-                wiki_path,
+                _wiki_arg(res, wiki_path),
                 plan_id=result.plan_id,
                 plan=plan,
                 outline=outline,
