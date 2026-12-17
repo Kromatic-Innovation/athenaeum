@@ -284,7 +284,10 @@ def cmd_repair(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock
-        if args.wiki_root is None:
+        # The store opened at ``wiki_root.parent`` names ``<parent>/wiki``: hand it over
+        # only when that is the (symlink-resolved) default wiki itself, so a default
+        # wiki that resolves to another directory keeps being the one repaired.
+        if args.wiki_root is None and wiki_root.name == "wiki":
             wiki = store
     try:
         # The legacy-source-slugs pass uses a different report shape, so it
@@ -576,7 +579,10 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock
-        if args.wiki_root is None:
+        # The store opened at ``wiki_root.parent`` names ``<parent>/wiki``: hand it over
+        # only when that is the (symlink-resolved) default wiki itself, so a default
+        # wiki that resolves to another directory keeps being the one repaired.
+        if args.wiki_root is None and wiki_root.name == "wiki":
             wiki = store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
@@ -638,7 +644,10 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock
-        if args.wiki_root is None:
+        # The store opened at ``wiki_root.parent`` names ``<parent>/wiki``: hand it over
+        # only when that is the (symlink-resolved) default wiki itself, so a default
+        # wiki that resolves to another directory keeps being the one repaired.
+        if args.wiki_root is None and wiki_root.name == "wiki":
             wiki = store
     try:
         mode = "APPLY" if args.apply else "DRY RUN"

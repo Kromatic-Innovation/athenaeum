@@ -437,3 +437,87 @@ def test_negative_control_reaches_the_named_repair_and_tombstone_rows(
     assert ("tombstone_repair.py", "repair_tombstone_status") in sites, sites
     assert (("tombstone_repair.py", "_apply_removal"), "delete") in ops, ops
     assert (("tombstone_repair.py", "_apply_removal"), "put") in ops, ops
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: with no --wiki-root, --apply hands the pass the store only when the
+# store's default wiki is the (symlink-resolved) default wiki the command names.
+
+_PASSES = {
+    "tag-indent": ("athenaeum.repair", "repair_tag_indent"),
+    "fold-targets": ("athenaeum.fold_target_repair", "repair_dangling_fold_targets"),
+    "tombstone-status": ("athenaeum.tombstone_repair", "repair_tombstone_status"),
+}
+
+
+def _spy_pass(monkeypatch: pytest.MonkeyPatch, mode: str) -> list[Any]:
+    import importlib
+
+    module_name, name = _PASSES[mode]
+    module = importlib.import_module(module_name)
+    real = getattr(module, name)
+    seen: list[Any] = []
+
+    def spy(where: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(where)
+        return real(where, *args, **kwargs)
+
+    monkeypatch.setattr(module, name, spy)
+    return seen
+
+
+def _without_roots(argv: list[str]) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+            continue
+        if arg in ("--knowledge-root", "--wiki-root"):
+            skip = True
+            continue
+        out.append(arg)
+    return out
+
+
+@pytest.mark.parametrize("mode", sorted(_PASSES))
+def test_default_wiki_apply_hands_the_pass_the_store(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No --wiki-root: ``~/knowledge/wiki`` is the store's default wiki, so the pass gets it."""
+    from athenaeum.storage import StorageFacade
+
+    argv, _, want_rc = _SCENARIOS[mode](tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "knowledge").symlink_to(tmp_path / "kb")
+    monkeypatch.setenv("HOME", str(home))
+    seen = _spy_pass(monkeypatch, mode)
+    assert main(_without_roots(argv)) == want_rc
+    assert len(seen) == 1 and isinstance(seen[0], StorageFacade), seen
+
+
+@pytest.mark.parametrize("mode", sorted(_PASSES))
+def test_default_wiki_symlinked_elsewhere_repairs_the_symlink_target(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/knowledge/wiki -> data/pages``: the pages are repaired, a sibling ``data/wiki`` is not.
+
+    The store opened at the resolved parent names ``data/wiki``, so the pass keeps the path.
+    """
+    argv, _, want_rc = _SCENARIOS[mode](tmp_path / "data")
+    pages = tmp_path / "data" / "pages"
+    (tmp_path / "data" / "kb" / "wiki").rename(pages)
+    sibling = tmp_path / "data" / "wiki"
+    sibling.mkdir()
+    (sibling / "z.md").write_text(TAG_INDENT_BROKEN, encoding="utf-8")
+    home = tmp_path / "home"
+    (home / "knowledge").mkdir(parents=True)
+    (home / "knowledge" / "wiki").symlink_to(pages)
+    monkeypatch.setenv("HOME", str(home))
+    before = {p.name: p.read_bytes() for p in pages.iterdir()}
+    seen = _spy_pass(monkeypatch, mode)
+    assert main(_without_roots(argv)) == want_rc
+    assert seen == [pages.resolve()], seen
+    assert {p.name: p.read_bytes() for p in pages.iterdir()} != before
+    assert (sibling / "z.md").read_text(encoding="utf-8") == TAG_INDENT_BROKEN
