@@ -398,6 +398,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   adopts the drop or refuses a held one. It also states that two concurrent view
   appends to one item can leave it reading as unadopted until the next
   adoption (athenaeum#3885).
+- Attribution writes: the attribution context, the parked-suspect and verdict-log writers and `athenaeum attribution place` now take the contacts surface from the storage layer's placement answer instead of resolving a path themselves; `build_attribution_context(contacts_root=...)` accepts a destination the store issued as well as a path, and `park_suspect` and `log_attribution_verdict` take an optional `where=` of either kind. Files are written where they were before. The copy of a filed token to every later target of a multi-target rule is gone: a rule names one destination (athenaeum#3526).
 
 ### Added
 
