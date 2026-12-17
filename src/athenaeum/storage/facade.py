@@ -1612,7 +1612,7 @@ class VaultSpace:
         authorized: Callable[[str], bool] | None = None,
         owner: _screen.PageOwner | None = None,
     ) -> str:
-        """Replace each resolvable pointer in *text* with its value (see :meth:`_reveal_pointers`)."""
+        """Replace each resolvable pointer in *text* with its value; see :meth:`_reveal_pointers`."""
         return self._reveal_pointers(text, authorized=authorized, owner=owner)
 
     def _reveal_pointers(
