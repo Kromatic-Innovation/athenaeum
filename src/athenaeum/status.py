@@ -699,7 +699,7 @@ def status(
     stuck_backlog_warning: dict[str, object] | None = None
     last_compile_failure: dict[str, Any] | None = None
     try:
-        ledger = load_stuck_ledger(wiki_root)
+        ledger = load_stuck_ledger(res.store)
         last_compile_failure = latest_failure(ledger, raw_files)
         if ledger and raw_files:
             summary = held_stuck_summary(ledger, raw_files)
