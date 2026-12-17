@@ -42,6 +42,7 @@ from athenaeum.contact_record_fold import (
     ContactFoldSummary,
     DuplicateFoldSummary,
     SettleSummary,
+    contacts_directory,
     duplicate_needs_review,
     fold_absorbed_contact_records,
     fold_duplicate_record,
@@ -418,7 +419,7 @@ class ContactRepairResult:
 
 def apply_contact_record_repair(
     plan: ContactRepairPlan,
-    contacts_root: Path,
+    contacts_root: storage.Destination | Path,
     *,
     retire_pageless: bool = False,
 ) -> ContactRepairResult:
@@ -433,13 +434,13 @@ def apply_contact_record_repair(
     only want the fold/duplicate passes keep their existing behavior.
     """
     result = ContactRepairResult()
-    root = Path(contacts_root)
+    root = contacts_directory(contacts_root)
     # Issue athenaeum#2621: a read-only contacts surface is never repaired.
     require_writable_paths([root], root.parent, op="contact-record repair")
     for uid, copy, keep in plan.duplicate_retire:
         try:
             pii.retire_contact_record(
-                root, copy, folded_into=uid, reason=REASON_DUPLICATE, canonical_record=keep
+                contacts_root, copy, folded_into=uid, reason=REASON_DUPLICATE, canonical_record=keep
             )
             result.duplicates_retired += 1
         except (OSError, UnicodeDecodeError) as exc:
@@ -447,7 +448,7 @@ def apply_contact_record_repair(
     folded = result.duplicates_folded
     for uid, copy, keep in plan.duplicate_fold:
         try:
-            one = fold_duplicate_record(root, uid, copy, keep)
+            one = fold_duplicate_record(contacts_root, uid, copy, keep)
         except (OSError, UnicodeDecodeError) as exc:
             result.errors.append(f"{type(exc).__name__} folding a divergent duplicate record")
             continue
@@ -460,7 +461,7 @@ def apply_contact_record_repair(
     result.errors.extend(folded.errors)
     index = pii.ExcludedRecordIndex(root)
     result.fold = fold_absorbed_contact_records(
-        root,
+        contacts_root,
         [(uid, canonical) for uid, canonical, _ in plan.orphan_folds],
         index=index,
     )
@@ -470,7 +471,7 @@ def apply_contact_record_repair(
         for uid, _paths in plan.pageless_records:
             result.pageless_retired.add(
                 settle_removed_uid_records(
-                    root,
+                    contacts_root,
                     uid,
                     successor_uid=None,
                     reason=REASON_PAGE_REMOVED,
