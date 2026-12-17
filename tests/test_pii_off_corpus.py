@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -58,6 +59,23 @@ from tests.fixtures.phone_2031_fixtures import (
 from tests.fixtures.phone_2031_fixtures import (
     STILL_MATCHES as STILL_MATCHES_2031,
 )
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -96,7 +114,7 @@ class TestExcludedSurfaceFailsClosed:
             name="Alice Public Page",
             body="Alice is a public concept page about Lean Startup.",
         )
-        contacts_root = contacts_surface_root(knowledge_root, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge_root), EXCLUDED_CONFIG)
         _write_page(
             contacts_root,
             "alice-contact.md",
@@ -108,7 +126,7 @@ class TestExcludedSurfaceFailsClosed:
 
     def test_contacts_surface_root_is_outside_wiki(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
-        contacts_root = contacts_surface_root(knowledge_root, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge_root), EXCLUDED_CONFIG)
         wiki_root = knowledge_root / "wiki"
         assert contacts_root == knowledge_root / "excluded"
         assert wiki_root not in contacts_root.parents
@@ -118,7 +136,7 @@ class TestExcludedSurfaceFailsClosed:
         # No storage.mapping => byte-identical default: pii resolves to the
         # ordinary wiki surface, matching athenaeum#429's "unconfigured = default" rule.
         knowledge_root = tmp_path / "knowledge"
-        assert contacts_surface_root(knowledge_root, None) == knowledge_root / "wiki"
+        assert contacts_surface_root(_store(knowledge_root), None) == knowledge_root / "wiki"
         assert not is_pii_class_excluded(None)
 
     def test_excluded_from_fts5_build_and_query(self, tmp_path: Path) -> None:
@@ -161,7 +179,7 @@ class TestExcludedSurfaceFailsClosed:
         wiki_root = knowledge_root / "wiki"
         _write_page(wiki_root, "a.md", page_type="concept", name="A", body="a")
         _write_page(wiki_root, "b.md", page_type="reference", name="B", body="b")
-        contacts_root = contacts_surface_root(knowledge_root, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge_root), EXCLUDED_CONFIG)
         _write_page(
             contacts_root,
             "alice-contact.md",
@@ -555,7 +573,7 @@ class TestPhoneDetectorIssueNumberAndDateShapes:
             encoding="utf-8",
         )
         (wiki / "real_phone.md").write_text("Reach Alice at +1-555-0100.\n", encoding="utf-8")
-        findings = scan_corpus_pii(wiki)
+        findings = scan_corpus_pii(_wiki_store(wiki))
         # Only the genuine-phone page is a finding; the false-positive page is clean.
         assert [f.path.name for f in findings] == ["real_phone.md"]
         assert findings[0].phones == ["+1-555-0100"]
@@ -687,7 +705,7 @@ class TestPhoneDetector732GenuineNumbersStayFlagged:
             encoding="utf-8",
         )
         (wiki / "real_phone.md").write_text("Reach Alice at 917-231-6130.\n", encoding="utf-8")
-        findings = scan_corpus_pii(wiki)
+        findings = scan_corpus_pii(_wiki_store(wiki))
         assert [f.path.name for f in findings] == ["real_phone.md"]
         assert findings[0].phones == ["917-231-6130"]
 
@@ -771,7 +789,7 @@ class TestPhoneDetectorEmbeddedIdentifiers2006:
             encoding="utf-8",
         )
         (wiki / "real_phone.md").write_text("Reach Alice at 917-231-6130.\n", encoding="utf-8")
-        findings = scan_corpus_pii(wiki)
+        findings = scan_corpus_pii(_wiki_store(wiki))
         assert [f.path.name for f in findings] == ["real_phone.md"]
         assert findings[0].phones == ["917-231-6130"]
 
@@ -891,7 +909,7 @@ class TestPhoneDetectorThirdFalsePositiveClass2031:
             encoding="utf-8",
         )
         (wiki / "real_phone.md").write_text("Reach Alice at 917-231-6130.\n", encoding="utf-8")
-        findings = scan_corpus_pii(wiki)
+        findings = scan_corpus_pii(_wiki_store(wiki))
         assert [f.path.name for f in findings] == ["real_phone.md"]
         assert findings[0].phones == ["917-231-6130"]
 
@@ -1097,7 +1115,7 @@ class TestFoldObservations:
 class TestObservationLogOnExcludedSurface:
     def test_log_written_under_resolved_contacts_root(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
-        contacts_root = contacts_surface_root(knowledge_root, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(_store(knowledge_root), EXCLUDED_CONFIG)
         append_observation(
             contacts_root,
             obs_id="o1",
@@ -1118,9 +1136,9 @@ class TestObservationLogOnExcludedSurface:
         self, tmp_path: Path
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
-        assert contacts_surface_root(knowledge_root, EXCLUDED_CONFIG) == surface_root_for_class(
-            "pii", EXCLUDED_CONFIG, knowledge_root
-        )
+        assert contacts_surface_root(
+            _store(knowledge_root), EXCLUDED_CONFIG
+        ) == surface_root_for_class("pii", EXCLUDED_CONFIG, knowledge_root)
 
 
 # ---------------------------------------------------------------------------

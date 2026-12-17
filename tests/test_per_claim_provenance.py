@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,22 @@ from athenaeum.footnote_markers import (
     resolve_markers,
     unmarked_sentence_ratio,
 )
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _member(path: Path, *, name: str, session: str, turn: int, ref: str, body: str) -> Path:
@@ -420,7 +437,7 @@ class TestUncitedSentenceGuardrail:
         wiki.mkdir()
         self._page(wiki, "uncited", "One. Two. Three.\n")
         self._page(wiki, "cited", "One.[^src-1] Two.[^src-1] Three.[^src-1]\n")
-        flagged = scan_unmarked_sentences(wiki, 0.5)
+        flagged = scan_unmarked_sentences(_wiki_store(wiki), 0.5)
         assert [name for name, _u, _t in flagged] == ["uncited.md"]
         assert flagged[0] == ("uncited.md", 3, 3)
 
@@ -435,7 +452,7 @@ class TestUncitedSentenceGuardrail:
         wiki.mkdir()
         (wiki / "_pending_questions.md").write_text("Uncited. Prose.\n", encoding="utf-8")
         (wiki / "loose.md").write_text("Uncited. Prose.\n", encoding="utf-8")
-        assert scan_unmarked_sentences(wiki, 0.0) == []
+        assert scan_unmarked_sentences(_wiki_store(wiki), 0.0) == []
 
     def test_a_page_with_no_prose_is_never_flagged(self, tmp_path: Path) -> None:
         """Nothing to cite is not the same condition as cited nothing — even at
@@ -445,7 +462,7 @@ class TestUncitedSentenceGuardrail:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._page(wiki, "stub", "# Stub\n")
-        assert scan_unmarked_sentences(wiki, 0.0) == []
+        assert scan_unmarked_sentences(_wiki_store(wiki), 0.0) == []
 
     def test_missing_wiki_root_returns_empty(self, tmp_path: Path) -> None:
         from athenaeum.status import scan_unmarked_sentences
@@ -459,7 +476,7 @@ class TestUncitedSentenceGuardrail:
         wiki.mkdir()
         self._page(wiki, "half", "One.[^src-1] Two. Three. Four.\n")
         self._page(wiki, "all", "One. Two.\n")
-        assert [name for name, _u, _t in scan_unmarked_sentences(wiki, 0.1)] == [
+        assert [name for name, _u, _t in scan_unmarked_sentences(_wiki_store(wiki), 0.1)] == [
             "all.md",
             "half.md",
         ]
@@ -471,7 +488,7 @@ class TestUncitedSentenceGuardrail:
         wiki.mkdir()
         (tmp_path / "raw").mkdir()
         self._page(wiki, "uncited", "One. Two. Three.\n")
-        info = status(tmp_path)
+        info = status(_store(tmp_path))
         assert info["pages_unmarked"] == [("uncited.md", 3, 3)]
         rendered = format_status(info)
         assert "Pages over the uncited-sentence ratio: 1" in rendered
@@ -484,7 +501,7 @@ class TestUncitedSentenceGuardrail:
 
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
-        info = dict(status(tmp_path))
+        info = dict(status(_store(tmp_path)))
         info.pop("pages_unmarked")
         assert "Pages over the uncited-sentence ratio: 0" in format_status(info)  # type: ignore[arg-type]
 
@@ -511,7 +528,7 @@ class TestUncitedSentenceGuardrail:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._page(wiki, "uncited", "One. Two.\n")
-        assert scan_unmarked_sentences(wiki, 1.0) == []
+        assert scan_unmarked_sentences(_wiki_store(wiki), 1.0) == []
 
 
 # ---------------------------------------------------------------------------

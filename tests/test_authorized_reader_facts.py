@@ -37,12 +37,21 @@ import json
 import os
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import pii
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import content_reader_for
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 #: `pii` routed off-corpus, as in the live `~/knowledge/athenaeum.yaml`.
 EXCLUDED_CONFIG: dict[str, object] = {
@@ -419,7 +428,7 @@ class TestEntityReadCarriesTheFacts:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Example")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=_BOUNCED_RECORD + "do_not_email: true\n",
@@ -430,8 +439,12 @@ class TestEntityReadCarriesTheFacts:
         knowledge = self._corpus(tmp_path)
 
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
-            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
+            _store(knowledge),
+            EXCLUDED_CONFIG,
+            "alex",
+            surface_class=ROUTED_SURFACE,
+            include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG),
         )
 
         assert read is not None
@@ -448,8 +461,12 @@ class TestEntityReadCarriesTheFacts:
         knowledge = self._corpus(tmp_path)
 
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
-            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
+            _store(knowledge),
+            EXCLUDED_CONFIG,
+            "alex",
+            surface_class=ROUTED_SURFACE,
+            include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG),
         )
 
         assert read is not None
@@ -464,7 +481,7 @@ class TestEntityReadCarriesTheFacts:
         knowledge = self._corpus(tmp_path)
 
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex",
+            _store(knowledge), EXCLUDED_CONFIG, "alex",
             surface_class=ROUTED_SURFACE, include_excluded=False,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
@@ -488,15 +505,19 @@ class TestEntityReadCarriesTheFacts:
             extra_frontmatter="do_not_email: true\ndo_not_email_reason: family request\n",
         )
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
         )
 
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
-            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
+            _store(knowledge),
+            EXCLUDED_CONFIG,
+            "alex",
+            surface_class=ROUTED_SURFACE,
+            include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG),
         )
 
         assert read is not None
@@ -509,8 +530,12 @@ class TestEntityReadCarriesTheFacts:
         _write_page(knowledge / "wiki", "sam", name="Sam Example")
 
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "sam", surface_class=ROUTED_SURFACE, include_excluded=True,
-            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
+            _store(knowledge),
+            EXCLUDED_CONFIG,
+            "sam",
+            surface_class=ROUTED_SURFACE,
+            include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG),
         )
 
         assert read is not None
@@ -522,8 +547,12 @@ class TestEntityReadCarriesTheFacts:
 
         knowledge = self._corpus(tmp_path)
         read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
-            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
+            _store(knowledge),
+            EXCLUDED_CONFIG,
+            "alex",
+            surface_class=ROUTED_SURFACE,
+            include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG),
         )
         assert read is not None
 
@@ -544,12 +573,12 @@ class TestUnknownIsStatedNotInferred:
         is how strangers get silently treated as safe to email.
         """
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields="emails:\n  - alex@example.org\n")
 
         facts = dict(
             pii.read_identifier_facts(
-                knowledge, EXCLUDED_CONFIG, ["alex@example.org", "stranger@example.org"],
+                _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org", "stranger@example.org"],
                 reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
         )
@@ -567,11 +596,11 @@ class TestUnknownIsStatedNotInferred:
 
     def test_known_and_unsuppressed_is_a_positive_answer(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields="emails:\n  - alex@example.org\n")
 
         (_, facts), = pii.read_identifier_facts(
-            knowledge, EXCLUDED_CONFIG, ["alex@example.org"],
+            _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org"],
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -582,11 +611,11 @@ class TestUnknownIsStatedNotInferred:
     def test_every_identifier_yields_a_pair_in_input_order(self, tmp_path: Path) -> None:
         """A silently missing row is exactly the absence a consumer misreads."""
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields="emails:\n  - alex@example.org\n")
 
         wanted = ["z@example.org", "alex@example.org", "z@example.org"]
-        got = list(pii.read_identifier_facts(knowledge, EXCLUDED_CONFIG, wanted,
+        got = list(pii.read_identifier_facts(_store(knowledge), EXCLUDED_CONFIG, wanted,
         reader=content_reader_for(knowledge, EXCLUDED_CONFIG)))
 
         assert [identifier for identifier, _ in got] == wanted
@@ -594,14 +623,14 @@ class TestUnknownIsStatedNotInferred:
     def test_shared_address_is_flagged_ambiguous(self, tmp_path: Path) -> None:
         """Legitimate (a role or family address), but not resolvable to one person."""
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         for uid in ("alex", "sam"):
             _write_record(
                 contacts, f"{uid}.md", uid=uid, fields="emails:\n  - shared@example.org\n"
             )
 
         (_, facts), = pii.read_identifier_facts(
-            knowledge, EXCLUDED_CONFIG, ["shared@example.org"],
+            _store(knowledge), EXCLUDED_CONFIG, ["shared@example.org"],
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -610,14 +639,14 @@ class TestUnknownIsStatedNotInferred:
 
     def test_facts_carry_validity_and_the_mark(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(
             contacts, "alex.md", uid="alex", fields=_BOUNCED_RECORD + "do_not_email: true\n"
         )
 
         facts = dict(
             pii.read_identifier_facts(
-                knowledge, EXCLUDED_CONFIG, ["alex.old@example.org", "alex@example.org"],
+                _store(knowledge), EXCLUDED_CONFIG, ["alex.old@example.org", "alex@example.org"],
                 reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
         )
@@ -642,11 +671,11 @@ class TestUnknownIsStatedNotInferred:
             name="Alex Example",
             extra_frontmatter="do_not_email: true\n",
         )
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields="emails:\n  - alex@example.org\n")
 
         (_, facts), = pii.read_identifier_facts(
-            knowledge, EXCLUDED_CONFIG, ["alex@example.org"],
+            _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org"],
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -658,12 +687,12 @@ class TestUnknownIsStatedNotInferred:
         import json
 
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields=_BOUNCED_RECORD)
 
         facts = dict(
             pii.read_identifier_facts(
-                knowledge, EXCLUDED_CONFIG, ["alex.old@example.org", "nobody@example.org"],
+                _store(knowledge), EXCLUDED_CONFIG, ["alex.old@example.org", "nobody@example.org"],
                 reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
         )
@@ -685,7 +714,7 @@ class TestBulkReadPaysOneScan:
         index, so there is one definition of how an address resolves.
         """
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         for index in range(25):
             _write_record(
                 contacts,
@@ -705,7 +734,7 @@ class TestBulkReadPaysOneScan:
         monkeypatch.setattr(pii, "iter_contact_records", _counting)
 
         wanted = [f"p{index}@example.org" for index in range(25)] + ["nobody@example.org"]
-        results = list(pii.read_identifier_facts(knowledge, EXCLUDED_CONFIG, wanted,
+        results = list(pii.read_identifier_facts(_store(knowledge), EXCLUDED_CONFIG, wanted,
         reader=content_reader_for(knowledge, EXCLUDED_CONFIG)))
 
         assert scans == 1
@@ -726,18 +755,18 @@ class TestBulkReadPaysOneScan:
 
         monkeypatch.setattr(pii, "iter_contact_records", _explode)
 
-        assert list(pii.read_identifier_facts(tmp_path, EXCLUDED_CONFIG, [],
+        assert list(pii.read_identifier_facts(_store(tmp_path), EXCLUDED_CONFIG, [],
         reader=content_reader_for(tmp_path, EXCLUDED_CONFIG))) == []
 
     def test_a_supplied_index_is_reused(self, tmp_path: Path) -> None:
         """A caller interleaving reads with `mark_bounced` writes shares one index."""
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields="emails:\n  - alex@example.org\n")
         index = pii.ExcludedRecordIndex(contacts)
 
         (_, facts), = pii.read_identifier_facts(
-            knowledge, EXCLUDED_CONFIG, ["alex@example.org"], index=index,
+            _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org"], index=index,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -745,12 +774,12 @@ class TestBulkReadPaysOneScan:
 
     def test_as_of_is_honoured_by_the_bulk_path(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields=_BOUNCED_RECORD)
 
         def _closed(as_of: date | None) -> bool:
             (_, facts), = pii.read_identifier_facts(
-                knowledge, EXCLUDED_CONFIG, ["alex.old@example.org"], as_of=as_of,
+                _store(knowledge), EXCLUDED_CONFIG, ["alex.old@example.org"], as_of=as_of,
                 reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
             assert facts.validity is not None
@@ -776,7 +805,7 @@ class TestFailClosed:
         with pytest.raises(pii.ExcludedSurfaceUnavailable):
             list(
                 pii.read_identifier_facts(
-                    knowledge, EXCLUDED_CONFIG, ["alex@example.org"],
+                    _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org"],
                     reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
                 )
             )
@@ -792,7 +821,7 @@ class TestFailClosed:
         that is not up, is precisely the "unreachable store" case.
         """
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         contacts.mkdir(parents=True)
         # The caller's reader is made while the surface is still readable: opening
         # the store is not what this test is about (athenaeum#3486).
@@ -802,7 +831,7 @@ class TestFailClosed:
             with pytest.raises(pii.ExcludedSurfaceUnavailable):
                 list(
                     pii.read_identifier_facts(
-                        knowledge, EXCLUDED_CONFIG, ["alex@example.org"], reader=reader
+                        _store(knowledge), EXCLUDED_CONFIG, ["alex@example.org"], reader=reader
                     )
                 )
         finally:
@@ -851,7 +880,7 @@ class TestRecallRendersStructuredFacts:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=_BOUNCED_RECORD,
@@ -877,7 +906,7 @@ class TestRecallRendersStructuredFacts:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=(
@@ -908,7 +937,7 @@ class TestRecallRendersStructuredFacts:
             extra_frontmatter="do_not_email: true\ndo_not_email_reason: operator request\n",
         )
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\n",
@@ -934,7 +963,7 @@ class TestRecallRendersStructuredFacts:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="note: nothing contactable here\n",
@@ -952,7 +981,7 @@ class TestRecallRendersStructuredFacts:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
-            pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields=_BOUNCED_RECORD,
@@ -976,11 +1005,11 @@ class TestNoEligibilityPredicateShips:
 
     def test_facts_carry_no_verdict_field(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
         _write_record(contacts, "alex.md", uid="alex", fields=_BOUNCED_RECORD)
 
         (_, facts), = pii.read_identifier_facts(
-            knowledge, EXCLUDED_CONFIG, ["alex.old@example.org"],
+            _store(knowledge), EXCLUDED_CONFIG, ["alex.old@example.org"],
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 

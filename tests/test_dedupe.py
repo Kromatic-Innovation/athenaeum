@@ -9,6 +9,7 @@ idempotency of repeated ``--apply`` runs.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,16 @@ from athenaeum.dedupe import (
     rewrite_references,
 )
 from athenaeum.models import parse_frontmatter
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 # Worked-example owner config (issue athenaeum#263). These values are the operator's
 # instance config used here only as a test fixture — never shipped in source.
@@ -87,7 +98,7 @@ class TestFindDuplicatePersons:
     def test_apollo_id_match(self, wiki_root: Path) -> None:
         _write_person(wiki_root, uid="aaaa1111", name="Alice Smith", apollo_id="apo-1")
         _write_person(wiki_root, uid="aaaa2222", name="Alice S.", apollo_id="apo-1")
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         assert len(pairs) == 1
         assert pairs[0].match_signal == "apollo_id"
         assert pairs[0].confidence == "HIGH"
@@ -109,28 +120,28 @@ class TestFindDuplicatePersons:
             name="Robert Jones",
             linkedin_url="https://linkedin.com/in/bobjones",
         )
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         assert len(pairs) == 1
         assert pairs[0].match_signal == "linkedin_url"
 
     def test_name_exact_match(self, wiki_root: Path) -> None:
         _write_person(wiki_root, uid="cccc1111", name="Carol Diaz")
         _write_person(wiki_root, uid="cccc2222", name="Dr. Carol Diaz")
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         assert len(pairs) == 1
         assert pairs[0].match_signal == "name_exact"
 
     def test_no_duplicates(self, wiki_root: Path) -> None:
         _write_person(wiki_root, uid="dddd1111", name="Eve Adams")
         _write_person(wiki_root, uid="dddd2222", name="Frank Brown")
-        assert find_duplicate_persons(wiki_root) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root)) == []
 
     def test_common_name_4plus_dropped(self, wiki_root: Path) -> None:
         # 4 wikis with the same normalized name → ambiguous, dropped from
         # the HIGH-only public API.
         for i in range(4):
             _write_person(wiki_root, uid=f"eeee000{i}", name="John Smith")
-        assert find_duplicate_persons(wiki_root) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root)) == []
 
     def test_google_contact_join_key(self, wiki_root: Path) -> None:
         # Two person pages sharing a google_contact are duplicates even
@@ -147,7 +158,7 @@ class TestFindDuplicatePersons:
             name="Gregory Hall",
             extra={"google_contact": "people/c999"},
         )
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         assert len(pairs) == 1
         assert pairs[0].match_signal == "google_contact"
         assert {pairs[0].canonical_uid, pairs[0].absorbed_uid} == {
@@ -159,7 +170,7 @@ class TestFindDuplicatePersons:
         # Two persons both lacking google_contact must NOT collide on "".
         _write_person(wiki_root, uid="ngc11111", name="Helen North")
         _write_person(wiki_root, uid="ngc22222", name="Ivan Oates")
-        assert find_duplicate_persons(wiki_root) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root)) == []
 
 
 class TestOwnerSingleton:
@@ -173,7 +184,7 @@ class TestOwnerSingleton:
     def test_owner_named_fragment_autobinds(self, wiki_root: Path) -> None:
         self._owner_page(wiki_root)
         _write_person(wiki_root, uid="frag1111", name="Tristan Kromer")
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
         assert len(pairs) == 1
         assert pairs[0].canonical_uid == "a545c038"
         assert pairs[0].absorbed_uid == "frag1111"
@@ -187,7 +198,7 @@ class TestOwnerSingleton:
             name="Commit Author Bot",
             extra={"git_author": "tristan@example.com"},
         )
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
         assert len(pairs) == 1
         assert pairs[0].canonical_uid == "a545c038"
         assert pairs[0].absorbed_uid == "proc1111"
@@ -203,7 +214,7 @@ class TestOwnerSingleton:
             name="T. K.",
             extra={"google_contact": "people/c765728850212863135"},
         )
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
         assert len(pairs) == 1
         assert pairs[0].canonical_uid == "a545c038"
         assert pairs[0].match_signal == "owner_google_contact"
@@ -216,7 +227,7 @@ class TestOwnerSingleton:
             name="Some Handle",
             extra={"aliases": ["user_tristan"]},
         )
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
         assert len(pairs) == 1
         assert pairs[0].canonical_uid == "a545c038"
         assert pairs[0].match_signal == "owner_alias"
@@ -232,7 +243,7 @@ class TestOwnerSingleton:
             apollo_id="apo-9",
             extra={"warm_score": 99},
         )
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
         assert len(pairs) == 1
         assert pairs[0].canonical_uid == "a545c038"
         assert pairs[0].absorbed_uid == "zfrag111"
@@ -247,7 +258,7 @@ class TestOwnerSingleton:
             name="Jane Doe",
             extra={"git_author": "jane@example.com"},
         )
-        assert find_duplicate_persons(wiki_root, owner=OWNER) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER) == []
 
     def test_shared_first_name_not_absorbed(self, wiki_root: Path) -> None:
         # A stranger sharing only the owner's FIRST name must NOT bind
@@ -255,7 +266,7 @@ class TestOwnerSingleton:
         # cannot silently regress it).
         self._owner_page(wiki_root)
         _write_person(wiki_root, uid="bumg1111", name="Tristan Bumgarner")
-        assert find_duplicate_persons(wiki_root, owner=OWNER) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER) == []
 
     def test_single_token_alias_does_not_absorb_stranger(self, wiki_root: Path) -> None:
         # A misconfigured single-token name alias must not auto-bind every
@@ -263,7 +274,7 @@ class TestOwnerSingleton:
         single_owner = {"uid": "a545c038", "google_contact": "", "aliases": ["Tristan"]}
         self._owner_page(wiki_root)
         _write_person(wiki_root, uid="jones111", name="Tristan Jones")
-        assert find_duplicate_persons(wiki_root, owner=single_owner) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root), owner=single_owner) == []
 
     def test_inert_when_owner_unset(self, wiki_root: Path) -> None:
         # Same process-context fragment, but no owner configured → no bind.
@@ -274,8 +285,8 @@ class TestOwnerSingleton:
             name="Commit Author Bot",
             extra={"git_author": "tristan@example.com"},
         )
-        assert find_duplicate_persons(wiki_root) == []
-        assert find_duplicate_persons(wiki_root, owner=None) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root)) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root), owner=None) == []
 
     def test_canonical_owner_missing_is_noop(self, wiki_root: Path) -> None:
         # Owner configured but the canonical owner page is absent → cannot
@@ -286,7 +297,7 @@ class TestOwnerSingleton:
             name="Commit Author Bot",
             extra={"git_author": "tristan@example.com"},
         )
-        assert find_duplicate_persons(wiki_root, owner=OWNER) == []
+        assert find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER) == []
 
     def test_autobind_merge_is_git_recoverable_provenance(
         self, wiki_root: Path
@@ -295,8 +306,8 @@ class TestOwnerSingleton:
         # absorbed uid lands in merged_from on the canonical owner page.
         cpath = self._owner_page(wiki_root)
         _write_person(wiki_root, uid="frag9999", name="Tristan Kromer")
-        pairs = find_duplicate_persons(wiki_root, owner=OWNER)
-        report = merge_duplicate_persons(pairs, apply=True, wiki_root=wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), owner=OWNER)
+        report = merge_duplicate_persons(pairs, apply=True, store=_wiki_store(wiki_root))
         assert report.merged == 1
         meta, _body = parse_frontmatter(cpath.read_text(encoding="utf-8"))
         assert "frag9999" in (meta.get("merged_from") or [])
@@ -678,7 +689,7 @@ class TestReportRoundtrip:
     def test_yaml_roundtrip(self, wiki_root: Path) -> None:
         _write_person(wiki_root, uid="77777777", name="Dee", apollo_id="apo-q")
         _write_person(wiki_root, uid="88888888", name="Dee", apollo_id="apo-q")
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         text = pairs_to_yaml(pairs)
         roundtripped = pairs_from_yaml(text)
         assert len(roundtripped) == 1
@@ -917,7 +928,7 @@ class TestNonPersonFilter:
             encoding="utf-8",
         )
 
-        pairs = find_duplicate_persons(wiki_root)
+        pairs = find_duplicate_persons(_wiki_store(wiki_root))
         assert len(pairs) == 1
         assert {pairs[0].canonical_uid, pairs[0].absorbed_uid} == {
             "p1111111",
@@ -1000,7 +1011,7 @@ class TestRewriteReferences:
             canonical_path=str(canonical),
             absorbed_path=str(absorbed),
         )
-        report = merge_duplicate_persons([pair], apply=True, wiki_root=wiki_root)
+        report = merge_duplicate_persons([pair], apply=True, store=_wiki_store(wiki_root))
         assert report.merged == 1
         assert report.references_rewritten == 2
         assert "[[aaaa1111]]" in sibling_c.read_text()
@@ -1022,10 +1033,10 @@ class TestRewriteReferences:
             canonical_path=str(canonical),
             absorbed_path=str(absorbed),
         )
-        merge_duplicate_persons([pair], apply=True, wiki_root=wiki_root)
+        merge_duplicate_persons([pair], apply=True, store=_wiki_store(wiki_root))
         # Re-run: absorbed file is gone (already_merged); references are
         # already rewritten so the sweep should also be a no-op.
-        report2 = merge_duplicate_persons([pair], apply=True, wiki_root=wiki_root)
+        report2 = merge_duplicate_persons([pair], apply=True, store=_wiki_store(wiki_root))
         assert report2.already_merged == 1
         assert report2.merged == 0
         assert report2.references_rewritten == 0
@@ -1085,7 +1096,7 @@ class TestRewriteReferences:
             canonical_path=str(canonical),
             absorbed_path=str(absorbed),
         )
-        report = merge_duplicate_persons([pair], apply=False, wiki_root=wiki_root)
+        report = merge_duplicate_persons([pair], apply=False, store=_wiki_store(wiki_root))
         assert report.dry_run is True
         assert report.merged == 1
         # Dry-run leaves absorbed file in place, so the sweep sees its
@@ -1613,9 +1624,9 @@ class TestConfigDrivenStrongIdentifierKeys:
         root_explicit.mkdir(parents=True)
         _build(root_explicit)
 
-        pairs_default = find_duplicate_persons(root_default)
+        pairs_default = find_duplicate_persons(_wiki_store(root_default))
         pairs_explicit = find_duplicate_persons(
-            root_explicit, strong_identifier_keys=self.TODAY_APOLLO_KEYS
+            _wiki_store(root_explicit), strong_identifier_keys=self.TODAY_APOLLO_KEYS
         )
         assert [(p.canonical_uid, p.absorbed_uid, p.match_signal) for p in pairs_default] == [
             (p.canonical_uid, p.absorbed_uid, p.match_signal) for p in pairs_explicit
@@ -1695,7 +1706,7 @@ class TestConfigDrivenStrongIdentifierKeys:
         _write_person(wiki_root, uid="dddd2222", name="Dana B", apollo_id="apo-z")
 
         pairs = find_duplicate_persons(
-            wiki_root, strong_identifier_keys=["crm_contact_id"]
+            _wiki_store(wiki_root), strong_identifier_keys=["crm_contact_id"]
         )
         matched = {frozenset((p.canonical_uid, p.absorbed_uid)) for p in pairs}
         assert frozenset(("cccc1111", "cccc2222")) in matched
@@ -1727,7 +1738,7 @@ class TestConfigDrivenStrongIdentifierKeys:
     ) -> None:
         _write_person(wiki_root, uid="eeee1111", name="Eve Alpha", apollo_id="apo-same")
         _write_person(wiki_root, uid="eeee2222", name="Eve Beta", apollo_id="apo-same")
-        pairs = find_duplicate_persons(wiki_root, strong_identifier_keys=[])
+        pairs = find_duplicate_persons(_wiki_store(wiki_root), strong_identifier_keys=[])
         assert pairs == []
 
     def test_c_empty_list_disables_merge_coalesce_without_error(self) -> None:

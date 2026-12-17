@@ -23,6 +23,7 @@ them) and the provenance ledger (who/when/reason/old->new).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -34,6 +35,15 @@ from athenaeum.entity_rename import (
     record_rename_provenance,
 )
 from athenaeum.models import parse_frontmatter
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_page(wiki: Path, filename: str, frontmatter: str, body: str = "\nBody text.\n") -> Path:
@@ -53,21 +63,21 @@ class TestBuildRenamePreview:
     def test_unknown_uid_is_an_error(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        preview = build_rename_preview(wiki, "nope", "New Name")
+        preview = build_rename_preview(_wiki_store(wiki), "nope", "New Name")
         assert preview.error is not None
         assert "nope" in preview.error
 
     def test_empty_name_is_an_error(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "   ")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "   ")
         assert preview.error is not None
         assert "non-empty" in preview.error
 
     def test_basic_rename_plan(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "Acme Project")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
         assert preview.error is None
         assert preview.noop is False
         assert preview.old_name == "acme"
@@ -82,7 +92,7 @@ class TestBuildRenamePreview:
     def test_rename_to_current_name_is_noop(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "acme")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "acme")
         assert preview.error is None
         assert preview.noop is True
 
@@ -90,7 +100,7 @@ class TestBuildRenamePreview:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
         _write_page(wiki, "other-page.md", "uid: def\ntype: concept\nname: Other Page\n")
-        preview = build_rename_preview(wiki, "abc", "Other Page", reslug=True)
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Other Page", reslug=True)
         assert preview.error is not None
         assert "other-page.md" in preview.error
 
@@ -101,7 +111,7 @@ class TestBuildRenamePreview:
             "acme.md",
             "uid: abc\ntype: company\nname: acme\naliases:\n- ACME Inc\n",
         )
-        preview = build_rename_preview(wiki, "abc", "Acme Project")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
         meta, _ = parse_frontmatter(preview.rewritten_text)
         assert meta["aliases"] == ["ACME Inc", "acme"]
 
@@ -110,8 +120,8 @@ class TestApplyRename:
     def test_apply_writes_name_and_alias(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "Acme Project")
-        result = apply_rename(wiki, preview, by="tristan", reason="cleanup")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
+        result = apply_rename(_wiki_store(wiki), preview, by="tristan", reason="cleanup")
         assert result.error is None
         assert result.aliases_added == ["acme"]
         assert result.reslugged is False
@@ -122,16 +132,16 @@ class TestApplyRename:
     def test_apply_raises_on_error_preview(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        preview = build_rename_preview(wiki, "nope", "X")
+        preview = build_rename_preview(_wiki_store(wiki), "nope", "X")
         with pytest.raises(ValueError):
-            apply_rename(wiki, preview, by="tristan")
+            apply_rename(_wiki_store(wiki), preview, by="tristan")
 
     def test_apply_raises_on_noop_preview(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "acme")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "acme")
         with pytest.raises(ValueError):
-            apply_rename(wiki, preview, by="tristan")
+            apply_rename(_wiki_store(wiki), preview, by="tristan")
 
     def test_apply_with_reslug_moves_file_and_rewrites_wikilinks(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -142,8 +152,8 @@ class TestApplyRename:
             "uid: def\ntype: concept\nname: Other Page\n",
             body="\nSee [[acme]] and [[acme|Acme Co]] for details.\n",
         )
-        preview = build_rename_preview(wiki, "abc", "Acme Project", reslug=True)
-        result = apply_rename(wiki, preview, by="tristan", reason="cleanup")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project", reslug=True)
+        result = apply_rename(_wiki_store(wiki), preview, by="tristan", reason="cleanup")
 
         assert result.reslugged is True
         assert not (wiki / "acme.md").exists()
@@ -168,8 +178,8 @@ class TestApplyRename:
             "uid: def\ntype: concept\nname: Other Page\n",
             body="\nSee [[acme]] for details.\n",
         )
-        preview = build_rename_preview(wiki, "abc", "Acme Project", reslug=False)
-        result = apply_rename(wiki, preview, by="tristan")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project", reslug=False)
+        result = apply_rename(_wiki_store(wiki), preview, by="tristan")
 
         assert result.reslugged is False
         assert result.links_rewritten == 0
@@ -203,8 +213,8 @@ class TestRenameProvenance:
     def test_apply_rename_writes_provenance(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
-        preview = build_rename_preview(wiki, "abc", "Acme Project")
-        apply_rename(wiki, preview, by="tristan", reason="cleanup")
+        preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
+        apply_rename(_wiki_store(wiki), preview, by="tristan", reason="cleanup")
         records = read_rename_provenance(wiki)
         assert len(records) == 1
         assert records[0] == {
@@ -227,10 +237,10 @@ class TestRenameIdempotence:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
 
-        first = build_rename_preview(wiki, "abc", "Acme Project")
-        apply_rename(wiki, first, by="tristan", reason="cleanup")
+        first = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
+        apply_rename(_wiki_store(wiki), first, by="tristan", reason="cleanup")
 
-        second = build_rename_preview(wiki, "abc", "Acme Project")
+        second = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
         assert second.noop is True
         # A no-op preview is never applied — a caller that checks `.noop`
         # first (as the CLI does) never calls apply_rename a second time,
@@ -389,8 +399,8 @@ class TestCompileDoesNotRevertRenamedName:
             "uid: company-x\ntype: company\nname: acme\naccess: internal\n",
             body="\n# acme\n\nBody.\n",
         )
-        preview = build_rename_preview(wiki, "company-x", "Acme Project")
-        apply_rename(wiki, preview, by="tristan", reason="fix generic short name")
+        preview = build_rename_preview(_wiki_store(wiki), "company-x", "Acme Project")
+        apply_rename(_wiki_store(wiki), preview, by="tristan", reason="fix generic short name")
         return wiki
 
     def test_uid_resolved_seed_does_not_revert_name(self, tmp_path: Path, content_reader) -> None:

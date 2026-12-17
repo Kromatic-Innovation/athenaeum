@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,15 @@ from athenaeum.pending_merges import (
 )
 from athenaeum.provenance import read_merge_provenance
 from tests.conftest import init_git_repo
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_source(path: Path, *, name: str, body: str = "body\n") -> None:
@@ -104,6 +114,7 @@ class TestFoldIntoExisting:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Existing Topic",
             sources=[str(src_a), str(src_b)],
             rationale="r",
@@ -113,7 +124,7 @@ class TestFoldIntoExisting:
         )
         pm_id = parse_pending_merges(merges_path)[0].id
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         assert result["error_code"] is None
@@ -136,6 +147,7 @@ class TestFoldIntoExisting:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Already Here",
             sources=[str(src)],
             rationale="r",
@@ -144,7 +156,7 @@ class TestFoldIntoExisting:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
         assert result["error_code"] != "target_exists"
 
@@ -165,6 +177,7 @@ class TestFoldIntoExisting:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="r",
@@ -173,7 +186,7 @@ class TestFoldIntoExisting:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert src_a.exists()
@@ -205,6 +218,7 @@ class TestFoldIntoExisting:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(target), str(src_b)],
             rationale="r",
@@ -213,7 +227,7 @@ class TestFoldIntoExisting:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert target.exists()
@@ -278,6 +292,7 @@ class TestGitRecoverability:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -286,7 +301,7 @@ class TestGitRecoverability:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
 
         messages = _git_log_messages(wiki)
@@ -317,6 +332,7 @@ class TestGitRecoverability:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -325,7 +341,7 @@ class TestGitRecoverability:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
 
         messages = _git_log_messages(wiki)
@@ -354,6 +370,7 @@ class TestGitRecoverability:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -362,7 +379,7 @@ class TestGitRecoverability:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         assert "MERGED BODY" in target.read_text(encoding="utf-8")
@@ -392,6 +409,7 @@ class TestCreateMergedUnchanged:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Brand New Topic",
             sources=[str(src_a), str(src_b)],
             rationale="r",
@@ -400,7 +418,7 @@ class TestCreateMergedUnchanged:
             write_kind="create-merged",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         target = wiki / f"{slugify('Brand New Topic')}.md"
@@ -446,7 +464,7 @@ class TestCreateMergedUnchanged:
         )
         merges_path.write_text("# Pending Merges\n\n" + block + "\n", encoding="utf-8")
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "target_exists"
@@ -482,6 +500,7 @@ class TestReferenceRewriteAndAliases:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -490,7 +509,7 @@ class TestReferenceRewriteAndAliases:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert result["links_rewritten"] == 1
@@ -514,6 +533,7 @@ class TestReferenceRewriteAndAliases:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -522,7 +542,7 @@ class TestReferenceRewriteAndAliases:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert result["aliases_added"] == ["old-a"]
@@ -560,6 +580,7 @@ class TestReferenceRewriteAndAliases:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_c)],
             rationale="r",
@@ -568,7 +589,7 @@ class TestReferenceRewriteAndAliases:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -592,6 +613,7 @@ class TestReferenceRewriteAndAliases:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -600,7 +622,7 @@ class TestReferenceRewriteAndAliases:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True
         assert result["aliases_added"] == []  # already present, nothing new
@@ -648,6 +670,7 @@ class TestVectorHygiene:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -660,7 +683,7 @@ class TestVectorHygiene:
             merges_path,
             pm_id,
             "approve",
-            wiki_root=wiki,
+            store=_wiki_store(wiki),
             cache_dir=cache,
             search_backend="vector",
         )
@@ -685,6 +708,7 @@ class TestVectorHygiene:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -693,7 +717,7 @@ class TestVectorHygiene:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
 
     def test_aliases_never_embedded(self, tmp_path: Path) -> None:
@@ -715,6 +739,7 @@ class TestVectorHygiene:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -723,7 +748,7 @@ class TestVectorHygiene:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
@@ -768,6 +793,7 @@ class TestProvenanceRecording:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -776,7 +802,7 @@ class TestProvenanceRecording:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
 
         records = read_merge_provenance(wiki)
@@ -828,6 +854,7 @@ class TestProvenanceRecording:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -836,7 +863,7 @@ class TestProvenanceRecording:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        assert resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)["ok"] is True
+        assert resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))["ok"] is True
 
         stored = target.read_text(encoding="utf-8")
         assert "[[vault:alias-1]]" in stored
@@ -854,6 +881,7 @@ class TestProvenanceRecording:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Fresh Topic",
             sources=[str(src_a), str(src_b)],
             rationale="r",
@@ -862,7 +890,7 @@ class TestProvenanceRecording:
             write_kind="create-merged",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         records = read_merge_provenance(wiki)
         assert len(records) == 1
@@ -885,6 +913,7 @@ class TestProvenanceRecording:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canon A",
             sources=[str(src_1)],
             rationale="r",
@@ -894,6 +923,7 @@ class TestProvenanceRecording:
         )
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canon B",
             sources=[str(src_2)],
             rationale="r",
@@ -904,8 +934,8 @@ class TestProvenanceRecording:
         pms = parse_pending_merges(merges_path)
         id_a = next(pm.id for pm in pms if pm.merge_target_name == "Canon A")
         id_b = next(pm.id for pm in pms if pm.merge_target_name == "Canon B")
-        resolve_merge(merges_path, id_a, "approve", wiki_root=wiki)
-        resolve_merge(merges_path, id_b, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, id_a, "approve", store=_wiki_store(wiki))
+        resolve_merge(merges_path, id_b, "approve", store=_wiki_store(wiki))
 
         all_records = read_merge_provenance(wiki)
         assert len(all_records) == 2
@@ -959,6 +989,7 @@ class TestProvenanceRecording:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -967,7 +998,7 @@ class TestProvenanceRecording:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -1054,6 +1085,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -1062,7 +1094,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1096,6 +1128,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -1104,7 +1137,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1129,6 +1162,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -1137,7 +1171,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True
 
         records = read_merge_provenance(wiki)
@@ -1176,6 +1210,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -1185,7 +1220,7 @@ class TestCoordinateWidening:
         )
         pm_id = parse_pending_merges(merges_path)[0].id
         result = resolve_merge(
-            merges_path, pm_id, "approve", wiki_root=wiki, auto_applied=True
+            merges_path, pm_id, "approve", store=_wiki_store(wiki), auto_applied=True
         )
 
         assert result["ok"] is False
@@ -1238,6 +1273,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale=(
@@ -1250,7 +1286,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1288,6 +1324,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale=(
@@ -1300,7 +1337,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1350,6 +1387,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale=(
@@ -1362,7 +1400,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1398,6 +1436,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="some other detector scan found these two related",
@@ -1407,7 +1446,7 @@ class TestCoordinateWidening:
         )
         pm_id = parse_pending_merges(merges_path)[0].id
         result = resolve_merge(
-            merges_path, pm_id, "approve", wiki_root=wiki, auto_applied=True
+            merges_path, pm_id, "approve", store=_wiki_store(wiki), auto_applied=True
         )
 
         assert result["ok"] is False
@@ -1445,6 +1484,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="athenaeum#1577 qualified-name scan: same qualified name",
@@ -1453,7 +1493,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1485,6 +1525,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="wiki-dedupe cluster: 2 pages in the same semantic cluster",
@@ -1493,7 +1534,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1539,6 +1580,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale=rationale,
@@ -1547,7 +1589,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "fold_widen_impossible"
@@ -1584,6 +1626,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="wiki pages cluster on the same topic",
@@ -1592,8 +1635,8 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        first = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
-        second = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        first = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
+        second = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert first["error_code"] == "fold_widen_impossible"
         assert second["error_code"] == "fold_widen_impossible"
@@ -1641,6 +1684,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale=(
@@ -1653,7 +1697,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         questions = parse_pending_questions(pending_path)
@@ -1690,6 +1734,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale=rationale,
@@ -1698,7 +1743,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1749,6 +1794,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="athenaeum#1577 qualified-name scan: same qualified name",
@@ -1757,7 +1803,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -1800,6 +1846,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="operator ruling 2026-10-24: P1 same real-world thing",
@@ -1809,6 +1856,7 @@ class TestCoordinateWidening:
         )
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_b)],
             rationale="operator ruling 2026-10-24: P2 same real-world thing",
@@ -1861,7 +1909,7 @@ class TestCoordinateWidening:
         assert len(before) == 2
         assert all(not pq.answered for pq in before)
 
-        result = resolve_merge(merges_path, pm1_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm1_id, "approve", store=_wiki_store(wiki))
         assert result["ok"] is True, result
 
         after = parse_pending_questions(pending_path)
@@ -1911,6 +1959,7 @@ class TestCoordinateWidening:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="operator ruling 2026-10-24: legacy marker-less fallback",
@@ -1919,7 +1968,7 @@ class TestCoordinateWidening:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         questions = parse_pending_questions(pending_path)
@@ -1959,6 +2008,7 @@ def _fold_setup(
     merges_path = wiki / "_pending_merges.md"
     write_pending_merge(
         merges_path,
+        store=_wiki_store(merges_path.parent),
         merge_target_name="Canonical",
         sources=[str(s) for s in sources],
         rationale=rationale,
@@ -1983,13 +2033,13 @@ class TestWidenQuestionReadBack:
         target, merges_path, pm_id, _ = _fold_setup(
             wiki, canonical_extra=None, source_classes=["guideline", "fact"]
         )
-        first = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        first = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert first["error_code"] == "fold_widen_impossible"
         pending = wiki / "_pending_questions.md"
         (question,) = parse_pending_questions(pending)
         assert resolve_by_id(pending, question.id, "fact")["ok"]
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -2011,7 +2061,7 @@ class TestWidenQuestionReadBack:
         target, merges_path, pm_id, _ = _fold_setup(
             wiki, canonical_extra=None, source_classes=["guideline", "fact"]
         )
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         pending = wiki / "_pending_questions.md"
         (question,) = parse_pending_questions(pending)
         resolve_by_id(pending, question.id, "guideline")
@@ -2019,7 +2069,7 @@ class TestWidenQuestionReadBack:
         assert (wiki / "_pending_questions_archive.md").exists()
         assert parse_pending_questions(pending) == []
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -2035,12 +2085,12 @@ class TestWidenQuestionReadBack:
         target, merges_path, pm_id, _ = _fold_setup(
             wiki, canonical_extra=None, source_classes=["guideline", "fact"]
         )
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         pending = wiki / "_pending_questions.md"
         (question,) = parse_pending_questions(pending)
         resolve_by_id(pending, question.id, "make it pirate-flavoured")
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["error_code"] == "fold_widen_impossible"
         assert "pirate" not in target.read_text(encoding="utf-8")
@@ -2067,6 +2117,7 @@ class TestWidenQuestionReadBack:
         for pair, label in ((("a", "b"), "P1"), (("c", "d"), "P2")):
             write_pending_merge(
                 merges,
+                store=_wiki_store(merges.parent),
                 merge_target_name="Canonical",
                 sources=[str(srcs[k]) for k in pair],
                 rationale=f"athenaeum#1577 qualified-name scan: {label}",
@@ -2078,13 +2129,13 @@ class TestWidenQuestionReadBack:
         assert p1 != p2
         pending = wiki / "_pending_questions.md"
 
-        first = resolve_merge(merges, p1, "approve", wiki_root=wiki)
+        first = resolve_merge(merges, p1, "approve", store=_wiki_store(wiki))
         assert first["error_code"] == "fold_widen_impossible"
         (q1,) = parse_pending_questions(pending)
         assert f"(proposal {p1})" in q1.description
         assert resolve_by_id(pending, q1.id, "fact")["ok"]
 
-        second = resolve_merge(merges, p2, "approve", wiki_root=wiki)
+        second = resolve_merge(merges, p2, "approve", store=_wiki_store(wiki))
 
         assert second["ok"] is False
         assert second["error_code"] == "fold_widen_impossible"
@@ -2113,7 +2164,7 @@ class TestWidenQuestionReadBack:
             rationale=f"{NAME_COLLISION_RATIONALE_PREFIX}: 3 pages share a name",
         )
         result = resolve_merge(
-            merges_path, pm_id, "approve", wiki_root=wiki, auto_applied=True
+            merges_path, pm_id, "approve", store=_wiki_store(wiki), auto_applied=True
         )
         assert result["error_code"] == "fold_widen_impossible"
         (question,) = parse_pending_questions(wiki / "_pending_questions.md")
@@ -2131,7 +2182,7 @@ class TestWidenQuestionReadBack:
             wiki, canonical_extra={"memory_class": "fact"}, source_classes=["guideline"]
         )
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -2149,7 +2200,7 @@ class TestWidenQuestionReadBack:
             wiki, canonical_extra=None, source_classes=["guideline", "fact"]
         )
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["error_code"] == "fold_widen_impossible"
         assert result["dimension"] == "memory-class"
@@ -2167,7 +2218,7 @@ class TestWidenQuestionReadBack:
         )
 
         result = resolve_merge(
-            merges_path, pm_id, "approve", wiki_root=wiki, auto_applied=True
+            merges_path, pm_id, "approve", store=_wiki_store(wiki), auto_applied=True
         )
 
         assert result["ok"] is False
@@ -2211,7 +2262,7 @@ class TestWidenQuestionReadBack:
             source=str(target),
         )
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         by_text = {q.question: q for q in parse_pending_questions(pending)}
@@ -2239,10 +2290,10 @@ class TestWidenQuestionReadBack:
         _, merges_path, pm_id, _ = _fold_setup(
             wiki, canonical_extra=None, source_classes=["guideline", "fact"]
         )
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         pending = wiki / "_pending_questions.md"
         assert parse_pending_questions(pending)[0].answered is False
-        resolve_merge(merges_path, pm_id, "reject", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "reject", store=_wiki_store(wiki))
 
         assert ingest_resolved_merges(merges_path) == 1
 
@@ -2260,7 +2311,7 @@ class TestWidenQuestionReadBack:
             source_classes=["guideline", "guideline"],
         )
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         meta, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
@@ -2299,6 +2350,7 @@ class TestFoldGraphInvariants:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Already Folded",
             sources=[str(src_a)],
             rationale="r",
@@ -2307,7 +2359,7 @@ class TestFoldGraphInvariants:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "fold_target_is_tombstone"
@@ -2336,6 +2388,7 @@ class TestFoldGraphInvariants:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -2344,7 +2397,7 @@ class TestFoldGraphInvariants:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "fold_source_already_tombstoned"
@@ -2378,7 +2431,7 @@ class TestFoldGraphInvariants:
         # `fold_source_already_tombstoned` — the block is gone from the
         # primary file, so it is a clean, distinct `id_not_found` instead
         # of an endless identical refusal.
-        second = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        second = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert second["ok"] is False
         assert second["error_code"] == "id_not_found"
 
@@ -2403,6 +2456,7 @@ class TestFoldGraphInvariants:
         # Fold A into B.
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Page B",
             sources=[str(page_a)],
             rationale="r",
@@ -2413,12 +2467,13 @@ class TestFoldGraphInvariants:
         pm_id_1 = next(
             pm.id for pm in parse_pending_merges(merges_path) if not pm.resolved
         )
-        result_1 = resolve_merge(merges_path, pm_id_1, "approve", wiki_root=wiki)
+        result_1 = resolve_merge(merges_path, pm_id_1, "approve", store=_wiki_store(wiki))
         assert result_1["ok"] is True, result_1
 
         # B (still live at this point) now folds into C.
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Page C",
             sources=[str(page_b)],
             rationale="r",
@@ -2429,7 +2484,7 @@ class TestFoldGraphInvariants:
         pm_id_2 = next(
             pm.id for pm in parse_pending_merges(merges_path) if not pm.resolved
         )
-        result_2 = resolve_merge(merges_path, pm_id_2, "approve", wiki_root=wiki)
+        result_2 = resolve_merge(merges_path, pm_id_2, "approve", store=_wiki_store(wiki))
         assert result_2["ok"] is True, result_2
 
         a_meta, _ = parse_frontmatter(page_a.read_text(encoding="utf-8"))
@@ -2470,6 +2525,7 @@ class TestFoldGraphInvariants:
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
+            store=_wiki_store(merges_path.parent),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="r",
@@ -2478,7 +2534,7 @@ class TestFoldGraphInvariants:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is False
         assert result["error_code"] == "fold_rejected_pair"

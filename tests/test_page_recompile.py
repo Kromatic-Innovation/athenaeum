@@ -8,6 +8,7 @@ No LLM, no network, no page write -- everything here is pure/read-only.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.models import render_frontmatter
 from athenaeum.page_recompile import (
@@ -18,6 +19,16 @@ from athenaeum.page_recompile import (
     find_recompile_candidates,
     segment_page,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 
 def _write(wiki: Path, uid: str, body: str, **meta_extra: object) -> Path:
@@ -52,7 +63,9 @@ class TestFindRecompileCandidatesAC1:
         _write(wiki, "retd0001", over_body, needs_split=True, retired=True)
         _write(wiki, "supr0001", over_body, needs_split=True, superseded_by="active01")
 
-        scan = find_recompile_candidates(wiki, {"librarian": {"page_size_threshold_chars": 10}})
+        scan = find_recompile_candidates(
+            _wiki_store(wiki), {"librarian": {"page_size_threshold_chars": 10}}
+        )
 
         assert [c.uid for c in scan.candidates] == ["active01"]
         assert scan.blocked == ()
@@ -72,7 +85,7 @@ class TestBlockedBucketAC2:
             encoding="utf-8",
         )
 
-        scan = find_recompile_candidates(wiki)
+        scan = find_recompile_candidates(_wiki_store(wiki))
 
         assert scan.candidates == ()
         assert len(scan.blocked) == 1
@@ -84,7 +97,7 @@ class TestBlockedBucketAC2:
         # Frontmatter block present but parses to a YAML list, not a mapping.
         (wiki / "listfm.md").write_text("---\n- a\n- b\n---\n\nBody.\n", encoding="utf-8")
 
-        scan = find_recompile_candidates(wiki)
+        scan = find_recompile_candidates(_wiki_store(wiki))
 
         assert scan.candidates == ()
         assert [b.reason for b in scan.blocked] == ["invalid_frontmatter"]
@@ -102,7 +115,7 @@ class TestBlockedBucketAC2:
             encoding="utf-8",
         )
 
-        scan = find_recompile_candidates(wiki)
+        scan = find_recompile_candidates(_wiki_store(wiki))
 
         assert scan.candidates == ()
         assert [b.reason for b in scan.blocked] == ["invalid_frontmatter"]
@@ -120,7 +133,7 @@ class TestBlockedBucketAC2:
         )
 
         scan = find_recompile_candidates(
-            wiki, {"librarian": {"page_size_threshold_chars": 10}}
+            _wiki_store(wiki), {"librarian": {"page_size_threshold_chars": 10}}
         )
 
         assert scan.candidates == ()
@@ -137,7 +150,7 @@ class TestBlockedBucketAC2:
             "Just plain text, no frontmatter at all.\n", encoding="utf-8"
         )
 
-        scan = find_recompile_candidates(wiki)
+        scan = find_recompile_candidates(_wiki_store(wiki))
 
         assert scan.candidates == ()
         assert scan.blocked == ()
@@ -154,7 +167,7 @@ class TestBlockedBucketAC2:
         (wiki / "plainbig.md").write_text("x" * 50 + "\n", encoding="utf-8")
 
         scan = find_recompile_candidates(
-            wiki, {"librarian": {"page_size_threshold_chars": 10}}
+            _wiki_store(wiki), {"librarian": {"page_size_threshold_chars": 10}}
         )
 
         assert scan.candidates == ()
@@ -186,7 +199,7 @@ class TestOrderingAC3:
         # A: under ceiling, oldest update, smallest size.
         _write(wiki, "pageA001", "x" * 11, updated="2026-01-01")
 
-        scan = find_recompile_candidates(wiki, config)
+        scan = find_recompile_candidates(_wiki_store(wiki), config)
 
         assert [c.uid for c in scan.candidates] == [
             "pageB001",

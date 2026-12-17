@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,16 @@ from athenaeum.tiers import (
     apply_merge_ops,
     parse_tier3_merge_append,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 PAGE = (
     "# Acquisition\n\n"
@@ -121,17 +132,17 @@ def test_repair_trailing_prose_dry_run_then_apply(tmp_path: Path) -> None:
     tomb = _fm("c3", "status: folded\nfolded_into: x\n") + PAGE + "\nLate prose.\n"
     wiki = _wiki(tmp_path, {"a1-p.md": bad, "b2-p.md": good, "c3-p.md": tomb})
 
-    dry = repair_trailing_prose(wiki)
+    dry = repair_trailing_prose(_wiki_store(wiki))
     assert dry.files_changed == 1
     assert (wiki / "a1-p.md").read_text(encoding="utf-8") == bad  # dry run writes nothing
 
-    applied = repair_trailing_prose(wiki, apply=True)
+    applied = repair_trailing_prose(_wiki_store(wiki), apply=True)
     assert applied.files_changed == 1 and not applied.errors
     fixed = (wiki / "a1-p.md").read_text(encoding="utf-8")
     assert fixed.startswith(_fm("a1"))
     assert fixed.index("Late prose.") < fixed.index("[^1]: raw/a.md")
     assert (wiki / "b2-p.md").read_text(encoding="utf-8") == good
-    assert repair_trailing_prose(wiki).files_changed == 0  # idempotent
+    assert repair_trailing_prose(_wiki_store(wiki)).files_changed == 0  # idempotent
 
 
 def _board_page(uid: str, n: int, extra: str = "") -> str:
@@ -149,23 +160,23 @@ def test_board_retellings_lists_and_flags(tmp_path: Path) -> None:
             "d-tomb.md": _board_page("d", 20, "status: folded\nfolded_into: x\n"),
         },
     )
-    listed = find_board_retellings(wiki, min_sources=10)
+    listed = find_board_retellings(_wiki_store(wiki), min_sources=10)
     assert [p[0].name for p in listed.pages] == ["c-big.md", "a-big.md"]
     assert listed.already_flagged == 1
 
-    lower = find_board_retellings(wiki, min_sources=2)
+    lower = find_board_retellings(_wiki_store(wiki), min_sources=2)
     assert len(lower.pages) == 3
 
-    dry = find_board_retellings(wiki, flag_for_recompile=True)
+    dry = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True)
     assert dry.flagged == 1
     assert "needs_split" not in (wiki / "a-big.md").read_text(encoding="utf-8")
 
-    done = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    done = find_board_retellings(_wiki_store(wiki), flag_for_recompile=True, apply=True)
     assert done.flagged == 1 and not done.errors
     assert "needs_split: true" in (wiki / "a-big.md").read_text(encoding="utf-8")
     assert (wiki / "b-small.md").read_text(encoding="utf-8") == _board_page("b", 3)
 
-    custom = find_board_retellings(wiki, min_sources=1, marker="no-such-marker/")
+    custom = find_board_retellings(_wiki_store(wiki), min_sources=1, marker="no-such-marker/")
     assert custom.pages == []
 
 

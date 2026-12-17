@@ -1504,7 +1504,7 @@ def merge_clusters_to_wiki(
     # PhaseHeartbeat below so an operator can tune the tick cadence via
     # ATHENAEUM_HEARTBEAT_INTERVAL / yaml without touching call sites.
     heartbeat_interval = resolve_heartbeat_interval(resolved_config)
-    cluster_path = resolve_cluster_output_path(knowledge_path, config=resolved_config)
+    cluster_path = resolve_cluster_output_path(res.store, config=resolved_config)
     rows = read_cluster_rows(cluster_path)
     if not rows:
         log.info("merge pass: no clusters at %s — nothing to merge", cluster_path)
@@ -1539,7 +1539,7 @@ def merge_clusters_to_wiki(
 
     if auto_memory_files is None:
         auto_memory_files = discover_auto_memory_files(
-            knowledge_path,
+            res.store,
             reader=reader,
             config=resolved_config,
             # Issue athenaeum#1452: this is the discovery whose records feed
@@ -1649,7 +1649,7 @@ def merge_clusters_to_wiki(
         # Issue athenaeum#1116 AC1: the set of slugs a tainted ``## Inference``
         # basis is checked against, seeded from current off-corpus store
         # membership and grown in-run as entries get routed off-corpus below.
-        erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, knowledge_path)
+        erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, res.store)
         refused = 0
         # Only the entries now under ``wiki_root``: a refused or off-corpus-routed entry is
         # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
@@ -1661,7 +1661,7 @@ def merge_clusters_to_wiki(
                 page_path = _route_merged_entry_write(
                     entry,
                     text,
-                    store=knowledge_path,
+                    store=res.store,
                     wiki_root=wiki_root,
                     config=resolved_config,
                     erasure_class_slugs=erasure_class_slugs,

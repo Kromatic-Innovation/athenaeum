@@ -42,6 +42,10 @@ from athenaeum.librarian import (
     session_end_runtime_margin,
 )
 from athenaeum.merge import RunDeadlineExceeded, merge_clusters_to_wiki
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers (parallel to test_librarian_interrupt.py)
@@ -204,9 +208,9 @@ def test_entity_loop_deadline_defers_and_exits_75(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -250,9 +254,9 @@ def test_disabled_deadline_never_trips(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=0,  # disabled — unbounded run
     )
@@ -313,9 +317,9 @@ def test_wiki_dedup_phase_boundary_deadline_exits_75(
     monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _slow_dedup)
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -362,9 +366,9 @@ def test_run_catches_merge_deadline_and_exits_75(
     monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _boom)
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=3600,
     )
@@ -430,9 +434,9 @@ def test_461_entity_runs_first_then_automemory_deadline_trips_75(
     monkeypatch.setattr("athenaeum.librarian._compile_auto_memory", _slow_compile)
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -494,9 +498,9 @@ def test_461_entity_deadline_trip_skips_automemory_block(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
     )
@@ -606,9 +610,9 @@ def test_761_phase_boundary_deadline_pushes_after_partial_commit(
     _trip_c4_deadline(root, monkeypatch)
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=3600,
         push_after_run=True,
@@ -645,9 +649,9 @@ def test_761_entity_loop_deadline_pushes_exactly_once(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
         push_after_run=True,
@@ -676,9 +680,9 @@ def test_761_dry_run_deadline_never_pushes(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
         dry_run=True,
@@ -702,9 +706,9 @@ def test_761_deadline_push_failure_keeps_75(
     _trip_c4_deadline(root, monkeypatch)
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=3600,
         push_after_run=True,
@@ -911,9 +915,9 @@ def test_derived_max_runtime_trips_graceful_stop_and_exits_75(
     )
 
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=derived,
     )

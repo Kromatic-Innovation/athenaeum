@@ -22,6 +22,10 @@ from pathlib import Path
 import pytest
 
 from athenaeum.librarian import run
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 from tests.test_librarian_deadline import (
     _FakeClock,
     _seed_knowledge_root,
@@ -66,9 +70,9 @@ def test_entity_budget_tripped_emitted_after_a_share_yield(
     caplog.clear()
     caplog.set_level(logging.INFO, logger="athenaeum.librarian")
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
         out_run_stats=stats,
@@ -108,9 +112,9 @@ def test_entity_budget_tripped_is_false_after_a_clean_run(
     caplog.clear()
     caplog.set_level(logging.INFO, logger="athenaeum.librarian")
     rc = run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
         max_api_calls=100,
         max_runtime=0,  # deadline + share disabled — nothing yields
         out_run_stats=stats,

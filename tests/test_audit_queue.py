@@ -32,6 +32,16 @@ from athenaeum.audit_queue import (
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.models import parse_frontmatter
 
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 _NOW = datetime(2026, 9, 15, tzinfo=timezone.utc)
 
 
@@ -77,7 +87,7 @@ class TestComputeStalePages:
         )
 
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
         )
 
         assert [e.uid for e in entries] == ["never1", "old1"]
@@ -101,7 +111,7 @@ class TestComputeStalePages:
         )
 
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
         )
 
         assert [e.uid for e in entries] == ["behind1"]
@@ -172,7 +182,7 @@ class TestComputeStalePages:
         _page(wiki, "never.md", "never1")
 
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
         )
         assert [e.uid for e in entries] == ["never1", "old1"]
 
@@ -182,7 +192,7 @@ class TestComputeStalePages:
     def test_render_stale_table_lists_every_entry(self, wiki: Path) -> None:
         _page(wiki, "never.md", "never1")
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
         )
         table = render_stale_table(entries)
         assert "never1" in table
@@ -191,7 +201,7 @@ class TestComputeStalePages:
     def test_to_dict_is_json_serializable(self, wiki: Path) -> None:
         _page(wiki, "never.md", "never1")
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
         )
         json.dumps([e.to_dict() for e in entries])  # raises if not serializable
 
@@ -258,7 +268,7 @@ class TestNightlyDrainGate:
     def test_returns_none_when_nightly_max_pages_absent(self, wiki: Path) -> None:
         _seed_stale_pages(wiki, 3)
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config={},
@@ -270,7 +280,7 @@ class TestNightlyDrainGate:
     def test_returns_none_when_config_is_none(self, wiki: Path) -> None:
         _seed_stale_pages(wiki, 3)
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=None,
@@ -290,7 +300,7 @@ class TestNightlyDrainMaxPages:
         _seed_stale_pages(wiki, 10)
         config = {"audit": {"nightly_max_pages": 3}}
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,
@@ -315,7 +325,7 @@ class TestNightlyDrainMaxPages:
         _seed_stale_pages(wiki, 3)
         config = {"audit": {"nightly_max_pages": 3}}
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=None,
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,
@@ -332,7 +342,7 @@ class TestNightlyDrainMaxPages:
     def test_empty_queue_reports_empty_queue(self, wiki: Path) -> None:
         config = {"audit": {"nightly_max_pages": 3}}
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,
@@ -361,7 +371,7 @@ class TestNightlyDrainBudget:
             "spend": {"max_usd_per_day": one_page_cost * 1.5},
         }
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,
@@ -382,7 +392,7 @@ class TestNightlyDrainBudget:
             "spend": {"max_usd_per_day": 0.0000001},
         }
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,
@@ -407,7 +417,7 @@ class TestNightlyDrainBudget:
             "spend": {"max_usd_per_day": None},
         }
         summary = run_nightly_drain(
-            wiki,
+            _wiki_store(wiki),
             client=_FakeBatchClient(),
             model=DEFAULT_CLASSIFY_MODEL,
             config=config,

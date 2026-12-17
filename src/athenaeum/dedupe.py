@@ -362,6 +362,20 @@ def owner_signal(meta: dict[str, Any], owner: dict[str, Any] | None) -> str | No
 # --- Wiki loading ---
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a caller that resolved its wiki to *res* hands a store-taking reader
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the reader finds the same directory
+    through it and the call crosses no path seam. A surface's root is not the store's
+    wiki directory, and the store alone would drop that location, so the directory
+    stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def _load_persons(store: storage.StoreArg, identifier_key: str | None) -> list[dict[str, Any]]:
     """Load person pages under *wiki_root*.
 
@@ -489,8 +503,9 @@ def find_duplicate_persons(
     wiki_path = storage.legacy_path(res, "wiki_root")
     keys = tuple(strong_identifier_keys)
     identifier_key = keys[0] if keys else None
-    persons = _load_persons(wiki_path, identifier_key)
-    locator = locator_for(wiki_path)
+    wiki_arg = _wiki_arg(res, wiki_path)
+    persons = _load_persons(wiki_arg, identifier_key)
+    locator = locator_for(wiki_arg)
     seen: dict[tuple[str, str], DuplicatePair] = {}
 
     def record(
@@ -938,8 +953,12 @@ def _perform_merge(
             _add_counts(dropped, plan_dropped)
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
-        if wiki_path is not None and not admit_page_write(
-            wiki_path, canonical_path, new_text, source="dedupe-merge"
+        if (
+            res is not None
+            and wiki_path is not None
+            and not admit_page_write(
+                _wiki_arg(res, wiki_path), canonical_path, new_text, source="dedupe-merge"
+            )
         ):
             _add_counts(dropped, plan_dropped)
             return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
@@ -1099,6 +1118,7 @@ def merge_duplicate_persons(
         else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     )
     wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
+    wiki_arg = None if res is None or wiki_path is None else _wiki_arg(res, wiki_path)
     gc_keys = tuple(google_contact_keys)
     si_keys = tuple(strong_identifier_keys)
     report = MergeReport(dry_run=not apply)
@@ -1141,7 +1161,7 @@ def merge_duplicate_persons(
     pair_list = list(pairs)
     if wiki_path is not None:
         # athenaeum#2619: refuse BEFORE any write if any pair spans two surfaces.
-        guard_locator = locator_for(wiki_path)
+        guard_locator = locator_for(wiki_arg)
         if guard_locator.surfaces:
             for pair in pair_list:
                 assert_same_surface(
@@ -1183,7 +1203,7 @@ def merge_duplicate_persons(
                 strong_identifier_keys=si_keys,
                 owner=owner,
                 dropped=pair_dropped,
-                wiki_root=wiki_path,
+                store=wiki_arg,
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
             raise

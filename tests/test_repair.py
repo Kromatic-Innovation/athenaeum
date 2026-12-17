@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -17,6 +18,15 @@ from athenaeum.repair import (
     repair_tag_indent,
     repair_value_quoting,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 @pytest.fixture(autouse=True)
@@ -135,7 +145,7 @@ def test_tag_indent_dry_run_does_not_write(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN, "alice.md": TAG_INDENT_CLEAN})
     before = (wiki / "bob.md").read_text()
 
-    report = repair_tag_indent(wiki, apply=False)
+    report = repair_tag_indent(_wiki_store(wiki), apply=False)
 
     assert report.files_scanned == 2
     assert report.files_changed == 1
@@ -146,7 +156,7 @@ def test_tag_indent_dry_run_does_not_write(tmp_path: Path) -> None:
 def test_tag_indent_apply_writes_and_parses(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN})
 
-    report = repair_tag_indent(wiki, apply=True)
+    report = repair_tag_indent(_wiki_store(wiki), apply=True)
 
     assert report.files_changed == 1
     text = (wiki / "bob.md").read_text()
@@ -161,10 +171,10 @@ def test_tag_indent_apply_writes_and_parses(tmp_path: Path) -> None:
 
 def test_tag_indent_idempotent(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN})
-    repair_tag_indent(wiki, apply=True)
+    repair_tag_indent(_wiki_store(wiki), apply=True)
     after_first = (wiki / "bob.md").read_text()
 
-    report2 = repair_tag_indent(wiki, apply=True)
+    report2 = repair_tag_indent(_wiki_store(wiki), apply=True)
 
     assert report2.files_changed == 0
     assert (wiki / "bob.md").read_text() == after_first
@@ -172,7 +182,7 @@ def test_tag_indent_idempotent(tmp_path: Path) -> None:
 
 def test_tag_indent_skips_underscore_files(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"_pending_questions.md": TAG_INDENT_BROKEN})
-    report = repair_tag_indent(wiki, apply=False)
+    report = repair_tag_indent(_wiki_store(wiki), apply=False)
     assert report.files_scanned == 0
 
 
@@ -187,7 +197,7 @@ def test_value_quoting_dry_run(tmp_path: Path) -> None:
     )
     before = (wiki / "carol.md").read_text()
 
-    report = repair_value_quoting(wiki, apply=False)
+    report = repair_value_quoting(_wiki_store(wiki), apply=False)
 
     assert report.files_scanned == 2
     assert report.files_changed == 1
@@ -197,7 +207,7 @@ def test_value_quoting_dry_run(tmp_path: Path) -> None:
 def test_value_quoting_apply_writes_and_parses(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"carol.md": VALUE_QUOTING_BROKEN})
 
-    report = repair_value_quoting(wiki, apply=True)
+    report = repair_value_quoting(_wiki_store(wiki), apply=True)
 
     assert report.files_changed == 1
     text = (wiki / "carol.md").read_text()
@@ -209,10 +219,10 @@ def test_value_quoting_apply_writes_and_parses(tmp_path: Path) -> None:
 
 def test_value_quoting_idempotent(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"carol.md": VALUE_QUOTING_BROKEN})
-    repair_value_quoting(wiki, apply=True)
+    repair_value_quoting(_wiki_store(wiki), apply=True)
     after_first = (wiki / "carol.md").read_text()
 
-    report2 = repair_value_quoting(wiki, apply=True)
+    report2 = repair_value_quoting(_wiki_store(wiki), apply=True)
     assert report2.files_changed == 0
     assert (wiki / "carol.md").read_text() == after_first
 
@@ -427,7 +437,7 @@ def test_unparseable_yaml_populates_errors_and_cli_exits_1(tmp_path: Path) -> No
     CLI returns exit code 1."""
     wiki = _make_wiki(tmp_path, {"frank.md": UNPARSEABLE_FRONTMATTER})
 
-    report = repair_tag_indent(wiki, apply=False)
+    report = repair_tag_indent(_wiki_store(wiki), apply=False)
     assert len(report.errors) == 1
     path, msg = report.errors[0]
     assert path.name == "frank.md"
@@ -451,7 +461,7 @@ def test_unparseable_yaml_populates_errors_and_cli_exits_1(tmp_path: Path) -> No
 def test_atomic_write_no_tmp_left_behind(tmp_path: Path) -> None:
     """Apply pass leaves no ``*.tmp`` debris on disk."""
     wiki = _make_wiki(tmp_path, {"bob.md": TAG_INDENT_BROKEN})
-    repair_tag_indent(wiki, apply=True)
+    repair_tag_indent(_wiki_store(wiki), apply=True)
     leftovers = list(wiki.glob("*.tmp")) + list(wiki.glob("*.md.tmp"))
     assert leftovers == []
 

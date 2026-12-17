@@ -24,10 +24,19 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum.merge import compile_as_of, merge_clusters_to_wiki
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 SCOPE = "-Users-tester-Code-projectx"
 
@@ -106,7 +115,7 @@ def _page_text(wiki_dir: Path) -> str:
 class TestCompileAsOf:
     def test_live_compile_drops_expired_member(self, temporal_root: Path) -> None:
         # Live compile keys on today (>= 2025): bravo's window closed 2024-12-31.
-        entries = merge_clusters_to_wiki(temporal_root, as_of=date(2025, 6, 1))
+        entries = merge_clusters_to_wiki(_store(temporal_root), as_of=date(2025, 6, 1))
         assert len(entries) == 1
         text = _page_text(temporal_root / "wiki")
         assert "Alpha guidance" in text
@@ -116,7 +125,7 @@ class TestCompileAsOf:
         self, temporal_root: Path, tmp_path: Path
     ) -> None:
         out = tmp_path / "asof-2024"
-        entries = compile_as_of(temporal_root, date(2024, 6, 1), out)
+        entries = compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
         assert len(entries) == 1
         text = _page_text(out)
         # Both members were valid on 2024-06-01 → both blended.
@@ -125,14 +134,14 @@ class TestCompileAsOf:
 
     def test_differs_from_live_and_read_filter(self, temporal_root: Path, tmp_path: Path) -> None:
         # Live compile (what a slice-3 read-time --as-of would filter OVER).
-        merge_clusters_to_wiki(temporal_root, as_of=date(2025, 6, 1))
+        merge_clusters_to_wiki(_store(temporal_root), as_of=date(2025, 6, 1))
         live_text = _page_text(temporal_root / "wiki")
         # The live page NEVER contains bravo's body, so no read-time filter
         # could resurrect it — only a recompile does.
         assert "Bravo guidance" not in live_text
 
         out = tmp_path / "asof-2024"
-        compile_as_of(temporal_root, date(2024, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
         asof_text = _page_text(out)
         assert "Bravo guidance" in asof_text
         assert asof_text != live_text
@@ -142,26 +151,26 @@ class TestCompileAsOf:
         # compile-as-of. Confirms the rewind is a real predicate, not
         # "include everything".
         out = tmp_path / "asof-2025"
-        compile_as_of(temporal_root, date(2025, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2025, 6, 1), out)
         text = _page_text(out)
         assert "Alpha guidance" in text
         assert "Bravo guidance" not in text
 
     def test_does_not_touch_live_wiki(self, temporal_root: Path, tmp_path: Path) -> None:
         out = tmp_path / "asof-only"
-        compile_as_of(temporal_root, date(2024, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
         # The live wiki was never compiled in this test → stays empty.
         assert not list((temporal_root / "wiki").glob("auto-*.md"))
         assert list(out.glob("auto-*.md"))
 
     def test_out_dir_may_not_be_live_wiki(self, temporal_root: Path) -> None:
         with pytest.raises(ValueError, match="must not be the live wiki"):
-            compile_as_of(temporal_root, date(2024, 6, 1), temporal_root / "wiki")
+            compile_as_of(_store(temporal_root), date(2024, 6, 1), temporal_root / "wiki")
 
     def test_raw_members_are_not_mutated(self, temporal_root: Path, tmp_path: Path) -> None:
         bravo = temporal_root / "raw" / "auto-memory" / SCOPE / "feedback_bravo.md"
         before = bravo.read_text(encoding="utf-8")
-        compile_as_of(temporal_root, date(2024, 6, 1), tmp_path / "asof")
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), tmp_path / "asof")
         assert bravo.read_text(encoding="utf-8") == before
 
 
@@ -191,7 +200,7 @@ class TestDocumentedLimitation:
             [f"{SCOPE}/feedback_keep.md", f"{SCOPE}/feedback_gone.md"],
         )
         out = tmp_path / "asof"
-        compile_as_of(knowledge_root, date(2020, 1, 1), out)
+        compile_as_of(_store(knowledge_root), date(2020, 1, 1), out)
         text = _page_text(out)
         # An undated tombstone carries no application date, so compile-as-of
         # (valid-time) cannot resurrect it even on a very early date.

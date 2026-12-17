@@ -47,6 +47,10 @@ from athenaeum.run_summary_log import (
     default_run_summary_ledger_path,
     read_run_summary_ledger,
 )
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers (mirrors tests/test_librarian_merge.py's fixture conventions)
@@ -340,9 +344,9 @@ class TestCleanRunSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -377,9 +381,9 @@ class TestDurableRunSummaryLedger:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -402,9 +406,9 @@ class TestDurableRunSummaryLedger:
 
         for _ in range(2):
             rc = run(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=_store_over(root),
+                wiki_store=_store_over(root),
+                store=_store_over(root),
                 max_api_calls=100,
             )
             assert rc == 0
@@ -454,9 +458,9 @@ class TestEconomicsWiring:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -517,7 +521,7 @@ class TestEconomicsWiring:
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
         def fake_process_one(raw, index, wiki_root_arg, client, *args, **kwargs):
-            page = wiki_root_arg / "entity-alice.md"
+            page = root / "wiki" / "entity-alice.md"
             page.write_text("# Alice\n", encoding="utf-8")
             result = SimpleNamespace(
                 created=[page.name], updated=[], escalated=[], skipped=[]
@@ -533,9 +537,9 @@ class TestEconomicsWiring:
         caplog.set_level(logging.WARNING, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -596,9 +600,9 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -647,7 +651,7 @@ class TestDeadlineExitSummary:
 
         def fake_process_one(raw, index, wiki_root_arg, client, *args, **kwargs):
             state["n"] += 1
-            page = wiki_root_arg / f"entity-{state['n']}.md"
+            page = root / "wiki" / f"entity-{state['n']}.md"
             page.write_text(f"# Entity {state['n']}\n", encoding="utf-8")
             if state["n"] == 1:
                 clock.now = 5000.0
@@ -669,9 +673,9 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -714,9 +718,9 @@ class TestDeadlineExitSummary:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=3600,
         )
@@ -781,9 +785,9 @@ class TestNoBehaviorChange:
         caplog.set_level(logging.DEBUG, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=2,
         )
 
@@ -836,7 +840,7 @@ class TestEntityOutputTokensPerCall:
             usage = kwargs["usage"]
             usage.api_calls += 4
             usage.output_tokens += 2400
-            page = wiki_root_arg / "entity-alice.md"
+            page = root / "wiki" / "entity-alice.md"
             page.write_text("# Alice\n", encoding="utf-8")
             return SimpleNamespace(
                 created=[page.name], updated=[], escalated=[], skipped=[]
@@ -851,9 +855,9 @@ class TestEntityOutputTokensPerCall:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 
@@ -885,9 +889,9 @@ class TestEntityOutputTokensPerCall:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
         )
 

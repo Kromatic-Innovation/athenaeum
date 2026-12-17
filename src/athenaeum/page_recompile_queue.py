@@ -77,6 +77,7 @@ from athenaeum.page_recompile_plan import (
     split_disposition,
 )
 from athenaeum.storage import dir_view
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -270,7 +271,7 @@ def queue_plan_for_approval(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    records = read_page_recompile_ledger(wiki_path, ledger_path=ledger_path)
+    records = read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
     existing = next(
         (
             r
@@ -293,7 +294,7 @@ def queue_plan_for_approval(
         "scope": plan.scope,
         "outline": dict(outline),
     }
-    _append_record(_ledger_target(wiki_path, ledger_path), record)
+    _append_record(_ledger_target(_wiki_arg(res, wiki_path), ledger_path), record)
     log.info(
         "athenaeum#2547: queued page-recompile plan %s on page %s for approval",
         plan_id,
@@ -326,7 +327,7 @@ def list_pending_page_recompile_plans(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    records = read_page_recompile_ledger(wiki_path, ledger_path=ledger_path)
+    records = read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
     resolved = _resolved_plan_ids(records)
     pending: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -350,7 +351,7 @@ def find_queued_plan(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") == QUEUE_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
@@ -374,10 +375,11 @@ def plans_awaiting_approval(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    target = _ledger_target(wiki_path, ledger_path)
+    target = _ledger_target(_wiki_arg(res, wiki_path), ledger_path)
     if not _ledger_present(target):
         return None
-    return len(list_pending_page_recompile_plans(wiki_path, ledger_path=ledger_path))
+    pending = list_pending_page_recompile_plans(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
+    return len(pending)
 
 
 #: :data:`athenaeum.page_recompile_apply.APPLY_KIND`'s own value
@@ -418,7 +420,7 @@ def nights_since_progress(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     latest: date | None = None
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") not in PROGRESS_KINDS:
             continue
         stamp = record.get("ts") or record.get("created_at")
@@ -459,13 +461,13 @@ def applied_last_7_days(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
-    target = _ledger_target(wiki_path, ledger_path)
+    target = _ledger_target(_wiki_arg(res, wiki_path), ledger_path)
     if not _ledger_present(target):
         return None
     today = now or date.today()
     cutoff = today.toordinal() - 6
     count = 0
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") != _APPLY_KIND:
             continue
         stamp = record.get("ts") or record.get("created_at")
@@ -515,7 +517,7 @@ def rejected_page_skip_reason(
     wiki_path = storage.legacy_path(res, "wiki_root")
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") != REJECT_KIND or record.get("uid") != uid:
             continue
         pinned = record.get("content_hash")
@@ -614,7 +616,7 @@ def record_page_recompile_approval(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     return _record_resolution(
-        wiki_path,
+        _wiki_arg(res, wiki_path),
         kind=APPROVE_KIND,
         plan_id=plan_id,
         verdict=verdict,
@@ -639,7 +641,7 @@ def record_page_recompile_rejection(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     record = _record_resolution(
-        wiki_path,
+        _wiki_arg(res, wiki_path),
         kind=REJECT_KIND,
         plan_id=plan_id,
         verdict=VERDICT_REJECT,
@@ -678,7 +680,7 @@ def record_page_recompile_stale(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     record = _record_resolution(
-        wiki_path,
+        _wiki_arg(res, wiki_path),
         kind=STALE_KIND,
         plan_id=plan_id,
         verdict=verdict,

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -46,6 +47,16 @@ from athenaeum.status import (
     scan_page_backlog,
     status,
 )
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
 
 #: Small enough to keep fixture bodies readable; written into the fixture's
 #: own ``athenaeum.yaml`` so the test also proves status reports the
@@ -204,7 +215,7 @@ class TestBacklogBlockInStatus:
         from athenaeum.storage import load_config
 
         root = _seed(tmp_path)
-        scan = find_recompile_candidates(root / "wiki", load_config(root))
+        scan = find_recompile_candidates(_wiki_store(root / "wiki"), load_config(root))
         block = dict(status(root)["page_recompile"])
 
         assert [p["name"] for p in block["pages"]] == [

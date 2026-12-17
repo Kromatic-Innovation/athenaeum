@@ -6,11 +6,20 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum import pii
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import local, wiki_dir
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 CONFIG: dict[str, object] = {
     "storage": {
@@ -43,7 +52,7 @@ def _page(
 
 
 def _contact(knowledge: Path, uid: str, address: str) -> None:
-    root = pii.contacts_surface_root(knowledge, CONFIG)
+    root = pii.contacts_surface_root(_store(knowledge), CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     (root / f"{uid}-contact.md").write_text(
         f"---\nuid: {uid}\npii: true\nemails:\n  - {address}\n---\n\nArchival.\n",

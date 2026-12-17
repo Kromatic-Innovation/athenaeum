@@ -31,8 +31,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.merge import merge_clusters_to_wiki
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 _SCOPE = "-Users-tristankromer-Code"
 
@@ -85,7 +94,7 @@ def test_out_wiki_root_redirect_is_honored_by_the_write_loop(tmp_path: Path) -> 
     root = _seed_root(tmp_path, n_clusters=1)
     scratch = tmp_path / "scratch-wiki"
 
-    entries = merge_clusters_to_wiki(root, out_wiki_root=scratch)
+    entries = merge_clusters_to_wiki(_store(root), out_wiki_root=scratch)
 
     assert len(entries) == 1
     assert sorted(scratch.glob("auto-*.md")), "the write loop must honor out_wiki_root"
@@ -100,7 +109,7 @@ def test_only_cluster_ids_scopes_the_write_loop(tmp_path: Path) -> None:
     unaffected cluster is never written."""
     root = _seed_root(tmp_path, n_clusters=2)
 
-    entries = merge_clusters_to_wiki(root, only_cluster_ids={"pricing-0000"})
+    entries = merge_clusters_to_wiki(_store(root), only_cluster_ids={"pricing-0000"})
 
     assert len(entries) == 1
     assert entries[0].cluster_id == "pricing-0000"
