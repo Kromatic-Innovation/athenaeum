@@ -193,7 +193,7 @@ disk.
 | `src/athenaeum/corrections.py:store_withheld_corrections` | wb08-corrections | Keeps allowlist-withheld values in a vault. | Done, as above. |
 | `src/athenaeum/corrections.py:pending_vault_targets` | wb08-corrections | Chooses the vault targets for a correction. | Done (athenaeum#4022): refuses a placement that names several locations. |
 | `src/athenaeum/corrections.py:_write_surface_record` | wb08-corrections | Local writer of a surface record. | Done (athenaeum#4022): the surface root comes from `field_destination`. |
-| `src/athenaeum/corrections.py:discard_pending_value` and `src/athenaeum/corrections.py:drop_pending_value` | wb08-corrections | Delete a pending value's record section. | Done for `discard_pending_value` (athenaeum#4022). OPEN for `drop_pending_value`: it still removes a stale entry from every location a rule names (one removal each), because the rules may have moved since the block was written. The gate lists that loop by name in `OPEN_WRITE_LOOPS`, not as a read; it needs a ruling (athenaeum#3526). |
+| `src/athenaeum/corrections.py:discard_pending_value` and `src/athenaeum/corrections.py:drop_pending_value` | wb08-corrections | Delete a pending value's record section. | Done for `discard_pending_value` (athenaeum#4022). Done for `drop_pending_value` (athenaeum#3919, ruling on athenaeum#3526: move the sweep into storage): one call to `storage.remove_record_entry`, which removes the entry where the field's route names, or, when the rules have moved since the block was written, from each location a rule names. `OPEN_WRITE_LOOPS` is empty. |
 | `src/athenaeum/contact_record_fold.py:fold_contact_record` | wb11-fold-repair | Folds a duplicate record and retires the loser. | Done (athenaeum#4021): `resolve_contacts_destination` returns the store's destination. |
 | `src/athenaeum/contact_record_fold.py:fold_duplicate_record` and `src/athenaeum/contact_record_fold.py:settle_removed_uid_records` | wb11-fold-repair | Retire records through `retire_contact_record`. | Done (athenaeum#4021). |
 | `src/athenaeum/contact_record_repair.py:apply_contact_record_repair` | wb11-fold-repair | Repairs records in place. | Done (athenaeum#4021). |
@@ -362,7 +362,8 @@ is by dependency.
    a further split by caller family (more than fifteen `contacts_surface_root`
    callers). After 3. **Done** (athenaeum#4018, athenaeum#4019, athenaeum#4020,
    athenaeum#4021, athenaeum#4022, athenaeum#4023), gated by `tests/test_no_caller_side_routing.py`.
-   One loop stays open: `corrections.py:drop_pending_value` (section 5a).
+   The last open loop, `corrections.py:drop_pending_value` (section 5a), is now one
+   store call, `storage.remove_record_entry` (athenaeum#3919).
 5. **Privacy seam (4b/5): contact-field read join through the facade.** Scope:
    `pii.py` read functions, `mcp_server.py` sensitive reads. After 4. **Done** (athenaeum#4024).
 6. **Privacy seam (5/5): scrubbers to backfills.** Moved to the post-0.36.0 classification epic (athenaeum#3997). Not part of 0.36.0 (operator ruling, 2026-12-15). The two sub-steps below stay as the plan for that epic, in order:

@@ -31,6 +31,9 @@ no place to hand back.
 A :class:`Destination` can only be made by this module (its constructor refuses any
 other caller), so a writer holding one holds a place the storage layer chose.
 
+:func:`remove_record_entry` is the one cleanup that may touch more than one location: it
+removes a stale entry from a record, and the store, not the caller, decides where to look.
+
 The write helpers go through the directory view of the destination's root:
 :func:`put_record` and :func:`remove_record` write and remove a page,
 :func:`move_record` renames a file, :func:`append_ledger` appends one durable line.
@@ -44,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.config import StorageConfigError
+from athenaeum.storage.local import probe
 from athenaeum.storage.routing import (
     available_adapters,
     placement_for,
@@ -65,6 +69,7 @@ __all__ = [
     "record_destination",
     "records_root_for_read",
     "remove_record",
+    "remove_record_entry",
     "value_class_destination",
     "vault_of_page",
 ]
@@ -279,6 +284,52 @@ def _page_type_of(store: StoreArg | None, config: dict[str, Any] | None, uid: st
     # through the resolver in routing that already names it (the import graph is acyclic).
     entity = importlib.import_module("athenaeum.storage.routing")._field_policy()
     return entity.entity_page_type(store, config, uid) or None
+
+
+def remove_record_entry(
+    store: StoreArg | None,
+    config: dict[str, Any] | None,
+    *,
+    uid: str,
+    field: str,
+    section: str,
+    key: str,
+) -> bool:
+    """Remove the entry *key* of *section* from *uid*'s record, wherever the store keeps it.
+
+    One store call for a cleanup the caller cannot place (athenaeum#3526, athenaeum#3919).
+    The entry was written to the location the route for *field* named at the time. When a
+    route still names a location for the field, the entry is removed there. When no route
+    names one any more (the rules moved since the entry was written), the entry may sit in
+    any location a rule names, so it is removed from each such location that exists.
+
+    Idempotent: a location with no such record or entry is left as it is. Returns
+    ``True`` when any location changed. A location whose root is not reachable raises
+    :class:`athenaeum.storage.StorageTargetError` naming it.
+    """
+    # The record format and the placement answer belong to the module that writes the
+    # records. It imports this package, so it is reached through the resolver in routing
+    # that already names it, as :func:`_page_type_of` does (the import graph is acyclic).
+    records = importlib.import_module("athenaeum.storage.routing")._field_policy()
+    res = merge_legacy(store, kind="knowledge_root")
+    knowledge_path = legacy_path(res, "knowledge_root")
+    placed = records.record_placement(
+        knowledge_path, config, uid, field=field, reader=res.store.content_reader()
+    )
+    if placed.kind == "vault":
+        names: list[str] = list(placed.targets)
+    else:
+        names = [
+            name
+            for name in sorted(records._rule_target_names(config))
+            if probe(_adapter_root(name, config, knowledge_path)).is_dir
+        ]
+    changed = False
+    for name in names:
+        changed |= records.delete_record_section(
+            knowledge_path, config, uid, section, key, targets=(name,)
+        )
+    return changed
 
 
 def put_record(dest: Destination, name: str, text: str) -> None:

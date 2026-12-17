@@ -232,10 +232,6 @@ def _exists(path: Path) -> bool:
     return local.probe(path).exists
 
 
-def _is_dir(path: Path) -> bool:
-    return local.probe(path).is_dir
-
-
 def _universal_lines(text: str) -> list[str]:
     """*text* split into lines as a universal-newline text read splits them (ends kept)."""
     translated = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -4504,38 +4500,23 @@ def drop_pending_value(
 ) -> None:
     """Remove the pending entry of a reference block from the vault that holds it.
 
-    The entry sits in the one location the field's route names. When the rules have moved
-    since the block was written, the entry may sit in a location no route names for the
-    field now, so each location a rule names is swept, one removal per location.
+    The store decides where the entry may be (:func:`athenaeum.storage.remove_record_entry`):
+    the one location the field's route names, or, when the rules have moved since the
+    block was written, each location a rule names.
     """
-    from athenaeum import pii
-
     ref = parsed.value_ref
     if ref is None:
         return
     uid = str(parsed.target.get("uid", "") or "").strip()
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kpath = storage.legacy_path(res, "knowledge_root")
-    placement = pii.record_placement(
-        kpath,
+    storage.remove_record_entry(
+        res.store,
         config,
-        uid,
+        uid=uid,
         field=parsed.field,
-        reader=res.store.content_reader(),
+        section=PENDING_CORRECTIONS_SECTION,
+        key=ref,
     )
-    if placement.kind == "vault":
-        names = list(placement.targets)
-    else:
-        # The rules moved since the block was written: clean every location a rule names.
-        names = [
-            n
-            for n in sorted(pii._rule_target_names(config))
-            if _is_dir(storage.location_destination(res.store, config, location=n).root)
-        ]
-    for name in names:
-        pii.delete_record_section(
-            kpath, config, uid, PENDING_CORRECTIONS_SECTION, ref, targets=(name,)
-        )
 
 
 def description_value_views(

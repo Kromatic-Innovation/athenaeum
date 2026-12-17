@@ -152,15 +152,11 @@ READ_LOOP_SITES: dict[Key, str] = {
     ),
 }
 
-#: A WRITE-side loop that is not fixed, recorded so the gate does not hide it. It is a
-#: cleanup of a stale entry (one removal per location a rule names), kept because the rules
-#: may have moved since the block was written. When it is fixed the entry must go: a listed
-#: entry that no longer matches fails the test.
-OPEN_WRITE_LOOPS: dict[Key, str] = {
-    ("corrections.py", "drop_pending_value", "targets-loop"): (
-        "removes a pending value from every location a rule names, one removal each"
-    ),
-}
+#: WRITE-side loops that are not fixed, recorded so the gate does not hide them. When one
+#: is fixed its entry must go: a listed entry that no longer matches fails the test.
+#: athenaeum#3919: ``corrections.drop_pending_value`` was the last one; its sweep is now
+#: one store call (``storage.remove_record_entry``).
+OPEN_WRITE_LOOPS: dict[Key, str] = {}
 
 
 def _call_name(node: ast.Call) -> str | None:
