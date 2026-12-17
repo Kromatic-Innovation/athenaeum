@@ -21,7 +21,6 @@ import asyncio
 import inspect
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -36,16 +35,6 @@ from tests.public_surface import (
     parse_version,
     removed_names,
 )
-
-
-def _root_store(raw: Path, wiki: Path) -> Any:
-    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
-    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
-    return facade_for(wiki.parent)
-
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -294,7 +283,7 @@ class TestExtractorFidelity:
 
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
-        server = create_server(_root_store(tmp_path / "raw", tmp_path / "wiki"))
+        server = create_server(raw_root=tmp_path / "raw", wiki_root=tmp_path / "wiki")
 
         listed = server.list_tools()
         if inspect.isawaitable(listed):

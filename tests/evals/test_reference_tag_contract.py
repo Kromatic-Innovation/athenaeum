@@ -43,16 +43,6 @@ from tests.evals.rollout import (
     build_pull_argv,
 )
 
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
 CORPUS_SCALE = "core"
 _CORPUS = build_corpus(scale=CORPUS_SCALE)
 
@@ -387,7 +377,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
 
     wiki_root = _CORPUS.materialize(tmp_path)
     cache_dir = tmp_path / "cache"
-    get_backend("fts5").build_index(_wiki_store(wiki_root), cache_dir)
+    get_backend("fts5").build_index(wiki_root, cache_dir)
 
     truncated: dict[str, int] = {}
     unretrieved: dict[str, int] = {}
@@ -404,7 +394,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
             # this test's two-mechanism taxonomy is scoped to.
             continue
         response = recall_search(
-            _wiki_store(wiki_root),
+            wiki_root,
             probe.query,
             top_k=5,
             search_backend="fts5",

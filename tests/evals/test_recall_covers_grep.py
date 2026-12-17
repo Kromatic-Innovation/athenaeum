@@ -110,7 +110,6 @@ import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -134,16 +133,6 @@ from tests.evals.rollout import (
     resolve_user_prompt_hook,
     user_prompt_hook_argv,
 )
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
 
 try:
     import chromadb  # noqa: F401
@@ -236,7 +225,7 @@ def _recall_ranked_uids(
     unset -- see the table test's ``monkeypatch.delenv`` call.)
     """
     text = recall_search(
-        _wiki_store(wiki_root),
+        wiki_root,
         query,
         top_k=_TOP_K,
         search_backend=search_backend,
@@ -607,7 +596,7 @@ def scale_fixture(
     root = tmp_path_factory.mktemp(f"corpus-{scale}")
     wiki_root = corpus.materialize(root)
     fts5_cache_dir = root / "fts5-cache"
-    get_backend("fts5").build_index(_wiki_store(wiki_root), fts5_cache_dir)
+    get_backend("fts5").build_index(wiki_root, fts5_cache_dir)
 
     # Issue athenaeum#1792: the vector index shares `fts5_cache_dir` as its
     # cache root (FTS5's `wiki-index.db` and the vector backend's
@@ -644,7 +633,7 @@ def scale_fixture(
         build_patch = pytest.MonkeyPatch()
         build_patch.setattr(onnx_module, "ONNXMiniLM_L6_V2", OfflineONNXMiniLMStub)
         try:
-            get_backend("vector").build_index(_wiki_store(wiki_root), vector_cache_dir)
+            get_backend("vector").build_index(wiki_root, vector_cache_dir)
         finally:
             build_patch.undo()
 

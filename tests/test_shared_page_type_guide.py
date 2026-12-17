@@ -29,16 +29,6 @@ from athenaeum.storage import (
 )
 from athenaeum.storage.filestore import StoreKey
 
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "docs" / "guides" / "shared-page-type.md"
 FIXTURES = REPO / "tests" / "fixtures" / "shared_page_type"
@@ -74,11 +64,9 @@ def test_guide_blocks_equal_the_fixtures() -> None:
 def _recall(kr: Path, config: dict[str, Any], query: str) -> str:
     cache = kr / "cache"
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(
-        _wiki_store(kr / "wiki"), cache, indexed_roots=surfaces, config=config,
-    )
+    get_backend("fts5").build_index(kr / "wiki", cache, indexed_roots=surfaces, config=config)
     return recall_search(
-        _wiki_store(kr / "wiki"), query, top_k=5, search_backend="fts5",
+        kr / "wiki", query, top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,
     )
 

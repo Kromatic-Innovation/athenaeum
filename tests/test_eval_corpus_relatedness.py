@@ -21,7 +21,6 @@ module covers the corpus and the measures only.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -41,15 +40,6 @@ from tests.evals.corpus import (
     validate_core,
 )
 from tests.evals.metrics import recall_at_k
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
 
 
 def _page(uid: str) -> Page:
@@ -322,14 +312,13 @@ def redundancy_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
     corpus = build_corpus(scale=_ASYMMETRY_SCALE)
     root = tmp_path_factory.mktemp("athenaeum-1570-corpus")
     wiki_root = corpus.materialize(root)
-    get_backend("fts5").build_index(_wiki_store(wiki_root), root / "cache")
+    get_backend("fts5").build_index(wiki_root, root / "cache")
     return wiki_root
 
 
 def _retrieved_uids(wiki_root: Path, query: str, backend: str, k: int) -> list[str]:
     output = recall_search(
-        _wiki_store(wiki_root),
-        query, top_k=k, search_backend=backend, cache_dir=wiki_root.parent / "cache"
+        wiki_root, query, top_k=k, search_backend=backend, cache_dir=wiki_root.parent / "cache"
     )
     uids: list[str] = []
     for line in output.splitlines():

@@ -31,16 +31,6 @@ from tests.test_mcp_oauth_resource_server import (
     issuer as _issuer_fixture,
 )
 
-
-def _root_store(raw: Path, wiki: Path) -> Any:
-    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
-    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
-    return facade_for(wiki.parent)
-
-
 _no_ambient_serve_auth_env = _env_fixture
 corpus = _corpus_fixture
 issuer = _issuer_fixture
@@ -166,8 +156,7 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            _root_store(corpus / "raw", corpus / "wiki"),
-            cache_dir=corpus.parent / "cache",
+            raw_root=corpus / "raw", wiki_root=corpus / "wiki", cache_dir=corpus.parent / "cache"
         )
         assert server.identity_provider_name == "local"  # type: ignore[attr-defined]
         import asyncio
@@ -181,7 +170,8 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            _root_store(corpus / "raw", corpus / "wiki"),
+            raw_root=corpus / "raw",
+            wiki_root=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),
@@ -194,7 +184,8 @@ class TestVerifiedTokensOnly:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            _root_store(corpus / "raw", corpus / "wiki"),
+            raw_root=corpus / "raw",
+            wiki_root=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),

@@ -25,7 +25,6 @@ recall, giving the previously-unexercised extension point an in-tree consumer.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -33,16 +32,6 @@ from athenaeum import storage
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import FTS5Backend, build_fts5_index, query_fts5_index
 from athenaeum.storage import CorpusPolicy, StorageAdapter, register_adapter
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
 
 
 @pytest.fixture(autouse=True)
@@ -208,7 +197,7 @@ class TestAdapterExtensionPointContract:
 
         # index → the skillnote page never enters the FTS5 store (embedded=False).
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache, config=config)
+        count = FTS5Backend().build_index(wiki, cache, config=config)
         assert count == 1
         assert query_fts5_index("keepmarker", cache)
         assert not query_fts5_index("dropmarker", cache)
@@ -216,11 +205,11 @@ class TestAdapterExtensionPointContract:
         # recall → and it is never returned even by a direct keyword scan
         # (recallable=False), while the default-surface page is.
         hidden = recall_search(
-            _wiki_store(wiki), "dropmarker", top_k=5, search_backend="keyword", config=config
+            wiki, "dropmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "no wiki pages matched" in hidden.lower()
         shown = recall_search(
-            _wiki_store(wiki), "keepmarker", top_k=5, search_backend="keyword", config=config
+            wiki, "keepmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "readme" in shown.lower()
 
@@ -257,7 +246,7 @@ class TestPerPageEmbeddedOverrideEnforcement:
             wiki, "folded-source.md", name="Folded Source", marker="tombstonemarker"
         )
         out = recall_search(
-            _wiki_store(wiki), "tombstonemarker", top_k=5, search_backend="keyword", config=None
+            wiki, "tombstonemarker", top_k=5, search_backend="keyword", config=None
         )
         assert "folded-source" not in out.lower()
         assert "no wiki pages matched" in out.lower()
@@ -278,7 +267,7 @@ class TestPerPageEmbeddedOverrideEnforcement:
         )
         config = {"storage": {"mapping": {"secret": "excluded"}}}
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache, config=config)
+        count = FTS5Backend().build_index(wiki, cache, config=config)
         assert count == 0
         assert not query_fts5_index("escapemarker", cache)
 
@@ -295,6 +284,6 @@ class TestPerPageEmbeddedOverrideEnforcement:
             wiki, "folded-source.md", name="Folded Source", marker="hushmarker"
         )
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert count == 0
         assert not query_fts5_index("hushmarker", cache)

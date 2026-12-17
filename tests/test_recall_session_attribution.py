@@ -22,21 +22,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from athenaeum import mcp_server, push_metrics
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
 
 # The id frozen into the server process at spawn — the WRONG answer.
 STALE_ENV_ID = "848ad5c9-a056-4d0d-b1a7-60c462111b01"
@@ -441,7 +430,7 @@ def _recall(tmp_path: Path, projects_root: Path, tool_use_id: str | None) -> tup
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir(exist_ok=True)
     out = mcp_server.recall_search(
-        _wiki_store(wiki),
+        wiki,
         "deploy target",
         cache_dir=cache_dir,
         tool_use_id=tool_use_id,
@@ -493,7 +482,7 @@ class TestLedgerRow:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
 
-        mcp_server.recall_search(_wiki_store(wiki), "deploy target", cache_dir=cache_dir)
+        mcp_server.recall_search(wiki, "deploy target", cache_dir=cache_dir)
 
         [row] = push_metrics.read_push_records(cache_dir, wiki_root=wiki)
         assert row["session_id"] == STALE_ENV_ID

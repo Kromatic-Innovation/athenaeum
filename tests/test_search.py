@@ -29,15 +29,6 @@ from athenaeum.storage.filestore import FilesystemStore
 from tests.env_contract import require
 
 
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
 @pytest.fixture
 def wiki_with_pages(tmp_path: Path) -> Path:
     """Create a wiki directory with sample pages for search testing."""
@@ -85,7 +76,7 @@ class TestFTS5Backend:
     def test_build_index(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         assert count == 3
         assert (cache / "wiki-index.db").is_file()
 
@@ -94,7 +85,7 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         # _index.md should be excluded
         assert count == 3
 
@@ -106,7 +97,7 @@ class TestFTS5Backend:
         is also excluded, same skip-listed-name rule."""
         (wiki_with_pages / "MEMORY.md").write_text("# MEMORY INDEX\n")
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         assert count == 3  # unchanged: MEMORY.md never entered the index
 
     def test_build_index_creates_cache_dir(
@@ -114,7 +105,7 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "nonexistent" / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         assert cache.is_dir()
 
     def test_build_index_replaces_existing(
@@ -122,18 +113,18 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         # Add a page and rebuild
         (wiki_with_pages / "new-page.md").write_text(
             "---\nname: New Page\n---\nNew content.\n"
         )
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         assert count == 4
 
     def test_query_finds_match(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("lean startup methodology", cache)
         assert len(results) > 0
         filenames = [r[0] for r in results]
@@ -142,14 +133,14 @@ class TestFTS5Backend:
     def test_query_no_match(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("xyznonexistent", cache)
         assert results == []
 
     def test_query_respects_limit(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("methodology", cache, n=1)
         assert len(results) <= 1
 
@@ -158,7 +149,7 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query(
             "lean startup methodology",
             cache,
@@ -178,7 +169,7 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         # All terms under 3 chars
         results = backend.query("is an of", cache)
         assert results == []
@@ -188,7 +179,7 @@ class TestFTS5Backend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         # All terms are stopwords
         results = backend.query("the and they have been", cache)
         assert results == []
@@ -196,7 +187,7 @@ class TestFTS5Backend:
     def test_returns_tuples(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("acme fintech", cache)
         assert len(results) > 0
         fname, name, score = results[0]
@@ -216,7 +207,7 @@ class TestVectorBackend:
     def test_build_index(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         assert count == 3
         assert (cache / "wiki-vectors").is_dir()
 
@@ -225,7 +216,7 @@ class TestVectorBackend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         assert count == 3  # _index.md excluded
 
     def test_build_index_replaces_existing(
@@ -233,11 +224,11 @@ class TestVectorBackend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         (wiki_with_pages / "new-page.md").write_text(
             "---\nname: New Page\n---\nNew content.\n"
         )
-        count = backend.build_index(_wiki_store(wiki_with_pages), cache)
+        count = backend.build_index(wiki_with_pages, cache)
         assert count == 4
 
     def test_build_index_recovers_from_corrupt_vector_dir(
@@ -257,7 +248,7 @@ class TestVectorBackend:
         (vector_dir / "chroma.sqlite3").write_bytes(b"not a sqlite db")
         (vector_dir / "stray-file.bin").write_bytes(b"\x00\x01\x02")
 
-        count = VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = VectorBackend().build_index(wiki_with_pages, cache)
         assert count == 3
         assert vector_dir.is_dir()
         # Garbage was replaced, not merged
@@ -266,7 +257,7 @@ class TestVectorBackend:
     def test_query_finds_match(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("lean startup methodology", cache)
         assert len(results) > 0
         filenames = [r[0] for r in results]
@@ -275,7 +266,7 @@ class TestVectorBackend:
     def test_query_semantic_match(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         # "build measure learn" should match Lean Startup via embeddings
         results = backend.query("build measure learn", cache)
         assert len(results) > 0
@@ -285,7 +276,7 @@ class TestVectorBackend:
     def test_query_respects_limit(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("methodology", cache, n=1)
         assert len(results) <= 1
 
@@ -294,7 +285,7 @@ class TestVectorBackend:
     ) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query(
             "lean startup methodology",
             cache,
@@ -312,7 +303,7 @@ class TestVectorBackend:
     def test_returns_tuples(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki_with_pages), cache)
+        backend.build_index(wiki_with_pages, cache)
         results = backend.query("fintech company", cache)
         assert len(results) > 0
         fname, name, score = results[0]
@@ -372,7 +363,7 @@ class TestVectorBackend:
 
         def _build(cache_dir: Path) -> None:
             try:
-                VectorBackend().build_index(_wiki_store(wiki_with_pages), cache_dir)
+                VectorBackend().build_index(wiki_with_pages, cache_dir)
             except BaseException as exc:  # noqa: BLE001 -- captured, not swallowed
                 errors.append(exc)
 
@@ -413,7 +404,7 @@ class TestVectorQueryChromadbMissing:
         # An FTS5 index is built unconditionally by session-start-recall.sh
         # in every real deployment regardless of search_backend -- reproduce
         # that here so the fallback has something real to answer from.
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
 
         monkeypatch.setitem(sys.modules, "chromadb", None)
 
@@ -431,7 +422,7 @@ class TestVectorQueryChromadbMissing:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         monkeypatch.setitem(sys.modules, "chromadb", None)
 
         with caplog.at_level("WARNING", logger="athenaeum.search"):
@@ -451,7 +442,7 @@ class TestVectorQueryChromadbMissing:
         now chromadb-less) vector index.
         """
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert not (cache / "wiki-vectors").is_dir()
 
         monkeypatch.setitem(sys.modules, "chromadb", None)
@@ -646,7 +637,7 @@ class TestReindexUnderLiveServer:
         from athenaeum.search import _VECTOR_DIR, _read_generation
 
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache, incremental=False)
+        VectorBackend().build_index(wiki_with_pages, cache, incremental=False)
         gen = _read_generation(cache / _VECTOR_DIR)
         assert gen  # a non-empty token was stamped for readers to observe
 
@@ -805,7 +796,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         count = FTS5Backend().build_index(
-            _wiki_store(wiki),
+            wiki,
             cache,
             indexed_roots=[auto_memory],
         )
@@ -819,7 +810,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("develop first flow", cache, n=5)
         filenames = [r[0] for r in results]
         # Indexed as <root_name>/<relpath_posix>
@@ -834,7 +825,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         # Even a targeted MEMORY-flavored query must not surface the index
         results = backend.query("memory index develop", cache, n=10)
         filenames = [r[0] for r in results]
@@ -847,7 +838,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("bayesian prompt prompting", cache, n=5)
         filenames = [r[0] for r in results]
         assert any("_unscoped/feedback_bayesian_is_a_prompt.md" in f for f in filenames)
@@ -859,7 +850,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        count = backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        count = backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         # Count is wiki(1) + scope_a feedback(1) + _unscoped(1) = 3
         # If the JSONL slipped in, count would be 4
         assert count == 3
@@ -872,7 +863,7 @@ class TestFTS5ExtraRoots:
         cache = tmp_path / "cache"
         missing = tmp_path / "does-not-exist"
         count = FTS5Backend().build_index(
-            _wiki_store(wiki),
+            wiki,
             cache,
             indexed_roots=[missing],
         )
@@ -887,7 +878,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("lean startup methodology", cache, n=5)
         filenames = [r[0] for r in results]
         assert "lean-startup.md" in filenames
@@ -912,7 +903,7 @@ class TestVectorExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         count = VectorBackend().build_index(
-            _wiki_store(wiki),
+            wiki,
             cache,
             indexed_roots=[auto_memory],
         )
@@ -924,7 +915,7 @@ class TestVectorExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("develop first flow", cache, n=5)
         filenames = [r[0] for r in results]
         assert any(f.endswith("feedback_develop_first_flow.md") for f in filenames)
@@ -935,7 +926,7 @@ class TestVectorExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("memory index develop", cache, n=10)
         filenames = [r[0] for r in results]
         assert not any(f.endswith("MEMORY.md") for f in filenames)
@@ -1003,7 +994,7 @@ class TestTombstoneExcludedFromEveryIndex:
             wiki_with_pages, "folded-source.md", name="Folded Source", folded_into="acme-corp"
         )
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         assert count == 3  # the 3 wiki_with_pages fixtures; tombstone excluded
         results = query_fts5_index("folded-source", cache)
         assert not results
@@ -1018,7 +1009,7 @@ class TestTombstoneExcludedFromEveryIndex:
             wiki_with_pages, "folded-source.md", name="Folded Source", folded_into="acme-corp"
         )
         cache = tmp_path / "cache"
-        count = VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = VectorBackend().build_index(wiki_with_pages, cache)
         assert count == 3
         results = VectorBackend().query("folded source content lives", cache, n=5)
         assert "folded-source.md" not in [r[0] for r in results]
@@ -1085,12 +1076,12 @@ class TestKeywordCheapLocalScan:
 class TestConvenienceFunctions:
     def test_build_fts5(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
-        count = build_fts5_index(_wiki_store(wiki_with_pages), cache)
+        count = build_fts5_index(wiki_with_pages, cache)
         assert count == 3
 
     def test_query_fts5(self, wiki_with_pages: Path, tmp_path: Path) -> None:
         cache = tmp_path / "cache"
-        build_fts5_index(_wiki_store(wiki_with_pages), cache)
+        build_fts5_index(wiki_with_pages, cache)
         results = query_fts5_index("acme", cache)
         assert len(results) > 0
 
@@ -1118,7 +1109,7 @@ class TestConvenienceFunctions:
         silently broken.
         """
         cache = tmp_path / "cache"
-        build_fts5_index(_wiki_store(wiki_with_pages), cache)
+        build_fts5_index(wiki_with_pages, cache)
         explicit_query = '"acme" OR "fintech"'
         results = query_fts5_index(explicit_query, cache)
         # Ordered results AND scores, not just membership: a caller of this
@@ -1344,7 +1335,7 @@ class TestHybridRescueClassesExtraRoot:
         """
         wiki, auto_memory = rescue_wiki_and_auto_memory
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        FTS5Backend().build_index(wiki, cache, indexed_roots=[auto_memory])
         results = FTS5Backend().query("Return Path", cache, n=3)
         filenames = [r[0] for r in results]
         expected = "auto-memory/-Users-tristankromer-Code/" "feedback_return_path.md"
@@ -1368,7 +1359,7 @@ class TestHybridRescueClassesExtraRoot:
         """
         wiki, auto_memory = rescue_wiki_and_auto_memory
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki), cache, indexed_roots=[auto_memory])
+        VectorBackend().build_index(wiki, cache, indexed_roots=[auto_memory])
         results = VectorBackend().query("iterative feedback loops", cache, n=3)
         filenames = [r[0] for r in results]
         expected = (
@@ -1617,7 +1608,7 @@ class TestFTS5Incremental:
     def seeded(self, wiki_with_pages: Path, tmp_path: Path) -> tuple[Path, Path]:
         cache = tmp_path / "cache"
         # Seed build writes the manifest; subsequent builds go incremental.
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert (cache / "fts5-manifest.json").is_file()
         return wiki_with_pages, cache
 
@@ -1638,7 +1629,7 @@ class TestFTS5Incremental:
 
         monkeypatch.setattr(FTS5Backend, "_row_for", staticmethod(counting_row))
 
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["added"] == []
         assert delta_spy["changed"] == []
         assert delta_spy["removed"] == []
@@ -1653,7 +1644,7 @@ class TestFTS5Incremental:
             name="Growth Loops",
             body="Compounding acquisition loops for startups.",
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["added"] == ["growth-loops.md"]
         assert delta_spy["changed"] == []
         assert delta_spy["removed"] == []
@@ -1672,7 +1663,7 @@ class TestFTS5Incremental:
             "---\n\n"
             "Acme Corp pivoted to a quantum cryptography product line.\n"
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         # A whole-file hash change re-indexes even when the change is in the
         # body — the differ never MISSES the edit regardless of whether the
         # body itself is part of the query surface.
@@ -1707,7 +1698,7 @@ class TestFTS5Incremental:
             "---\n\n"
             "Customer development is a four-step framework for startups.\n"
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["changed"] == ["customer-development.md"]
         assert delta_spy["added"] == []
         assert delta_spy["removed"] == []
@@ -1716,7 +1707,7 @@ class TestFTS5Incremental:
     def test_delete_page(self, seeded: tuple[Path, Path], delta_spy: dict) -> None:
         wiki, cache = seeded
         (wiki / "acme-corp.md").unlink()
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert delta_spy["added"] == []
         assert delta_spy["changed"] == []
@@ -1739,7 +1730,7 @@ class TestFTS5Incremental:
             "---\n\n"
             "Acme Corp is a fintech company.\n"
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert count == 2
         results = FTS5Backend().query("acme fintech", cache)
@@ -1764,7 +1755,7 @@ class TestFTS5Incremental:
             "---\n\n"
             "Acme Corp is a fintech company.\n"
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+        count = FTS5Backend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert count == 2
         results = FTS5Backend().query("acme fintech", cache)
@@ -1779,7 +1770,7 @@ class TestFTS5Incremental:
             name="Extra",
             body="An extra page body.",
         )
-        count = FTS5Backend().build_index(_wiki_store(wiki), cache, incremental=False)
+        count = FTS5Backend().build_index(wiki, cache, incremental=False)
         assert count == 4
         results = FTS5Backend().query("extra page body", cache)
         assert "extra.md" in [r[0] for r in results]
@@ -1795,7 +1786,7 @@ class TestVectorIncremental:
     @pytest.fixture
     def seeded(self, wiki_with_pages: Path, tmp_path: Path) -> tuple[Path, Path]:
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         assert (cache / "vector-manifest.json").is_file()
         return wiki_with_pages, cache
 
@@ -1816,7 +1807,7 @@ class TestVectorIncremental:
 
         monkeypatch.setattr(VectorBackend, "_add_records", counting_add)
 
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["added"] == []
         assert delta_spy["changed"] == []
         assert delta_spy["removed"] == []
@@ -1831,7 +1822,7 @@ class TestVectorIncremental:
             name="Growth Loops",
             body="Compounding acquisition loops for startups.",
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["added"] == ["growth-loops.md"]
         assert delta_spy["removed"] == []
         assert count == 4
@@ -1848,7 +1839,7 @@ class TestVectorIncremental:
             "---\n\n"
             "Acme Corp pivoted to a quantum cryptography product line.\n"
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["changed"] == ["acme-corp.md"]
         assert delta_spy["added"] == []
         assert delta_spy["removed"] == []
@@ -1867,7 +1858,7 @@ class TestVectorIncremental:
             "---\n\n"
             "Customer development is a four-step framework for startups.\n"
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["changed"] == ["customer-development.md"]
         assert delta_spy["added"] == []
         assert delta_spy["removed"] == []
@@ -1876,7 +1867,7 @@ class TestVectorIncremental:
     def test_delete_page(self, seeded: tuple[Path, Path], delta_spy: dict) -> None:
         wiki, cache = seeded
         (wiki / "acme-corp.md").unlink()
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert delta_spy["added"] == []
         assert delta_spy["changed"] == []
@@ -1897,7 +1888,7 @@ class TestVectorIncremental:
             "---\n\n"
             "Acme Corp is a fintech company.\n"
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert count == 2
 
@@ -1934,7 +1925,7 @@ class TestVectorIncremental:
             "---\n\n"
             "Acme Corp is a fintech company.\n"
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache)
+        count = VectorBackend().build_index(wiki, cache)
         assert delta_spy["removed"] == ["acme-corp.md"]
         assert count == 2
         assert added_records["n"] == 0  # never re-embedded
@@ -1949,7 +1940,7 @@ class TestVectorIncremental:
             name="Extra",
             body="An extra page body.",
         )
-        count = VectorBackend().build_index(_wiki_store(wiki), cache, incremental=False)
+        count = VectorBackend().build_index(wiki, cache, incremental=False)
         assert count == 4
 
     def test_embedding_model_swap_forces_full_rebuild(
@@ -1969,7 +1960,7 @@ class TestVectorIncremental:
         # Stub the alternate embedding function so no model is downloaded.
         monkeypatch.setattr(VectorBackend, "_embedding_function", lambda self: None)
         backend = VectorBackend(embedding_model="some-other-model")
-        count = backend.build_index(_wiki_store(wiki), cache)
+        count = backend.build_index(wiki, cache)
         # Model changed → full rebuild, so the delta spy was never invoked.
         assert "added" not in delta_spy
         assert count == 3
@@ -1988,7 +1979,7 @@ class TestIndexGlobs:
     ) -> None:
         cache = tmp_path / "cache"
         count = FTS5Backend().build_index(
-            _wiki_store(wiki_with_pages), cache, exclude_globs=["acme-*.md"]
+            wiki_with_pages, cache, exclude_globs=["acme-*.md"]
         )
         assert count == 2  # acme-corp.md excluded
         results = FTS5Backend().query("acme fintech", cache)
@@ -1999,7 +1990,7 @@ class TestIndexGlobs:
     ) -> None:
         cache = tmp_path / "cache"
         count = FTS5Backend().build_index(
-            _wiki_store(wiki_with_pages), cache, include_globs=["lean-*.md"]
+            wiki_with_pages, cache, include_globs=["lean-*.md"]
         )
         assert count == 1  # only lean-startup.md
         results = FTS5Backend().query("lean startup methodology", cache)
@@ -2009,7 +2000,7 @@ class TestIndexGlobs:
         self, wiki_with_pages: Path, tmp_path: Path
     ) -> None:
         cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         assert count == 3  # no globs → index-all
 
 
@@ -2116,7 +2107,7 @@ class TestStatPreFilter:
         import json
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         m = json.loads((cache / "fts5-manifest.json").read_text())
         assert m["version"] == search_module._STORE_STATS_SCHEMA_VERSION
         assert set(m["stats"]) == set(m["hashes"])
@@ -2130,9 +2121,9 @@ class TestStatPreFilter:
         self, wiki_with_pages: Path, tmp_path: Path, hash_spy: dict, delta_spy: dict
     ) -> None:
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)  # seed reads+hashes
+        FTS5Backend().build_index(wiki_with_pages, cache)  # seed reads+hashes
         hash_spy["n"] = 0  # reset AFTER the seed
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         # No file touched → every page stat-matches → zero bodies re-hashed.
         assert hash_spy["n"] == 0
         assert delta_spy["added"] == []
@@ -2144,7 +2135,7 @@ class TestStatPreFilter:
         self, wiki_with_pages: Path, tmp_path: Path, hash_spy: dict, delta_spy: dict
     ) -> None:
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         hash_spy["n"] = 0
         # Edit one body (size + mtime change) → only that file re-hashed.
         (wiki_with_pages / "acme-corp.md").write_text(
@@ -2155,7 +2146,7 @@ class TestStatPreFilter:
             "---\n\n"
             "Acme Corp pivoted to a quantum cryptography product line entirely.\n"
         )
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 1  # ONLY the changed file was read+hashed
         assert delta_spy["changed"] == ["acme-corp.md"]
         assert delta_spy["added"] == []
@@ -2178,7 +2169,7 @@ class TestStatPreFilter:
         import os
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         p = wiki_with_pages / "acme-corp.md"
         st = p.stat()
         os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
@@ -2191,7 +2182,7 @@ class TestStatPreFilter:
             return orig_row(name, path, text, meta, **kwargs)
 
         monkeypatch.setattr(FTS5Backend, "_row_for", staticmethod(counting_row))
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         assert delta_spy["changed"] == []  # identical content → not a change
         assert rows_built["n"] == 0  # zero index rows touched
         assert count == 3
@@ -2204,14 +2195,14 @@ class TestStatPreFilter:
         import json
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)  # writes the current schema
+        FTS5Backend().build_index(wiki_with_pages, cache)  # writes the current schema
         mpath = cache / "fts5-manifest.json"
         m = json.loads(mpath.read_text())
         # Downgrade to a pre-athenaeum#370 v1 manifest: drop the stat map entirely.
         mpath.write_text(json.dumps({"version": 1, "hashes": m["hashes"]}))
 
         hash_spy["n"] = 0
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         # No stats → the fast-path can't fire → every file is read+hashed once.
         assert hash_spy["n"] == 3
         assert count == 3
@@ -2229,7 +2220,7 @@ class TestStatPreFilter:
         import json
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         mpath = cache / "fts5-manifest.json"
         m = json.loads(mpath.read_text())
         # Downgrade to the pre-athenaeum#977 v2 shape: (mtime_ns, size, valid_until).
@@ -2237,7 +2228,7 @@ class TestStatPreFilter:
         mpath.write_text(json.dumps({"version": 2, "hashes": m["hashes"], "stats": old_stats}))
 
         hash_spy["n"] = 0
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 3  # forced full re-hash exactly once
         assert count == 3
         m2 = json.loads(mpath.read_text())
@@ -2262,7 +2253,7 @@ class TestStatPreFilter:
             f"---\nname: Temp\nvalid_until: {future}\n---\n\nStill valid.\n"
         )
         cache = tmp_path / "cache"
-        assert FTS5Backend().build_index(_wiki_store(wiki), cache) == 1
+        assert FTS5Backend().build_index(wiki, cache) == 1
 
         # Rewrite the manifest's stored valid_until to a PAST date, leaving stat
         # (mtime,size) untouched so the fast-path fires — the stored-bound expiry
@@ -2288,7 +2279,7 @@ class TestStatPreFilter:
         try:
             # Only this module's own ``hashlib``: storage hashes what it writes too.
             sm.hashlib = types.SimpleNamespace(sha256=boom)  # type: ignore[assignment]
-            count = FTS5Backend().build_index(_wiki_store(wiki), cache)
+            count = FTS5Backend().build_index(wiki, cache)
         finally:
             sm.hashlib = orig  # type: ignore[assignment]
         assert count == 0  # expired page dropped from the index
@@ -2357,7 +2348,7 @@ class TestFullReHashBackstopFTS5:
         import time
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         m = json.loads((cache / "fts5-manifest.json").read_text())
         assert "last_full_rehash_at" in m
         assert abs(m["last_full_rehash_at"] - time.time()) < 60
@@ -2370,12 +2361,12 @@ class TestFullReHashBackstopFTS5:
         import json
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         seed_stamp = json.loads((cache / "fts5-manifest.json").read_text())[
             "last_full_rehash_at"
         ]
         hash_spy["n"] = 0
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 0  # fast-path: no body re-hashed
         assert delta_spy["changed"] == []
         # Timestamp preserved, not re-stamped on a non-stale build.
@@ -2397,7 +2388,7 @@ class TestFullReHashBackstopFTS5:
         only the ONE changed file is re-indexed (incremental delta, not a full
         rebuild)."""
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
 
         # Forge a stat-preserved frontmatter edit (fintech -> medtech, both 7
         # chars). FTS5 indexes the tags, so a caught edit is searchable.
@@ -2419,7 +2410,7 @@ class TestFullReHashBackstopFTS5:
             return orig_row(name, path, text, meta, **kwargs)
 
         monkeypatch.setattr(FTS5Backend, "_row_for", staticmethod(counting_row))
-        count = FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = FTS5Backend().build_index(wiki_with_pages, cache)
 
         # Stale forced a re-hash of EVERY file (3 bodies read+hashed)...
         assert hash_spy["n"] == 3
@@ -2439,10 +2430,10 @@ class TestFullReHashBackstopFTS5:
     ) -> None:
         """full_rehash_max_age_days=0 => never trust the fast-path."""
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         hash_spy["n"] = 0
         # Fresh manifest, unchanged corpus, but max_age 0 forces a full re-hash.
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache, full_rehash_max_age_days=0)
+        FTS5Backend().build_index(wiki_with_pages, cache, full_rehash_max_age_days=0)
         assert hash_spy["n"] == 3
 
     def test_backcompat_no_timestamp_triggers_one_rehash_then_stamps(
@@ -2453,7 +2444,7 @@ class TestFullReHashBackstopFTS5:
         import json
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         mpath = cache / "fts5-manifest.json"
         m = json.loads(mpath.read_text())
         # Simulate a pre-athenaeum#373 manifest: keep stats, drop the timestamp.
@@ -2461,14 +2452,14 @@ class TestFullReHashBackstopFTS5:
         mpath.write_text(json.dumps(m))
 
         hash_spy["n"] = 0
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 3  # forced full re-hash exactly once
         m2 = json.loads(mpath.read_text())
         assert "last_full_rehash_at" in m2  # stamped
 
         # Next build is fresh again → fast-path, zero bodies read.
         hash_spy["n"] = 0
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 0
 
 
@@ -2487,7 +2478,7 @@ class TestFullReHashBackstopVector:
         import time
 
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         m = json.loads((cache / "vector-manifest.json").read_text())
         assert "last_full_rehash_at" in m
         assert abs(m["last_full_rehash_at"] - time.time()) < 60
@@ -2498,12 +2489,12 @@ class TestFullReHashBackstopVector:
         import json
 
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         seed_stamp = json.loads((cache / "vector-manifest.json").read_text())[
             "last_full_rehash_at"
         ]
         hash_spy["n"] = 0
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 0
         assert delta_spy["changed"] == []
         after = json.loads((cache / "vector-manifest.json").read_text())[
@@ -2520,7 +2511,7 @@ class TestFullReHashBackstopVector:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
 
         # Same-length body edit, mtime restored → invisible to the fast-path.
         p = wiki_with_pages / "acme-corp.md"
@@ -2539,7 +2530,7 @@ class TestFullReHashBackstopVector:
 
         monkeypatch.setattr(VectorBackend, "_add_records", counting_add)
 
-        count = VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        count = VectorBackend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 3  # stale forced a full re-hash
         assert delta_spy["changed"] == ["acme-corp.md"]
         assert delta_spy["added"] == []
@@ -2553,19 +2544,19 @@ class TestFullReHashBackstopVector:
         import json
 
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         mpath = cache / "vector-manifest.json"
         m = json.loads(mpath.read_text())
         m.pop("last_full_rehash_at", None)
         mpath.write_text(json.dumps(m))
 
         hash_spy["n"] = 0
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 3  # forced full re-hash exactly once
         assert "last_full_rehash_at" in json.loads(mpath.read_text())
 
         hash_spy["n"] = 0
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         assert hash_spy["n"] == 0  # fresh again → fast-path
 
 
@@ -2612,7 +2603,7 @@ class TestVectorExactSearchWidth:
         self, wiki_with_pages: Path, tmp_path: Path
     ) -> None:
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         assert self._persisted_search_ef(cache) == VectorBackend._HNSW_SEARCH_EF
         # The width is a ceiling that must dominate any personal corpus the
         # hybrid pool queries over; a regression to chromadb's default would
@@ -2634,7 +2625,7 @@ class TestVectorExactSearchWidth:
         from athenaeum.search import _VECTOR_COLLECTION, _VECTOR_DIR, _VECTOR_MANIFEST
 
         cache = tmp_path / "cache"
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)
+        VectorBackend().build_index(wiki_with_pages, cache)
         manifest_path = cache / _VECTOR_MANIFEST
         manifest = json.loads(manifest_path.read_text())
         manifest["metadata_schema_version"] = VectorBackend._METADATA_SCHEMA_VERSION - 1
@@ -2652,7 +2643,7 @@ class TestVectorExactSearchWidth:
         assert self._persisted_search_ef(cache) is None
 
         assert VectorBackend().incremental_reuse_blocker(cache, manifest) is not None
-        VectorBackend().build_index(_wiki_store(wiki_with_pages), cache)  # incremental=True default
+        VectorBackend().build_index(wiki_with_pages, cache)  # incremental=True default
 
         assert self._persisted_search_ef(cache) == VectorBackend._HNSW_SEARCH_EF
         rebuilt = json.loads(manifest_path.read_text())
@@ -3429,7 +3420,7 @@ class TestFts5IndexAvailable:
         from athenaeum.search import fts5_index_available
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(_wiki_store(wiki_with_pages), cache)
+        FTS5Backend().build_index(wiki_with_pages, cache)
         assert fts5_index_available(cache) is True
 
 
@@ -3445,7 +3436,7 @@ class TestStoreOpenedAboveTheWiki:
             "---\nname: Lean Startup\ndescription: Build-measure-learn\n---\n\nLearning.\n"
         )
         cache = tmp_path_factory.mktemp("cache")
-        assert FTS5Backend().build_index(_wiki_store(wiki), cache) == 1
+        assert FTS5Backend().build_index(wiki, cache) == 1
         assert [h[0] for h in FTS5Backend().query("lean", cache)] == ["lean-startup.md"]
         hits = KeywordBackend().query("lean", cache, wiki_root=wiki)
         assert [h[0] for h in hits] == ["lean-startup.md"]

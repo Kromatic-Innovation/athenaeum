@@ -26,16 +26,6 @@ from typing import Any
 
 import pytest
 
-
-def _root_store(raw: Path, wiki: Path) -> Any:
-    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
-    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
-    return facade_for(wiki.parent)
-
-
 #: A tracker reference (``athenaeum#965``, ``hestia#12``, or a bare number after a hash sign) or
 #: one of the history words the issue names.
 FORBIDDEN = re.compile(
@@ -122,9 +112,7 @@ def _mcp_strings(tmp_path: Path, profile: str) -> Iterator[tuple[str, str]]:
         kwargs["remote_policy"] = build_remote_policy(profile="remote")
     with acting_as(RequestContext.system("cli")):
         server = create_server(
-            _root_store(root / "raw", root / "wiki"),
-            cache_dir=root / "cache",
-            **kwargs,
+            raw_root=root / "raw", wiki_root=root / "wiki", cache_dir=root / "cache", **kwargs
         )
         tools = asyncio.run(server.list_tools())
     assert tools, "no tools served"

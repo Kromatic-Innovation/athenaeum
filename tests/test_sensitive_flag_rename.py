@@ -15,7 +15,6 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -29,23 +28,6 @@ from athenaeum.config import (
 )
 from athenaeum.remote_policy import RemotePolicyError
 from athenaeum.storage.value_routing import _route_values
-
-
-def _store(root: Path) -> Any:
-    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    return facade_for(root)
-
-
-def _root_store(raw: Path, wiki: Path) -> Any:
-    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
-    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
-    return facade_for(wiki.parent)
-
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -82,7 +64,7 @@ def corpus(tmp_path: Path) -> Path:
         "Alex Widget works on widget calibration.\n",
         encoding="utf-8",
     )
-    root = pii.contacts_surface_root(_store(knowledge), EXCLUDED_CONFIG)
+    root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     (root / "alex-contact.md").write_text(
         f"---\nuid: alex\npii: true\nemails:\n  - {EMAIL}\n---\n\nArchival data.\n",
@@ -97,7 +79,7 @@ def _server(knowledge: Path):
 
     raw = knowledge / "raw"
     raw.mkdir(parents=True, exist_ok=True)
-    return create_server(_root_store(raw, knowledge / "wiki"), config=EXCLUDED_CONFIG)
+    return create_server(raw_root=raw, wiki_root=knowledge / "wiki", config=EXCLUDED_CONFIG)
 
 
 def _tool(server, name: str):

@@ -33,26 +33,6 @@ from tests.test_mcp_oauth_resource_server import (
     issuer as _issuer_fixture,
 )
 
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
-
-def _root_store(raw: Path, wiki: Path) -> Any:
-    """The store of the knowledge root holding *raw* (``<root>/raw``) and *wiki*
-    (``<root>/wiki``), as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki" and raw == wiki.parent / "raw", (raw, wiki)
-    return facade_for(wiki.parent)
-
-
 _no_ambient_serve_auth_env = _env_fixture
 issuer = _issuer_fixture
 
@@ -171,7 +151,8 @@ class _Served:
             ip, "request_principal", lambda provider, access_token, *, config=None: self.principal
         )
         server = create_server(
-            _root_store(knowledge / "raw", knowledge / "wiki"),
+            raw_root=knowledge / "raw",
+            wiki_root=knowledge / "wiki",
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(),
@@ -381,7 +362,8 @@ class TestUnchangedWithoutAServedProcess:
         from athenaeum.mcp_server import create_server
 
         return create_server(
-            _root_store(knowledge / "raw", knowledge / "wiki"),
+            raw_root=knowledge / "raw",
+            wiki_root=knowledge / "wiki",
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )
@@ -405,9 +387,7 @@ class TestUnchangedWithoutAServedProcess:
     def test_command_line_path_is_unchanged(self, knowledge: Path) -> None:
         from athenaeum.mcp_server import recall_search
 
-        out = recall_search(
-            _wiki_store(knowledge / "wiki"), "shared widgets", config=CONFIG, with_pii=True,
-        )
+        out = recall_search(knowledge / "wiki", "shared widgets", config=CONFIG, with_pii=True)
         assert all(v in out for v in ALL_VALUES)
 
     def test_no_tool_takes_a_principal(self, served: _Served, knowledge: Path) -> None:

@@ -25,7 +25,6 @@ import json
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -38,14 +37,6 @@ from tests.test_session_end import (  # noqa: F401 - mock_anthropic is a fixture
     mock_anthropic,
 )
 
-
-def _store(root: Path) -> Any:
-    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    return facade_for(root)
-
-
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -53,9 +44,9 @@ def _session_end(root: Path, cache: Path, backend: str):  # type: ignore[no-unty
     from athenaeum.librarian import session_end
 
     return session_end(
-        raw_store=_store(root),
-        wiki_store=_store(root),
-        store=_store(root),
+        raw_root=root / "raw",
+        wiki_root=root / "wiki",
+        knowledge_root=root,
         cache_dir=cache,
         backend=backend,
     )
