@@ -2658,7 +2658,7 @@ def write_apply(
             page_body=page_body,
             page_text=text,
             page_path=page_path,
-            wiki_root=wiki_path,
+            store=_wiki_arg(res, wiki_path),
             today=today,
             config=config,
             client=client,

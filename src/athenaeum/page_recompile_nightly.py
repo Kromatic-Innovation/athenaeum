@@ -489,7 +489,7 @@ def run_nightly_page_recompile(
         summary.input_chars += candidate.chars
         try:
             result = plan_page(
-                wiki_root=wiki_path,
+                store=_wiki_arg(res, wiki_path),
                 uid=candidate.uid,
                 client=client,
                 config=config,
