@@ -320,6 +320,17 @@ class TestErasureIntegration:
         ghost = contacts_root / "already-gone.md"
         assert cic.erase_contact_record(contacts_root, ghost, cache_dir=cache_dir) is False
 
+    def test_erase_takes_the_destination_the_store_issued(
+        self, contacts_root: Path, cache_dir: Path
+    ) -> None:
+        from athenaeum.storage import place
+
+        cic.load_contact_index(contacts_root, cache_dir)
+        dest = place._issue("excluded", contacts_root)
+        record_path = contacts_root / "aaaa1111-ada.md"
+        assert cic.erase_contact_record(dest, record_path, cache_dir=cache_dir) is True
+        assert not record_path.exists()
+
 
 class TestModes:
     """AC4: file mode and directory mode, on create AND rewrite."""

@@ -377,6 +377,31 @@ class TestCascades:
         assert not (kr / "excluded" / "aaaa1111.md").exists()
 
 
+class TestOneDestination:
+    def test_a_multi_destination_config_is_refused_not_skipped(
+        self, kr: Path, tmp_path: Path
+    ) -> None:
+        from athenaeum.retire_targets import apply_plan
+
+        config = _config(kr)
+        plan = plan_retirement(kr, ["contact:cccc3333"], config)
+        assert not plan.blocked
+        bad = {
+            **config,
+            "storage": {
+                **config["storage"],
+                "routes": [{"page_type": "person", "fields": ["emails"], "to": ["oc", "excluded"]}],
+            },
+        }
+        report = apply_plan(
+            kr, plan, reason="stale", cache_dir=tmp_path / "cache", config=bad
+        )
+        assert not report.committed
+        assert report.contact_records_retired == 0
+        assert any("one destination" in e and "nothing retired" in e for e in report.errors)
+        assert (kr / "excluded" / "cccc3333.md").exists()
+
+
 class TestPageless:
     def test_lists_then_retires_and_lint_reads_zero(
         self, kr: Path, tmp_path: Path, capsys
