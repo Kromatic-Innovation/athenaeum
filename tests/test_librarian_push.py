@@ -26,6 +26,11 @@ from typing import Any
 
 import pytest
 
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
+
 # ---------------------------------------------------------------------------
 # Self-contained git-init helpers (parallel to test_librarian_auto_memory.py)
 # ---------------------------------------------------------------------------
@@ -374,9 +379,9 @@ class TestPushAfterRunGating:
 
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
         )
         assert rc == 0
@@ -389,9 +394,9 @@ class TestPushAfterRunGating:
 
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
             push_after_run=True,
         )
@@ -408,9 +413,9 @@ class TestPushAfterRunGating:
 
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
             dry_run=True,
             push_after_run=True,
@@ -427,9 +432,9 @@ class TestPushAfterRunGating:
 
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=quiet_root / "raw",
-            wiki_root=quiet_root / "wiki",
-            knowledge_root=quiet_root,
+            raw_store=_store_over(quiet_root),
+            wiki_store=_store_over(quiet_root),
+            store=_store_over(quiet_root),
             merge_only=True,
             push_after_run=True,
         )
@@ -446,9 +451,9 @@ class TestPushAfterRunGating:
         head_before = _git(push_root, "rev-parse", "HEAD").stdout.strip()
         calls = _patch_git_push(monkeypatch, succeed=False)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
             push_after_run=True,
         )
@@ -470,9 +475,9 @@ class TestPushAfterRunGating:
         )
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
             # No explicit push_after_run — must resolve via yaml.
         )
@@ -495,9 +500,9 @@ class TestPushAfterRunGating:
         )
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
         )
         assert rc == 0
@@ -517,9 +522,9 @@ class TestPushAfterRunGating:
         )
         calls = _patch_git_push(monkeypatch)
         rc = run(
-            raw_root=push_root / "raw",
-            wiki_root=push_root / "wiki",
-            knowledge_root=push_root,
+            raw_store=_store_over(push_root),
+            wiki_store=_store_over(push_root),
+            store=_store_over(push_root),
             merge_only=True,
             push_after_run=True,
         )

@@ -268,6 +268,7 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
+from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
 
 log = logging.getLogger(__name__)
 
@@ -494,7 +495,7 @@ def rollback_stale_journal(
             except OSError:
                 pass
 
-    _remove_journal(wiki_path)
+    _remove_journal(_wiki_arg(res, wiki_path))
     return data
 
 
@@ -823,7 +824,7 @@ def _declared_types(
     from athenaeum.entity_schema import declared_entity_classes
     from athenaeum.schemas import KNOWN_TYPES
 
-    return frozenset(KNOWN_TYPES) | declared_entity_classes(wiki_path)
+    return frozenset(KNOWN_TYPES) | declared_entity_classes(_wiki_arg(res, wiki_path))
 
 
 def _schema_validation_issue(
@@ -1029,7 +1030,7 @@ def find_never_merge_rulings(
             return
         row = hits.get(uid)
         if row is None:
-            target_meta = resolve_page_meta_by_uid(wiki_path, uid)
+            target_meta = resolve_page_meta_by_uid(_wiki_arg(res, wiki_path), uid)
             if target_meta is None:
                 hits[uid] = {}
                 return
@@ -1640,7 +1641,7 @@ def compute_apply(
     threshold_chars = resolve_page_size_threshold_chars(config)
     standalone_pages: list[NewStandalonePage] = []
     if standalone_order:
-        declared_types = _declared_types(wiki_path)
+        declared_types = _declared_types(_wiki_arg(res, wiki_path))
         for group_key in standalone_order:
             group = groups_by_key.get(group_key)
             name = (group.name if group is not None else "").strip()
@@ -1775,7 +1776,7 @@ def compute_apply(
         return ComputedApply(issues=tuple(issues))
 
     # AC6/AC7/AC12: page-level actions.
-    index_map = _index_pages_by_uid(wiki_path, config)
+    index_map = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
     prospective_children = {
         parent_uid: [c.uid for c in existing_relations.children] + [sp.uid for sp in sub_pages]
     }
@@ -1848,7 +1849,7 @@ def compute_apply(
     # to `child:<group>` otherwise, so there is nothing to reach here (AC2).
     # -----------------------------------------------------------------
     if shared_order:
-        shared_declared_types = _declared_types(wiki_path)
+        shared_declared_types = _declared_types(_wiki_arg(res, wiki_path))
         # Issue athenaeum#2589 (Seer finding on PR athenaeum#2640): the
         # per-subject pre-check below reads each subject's relation off
         # `index_map` -- the on-disk snapshot taken before ANY write in
@@ -2065,7 +2066,7 @@ def compute_apply(
 
     new_by_uid = {sp.uid: sp for sp in sub_pages}
     if existing_relations.children:
-        index_map = _index_pages_by_uid(wiki_path, config)
+        index_map = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
         existing_rows = {
             uid: (name, desc)
             for uid, name, desc in _children_display_rows(
@@ -2228,7 +2229,7 @@ def _load_plan_for_apply(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     if plan_id:
-        record = find_plan_record(plan_id, wiki_path, ledger_path=ledger_path)
+        record = find_plan_record(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
         if record is None:
             return None, plan_id, f"no plan with id {plan_id}"
         plan_dict = record.get("plan")
@@ -2241,7 +2242,7 @@ def _load_plan_for_apply(
 
     match: dict[str, Any] | None = None
     match_id = ""
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") != "plan":
             continue
         plan_dict = record.get("plan")
@@ -2460,7 +2461,7 @@ def _cross_page_approval_refusal(
             "moves an alias is only ever applied through an approved "
             f"page-recompile decision item (verdict given: {verdict!r})"
         )
-    for record in read_page_recompile_ledger(wiki_path, ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
         if record.get("kind") == QUEUE_KIND and str(record.get("id") or "") == plan_id:
             return ""
     return (
@@ -2583,17 +2584,17 @@ def write_apply(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     reader_config = config  # a local, so `config` is not itself handed to the seam call
-    rollback_stale_journal(wiki_path)
+    rollback_stale_journal(_wiki_arg(res, wiki_path))
 
     plan, resolved_plan_id, error = _load_plan_for_apply(
-        wiki_path, uid=uid, plan_id=plan_id, ledger_path=ledger_path
+        _wiki_arg(res, wiki_path), uid=uid, plan_id=plan_id, ledger_path=ledger_path
     )
     if plan is None:
         return ApplyOutcome(ok=False, reason=error, plan_id=resolved_plan_id, uid=uid)
 
     if plan.scope != SCOPE_STRUCTURE_ONLY:
         refusal = _cross_page_approval_refusal(
-            wiki_path,
+            _wiki_arg(res, wiki_path),
             plan_id=resolved_plan_id,
             verdict=verdict,
             ledger_path=ledger_path,
@@ -2657,7 +2658,7 @@ def write_apply(
             page_body=page_body,
             page_text=text,
             page_path=page_path,
-            wiki_root=wiki_path,
+            store=_wiki_arg(res, wiki_path),
             today=today,
             config=config,
             client=client,
@@ -2708,7 +2709,12 @@ def write_apply(
             + [(computed.parent_path, computed.parent_text)]
         ):
             if not admit_page_write(
-                wiki_path, _path, _text, index=index, config=config, source="page-recompile"
+                _wiki_arg(res, wiki_path),
+                _path,
+                _text,
+                index=index,
+                config=config,
+                source="page-recompile",
             ):
                 return ApplyOutcome(
                     ok=False,
@@ -2745,7 +2751,7 @@ def write_apply(
             sp.path for sp in computed.standalone_pages
         ]
         _write_journal(
-            wiki_path,
+            _wiki_arg(res, wiki_path),
             plan_id=resolved_plan_id,
             uid=plan.uid,
             parent_path=computed.parent_path,
@@ -2779,7 +2785,7 @@ def write_apply(
             # against the fresh content (the loop re-reads, re-checks the pinned content
             # hash and re-computes), up to the bound.
             _rollback_apply(written, restored)
-            _remove_journal(wiki_path)
+            _remove_journal(_wiki_arg(res, wiki_path))
             if attempt + 1 < _MAX_APPLY_ATTEMPTS:
                 continue
             return ApplyOutcome(
@@ -2798,7 +2804,7 @@ def write_apply(
             # part-way through the target run recoverable in process rather than
             # only through the journal.
             _rollback_apply(written, restored)
-            _remove_journal(wiki_path)
+            _remove_journal(_wiki_arg(res, wiki_path))
             raise
         break
 
@@ -2873,7 +2879,7 @@ def write_apply(
             continue
         try:
             set_relation(
-                wiki_path,
+                _wiki_arg(res, wiki_path),
                 child_uid=attachment.child_uid,
                 parent_uid=attachment.parent_uid,
                 via=attachment.via,
@@ -2904,7 +2910,7 @@ def write_apply(
                     **_undo_id_field(pair_undo, pair_uid),
                 }
             )
-    _remove_journal(wiki_path)
+    _remove_journal(_wiki_arg(res, wiki_path))
 
     # AC5/AC6: re-run the conservation and marker-resolution checks AGAINST
     # THE RE-READ BYTES -- not the in-memory values already trusted above --
@@ -2938,7 +2944,9 @@ def write_apply(
     # ``ok`` left ``True``.
     try:
         _archive_oversize_notices_for_applied_plan(
-            wiki_path, name=str(page_meta.get("name") or ""), plan_id=resolved_plan_id
+            _wiki_arg(res, wiki_path),
+            name=str(page_meta.get("name") or ""),
+            plan_id=resolved_plan_id,
         )
     except Exception as exc:  # noqa: BLE001 -- best-effort cleanup, see comment above
         log.warning(
@@ -3069,7 +3077,9 @@ def write_apply(
         pre_image_undo_ids=pre_image_undo_ids,
     )
     target_ledger = (
-        ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_path)
+        ledger_path
+        if ledger_path is not None
+        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
     )
     _append_record(target_ledger, ledger_record)
 

@@ -23,6 +23,14 @@ from athenaeum.corrections import retire_batch
 from athenaeum.rules import drop_raw_file, retire_compiled_raw_file
 from athenaeum.storage import facade_for, restore_undo
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 KINDS = ["git", "synced", "plain"]
 HISTORY = {"git": "git", "synced": "none", "plain": "git"}
 
@@ -119,7 +127,7 @@ def _auto_memory_root(root: Path) -> tuple[Path, list[Any]]:
         ],
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
-    return _raw_file(root), merge_clusters_to_wiki(root)
+    return _raw_file(root), merge_clusters_to_wiki(_store(root))
 
 
 class TestHistoryNone:
@@ -205,6 +213,30 @@ class TestUndoCopyAtEverySite:
         report = run_retire_pass(entries, root)
         assert len(report.moved) == 1
         # The medium's own backup stays where the store has history, and only there.
+        log = (
+            subprocess.run(
+                ["git", "-C", str(root), "log", "--format=%s"], capture_output=True, text=True
+            ).stdout
+            if kind == "git"
+            else ""
+        )
+        assert ("move-then-retire" in log) is (kind == "git")
+        _assert_undo_restores(root, raw, before)
+
+    def test_retire_pass_given_the_store_runs(self, tmp_path: Path, kind: str) -> None:
+        """athenaeum#3919: the knowledge store itself, not its path, runs the same pass.
+
+        A facade answers ``capabilities`` per location (a method); the pass used to read
+        ``.capabilities.versioned`` off it and raise ``AttributeError``.
+        """
+        from athenaeum.retire import run_retire_pass
+
+        root = _kind_kb(tmp_path, kind)
+        raw, entries = _auto_memory_root(root)
+        before = raw.read_bytes()
+        report = run_retire_pass(entries, facade_for(root))
+        assert len(report.moved) == 1
+        assert not raw.exists()
         log = (
             subprocess.run(
                 ["git", "-C", str(root), "log", "--format=%s"], capture_output=True, text=True

@@ -1142,6 +1142,9 @@ def resolve_address_named_classifications(
             "knowledge_root",
         )
         wiki = _wiki_path(None, wiki_root)
+        # athenaeum#3919: what the identity lookup is handed (the paths, here).
+        knowledge_arg: Any = knowledge
+        wiki_arg: Any = wiki
     else:
         if not isinstance(store, storage.StorageFacade):
             raise TypeError("a path cannot name both the knowledge root and its wiki; pass a store")
@@ -1150,6 +1153,11 @@ def resolve_address_named_classifications(
         )
         knowledge = storage.legacy_path(res, "knowledge_root")
         wiki = storage.legacy_path(res, "wiki_root")
+        # athenaeum#3919: the store itself, except a wiki that is a surface's root.
+        knowledge_arg = res.store
+        wiki_arg = (
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki
+        )
     from athenaeum.identity_resolution import carries_email_shape, sole_email_token
 
     kept: list[ClassifiedEntity] = []
@@ -1185,8 +1193,8 @@ def resolve_address_named_classifications(
         # path that would discard them; resolution semantics are identical
         # either way.
         resolution = resolve_handle_query(
-            knowledge,
-            wiki,
+            knowledge_arg,
+            wiki_arg,
             address,
             with_pii=False,
             config=config,
@@ -4166,7 +4174,10 @@ def tier3_create_params(
     :func:`resolve_type_guidance` for the validation it passes first.
     """
     wiki = _wiki_path(store, wiki_root, optional=True)
-    type_frag = resolve_type_guidance(wiki, action.entity_type)
+    # athenaeum#3919: the store when one was given, else the directory.
+    type_frag = resolve_type_guidance(
+        store if isinstance(store, storage.StorageFacade) else wiki, action.entity_type
+    )
     tmpl_section = ""
     if wiki:
         tmpl_text = type_frag.template or _load_schema_text(
@@ -5194,7 +5205,10 @@ def _merge_type_guidance_section(
     """The ``{type_guidance_section}`` slot for the three merge builders (athenaeum#2590)."""
     wiki = _wiki_path(store, wiki_root, optional=True)
     return render_type_guidance_section(
-        target_type, resolve_type_guidance(wiki, target_type).guidance
+        target_type,
+        resolve_type_guidance(
+            store if isinstance(store, storage.StorageFacade) else wiki, target_type
+        ).guidance,
     )
 
 
@@ -8026,8 +8040,14 @@ def tier4_escalate(
     *,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
+    store: storage.StoreArg | None = None,
 ) -> int:
     """Append escalation items to ``_pending_questions.md``.
+
+    ``store`` (athenaeum#3919) is the store whose knowledge root the resolved-record
+    cache is read from and written to; a caller passes it only when *pending_path* is
+    that store's ``wiki/_pending_questions.md``. Without it the knowledge root is
+    derived from *pending_path* as before.
 
     ``projects_root`` overrides the transcript home used by the
     ``correct_a``/``correct_b`` authorship gate (issue athenaeum#752); tests inject a
@@ -8073,6 +8093,7 @@ def tier4_escalate(
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
     knowledge_root = knowledge_root_from_pending(pending_path)
+    resolved_store: Any = store if store is not None else knowledge_root
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
@@ -8155,7 +8176,7 @@ def tier4_escalate(
             _pair_text_from_passages(norms2[0], norms2[1]) if norms2 else None
         )
         record_resolution(
-            knowledge_root,
+            resolved_store,
             fingerprint=fp,
             verdict=str(getattr(prop, "action", "") or "auto-applied"),
             resolved_by="auto",
@@ -8495,7 +8516,7 @@ def tier4_escalate(
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
         record = find_resolved_record(
-            knowledge_root,
+            resolved_store,
             fingerprint=item_fingerprint,
             member_key=item_member_key,
             pair_text=item_pair_text,

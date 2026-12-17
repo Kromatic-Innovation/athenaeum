@@ -25,6 +25,10 @@ from types import SimpleNamespace
 import pytest
 
 from athenaeum.librarian import run
+from tests.test_batch_mode import (
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _store_over,
+)
 from tests.test_librarian_deadline import (
     _FakeClock,
     _seed_knowledge_root,
@@ -83,9 +87,9 @@ class TestIntakeFloorDefaultOff:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -128,9 +132,9 @@ class TestIntakeFloorForcesEarlierYield:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -164,9 +168,9 @@ class TestIntakeFloorForcesEarlierYield:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -217,9 +221,9 @@ class TestOversizedFloorRefused:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -252,9 +256,9 @@ class TestOversizedFloorRefused:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=_store_over(root),
+            wiki_store=_store_over(root),
+            store=_store_over(root),
             max_api_calls=100,
             max_runtime=1000,
         )
