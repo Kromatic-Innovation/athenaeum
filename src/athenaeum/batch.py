@@ -1368,6 +1368,12 @@ def process_batch_run(
         and _same_dir(wiki_res.store.directory("wiki"), wiki_dir)
     ):
         root_arg = wiki_res.store
+    # athenaeum#3919: tier4_escalate takes the store only when the pending-questions file
+    # is that store's own ``wiki/_pending_questions.md``, which ``root_arg`` being the
+    # store guarantees; otherwise it derives the knowledge root from the path, as before.
+    _escalate_scope: dict[str, Any] = (
+        {"store": root_arg} if isinstance(root_arg, storage.StorageFacade) else {}
+    )
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -2329,6 +2335,7 @@ def process_batch_run(
                     st.address_escalations,
                     wiki_dir / "_pending_questions.md",
                     config=resolved_config,
+                    **_escalate_scope,
                 )
                 result.escalated += len(st.address_escalations)
                 # Issue athenaeum#1248: same derived-from-conflict_type counting
@@ -2783,6 +2790,7 @@ def process_batch_run(
                     escalations,
                     wiki_dir / "_pending_questions.md",
                     config=resolved_config,
+                    **_escalate_scope,
                 )
 
             result.created += len(written_entities)
