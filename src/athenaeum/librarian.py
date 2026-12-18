@@ -8633,7 +8633,11 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             )
 
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-            ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
+            ctx.raw_root,
+            ctx.knowledge_root,
+            ctx.config,
+            reader=ctx.content_reader(),
+            store=_knowledge_arg(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _one = _one_store(ctx)
@@ -8715,6 +8719,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
             config=ctx.config,
             dry_run=ctx.dry_run,
             now=ctx.now,
+            store=_knowledge_arg(ctx),
         )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
