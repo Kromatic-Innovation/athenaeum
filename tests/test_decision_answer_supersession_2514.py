@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,25 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage.filestore import atomic_write_text
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is *wiki*: ``<root>/wiki``."""
+    assert wiki.name == "wiki"
+    return _store(wiki.parent)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
 
 
 @pytest.fixture
@@ -115,7 +135,7 @@ class TestSameSecondCollision:
         mid = _seed_merge(wiki_root)
         self._freeze(monkeypatch, datetime(2026, 11, 12, 12, 0, 0, tzinfo=timezone.utc))
         first = write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             decision_id=mid,
             decision_type="merge",
             verdict="reject",
@@ -123,7 +143,7 @@ class TestSameSecondCollision:
             wiki_root=wiki_root,
         )
         second = write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             decision_id=mid,
             decision_type="merge",
             verdict="approve",
@@ -135,7 +155,7 @@ class TestSameSecondCollision:
         assert second.name == f"{first.stem}-1.md"
         assert sorted([first.name, second.name]) == [second.name, first.name]
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         assert report.applied == 1
         assert report.skipped == 1
@@ -156,7 +176,7 @@ class TestSameSecondCollision:
         self._freeze(monkeypatch, datetime(2026, 11, 12, 12, 0, 0, tzinfo=timezone.utc))
         for verdict in ("reject", "reject", "approve"):
             last = write_decision_answer(
-                raw_root,
+                _raw_store(raw_root),
                 decision_id=mid,
                 decision_type="merge",
                 verdict=verdict,
@@ -165,7 +185,7 @@ class TestSameSecondCollision:
         monkeypatch.undo()
         assert last.name.endswith("-2.md")
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         assert report.applied == 1
         assert report.skipped == 2
@@ -179,14 +199,14 @@ class TestSameSecondCollision:
         index; the ``-{type}-{id}`` infix anchor does not."""
         self._freeze(monkeypatch, datetime(2026, 11, 12, 12, 0, 0, tzinfo=timezone.utc))
         first = write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             decision_id="123456789012",
             decision_type="merge",
             verdict="reject",
             wiki_root=wiki_root,
         )
         second = write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             decision_id="123456789012",
             decision_type="merge",
             verdict="approve",
@@ -231,7 +251,7 @@ class TestNewestAnswerWins:
             new.name,
         ]
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         assert report.applied == 1
         assert report.skipped == 1
@@ -251,7 +271,7 @@ class TestNewestAnswerWins:
             raw_root, when="2026-11-12T12:00:00Z", decision_id=mid, verdict="approve"
         )
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         by_path = {o.path: o for o in report.outcomes}
         assert by_path[new].applied is True
@@ -274,7 +294,7 @@ class TestNewestAnswerWins:
         ):
             _answer_file(raw_root, when=when, decision_id=mid, verdict=verdict)
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         assert report.applied == 1
         assert report.skipped == 2
@@ -319,7 +339,7 @@ class TestNewestAnswerWins:
             raw_root, when="2026-11-12T12:00:01Z", decision_id=second, verdict="reject"
         )
 
-        report = apply_decision_answers(wiki_root, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
 
         assert report.applied == 2
         assert report.skipped == 0

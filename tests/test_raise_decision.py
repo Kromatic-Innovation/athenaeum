@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,14 @@ from athenaeum.answers import (
 )
 from athenaeum.decision_answers import apply_decision_answers
 from athenaeum.decisions import list_pending_decisions
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # ---------------------------------------------------------------------------
 # Server helpers (mirrors tests/test_mcp_server.py's TestAllMcpToolWrappers)
@@ -282,7 +291,6 @@ class TestResolveThroughExistingPath:
         assert res["decision_id"] == decision_id
 
         pending = tmp_path / "wiki" / "_pending_questions.md"
-        raw_root = tmp_path / "raw"
 
         # Still open until the tick — same deferred-apply contract a
         # detector-raised item has.
@@ -293,7 +301,7 @@ class TestResolveThroughExistingPath:
         # to athenaeum.answers.resolve_by_id — the SAME function a
         # detector-raised item resolves through. Zero special-casing for
         # agent-raised items anywhere in this dispatch.
-        report = apply_decision_answers(wiki_root=tmp_path / "wiki", raw_root=raw_root)
+        report = apply_decision_answers(_store(tmp_path))
         assert report.applied == 1
         assert list_unanswered(pending) == []
 
@@ -512,10 +520,9 @@ class TestConfirmationResolvesThroughExistingPath:
         assert res["deferred"] is True
 
         pending = tmp_path / "wiki" / "_pending_questions.md"
-        raw_root = tmp_path / "raw"
         assert any(pq["id"] == decision_id for pq in list_unanswered(pending))
 
-        report = apply_decision_answers(wiki_root=tmp_path / "wiki", raw_root=raw_root)
+        report = apply_decision_answers(_store(tmp_path))
         assert report.applied == 1
         assert list_unanswered(pending) == []
 

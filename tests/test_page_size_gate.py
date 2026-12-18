@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -84,6 +85,19 @@ from athenaeum.tiers import (
     tier3_derive_actions,
     tier4_escalate,
 )
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
 
 
 def _make_raw(content: str, content_reader) -> RawFile:
@@ -1114,7 +1128,7 @@ class TestOversizeEscalationDedup:
         text = pending.read_text().replace("- [ ]", "- [x]", 1)
         text = text.replace("- [x]", "- [x]\n\nSplit the page.\n", 1)
         pending.write_text(text)
-        ingested = ingest_answers(pending, raw_root)
+        ingested = ingest_answers(pending, _raw_store(raw_root))
         assert ingested == 1
         assert "**Conflict type**: oversize_page" not in pending.read_text()
 

@@ -16,6 +16,20 @@ from athenaeum.answers import (
     resolve_by_id,
 )
 
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -413,14 +427,14 @@ class TestParsePendingQuestions:
 
 class TestIngestAnswers:
     def test_noop_when_file_missing(self, pending_path: Path, raw_root: Path) -> None:
-        assert ingest_answers(pending_path, raw_root) == 0
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 0
 
     def test_noop_when_no_answered_blocks(
         self, pending_path: Path, raw_root: Path
     ) -> None:
         pending_path.write_text("# Pending Questions\n\n" + _block())
         original = pending_path.read_text()
-        assert ingest_answers(pending_path, raw_root) == 0
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 0
         # File untouched, no archive created.
         assert pending_path.read_text() == original
         assert not (pending_path.parent / "_pending_questions_archive.md").exists()
@@ -432,7 +446,7 @@ class TestIngestAnswers:
         )
         pending_path.write_text("# Pending Questions\n\n" + answered)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         # Raw intake file exists with correct frontmatter.
@@ -485,7 +499,7 @@ class TestIngestAnswers:
         )
         pending_path.write_text("# Pending Questions\n\n" + answered)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         # The block is recognized as one answered question, not split into a
         # truncated block plus a dropped malformed fragment.
         assert count == 1
@@ -518,7 +532,7 @@ class TestIngestAnswers:
             "# Pending Questions\n\n" + answered + "\n---\n\n" + unanswered
         )
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         primary_text = pending_path.read_text()
@@ -537,9 +551,9 @@ class TestIngestAnswers:
         answered = _block(checkbox="[x]", answer="Confirmed.")
         pending_path.write_text("# Pending Questions\n\n" + answered)
 
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
         # Second run — nothing answered remains.
-        assert ingest_answers(pending_path, raw_root) == 0
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 0
         # Still exactly one raw answer file.
         assert len(list((raw_root / "answers").glob("*.md"))) == 1
 
@@ -547,12 +561,12 @@ class TestIngestAnswers:
         # First run: archive "First" block.
         first = _block(entity="First Co", checkbox="[x]", answer="answer one")
         pending_path.write_text("# Pending Questions\n\n" + first)
-        ingest_answers(pending_path, raw_root)
+        ingest_answers(pending_path, _raw_store(raw_root))
 
         # Second run: add + archive "Second" block.
         second = _block(entity="Second Co", checkbox="[x]", answer="answer two")
         pending_path.write_text("# Pending Questions\n\n" + second)
-        ingest_answers(pending_path, raw_root)
+        ingest_answers(pending_path, _raw_store(raw_root))
 
         archive_text = (
             pending_path.parent / "_pending_questions_archive.md"
@@ -576,7 +590,7 @@ class TestIngestAnswers:
             "# Pending Questions\n\n" + answered + "\n---\n\n" + malformed
         )
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         # Malformed block survived in the primary file so the human can fix it.
@@ -618,7 +632,7 @@ class TestIngestAnswers:
         )
         caplog.set_level(logging.WARNING, logger="athenaeum.answers")
 
-        count = ingest_answers(pending_path, raw_root, quiet=True)
+        count = ingest_answers(pending_path, _raw_store(raw_root), quiet=True)
         assert count == 1
 
         err = capsys.readouterr().err
@@ -652,7 +666,7 @@ class TestIngestAnswers:
             "# Pending Questions\n\n" + answered + "\n---\n\n" + malformed
         )
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         err = capsys.readouterr().err
@@ -673,7 +687,7 @@ class TestIngestAnswers:
             question="Second distinct question?",
         )
         pending_path.write_text("# Pending Questions\n\n" + a + "\n---\n\n" + b)
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 2
         assert len(list((raw_root / "answers").glob("*.md"))) == 2
 
@@ -917,7 +931,7 @@ class TestWritebackHold:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
 
         primary_text = pending_path.read_text()
@@ -941,7 +955,7 @@ class TestWritebackHold:
         block = _source_block(source=src_rel, answer="correct_a\nSeries B is right.")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        first = ingest_answers(pending_path, raw_root)
+        first = ingest_answers(pending_path, _raw_store(raw_root))
         assert first == 0
         assert len(list((raw_root / "answers").glob("*.md"))) == 1
         assert "**Write-back**: held" in pending_path.read_text()
@@ -950,7 +964,7 @@ class TestWritebackHold:
         # Restore the source and re-run.
         src = raw_root / src_rel
         _write_source(src, "Acme is Series A as of 2024.\n")
-        second = ingest_answers(pending_path, raw_root)
+        second = ingest_answers(pending_path, _raw_store(raw_root))
         assert second == 1
 
         assert "Acme Corp" not in pending_path.read_text()
@@ -974,7 +988,7 @@ class TestWritebackHold:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        first = ingest_answers(pending_path, raw_root)
+        first = ingest_answers(pending_path, _raw_store(raw_root))
         assert first == 0
 
         waived_text = pending_path.read_text().replace(
@@ -989,7 +1003,7 @@ class TestWritebackHold:
 
         monkeypatch.setattr(answers_mod, "_writeback_source", _must_not_be_called)
 
-        second = ingest_answers(pending_path, raw_root)
+        second = ingest_answers(pending_path, _raw_store(raw_root))
         assert second == 1
         assert "Acme Corp" not in pending_path.read_text()
         archive_text = (
@@ -1013,7 +1027,7 @@ class TestWritebackHold:
         original = "# Pending Questions\n\n" + block
         pending_path.write_text(original)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         # The file WAS rewritten — it now carries the held stamp, so it is
         # provably not still the original bytes.
@@ -1050,7 +1064,7 @@ class TestWritebackHold:
         original = "# Pending Questions\n\n" + block
         pending_path.write_text(original)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         assert "Correction Co" in pending_path.read_text()
         assert "**Write-back**: held" in pending_path.read_text()
@@ -1058,7 +1072,7 @@ class TestWritebackHold:
 
         # Second run: nothing changed, byte-identical, no second stamp line.
         held_text = pending_path.read_text()
-        count2 = ingest_answers(pending_path, raw_root)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root))
         assert count2 == 0
         assert pending_path.read_text() == held_text
         assert held_text.count("**Write-back**:") == 1
@@ -1086,7 +1100,7 @@ class TestWritebackHold:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         archive_text = (
@@ -1112,7 +1126,7 @@ class TestWritebackHold:
         text += "\nNo, they are co-equal now.\n"
         pending_path.write_text(text)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
         assert "**Write-back**: held" not in (
             pending_path.parent / "_pending_questions_archive.md"
@@ -1128,7 +1142,7 @@ class TestWritebackHold:
         block = _block(source="sessions/never-resolves.md", checkbox="[x]")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
         archive_text = (
             pending_path.parent / "_pending_questions_archive.md"
@@ -1197,7 +1211,7 @@ class TestWritebackHold:
         )
 
         report = IngestAnswersReport()
-        count = ingest_answers(pending_path, raw_root, report=report)
+        count = ingest_answers(pending_path, _raw_store(raw_root), report=report)
 
         assert count == 0  # both blocks held, nothing archived
         assert report.held == 2
@@ -1317,7 +1331,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 1
 
         meta = self._page_meta(page)
@@ -1363,7 +1377,7 @@ class TestFieldCorrectionApply:
                 "corrections": {"fields": {"tags": {"shape": "list", "writers": []}}}
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 1
 
         meta = self._page_meta(page)
@@ -1408,7 +1422,7 @@ class TestFieldCorrectionApply:
                 "corrections": {"fields": {"tags": {"shape": "list", "writers": []}}}
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 1
 
         meta = self._page_meta(page)
@@ -1443,7 +1457,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 1
         assert page.read_text() == before
 
@@ -1479,7 +1493,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
         assert not (
@@ -1510,7 +1524,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
         assert not (
@@ -1526,7 +1540,7 @@ class TestFieldCorrectionApply:
             "\nratify\n"
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
 
@@ -1551,7 +1565,7 @@ class TestFieldCorrectionApply:
         # value no longer hashes to cid.
         block = block.replace("Value: 'VP Engineering'", "Value: not(a(literal", 1)
         pending_path.write_text("# Pending Questions\n\n" + block)
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
 
@@ -1574,7 +1588,7 @@ class TestFieldCorrectionApply:
         )
         block = block.replace(cid, "0" * 16, 1)
         pending_path.write_text("# Pending Questions\n\n" + block)
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
 
@@ -1604,7 +1618,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count = ingest_answers(pending_path, raw_root, config=config)
+        count = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count == 0
         held_text = pending_path.read_text()
         assert "**Write-back**: held" in held_text
@@ -1630,7 +1644,7 @@ class TestFieldCorrectionApply:
         pending_path.write_text("# Pending Questions\n\n" + block)
         # No config at all -> resolve_corrections_fields({}) is empty ->
         # "current_title" is not on the allowlist.
-        count = ingest_answers(pending_path, raw_root, config={})
+        count = ingest_answers(pending_path, _raw_store(raw_root), config={})
         assert count == 0
         assert "**Write-back**: held" in pending_path.read_text()
 
@@ -1655,11 +1669,11 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        ingest_answers(pending_path, raw_root, config=config)
+        ingest_answers(pending_path, _raw_store(raw_root), config=config)
         held_text = pending_path.read_text()
         assert held_text.count("**Write-back**:") == 1
 
-        count2 = ingest_answers(pending_path, raw_root, config=config)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count2 == 0
         assert pending_path.read_text() == held_text
 
@@ -1685,7 +1699,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        count1 = ingest_answers(pending_path, raw_root, config=config)
+        count1 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count1 == 0
         assert "**Write-back**: held" in pending_path.read_text()
 
@@ -1693,7 +1707,7 @@ class TestFieldCorrectionApply:
         page = self._write_page(
             wiki, "person-j.md", {"uid": "person-j", "type": "person", "name": "J"}
         )
-        count2 = ingest_answers(pending_path, raw_root, config=config)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count2 == 1
         assert "**Write-back**: held" not in pending_path.read_text()
 
@@ -1730,12 +1744,12 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        ingest_answers(pending_path, raw_root, config=config)
+        ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert "**Write-back**: held" in pending_path.read_text()
 
         edited = pending_path.read_text().replace("maybe", "reject", 1)
         pending_path.write_text(edited)
-        count2 = ingest_answers(pending_path, raw_root, config=config)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count2 == 1
         assert page.read_text() == before
 
@@ -1765,13 +1779,13 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        ingest_answers(pending_path, raw_root, config=config)
+        ingest_answers(pending_path, _raw_store(raw_root), config=config)
         waived_text = pending_path.read_text().replace(
             "**Write-back**: held", "**Write-back**: waived", 1
         )
         pending_path.write_text(waived_text)
 
-        count2 = ingest_answers(pending_path, raw_root, config=config)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count2 == 1
         archive_text = (
             pending_path.parent / "_pending_questions_archive.md"
@@ -1805,7 +1819,7 @@ class TestFieldCorrectionApply:
                 }
             }
         }
-        ingest_answers(pending_path, raw_root, config=config)
+        ingest_answers(pending_path, _raw_store(raw_root), config=config)
         page_after_first = page.read_text()
 
         # A second, separately-answered block proposing the SAME already-
@@ -1821,7 +1835,7 @@ class TestFieldCorrectionApply:
             raw_ref="raw/corrections/batch2.jsonl",
         )
         pending_path.write_text("# Pending Questions\n\n" + block2)
-        count2 = ingest_answers(pending_path, raw_root, config=config)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root), config=config)
         assert count2 == 1
         assert page.read_text() == page_after_first
 
@@ -1905,7 +1919,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         # Winner (a) survives; wrong member (b) deleted.
@@ -1933,7 +1947,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
         # Both files kept; loser b marked superseded_by the winner name.
         assert a.exists()
@@ -1955,7 +1969,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
         assert "deprecated: true" in a.read_text()
         assert "deprecated: true" in b.read_text()
 
@@ -1971,7 +1985,7 @@ class TestSourceWriteBack:
         block = _source_block(source=src_rel, answer="archive\nNo longer relevant.")
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
         src_text = src.read_text()
         assert "deprecated: true" in src_text
         # Body content preserved (non-destructive whole-file marker).
@@ -1993,7 +2007,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         src_text = src.read_text()
@@ -2018,7 +2032,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 1
 
         src_text = src.read_text()
@@ -2041,7 +2055,7 @@ class TestSourceWriteBack:
         )
         pending_path.write_text("# Pending Questions\n\n" + block)
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _raw_store(raw_root))
         assert count == 0
         assert len(list((raw_root / "answers").glob("*.md"))) == 1
 
@@ -2055,7 +2069,7 @@ class TestSourceWriteBack:
 
         # Second run: still unresolved — no additional provenance file, no
         # second Write-back line, primary file byte-identical.
-        count2 = ingest_answers(pending_path, raw_root)
+        count2 = ingest_answers(pending_path, _raw_store(raw_root))
         assert count2 == 0
         assert len(list((raw_root / "answers").glob("*.md"))) == 1
         assert pending_path.read_text() == primary_text
@@ -2216,7 +2230,7 @@ class TestIngestAnswersUsageAccounting:
         )
         caplog.set_level(logging.INFO, logger="athenaeum.answers")
 
-        count = ingest_answers(pending_path, raw_root, client=client)
+        count = ingest_answers(pending_path, _raw_store(raw_root), client=client)
         assert count == 1
 
         messages = [r.getMessage() for r in caplog.records]
@@ -2247,7 +2261,7 @@ class TestIngestAnswersUsageAccounting:
         pending_path.write_text("# Pending Questions\n\n" + block)
         caplog.set_level(logging.INFO, logger="athenaeum.answers")
 
-        count = ingest_answers(pending_path, raw_root, client=None)
+        count = ingest_answers(pending_path, _raw_store(raw_root), client=None)
         assert count == 1
         messages = [r.getMessage() for r in caplog.records]
         assert not any(m.startswith("Token usage:") for m in messages), messages
@@ -2319,7 +2333,7 @@ def test_corrected_source_no_longer_regenerates_conflict(
     )
     pending_path.write_text("# Pending Questions\n\n" + block)
 
-    assert ingest_answers(pending_path, raw_root) == 1
+    assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
     # Write-back enacted ``correct_a``: wrong member (b) deleted, a kept.
     assert a.exists()
@@ -2396,7 +2410,7 @@ def test_archive_skips_duplicate_entry(
     answered = _block(checkbox="[x]", answer="Confirmed.")
     pending_path.write_text("# Pending Questions\n\n" + answered)
 
-    first = ingest_answers(pending_path, raw_root)
+    first = ingest_answers(pending_path, _raw_store(raw_root))
     assert first == 1
 
     archive_path = pending_path.parent / "_pending_questions_archive.md"
@@ -2407,7 +2421,7 @@ def test_archive_skips_duplicate_entry(
     # Simulate the user re-pasting the already-answered block into the
     # primary file (for example after restoring from a backup).
     pending_path.write_text("# Pending Questions\n\n" + answered)
-    second = ingest_answers(pending_path, raw_root)
+    second = ingest_answers(pending_path, _raw_store(raw_root))
     # The block is still "answered" so it is ingested once for the raw
     # intake step, but the archive dedup guard should catch the duplicate.
     assert second == 1
@@ -2606,7 +2620,7 @@ class TestStorageConflicts:
             )
 
         calls = _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
         assert len(calls) == 2
         text = pending_path.read_text()
@@ -2629,7 +2643,7 @@ class TestStorageConflicts:
             archive.write_text("# Answered Questions\n\nraced-in entry\n\nolder entry\n")
 
         calls = _race_once(monkeypatch, answers_mod, archive, concurrent_writer)
-        assert ingest_answers(pending_path, raw_root) == 1
+        assert ingest_answers(pending_path, _raw_store(raw_root)) == 1
 
         assert len(calls) == 2
         text = archive.read_text()
