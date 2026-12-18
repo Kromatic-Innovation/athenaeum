@@ -22,6 +22,7 @@ from pathlib import Path
 from athenaeum.cli import main
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.pending_merges_pii import scrub_pending_merges
+from athenaeum.storage import facade_for
 from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
 
 EMAIL = "jane@example.com"
@@ -78,6 +79,7 @@ def _queue_proposal(
         rationale="two pages cluster on the same person",
         draft_merged_body=draft,
         confidence=0.9,
+        store=facade_for(root),
     )
     return merges_path
 
@@ -139,6 +141,7 @@ class TestScrubPendingMerges:
             rationale="unrelated, carries no contact data",
             draft_merged_body="# Widgets\n\nNothing personal here.\n",
             confidence=0.7,
+            store=facade_for(root),
         )
         before = parse_pending_merges(merges_path)
         clean_block_before = before[1].raw_block

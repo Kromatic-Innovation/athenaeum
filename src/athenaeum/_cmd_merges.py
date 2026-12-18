@@ -67,6 +67,7 @@ from athenaeum._cli_shared import (
     _resolve_wiki_root,
     add_path_json_args,
     exit_when_compile_disabled,
+    read_store,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.pending_merges import (
@@ -74,6 +75,7 @@ from athenaeum.pending_merges import (
     _list_files,
     _read_text,
     _resolved,
+    _store_if_its_wiki,
     _universal_newlines,
 )
 from athenaeum.provenance import read_merge_provenance
@@ -239,6 +241,21 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
             _opened.append(facade_for(knowledge_root, load_config(knowledge_root)))
         return _opened[0]
 
+    def _wiki_view() -> Any:
+        """What the collision check is handed for the wiki: the store of *wiki_root*'s root.
+
+        Called only after the page references resolved (``tests/test_hubs_store_forwarding_3919``
+        pins that no store opens before). A read-only use, so an invalid storage
+        configuration falls back to the path (it surfaces at :func:`_store`, as before).
+        """
+        knowledge_root = _resolve_knowledge_root(args)
+        opened = read_store(
+            lambda: facade_for(knowledge_root, load_config(knowledge_root)), wiki_root
+        )
+        # The store only when *wiki_root* is its own wiki: a ``--wiki-root`` naming
+        # another directory keeps the collision check on the wiki the fold acts on.
+        return _store_if_its_wiki(opened, wiki_root)
+
     def _fail(message: str) -> int:
         if args.json:
             sys.stdout.write(json.dumps({"ok": False, "error": message}) + "\n")
@@ -350,7 +367,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     # fold-QUESTION answer path (``_cmd_pending._resolve_fold_question``)
     # gets the identical guard instead of a second hand-rolled copy.
     colliding = find_fold_target_collisions(
-        merge_target_name, wiki_root, canonical_path=into_path, other_paths=source_paths
+        merge_target_name, _wiki_view(), canonical_path=into_path, other_paths=source_paths
     )
     if colliding:
         others = ", ".join(colliding)

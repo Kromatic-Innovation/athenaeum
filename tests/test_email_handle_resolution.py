@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -66,12 +67,19 @@ def _write_record(knowledge: Path, filename: str, *, uid: str, emails: list[str]
     return path
 
 
+def _open_store(root: Path, config: dict[str, Any] | None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 def _resolve(knowledge: Path, target: dict, content_reader, **kwargs: object):
     return resolve_target(
         target,
         index=load_entity_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
-        knowledge_root=knowledge,
+        knowledge_root=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
         **kwargs,
     )
@@ -82,7 +90,7 @@ def _resolve_for_apply(knowledge: Path, target: dict, content_reader, **kwargs: 
         target,
         index=load_entity_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
-        knowledge_root=knowledge,
+        knowledge_root=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
         **kwargs,
     )

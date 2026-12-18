@@ -365,6 +365,17 @@ def _pair_key(page_a: ComparatorPage, page_b: ComparatorPage) -> str:
     return "|".join(sorted((page_a.id, page_b.id)))
 
 
+def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
+    """What a function that resolved its wiki to *res* hands its callees (athenaeum#3919).
+
+    The store, when *res* names its default wiki; a surface's root is not the store's
+    wiki directory and the store alone would drop that location, so *wiki_dir* stays.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki_dir
+
+
 def recompare_pending_merges(
     store: storage.StoreArg | None = None,
     *,
@@ -394,6 +405,7 @@ def recompare_pending_merges(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _wiki_arg(res, wiki_path)
     if apply and lock is None:
         raise ValueError(
             "recompare_pending_merges(apply=True) requires an acquired RunLock -- "
@@ -421,7 +433,7 @@ def recompare_pending_merges(
     # identify_pii_hazards() already consults -- no second hazard-exclusion
     # path. The YAML allowlist (the operator's own explicit artifact) wins
     # on any value present in both.
-    for value, reason in load_not_pii_allowlist(wiki_path).items():
+    for value, reason in load_not_pii_allowlist(wiki_arg).items():
         if value not in existing_values:
             allowlist.append(PiiAllowlistEntry(value=value, reason=reason))
     all_proposals: list[PendingMerge] = parse_pending_merges(merges_path)
@@ -455,7 +467,7 @@ def recompare_pending_merges(
             prepass_paths = [
                 resolved
                 for resolved in (
-                    resolve_source_path(source, wiki_path) for source in proposal.sources
+                    resolve_source_path(source, wiki_arg) for source in proposal.sources
                 )
                 if resolved is not None
             ]
@@ -507,7 +519,7 @@ def recompare_pending_merges(
             notes: list[str] = []
             paths: list[Path] = []
             for source in proposal.sources:
-                resolved = resolve_source_path(source, wiki_path)
+                resolved = resolve_source_path(source, wiki_arg)
                 if resolved is None:
                     skipped_missing += 1
                     notes.append(f"source not found: {source}")

@@ -12,6 +12,7 @@ apply is reported as unrecoverable instead of held.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,6 +31,19 @@ STATEMENT = (
     "She is the program lead at Example Labs."
 )
 RAW_REF = "voltaire/20260707T000000Z-b071d7ff.md"
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
 
 
 @pytest.fixture
@@ -80,7 +94,7 @@ class TestAnswerAppliesAfterRawConsumed:
         answer = "This address belongs to Dana Example; create a person page for her."
         assert resolve_by_id(pending, qid, answer)["ok"]
         report = IngestAnswersReport()
-        assert ingest_answers(pending, raw, report=report) == 1
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
 
         # AC2: no longer held.
         assert report.held == 0
@@ -109,8 +123,8 @@ class TestAnswerAppliesAfterRawConsumed:
         qid = _raise_question(pending, raw)
         (raw / RAW_REF).unlink()
         resolve_by_id(pending, qid, "Belongs to Dana Example.")
-        ingest_answers(pending, raw)
-        assert ingest_answers(pending, raw) == 0
+        ingest_answers(pending, _raw_store(raw))
+        assert ingest_answers(pending, _raw_store(raw)) == 0
         assert len(_reingest_notes(raw)) == 1
 
     def test_crash_before_pending_rewrite_does_not_duplicate(
@@ -121,12 +135,12 @@ class TestAnswerAppliesAfterRawConsumed:
         (raw / RAW_REF).unlink()
         resolve_by_id(pending, qid, "Belongs to Dana Example.")
         before = pending.read_text()
-        ingest_answers(pending, raw)
+        ingest_answers(pending, _raw_store(raw))
         # Simulate a run that wrote the note but died before the pending
         # file was rewritten: restore the answered block.
         pending.write_text(before)
         (pending.parent / "_pending_questions_archive.md").unlink()
-        assert ingest_answers(pending, raw) == 1
+        assert ingest_answers(pending, _raw_store(raw)) == 1
         assert len(_reingest_notes(raw)) == 1
 
     @pytest.mark.parametrize(
@@ -145,7 +159,7 @@ class TestAnswerAppliesAfterRawConsumed:
         (raw / RAW_REF).unlink()
         resolve_by_id(pending, qid, answer)
         report = IngestAnswersReport()
-        assert ingest_answers(pending, raw, report=report) == 1
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.reingest_dismissed == 1
         assert report.held == 0
         assert _reingest_notes(raw) == []
@@ -163,7 +177,7 @@ class TestAnswerAppliesAfterRawConsumed:
         qid = _raise_question(pending, raw)
         resolve_by_id(pending, qid, ":thumbsup: belongs to Dana Example")
         report = IngestAnswersReport()
-        assert ingest_answers(pending, raw, report=report) == 1
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.reingested == 1
 
     def test_raw_note_still_present_also_reingests(
@@ -172,7 +186,7 @@ class TestAnswerAppliesAfterRawConsumed:
         pending, raw = roots
         qid = _raise_question(pending, raw)
         resolve_by_id(pending, qid, "Belongs to Dana Example.")
-        ingest_answers(pending, raw)
+        ingest_answers(pending, _raw_store(raw))
         assert len(_reingest_notes(raw)) == 1
         # The source raw note is never annotated by this class.
         assert (raw / RAW_REF).read_text() == STATEMENT + "\n"
@@ -206,7 +220,7 @@ class TestHeldAnswersReapply:
         pending, raw = roots
         pending.write_text("# Pending Questions\n\n" + _held_block(observation=True))
         report = IngestAnswersReport()
-        assert ingest_answers(pending, raw, report=report) == 1
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.reingested == 1
         assert report.held == 0
         (note,) = _reingest_notes(raw)
@@ -224,7 +238,7 @@ class TestHeldAnswersReapply:
         pending.write_text("# Pending Questions\n\n" + _held_block(observation=False))
         report = IngestAnswersReport()
         with caplog.at_level("WARNING", logger="athenaeum.answers"):
-            assert ingest_answers(pending, raw, report=report) == 1
+            assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.unrecoverable == 1
         assert report.held == 0
         assert _reingest_notes(raw) == []
@@ -243,7 +257,7 @@ class TestHeldAnswersReapply:
         note.write_text("---\nsource: api:mail\n---\n" + STATEMENT + "\n")
         pending.write_text("# Pending Questions\n\n" + _held_block(observation=False))
         report = IngestAnswersReport()
-        ingest_answers(pending, raw, report=report)
+        ingest_answers(pending, _raw_store(raw), report=report)
         assert report.reingested == 1
         (reingest,) = _reingest_notes(raw)
         text = reingest.read_text()
@@ -259,7 +273,7 @@ class TestHeldAnswersReapply:
         )
         pending.write_text("# Pending Questions\n\n" + block)
         report = IngestAnswersReport()
-        assert ingest_answers(pending, raw, report=report) == 1
+        assert ingest_answers(pending, _raw_store(raw), report=report) == 1
         assert report.waived == 1
         assert _reingest_notes(raw) == []
 

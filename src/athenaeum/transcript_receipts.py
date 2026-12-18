@@ -81,7 +81,9 @@ from athenaeum.config import (
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
     BackendKeyError,
+    Resolved,
     RunLock,
     StoreArg,
     dir_view,
@@ -392,6 +394,20 @@ class ReceiptEntry:
 _MISSING: Any = object()
 
 
+def ledger_wiki_arg(res: Resolved, wiki: Path) -> StoreArg:
+    """What a caller that resolved its wiki to *res* (directory *wiki*) hands a sibling
+    ledger function (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the sibling reads the same directory
+    from it and the call crosses no path seam. A surface's root is not the store's wiki
+    directory, and the store alone would drop that location, so the directory stays
+    what is passed.
+    """
+    if res.location in (None, DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki
+
+
 def ledger_dir(store: StoreArg | None = None, *, wiki_root: StoreArg | None = None) -> Path:
     res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
@@ -465,12 +481,13 @@ def list_ledger_names(
     return sorted(meta.key.name for meta in metas)
 
 
-def append_ledger_bytes(wiki_root: Path, name: str, data: bytes) -> None:
+def append_ledger_bytes(wiki_root: StoreArg, name: str, data: bytes) -> None:
     """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
-    dir_view(wiki_root).files.append(name, data)
+    res = merge_legacy(wiki_root, kind="wiki_root")
+    dir_view(res.store.directory("wiki", location=res.location)).files.append(name, data)
 
 
-def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+def _read_jsonl_tolerant(wiki_root: StoreArg, name: str) -> list[dict[str, Any]]:
     raw = read_ledger_bytes(wiki_root, name)
     if raw is None:
         return []
@@ -610,8 +627,10 @@ class ReceiptRun:
     from this one.
     """
 
-    def __init__(self, wiki_root: Path, *, config: dict[str, Any] | None = None) -> None:
-        self.wiki_root = Path(wiki_root)
+    def __init__(self, wiki_root: StoreArg, *, config: dict[str, Any] | None = None) -> None:
+        res = merge_legacy(wiki_root, kind="wiki_root")
+        self.wiki_root = res.store.directory("wiki", location=res.location)
+        wiki = ledger_wiki_arg(res, self.wiki_root)
         self._by_digest: dict[tuple[str, str], list[ReceiptEntry]] = {}
         self._keys: set[tuple[Any, ...]] = set()
         self._line_counts: dict[Path, int] = {}
@@ -622,8 +641,8 @@ class ReceiptRun:
             self.attestation_index = witness_attestation.AttestationIndex.load(
                 witness_attestation.resolve_default_witness_dir(), config=config
             )
-        for name in list_ledger_names(self.wiki_root, RECEIPTS_DIRNAME):
-            raw = read_ledger_bytes(self.wiki_root, name)
+        for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
+            raw = read_ledger_bytes(wiki, name)
             if raw is None:
                 continue
             self._line_counts[self.wiki_root / name] = len(_complete_lines(raw))
@@ -684,7 +703,7 @@ class ReceiptRun:
 
 
 def append_receipt(
-    wiki_root: Path,
+    wiki_root: StoreArg,
     entry: ReceiptEntry,
     *,
     lock: RunLock,
@@ -713,15 +732,17 @@ def append_receipt(
     """
     _require_lock(lock)
     month = entry.recorded_at[:7] if entry.recorded_at else now_iso()[:7]
-    path = partition_path(wiki_root, month)
+    res = merge_legacy(wiki_root, kind="wiki_root")
+    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
+    path = partition_path(wiki, month)
 
     if run is None:
-        run = ReceiptRun(wiki_root)
+        run = ReceiptRun(wiki)
     if run.has(entry):
         return path
 
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki_root, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
+    append_ledger_bytes(wiki, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
     # The physical (newline-terminated) line count of our own just-appended
     # range, tracked in the run index so no re-read of the partition is needed
     # (athenaeum#2048). Deliberately a PHYSICAL count, not parsed records: a
@@ -747,16 +768,16 @@ def iter_receipts(
 ) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
     res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
     out: list[ReceiptEntry] = []
-    for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME):
-        for record in _read_jsonl_tolerant(wiki_root, name):
+    for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
+        for record in _read_jsonl_tolerant(wiki, name):
             out.append(ReceiptEntry.from_dict(record))
     return out
 
 
 def lookup_receipt(
-    wiki_root: Path,
+    wiki_root: StoreArg,
     origin_scope: str,
     digest: str,
     *,
@@ -897,7 +918,7 @@ def attest_user_stated_records(
 
 
 def write_receipt_for_origin(
-    wiki_root: Path,
+    wiki_root: StoreArg,
     *,
     origin_scope: str,
     origin_session_id: str | None,
@@ -954,8 +975,11 @@ def write_receipt_for_origin(
         origin_scope, origin_session_id, projects_root=projects_root
     )
     digest = memory_digest(claim)
+    wiki: StoreArg | None = None
     if run is None:
-        run = ReceiptRun(wiki_root)
+        res = merge_legacy(wiki_root, kind="wiki_root")
+        wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
+        run = ReceiptRun(wiki)
 
     existing = run.lookup(origin_scope, digest, origin_session_id=origin_session_id)
     if not local.probe(transcript_path).is_file:
@@ -1036,7 +1060,9 @@ def write_receipt_for_origin(
         ),
         witness_paste=witness_outcome.witness_paste if witness_outcome is not None else None,
     )
-    append_receipt(wiki_root, entry, lock=lock, sealer=sealer, run=run)
+    append_receipt(
+        wiki if wiki is not None else wiki_root, entry, lock=lock, sealer=sealer, run=run
+    )
     return entry
 
 
@@ -1181,7 +1207,7 @@ def _persist_witnessed_source(
 
 
 def write_receipts_for_files(
-    wiki_root: Path,
+    wiki_root: StoreArg,
     files: Sequence[AutoMemoryFile],
     *,
     config: dict[str, Any] | None,
@@ -1236,7 +1262,9 @@ def write_receipts_for_files(
     # ONE receipt-ledger read AND (when the flag is on) ONE witness-ledger
     # read for the WHOLE run (athenaeum#2048 / athenaeum#2158) — never
     # rebuilt per file below.
-    run = ReceiptRun(wiki_root, config=config)
+    res = merge_legacy(wiki_root, kind="wiki_root")
+    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
+    run = ReceiptRun(wiki, config=config)
     for am in files:
         if not am.origin_session_id:
             no_origin += 1
@@ -1252,7 +1280,7 @@ def write_receipts_for_files(
             )
         ).is_file
         entry = write_receipt_for_origin(
-            wiki_root,
+            wiki,
             origin_scope=am.origin_scope,
             origin_session_id=am.origin_session_id,
             origin_turn=am.origin_turn,
@@ -1313,7 +1341,7 @@ def classify_for_correct_gate(
     claim: str,
     *,
     projects_root: Path | None = None,
-    wiki_root: Path | None = None,
+    wiki_root: StoreArg | None = None,
     receipts_enabled: bool = False,
 ) -> tuple[bool, str]:
     """The receipt-aware half of ``resolutions._transcript_authorizes_correct``.
@@ -1364,9 +1392,9 @@ def classify_for_correct_gate(
     receipt: ReceiptEntry | None = None
     digest = memory_digest(claim)
     if receipts_enabled and wiki_root is not None:
-        receipt = lookup_receipt(
-            wiki_root, origin_scope, digest, origin_session_id=origin_session_id
-        )
+        res = merge_legacy(wiki_root, kind="wiki_root")
+        wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
+        receipt = lookup_receipt(wiki, origin_scope, digest, origin_session_id=origin_session_id)
 
     effective_session = origin_session_id or (receipt.origin_session_id if receipt else None)
     effective_turn = (

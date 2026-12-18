@@ -18,6 +18,7 @@ import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,6 +32,13 @@ from athenaeum.decision_answers import (
 from athenaeum.storage.runlock import RunLock
 from tests.test_decision_answers import _write_merge, _write_question_block
 from tests.test_decisions_answer_coordinate_cli import _seed_coordinate_item
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
 
 
 @pytest.fixture
@@ -50,8 +58,7 @@ def _checked(kroot: Path) -> bool:
 
 def _answer(kroot: Path, qid: str, **kw):
     return write_and_apply_decision_answer(
-        kroot / "raw",
-        kroot / "wiki",
+        _store(kroot),
         decision_id=qid,
         decision_type="question",
         verdict="Series B.",
@@ -186,7 +193,7 @@ class TestApplierRaises:
         assert not _checked(kroot)
 
         monkeypatch.undo()
-        report = apply_decision_answers(kroot / "wiki", kroot / "raw")
+        report = apply_decision_answers(_store(kroot))
         assert report.applied == 1
         assert _checked(kroot)
 
@@ -201,14 +208,14 @@ class TestDeferredMatchesToday:
         assert not _checked(kroot)
         # Byte-identical to what the bare writer produces for the same input.
         other = write_decision_answer(
-            kroot / "raw", decision_id=qid, decision_type="question", verdict="Series B."
+            _store(kroot), decision_id=qid, decision_type="question", verdict="Series B."
         )
         strip = lambda p: [  # noqa: E731
             ln for ln in p.read_text(encoding="utf-8").splitlines() if "resolved_at" not in ln
         ]
         assert strip(result.path) == strip(other)
         # And the tick still applies it.
-        assert apply_decision_answers(kroot / "wiki", kroot / "raw").applied >= 1
+        assert apply_decision_answers(_store(kroot)).applied >= 1
 
     def test_cli_deferred(self, kroot: Path) -> None:
         qid = _question(kroot)
@@ -231,7 +238,7 @@ class TestOnlyTheJustWrittenFileApplies:
         qid = _question(kroot)
         # A concurrent session's unapplied answer, already in raw/answers/.
         other = write_decision_answer(
-            kroot / "raw", decision_id=qid, decision_type="question", verdict="theirs"
+            _store(kroot), decision_id=qid, decision_type="question", verdict="theirs"
         )
         mid = _write_merge(
             wiki / "_pending_merges.md",
@@ -240,7 +247,7 @@ class TestOnlyTheJustWrittenFileApplies:
             src_b=wiki / "feedback_d.md",
         )
         result = write_and_apply_decision_answer(
-            kroot / "raw", wiki, decision_id=mid, decision_type="merge", verdict="approve"
+            _store(kroot), decision_id=mid, decision_type="merge", verdict="approve"
         )
         assert result.status == "applied"
         assert (wiki / "scoped-topic.md").exists()
@@ -248,15 +255,15 @@ class TestOnlyTheJustWrittenFileApplies:
         assert not _checked(kroot)
         assert other.exists() and result.path != other
         # ... and still applies on the next tick.
-        assert apply_decision_answers(wiki, kroot / "raw").applied == 1
+        assert apply_decision_answers(_store(kroot)).applied == 1
         assert _checked(kroot)
 
     def test_per_file_entry_point_ignores_siblings(self, kroot: Path) -> None:
         qid = _question(kroot)
         mine = write_decision_answer(
-            kroot / "raw", decision_id=qid, decision_type="question", verdict="mine"
+            _store(kroot), decision_id=qid, decision_type="question", verdict="mine"
         )
-        outcome = da.apply_decision_answer_file(kroot / "wiki", mine)
+        outcome = da.apply_decision_answer_file(_store(kroot), mine)
         assert outcome.applied is True and outcome.decision_id == qid
 
     def test_per_file_entry_point_refuses_unusable_files(self, kroot: Path) -> None:
@@ -264,7 +271,7 @@ class TestOnlyTheJustWrittenFileApplies:
         answers.mkdir(parents=True)
         legacy = answers / "legacy.md"
         legacy.write_text("just prose\n", encoding="utf-8")
-        out = da.apply_decision_answer_file(kroot / "wiki", legacy)
+        out = da.apply_decision_answer_file(_store(kroot), legacy)
         assert out.applied is False and out.error_code == "no_decision_id"
         assert legacy.exists()
 
@@ -298,7 +305,7 @@ class TestRunLock:
     def test_lock_free_coordinate_applies_and_releases(self, kroot: Path) -> None:
         cid = self._coord(kroot)
         result = write_and_apply_decision_answer(
-            kroot / "raw", kroot / "wiki", decision_id=cid,
+            _store(kroot), decision_id=cid,
             decision_type="coordinate", verdict=_COORD_VERDICT,
         )  # fmt: skip
         assert result.status == "applied", result.message
@@ -312,7 +319,7 @@ class TestRunLock:
         try:
             started = time.monotonic()
             result = write_and_apply_decision_answer(
-                kroot / "raw", kroot / "wiki", wait=0.3, decision_id=cid,
+                _store(kroot), wait=0.3, decision_id=cid,
                 decision_type="coordinate", verdict=_COORD_VERDICT,
             )  # fmt: skip
             assert time.monotonic() - started >= 0.25  # it did wait
@@ -325,7 +332,7 @@ class TestRunLock:
         tick_lock = RunLock(kroot)
         tick_lock.acquire()
         try:
-            report = apply_decision_answers(kroot / "wiki", kroot / "raw", lock=tick_lock)
+            report = apply_decision_answers(_store(kroot), lock=tick_lock)
         finally:
             tick_lock.release()
         assert report.applied == 1
@@ -336,7 +343,7 @@ class TestRunLock:
         holder.acquire()
         threading.Timer(0.3, holder.release).start()
         result = write_and_apply_decision_answer(
-            kroot / "raw", kroot / "wiki", wait=10, decision_id=cid,
+            _store(kroot), wait=10, decision_id=cid,
             decision_type="coordinate", verdict=_COORD_VERDICT,
         )  # fmt: skip
         assert result.status == "applied", result.message

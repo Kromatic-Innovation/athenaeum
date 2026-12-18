@@ -23,6 +23,7 @@ import json
 import subprocess
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -148,6 +149,13 @@ def _run(tmp_path: Path):
 # resolves through the registry to a person uid; seeding follows the existing
 # source-handle seeding pattern.
 # ---------------------------------------------------------------------------
+
+
+def _open_store(root: Path, config: dict[str, Any] | None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
 
 
 class TestGoogleResourceNameHandle:
@@ -509,7 +517,7 @@ class TestUnresolvedTargetIsADefinedNoop:
             record,
             envelope,
             index=index,
-            knowledge_root=tmp_path,
+            knowledge_root=_open_store(tmp_path, self._config()),
             registry_entities={},
             config=self._config(),
         )

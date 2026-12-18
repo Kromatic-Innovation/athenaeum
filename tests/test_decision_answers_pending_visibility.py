@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.decision_answers import (
     _decision_is_open,
@@ -29,6 +30,25 @@ from athenaeum.decision_answers import (
     scan_unapplied_answers,
     write_decision_answer,
 )
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is *wiki*: ``<root>/wiki``."""
+    assert wiki.name == "wiki"
+    return _store(wiki.parent)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
 
 
 def _write_answer_file(raw_root: Path, *, name: str, **kwargs: object) -> Path:
@@ -100,14 +120,16 @@ class TestScanUnappliedAnswersByDecisionId:
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
             verdict=verdict,
         )
 
-        found = scan_unapplied_answers(raw_root, wiki_root, decision_id=decision_id)
+        found = scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+        )
         assert len(found) == 1
         assert found[0].decision_id == decision_id
         assert found[0].decision_type == "coordinate"
@@ -140,7 +162,9 @@ class TestScanUnappliedAnswersByDecisionId:
             verdict=verdict,
         )
 
-        found = scan_unapplied_answers(raw_root, wiki_root, decision_id=decision_id)
+        found = scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+        )
         assert len(found) == 2
 
     def test_applied_decision_no_longer_shows(self, tmp_path: Path) -> None:
@@ -151,7 +175,7 @@ class TestScanUnappliedAnswersByDecisionId:
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
@@ -162,19 +186,23 @@ class TestScanUnappliedAnswersByDecisionId:
         from athenaeum.storage.runlock import RunLock
 
         with RunLock(wiki_root) as lock:
-            report = apply_decision_answers(wiki_root, raw_root, lock=lock)
+            report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root), lock=lock)
         assert report.applied == 1
 
         # The file is still on disk (never deleted) but is now APPLIED, so
         # it must not be reported as unapplied any more.
-        found = scan_unapplied_answers(raw_root, wiki_root, decision_id=decision_id)
+        found = scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+        )
         assert found == []
 
     def test_no_matching_id_returns_empty(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
         raw_root = tmp_path / "raw"
         wiki_root.mkdir(parents=True, exist_ok=True)
-        found = scan_unapplied_answers(raw_root, wiki_root, decision_id="no-such-id")
+        found = scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id="no-such-id"
+        )
         assert found == []
 
 
@@ -187,7 +215,7 @@ class TestScanUnappliedAnswersByPage:
             {"answers": [{"pair": "page-a+page-b", "dimensions": {"subject": {"page-a": "x"}}}]}
         )
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
@@ -195,11 +223,15 @@ class TestScanUnappliedAnswersByPage:
         )
 
         for page_id in ("page-a", "page-b"):
-            found = scan_unapplied_answers(raw_root, wiki_root, page_id=page_id)
+            found = scan_unapplied_answers(
+                _raw_store(raw_root), _wiki_store(wiki_root), page_id=page_id
+            )
             assert len(found) == 1
             assert found[0].decision_id == decision_id
 
-        assert scan_unapplied_answers(raw_root, wiki_root, page_id="page-c") == []
+        assert scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), page_id="page-c"
+        ) == []
 
     def test_requires_exactly_one_of_decision_id_or_page_id(self, tmp_path: Path) -> None:
         import pytest
@@ -234,7 +266,7 @@ class TestMergeSourceOverlap:
 
         # Write an answer file for proposal A.
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=pm_a.id,
             decision_type="merge",
@@ -244,7 +276,7 @@ class TestMergeSourceOverlap:
         # Proposal B's own sources overlap A's (the shared page) — must
         # be reported when someone is about to answer B.
         overlapping = scan_overlapping_merge_proposals(
-            raw_root, wiki_root, decision_id=pm_b.id, sources=pm_b.sources
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
         )
         assert len(overlapping) == 1
         assert overlapping[0].decision_id == pm_a.id
@@ -252,7 +284,7 @@ class TestMergeSourceOverlap:
         # check_pending_conflicts (the write path's own call) surfaces the
         # same thing when answering B.
         conflicts = check_pending_conflicts(
-            raw_root, wiki_root, decision_id=pm_b.id, decision_type="merge"
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, decision_type="merge"
         )
         assert any(c.decision_id == pm_a.id for c in conflicts)
 
@@ -274,7 +306,7 @@ class TestMergeSourceOverlap:
         pm_a, pm_b = parse_pending_merges(merges_path)
 
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=pm_a.id,
             decision_type="merge",
@@ -282,7 +314,7 @@ class TestMergeSourceOverlap:
         )
 
         overlapping = scan_overlapping_merge_proposals(
-            raw_root, wiki_root, decision_id=pm_b.id, sources=pm_b.sources
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
         )
         assert overlapping == []
 
@@ -324,17 +356,17 @@ class TestDecisionIsOpenArchivalPolarity:
         decision_id = parse_pending_questions(pending_path)[0].id
 
         write_decision_answer(
-            raw_root,
+            _raw_store(raw_root),
             wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="question",
             verdict="Resolved: Acme is Series A.",
         )
         with RunLock(wiki_root) as lock:
-            report = apply_decision_answers(wiki_root, raw_root, lock=lock)
+            report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root), lock=lock)
         assert report.applied == 1
 
-        count = ingest_answers(pending_path, raw_root, client=None, config=None)
+        count = ingest_answers(pending_path, _raw_store(raw_root), client=None, config=None)
         assert count == 1
 
         # Sanity: really gone from the live queue, really present in the
@@ -366,11 +398,16 @@ class TestDecisionIsOpenArchivalPolarity:
         raw_root = tmp_path / "raw"
         decision_id = self._seed_and_fully_archive_question(wiki_root, raw_root)
 
-        found = scan_unapplied_answers(raw_root, wiki_root, decision_id=decision_id)
+        found = scan_unapplied_answers(
+            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+        )
         assert found == []
 
         conflicts = check_pending_conflicts(
-            raw_root, wiki_root, decision_id=decision_id, decision_type="question"
+            _raw_store(raw_root),
+            _wiki_store(wiki_root),
+            decision_id=decision_id,
+            decision_type="question",
         )
         assert conflicts == []
 

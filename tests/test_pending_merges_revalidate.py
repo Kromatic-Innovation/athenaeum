@@ -39,8 +39,15 @@ from athenaeum.pending_merges import (
     render_block,
     revalidate_pending_merges,
 )
+from athenaeum.storage import StorageFacade, facade_for
 
 _FIXED_NOW = datetime(2026, 7, 28, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _over_cap_block() -> str:
@@ -105,7 +112,9 @@ def test_dry_run_reports_over_cap_but_writes_nothing(tmp_path: Path) -> None:
     )
     before = merges_path.read_text(encoding="utf-8")
 
-    result = revalidate_pending_merges(merges_path, apply=False, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=False, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.applied is False
     assert len(result.retired) == 1
@@ -128,7 +137,9 @@ def test_apply_archives_over_cap_and_keeps_legal_and_resolved(
         _resolved_block(),
     )
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.applied is True
     assert [r.merge_target_name for r in result.retired] == ["merge-workflow-pattern"]
@@ -151,14 +162,16 @@ def test_apply_archives_over_cap_and_keeps_legal_and_resolved(
 
 def test_apply_is_idempotent(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
-    merges_path = _write_sidecar(
-        wiki, _over_cap_block(), _legal_block(wiki)
+    merges_path = _write_sidecar(wiki, _over_cap_block(), _legal_block(wiki))
+    first = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
     )
-    first = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
     assert first.applied is True and len(first.retired) == 1
 
     after_first = merges_path.read_text(encoding="utf-8")
-    second = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    second = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
     # Nothing left to retire; the second run writes nothing new.
     assert second.retired == []
     assert second.applied is False
@@ -181,7 +194,11 @@ def test_confidence_floor_retires_low_confidence_block(tmp_path: Path) -> None:
 
     config = {"librarian": {"min_merge_confidence": 0.5}}
     result = revalidate_pending_merges(
-        merges_path, config=config, apply=False, now=_FIXED_NOW
+        merges_path,
+        config=config,
+        apply=False,
+        now=_FIXED_NOW,
+        store=_wiki_store(merges_path.parent),
     )
     assert [r.merge_target_name for r in result.retired] == ["shaky-pair"]
     assert "low confidence" in result.retired[0].reason
@@ -189,7 +206,10 @@ def test_confidence_floor_retires_low_confidence_block(tmp_path: Path) -> None:
 
 def test_missing_sidecar_is_a_clean_noop(tmp_path: Path) -> None:
     result = revalidate_pending_merges(
-        tmp_path / "wiki" / "_pending_merges.md", apply=True, now=_FIXED_NOW
+        tmp_path / "wiki" / "_pending_merges.md",
+        apply=True,
+        now=_FIXED_NOW,
+        store=_wiki_store((tmp_path / "wiki" / "_pending_merges.md").parent),
     )
     assert result.retired == []
     assert result.kept == 0
@@ -235,7 +255,9 @@ def test_missing_source_page_is_stale_with_distinct_reason(tmp_path: Path) -> No
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=False, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=False, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert [r.merge_target_name for r in result.retired] == ["orphaned-pair"]
     assert result.retired[0].reason == "source page missing: 1 of 2"
@@ -275,7 +297,9 @@ def test_tombstoned_source_folded_elsewhere_is_stale_with_folded_reason(
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert [r.merge_target_name for r in result.retired] == ["stale-tombstoned-pair"]
     assert result.retired[0].reason == "source folded into somewhere-else: 1 of 2"
@@ -309,7 +333,9 @@ def test_mixed_missing_and_folded_sources_report_both_counts(tmp_path: Path) -> 
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=False, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=False, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert [r.merge_target_name for r in result.retired] == ["three-way-pair"]
     reason = result.retired[0].reason
@@ -348,7 +374,9 @@ def test_all_sources_folded_into_own_target_is_satisfied(tmp_path: Path) -> None
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.retired == []
     assert len(result.satisfied) == 1
@@ -390,7 +418,9 @@ def test_all_sources_folded_into_a_different_target_stays_stale(
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.satisfied == []
     assert [r.merge_target_name for r in result.retired] == ["acme-corp"]
@@ -425,7 +455,9 @@ def test_partial_fold_into_own_target_stays_stale(tmp_path: Path) -> None:
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=False, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=False, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.satisfied == []
     assert [r.merge_target_name for r in result.retired] == ["acme-corp"]
@@ -436,7 +468,9 @@ def test_both_sources_present_is_untouched(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     merges_path = _write_sidecar(wiki, _legal_block(wiki))
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.retired == []
     remaining = parse_pending_merges(merges_path)
@@ -490,7 +524,9 @@ def test_low_cohesion_proposal_suppression_set_unchanged_by_dead_arm_removal(
     )
     merges_path = _write_sidecar(wiki, low_cohesion, _legal_block(wiki))
 
-    result = revalidate_pending_merges(merges_path, apply=False, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=False, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     # Suppression set is empty: the sweep has no cohesion data to act on,
     # so the low-cohesion proposal is kept -- unchanged by the arm removal.
@@ -553,7 +589,9 @@ def test_legacy_bare_slug_fold_into_uid_prefixed_own_target_is_satisfied(
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.retired == []
     assert len(result.satisfied) == 1
@@ -592,10 +630,72 @@ def test_lookalike_longer_slug_is_not_falsely_satisfied(tmp_path: Path) -> None:
     )
     merges_path = _write_sidecar(wiki, block)
 
-    result = revalidate_pending_merges(merges_path, apply=True, now=_FIXED_NOW)
+    result = revalidate_pending_merges(
+        merges_path, apply=True, now=_FIXED_NOW, store=_wiki_store(merges_path.parent)
+    )
 
     assert result.satisfied == []
     assert [r.merge_target_name for r in result.retired] == ["sublime-default-rule"]
     archive_text = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
     assert "**Retired**:" in archive_text
     assert "**Archived**:" not in archive_text
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: a store handed to ``revalidate_pending_merges`` is used only when
+# ``merges_path.parent`` is that store's own wiki; any other store falls back to
+# reading the pages by path, so it can never redirect which wiki is read.
+# ---------------------------------------------------------------------------
+
+
+def test_a_store_of_another_wiki_does_not_redirect_the_page_reads(tmp_path: Path) -> None:
+    # The own-target lookup of a fully folded proposal reads the wiki: through the
+    # other store the canonical is not found and the block would be reported stale.
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "acme-corp.md").write_text(
+        "---\nname: Acme Corp\ntype: concept\n---\nmerged body\n", encoding="utf-8"
+    )
+    src_a = wiki / "acme-a.md"
+    src_b = wiki / "acme-b.md"
+    _write_tombstone(src_a, name="Acme A", folded_into="acme-corp")
+    _write_tombstone(src_b, name="Acme B", folded_into="acme-corp")
+    merges_path = _write_sidecar(
+        wiki,
+        render_block(
+            merge_target_name="acme-corp",
+            sources=[str(src_a), str(src_b)],
+            rationale="queued before an unrelated fold landed",
+            draft_merged_body="draft",
+            confidence=0.95,
+            created_at="2026-07-01",
+        ),
+    )
+    other_wiki = tmp_path.parent / f"{tmp_path.name}-other" / "wiki"
+    other_wiki.mkdir(parents=True)
+
+    by_path = revalidate_pending_merges(merges_path, now=_FIXED_NOW)
+    with_other_store = revalidate_pending_merges(
+        merges_path, now=_FIXED_NOW, store=_wiki_store(other_wiki)
+    )
+
+    assert [p.folded_into for p in by_path.satisfied] == ["acme-corp"]
+    assert with_other_store.satisfied == by_path.satisfied
+    assert with_other_store.retired == by_path.retired == []
+
+
+def test_store_if_its_wiki_keeps_only_the_store_that_owns_the_wiki(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import _store_if_its_wiki
+
+    wiki = tmp_path / "kr" / "wiki"
+    wiki.mkdir(parents=True)
+    other_wiki = tmp_path / "other" / "wiki"
+    other_wiki.mkdir(parents=True)
+    own = _wiki_store(wiki)
+    other = _wiki_store(other_wiki)
+
+    assert _store_if_its_wiki(own, wiki) is own
+    assert _store_if_its_wiki(other, wiki) == wiki
+    assert _store_if_its_wiki(wiki, wiki) == wiki
+    elsewhere = tmp_path / "elsewhere" / "wiki"
+    assert _store_if_its_wiki(own, elsewhere) == elsewhere

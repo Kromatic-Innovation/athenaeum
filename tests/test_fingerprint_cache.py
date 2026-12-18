@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from athenaeum.answers import ingest_answers
 from athenaeum.fingerprint import (
@@ -25,6 +26,14 @@ from athenaeum.fingerprint import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -306,7 +315,7 @@ class TestResolvedByRecorded:
         text += "\ncorrect_a Boston is right.\n"
         pending.write_text(text, encoding="utf-8")
 
-        ingest_answers(pending, root / "raw")
+        ingest_answers(pending, _store(root))
 
         recs = _resolved_records(root)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")

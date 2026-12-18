@@ -54,6 +54,13 @@ ROUTE_EMPTY = [{"page_type": "person", "fields": ["emails"], "to": []}]
 ROUTE_NOTHING_FOR_PERSON = [{"page_type": "organization", "fields": ["x"], "to": ["vault"]}]
 
 
+def _open_store(root: Path, config: dict[str, Any]) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 def _seed(tmp_path: Path, *uids: str) -> Path:
     wiki = tmp_path / "wiki"
     wiki.mkdir(parents=True, exist_ok=True)
@@ -93,7 +100,7 @@ def _outcome(
         raw,
         envelope,
         index=load_entity_index(tmp_path / "wiki", reader=content_reader),
-        knowledge_root=tmp_path,
+        knowledge_root=_open_store(tmp_path, config),
         registry_entities=load_registry(tmp_path),
         config=config,
         dry_run=True,
@@ -115,7 +122,7 @@ def _store(
 ) -> dict[str, str]:
     return corrections.store_withheld_corrections(
         outcome,
-        knowledge_root=tmp_path,
+        knowledge_root=_open_store(tmp_path, config),
         config=config,
         index=load_entity_index(tmp_path / "wiki", reader=content_reader),
         registry_entities=load_registry(tmp_path),
