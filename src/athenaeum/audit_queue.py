@@ -191,14 +191,18 @@ def compute_stale_pages(
     Read-only: never writes to a page, never mutates the usage ledgers it
     reads via :func:`athenaeum.usage_report.compute_usage_report`.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
-    # athenaeum#3919: the usage ledgers are read through the store this scan was given;
-    # a path stays a path.
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the usage ledgers are read through the store this scan was given,
+    # when the scanned wiki is that store's default wiki, so pages and usage come from
+    # the same wiki. A path stays a path.
     given = store if store is not None else wiki_root
-    usage_store = given if isinstance(given, storage.StorageFacade) else wiki_dir
+    usage_store = (
+        res.store
+        if isinstance(given, storage.StorageFacade)
+        and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else wiki_dir
+    )
     from athenaeum.usage_report import compute_usage_report
 
     now = now if now is not None else datetime.now(timezone.utc)

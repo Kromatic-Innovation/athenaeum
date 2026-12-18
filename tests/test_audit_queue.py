@@ -100,6 +100,29 @@ class TestUsageReportStoreForwarding:
         )
         assert seen == [wiki]
 
+    def test_a_wiki_path_under_an_open_store_stays_a_path(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pages and usage come from the same wiki: a ``wiki_root=`` path keeps the folder
+        even while a store is open over its root (the default-location rule)."""
+        _wiki_store(wiki)
+        seen = self._record(monkeypatch)
+        compute_stale_pages(
+            wiki_root=wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+        )
+        assert seen == [wiki]
+
+    def test_a_store_and_a_wiki_root_together_are_refused(self, wiki: Path) -> None:
+        """The scan never sees a store and a different ``wiki_root=`` at once."""
+        with pytest.raises(TypeError):
+            compute_stale_pages(
+                _wiki_store(wiki),
+                wiki_root=wiki,
+                stale_after_days=30,
+                now=_NOW,
+                cache_dir=wiki.parent / "cache",
+            )
+
     def test_the_nightly_drain_forwards_its_store(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
