@@ -33,7 +33,14 @@ from athenaeum.recompare import (
     recompare_pending_merges,
     resolve_source_path,
 )
+from athenaeum.storage import StorageFacade, facade_for
 from athenaeum.storage.runlock import RunLock
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _fake_client(payload_json: str) -> MagicMock:
@@ -92,8 +99,10 @@ def _block(name: str, sources: list[Path], *, confidence: float = 0.80) -> str:
 
 
 @pytest.fixture
-def wiki_root(tmp_path: Path) -> Path:
-    root = tmp_path / "wiki"
+def wiki_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    # Its own knowledge root, apart from ``tmp_path``: the tests keep their machine-local
+    # caches under ``tmp_path``, and an open store refuses a cache inside its root.
+    root = tmp_path_factory.mktemp("kr") / "wiki"
     root.mkdir()
     return root
 
@@ -108,7 +117,7 @@ class TestPiiHazardGuard:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
         client = _fake_client(_content_payload("equivalent"))
 
-        result = recompare_pending_merges(wiki_root, client=client)
+        result = recompare_pending_merges(_wiki_store(wiki_root), client=client)
 
         assert result.pii_hazard_ids == [result.proposals[0].proposal_id]
         assert result.proposals[0].route == ROUTE_HUMAN
@@ -213,7 +222,7 @@ class TestPiiHazardGuard:
         )
         client = _fake_client(_content_payload("equivalent"))
 
-        result = recompare_pending_merges(wiki_root, client=client)
+        result = recompare_pending_merges(_wiki_store(wiki_root), client=client)
 
         assert result.pii_hazard_ids == []
         assert result.proposals[0].route == ROUTE_LEDGER
@@ -233,7 +242,7 @@ class TestPiiHazardGuard:
         )
         client = _fake_client(_content_payload("equivalent"))
 
-        result = recompare_pending_merges(wiki_root, client=client)
+        result = recompare_pending_merges(_wiki_store(wiki_root), client=client)
 
         assert result.pii_hazard_ids == []
         assert result.proposals[0].route == ROUTE_LEDGER
@@ -263,7 +272,7 @@ class TestPiiHazardGuard:
             )
 
         client = _fake_client(_content_payload("equivalent"))
-        result = recompare_pending_merges(wiki_root, client=client)
+        result = recompare_pending_merges(_wiki_store(wiki_root), client=client)
 
         assert result.pii_hazard_ids == []
         assert result.proposals[0].route == ROUTE_LEDGER
@@ -289,7 +298,7 @@ class TestPiiHazardGuard:
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("clean", [a, b])])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
         assert all(not can_auto_apply(p) for p in result.proposals)
 
@@ -303,7 +312,9 @@ class TestNeverMutatesTheQueue:
         b = _write_page(wiki_root, "b")
         path = _write_queue(wiki_root, [_block("clean", [a, b])])
         before = path.read_bytes()
-        recompare_pending_merges(wiki_root, client=_fake_client(_content_payload("equivalent")))
+        recompare_pending_merges(
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
+        )
         assert path.read_bytes() == before
 
     def test_apply_leaves_the_sidecar_byte_identical(self, wiki_root: Path) -> None:
@@ -314,7 +325,7 @@ class TestNeverMutatesTheQueue:
         lock = RunLock(wiki_root)
         with lock:
             recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
@@ -325,13 +336,15 @@ class TestNeverMutatesTheQueue:
         a = _write_page(wiki_root, "a")
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("clean", [a, b])])
-        recompare_pending_merges(wiki_root, client=_fake_client(_content_payload("equivalent")))
+        recompare_pending_merges(
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
+        )
         assert not (wiki_root / "_verdicts").exists()
 
     def test_apply_without_a_lock_raises_rather_than_half_running(self, wiki_root: Path) -> None:
         _write_queue(wiki_root, [])
         with pytest.raises(ValueError, match="RunLock"):
-            recompare_pending_merges(wiki_root, client=None, apply=True)
+            recompare_pending_merges(_wiki_store(wiki_root), client=None, apply=True)
 
 
 class TestApplyWritesTheLedger:
@@ -342,7 +355,7 @@ class TestApplyWritesTheLedger:
         lock = RunLock(wiki_root)
         with lock:
             result = recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
@@ -359,13 +372,13 @@ class TestApplyWritesTheLedger:
         lock = RunLock(wiki_root)
         with lock:
             recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
             )
             second = recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
@@ -399,7 +412,7 @@ class TestApplyHeartbeatsTheLock:
 
             monkeypatch.setattr(lock, "heartbeat", counting_heartbeat)
             recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
@@ -413,7 +426,7 @@ class TestApplyHeartbeatsTheLock:
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("clean", [a, b])])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
         assert result.applied is False
 
@@ -479,7 +492,7 @@ class TestSourceResolution:
     def test_a_missing_source_is_counted_not_guessed(self, wiki_root: Path) -> None:
         a = _write_page(wiki_root, "a")
         _write_queue(wiki_root, [_block("half", [a, wiki_root / "gone.md"])])
-        result = recompare_pending_merges(wiki_root, client=None)
+        result = recompare_pending_merges(_wiki_store(wiki_root), client=None)
         assert result.skipped_missing_source == 1
         assert any("source not found" in n for n in result.proposals[0].notes)
         assert result.proposals[0].aggregate is None
@@ -490,7 +503,7 @@ class TestNoSilentTruncation:
         pages = [_write_page(wiki_root, f"p{i}") for i in range(12)]
         _write_queue(wiki_root, [_block("big", pages)])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("compatible"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("compatible"))
         )
         total_pairs = 12 * 11 // 2
         assert total_pairs > MAX_PAIRS_PER_PROPOSAL
@@ -506,7 +519,7 @@ class TestConfidenceIsReportedNeverUsed:
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("clean", [a, b], confidence=0.23)])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
         assert result.proposals[0].stored_confidence == pytest.approx(0.23)
 
@@ -532,7 +545,7 @@ class TestLimitAndRouting:
         c = _write_page(wiki_root, "c")
         _write_queue(wiki_root, [_block("one", [a, b]), _block("two", [b, c])])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("compatible")), limit=1
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("compatible")), limit=1
         )
         assert result.total == 1
 
@@ -541,7 +554,7 @@ class TestLimitAndRouting:
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("clean", [a, b])])
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("compatible"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("compatible"))
         )
         assert result.proposals[0].route == ROUTE_LEDGER
 
@@ -571,7 +584,7 @@ class TestRecompareModeNoneGolden:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert len(result.pii_hazard_ids) == 1
@@ -595,7 +608,9 @@ class TestRecompareModeNoneGolden:
         b = _write_page(wiki_root, "b")
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
-        recompare_pending_merges(wiki_root, client=_fake_client(_content_payload("equivalent")))
+        recompare_pending_merges(
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
+        )
 
         assert not cache_dir.exists()
 
@@ -618,7 +633,7 @@ class TestRecompareShadowMode:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert len(result.pii_hazard_ids) == 1
@@ -671,7 +686,7 @@ class TestAthenaeum2080Reopen:
                 lock=lock,
             )
             result = recompare_pending_merges(
-                wiki_root,
+                _wiki_store(wiki_root),
                 client=_fake_client(_content_payload("equivalent")),
                 apply=True,
                 lock=lock,
@@ -755,7 +770,7 @@ class TestRecomparePrefilterMode:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert result.pii_hazard_ids == []
@@ -773,7 +788,7 @@ class TestRecomparePrefilterMode:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert len(result.pii_hazard_ids) == 1
@@ -790,7 +805,7 @@ class TestRecomparePrefilterMode:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         result = recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert len(result.pii_hazard_ids) == 1
@@ -820,7 +835,7 @@ class TestRecomparePrefilterMode:
         _write_queue(wiki_root, [_block("one", [a, b]), _block("two", [c, d])])
 
         recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         assert launches == [1]
@@ -834,7 +849,7 @@ class TestRecomparePrefilterMode:
         _write_queue(wiki_root, [_block("hazard", [a, b])])
 
         recompare_pending_merges(
-            wiki_root, client=_fake_client(_content_payload("equivalent"))
+            _wiki_store(wiki_root), client=_fake_client(_content_payload("equivalent"))
         )
 
         rows = [

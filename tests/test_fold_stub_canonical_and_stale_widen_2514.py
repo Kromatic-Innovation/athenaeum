@@ -29,6 +29,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.provenance import read_merge_provenance
+from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
 
 #: The exact shape the live stubs carry: a "## From wiki/..." heading and no
@@ -36,6 +37,12 @@ from tests.conftest import init_git_repo
 HEADING_ONLY_STUB = "## From wiki/old-0.md\n\nWhatever the earlier pass wrote.\n"
 #: The sixth live stub's shape: a frontmatter block containing an empty map.
 EMPTY_FRONTMATTER_STUB = "---\n{}\n---\n## From wiki/old-0.md\n\nBody.\n"
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _page(path: Path, *, name: str, extra: dict[str, str], body: str = "x\n") -> None:
@@ -73,7 +80,7 @@ def _setup(
         rationale="athenaeum#1577 qualified-name scan: same qualified name",
         draft_merged_body="NEW BODY\n",
         confidence=0.9,
-        write_kind="fold-into-existing",
+        write_kind="fold-into-existing", store=_wiki_store(merges_path.parent),
     )
     return target, merges_path, parse_pending_merges(merges_path)[0].id
 
@@ -101,7 +108,7 @@ class TestStubCanonicalBackfill:
         meta_before, _ = parse_frontmatter(target.read_text(encoding="utf-8"))
         assert not meta_before
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert result["ok"] is True, result
         # The FIRST source carrying the coordinate wins, and the differing
@@ -190,7 +197,7 @@ class TestStubCanonicalBackfill:
             canonical_extra={"claimed_scope": "work/orca"},
             source_extras=[{"memory_class": "guideline"}, {"memory_class": "fact"}],
         )
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         assert result["error_code"] == "fold_widen_impossible"
         assert result["dimension"] == "memory-class"
 
@@ -207,7 +214,7 @@ class TestStubCanonicalBackfill:
             source_extras=[{"memory_class": "guideline"}, {"memory_class": "fact"}],
         )
         result = resolve_merge(
-            merges_path, pm_id, "approve", wiki_root=wiki, auto_applied=True
+            merges_path, pm_id, "approve", store=_wiki_store(wiki), auto_applied=True
         )
         assert result["ok"] is False
         assert result["error_code"] == "fold_narrows_coordinate"
@@ -250,7 +257,7 @@ class TestStaleWidenQuestionWithdrawal:
             source=str(wiki / "canonical.md"),
         )
 
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         # The fold itself is still refused -- on a DIFFERENT dimension.
         assert result["ok"] is False
@@ -331,7 +338,7 @@ class TestStaleWidenQuestionWithdrawal:
             source=str(wiki / "canonical.md"),
         )
 
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         others = [
             q
@@ -357,9 +364,9 @@ class TestStaleWidenQuestionWithdrawal:
             entity="canonical",
             source=str(wiki / "canonical.md"),
         )
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
         after_first = pending.read_text(encoding="utf-8")
 
-        resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
         assert pending.read_text(encoding="utf-8") == after_first

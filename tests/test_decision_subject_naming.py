@@ -16,6 +16,7 @@ from athenaeum.decisions import (
     retraction_to_decision,
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+from athenaeum.storage import StorageFacade, facade_for
 
 CFG = {
     "librarian": {
@@ -24,6 +25,12 @@ CFG = {
         "audit_sample_rate_attribution": 1.0,
     }
 }
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _page(wiki: Path, filename: str, name: str) -> Path:
@@ -75,7 +82,7 @@ def test_legacy_audit_record_recovers_pages_from_the_pending_merge(tmp_path: Pat
         sources=[str(a), str(b)],
         rationale="r",
         draft_merged_body="body",
-        confidence=0.9,
+        confidence=0.9, store=_wiki_store((wiki / "_pending_merges.md").parent),
     )
     merge_id = parse_pending_merges(wiki / "_pending_merges.md")[0].id
     # Pre-2520 record: proposal_id only.
@@ -137,7 +144,7 @@ def test_fold_widen_question_names_canonical_and_folded_pages(tmp_path: Path) ->
         sources=[str(canon), str(src)],
         rationale="r",
         draft_merged_body="body",
-        confidence=0.9,
+        confidence=0.9, store=_wiki_store((wiki / "_pending_merges.md").parent),
     )
     merge_id = parse_pending_merges(wiki / "_pending_merges.md")[0].id
     pq = _pq(
