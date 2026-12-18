@@ -53,7 +53,7 @@ from athenaeum.models import (
     WikiEntity,
 )
 from athenaeum.storage import facade_for, load_entity_index, loading
-from athenaeum.tiers import resolve_address_named_classifications
+from athenaeum.tiers import resolve_address_named_classifications, tier4_escalate
 from tests.conftest import FakeLLMClient
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
@@ -818,6 +818,113 @@ class TestBatchTransportParity:
             "alex.md",
         ]
         assert not raw.path.exists()
+
+
+class TestBatchEscalationStore3919:
+    """athenaeum#3919: both batch escalation flushes hand ``tier4_escalate`` the run's
+    store when the wiki is that store's default one, and no store for a bare wiki path."""
+
+    @staticmethod
+    def _record(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+        seen: list[dict[str, Any]] = []
+
+        def recording(*args: Any, **kwargs: Any) -> int:
+            seen.append(dict(kwargs))
+            return tier4_escalate(*args, **kwargs)
+
+        monkeypatch.setattr("athenaeum.batch.tier4_escalate", recording)
+        return seen
+
+    @staticmethod
+    def _run(raw: RawFile, wiki: Path, store: Any, client: Any, content_reader) -> Any:
+        return process_batch_run(
+            [raw],
+            load_entity_index(wiki, reader=content_reader),
+            store,
+            client,
+            VALID_TYPES,
+            [],
+            VALID_ACCESS,
+            usage=TokenUsage(),
+            config=EXCLUDED_CONFIG,
+            max_api_calls=100,
+            provider="api",
+            sleep=lambda _s: None,
+            write_client=client,
+        )
+
+    def test_the_st_done_flush_gets_the_store(
+        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = self._record(monkeypatch)
+        knowledge = tmp_path / "knowledge"
+        wiki = knowledge / "wiki"
+        wiki.mkdir(parents=True)
+        raw = _raw(
+            knowledge / "raw" / "producer",
+            "A note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
+        )
+        store = _store(knowledge)
+        client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
+
+        result = self._run(raw, wiki, store, client, content_reader)
+
+        assert result.escalated == 1
+        assert len(client.messages.batches.submitted) == 1  # the st.done branch
+        assert [kw.get("store") for kw in seen] == [store]
+        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
+
+    def test_the_main_finalize_flush_gets_the_store(
+        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = self._record(monkeypatch)
+        knowledge = tmp_path / "knowledge"
+        wiki = knowledge / "wiki"
+        _write_page(wiki, "alex", name="Alex Widget")
+        store = _store(knowledge)
+        _write_record(
+            pii.contacts_surface_root(store, EXCLUDED_CONFIG),
+            "alex-contact.md",
+            uid="alex",
+            fields="emails:\n  - alex@example.org\n",
+        )
+        raw = _raw(
+            knowledge / "raw" / "producer",
+            "Saw alex@example.org at the widget calibration meeting. Also a "
+            "note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
+        )
+        client = _fake_client(
+            _classify_or_merge_responder(["alex@example.org", "ghost@example.com"])
+        )
+
+        result = self._run(raw, wiki, store, client, content_reader)
+
+        assert (result.updated, result.escalated) == (1, 1)
+        assert len(client.messages.batches.submitted) == 2  # the main finalize branch
+        assert [kw.get("store") for kw in seen] == [store]
+        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
+
+    def test_a_bare_wiki_path_passes_no_store(
+        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = self._record(monkeypatch)
+        knowledge = tmp_path / "knowledge"
+        wiki = knowledge / "wiki"
+        wiki.mkdir(parents=True)
+        raw = _raw(
+            knowledge / "raw" / "producer",
+            "A note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
+        )
+        client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
+
+        result = self._run(raw, wiki, wiki, client, content_reader)
+
+        assert result.escalated == 1
+        assert len(seen) == 1 and "store" not in seen[0]
+        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
 
 
 # ---------------------------------------------------------------------------
