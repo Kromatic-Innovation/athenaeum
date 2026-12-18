@@ -51,6 +51,13 @@ def _config(routes: bool = True) -> dict[str, Any]:
     return cfg
 
 
+def _open_store(root: Path, config: dict[str, Any]) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 def _seed(tmp_path: Path, *, routed: bool = True) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(parents=True)
@@ -303,7 +310,7 @@ def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) ->
     assert (
         corrections.resolve_pending_value(
             corrections.parse_escalated_correction(edited),
-            tmp_path,
+            _open_store(tmp_path, cfg),
             cfg,  # type: ignore[arg-type]
         )
         == "pending value could not be read: no entry for the block's reference"
@@ -325,7 +332,7 @@ def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) ->
     )
     parsed = corrections.parse_escalated_correction(edited)
     assert not isinstance(parsed, str)
-    assert corrections.resolve_pending_value(parsed, tmp_path, cfg) == (
+    assert corrections.resolve_pending_value(parsed, _open_store(tmp_path, cfg), cfg) == (
         "pending value does not belong to this block"
     )
 

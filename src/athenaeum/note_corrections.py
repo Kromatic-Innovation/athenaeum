@@ -531,6 +531,20 @@ def _parse_sections(body: str) -> dict[str, SectionSpan]:
 
 
 
+def _wiki_arg(res: storage.Resolved, wiki: Path) -> storage.StoreArg:
+    """What a caller that resolved its wiki to *res* hands the ledger functions
+    (athenaeum#3919).
+
+    The store, when *res* names its default wiki: the ledger is read from the same
+    directory and the call crosses no path seam. A surface's root is not the store's
+    wiki directory, and the store alone would drop that location, so the directory
+    stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return wiki
+
+
 def previously_applied(
     store: storage.StoreArg | None, batch_id: str, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> bool:
@@ -545,7 +559,7 @@ def previously_applied(
     """
     try:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        data = dir_view(storage.legacy_path(res, "wiki_root")).files.read(
+        data = dir_view(res.store.directory("wiki", location=res.location)).files.read(
             NOTE_CORRECTIONS_LEDGER_FILENAME
         )
     except (OSError, local.LocalRefusal, BackendKeyError, ConflictError, TypeError):
@@ -640,7 +654,7 @@ def append_note_corrections_ledger(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     record = build_ledger_record(outcome)
     line = json.dumps(record, sort_keys=True) + "\n"
-    dir_view(storage.legacy_path(res, "wiki_root")).files.append(
+    dir_view(res.store.directory("wiki", location=res.location)).files.append(
         NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8")
     )
 
@@ -842,7 +856,7 @@ def dry_run_report(
     from athenaeum.config import resolve_page_flag_bytes, resolve_page_size_threshold_chars
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = res.store.directory("wiki", location=res.location)
     idx = (
         index
         if index is not None
@@ -858,7 +872,7 @@ def dry_run_report(
     text_before = _read_text(source_path)
     bytes_before = len(text_before.encode("utf-8"))
 
-    if previously_applied(wiki, envelope.batch_id):
+    if previously_applied(_wiki_arg(res, wiki), envelope.batch_id):
         return DryRunReport(
             batch_id=envelope.batch_id,
             records_total=len(envelope.records),
@@ -948,7 +962,7 @@ def apply_batch(
     is raised if the pages never settle.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = res.store.directory("wiki", location=res.location)
     idx = (
         index
         if index is not None
@@ -956,7 +970,7 @@ def apply_batch(
     )
     stamp = today if today is not None else date.today().isoformat()
 
-    if previously_applied(wiki, envelope.batch_id):
+    if previously_applied(_wiki_arg(res, wiki), envelope.batch_id):
         source_path = idx.get_by_uid(envelope.source_uid)
         body_chars = 0
         if source_path is not None:
@@ -983,7 +997,7 @@ def apply_batch(
     for _ in range(_REPLAN_ATTEMPTS):
         outcome = _plan_and_commit(res.store, envelope, idx, source_path, stamp, landed)
         if outcome is not None:
-            append_note_corrections_ledger(wiki, outcome)
+            append_note_corrections_ledger(_wiki_arg(res, wiki), outcome)
             return outcome
     raise ConflictError(
         f"the pages of note-correction batch {envelope.batch_id} kept changing; "

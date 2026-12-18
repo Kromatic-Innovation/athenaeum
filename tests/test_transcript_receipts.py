@@ -55,6 +55,15 @@ from tests import witness_helpers as wh
 # ---------------------------------------------------------------------------
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
+
+
 def _write_member(
     scope_dir: Path,
     filename: str,
@@ -132,7 +141,7 @@ class TestReceiptSchema:
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                tmp_path / "wiki",
+                _wiki_store(tmp_path / "knowledge" / "wiki"),
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -160,7 +169,7 @@ class TestLockEnforcement:
             origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10-09"
         )
         with pytest.raises(LockNotHeld):
-            append_receipt(tmp_path / "wiki", entry, lock=lock)
+            append_receipt(_wiki_store(tmp_path / "knowledge" / "wiki"), entry, lock=lock)
 
     def test_append_with_acquired_lock_succeeds(self, tmp_path: Path) -> None:
         lock = RunLock(tmp_path)
@@ -168,7 +177,7 @@ class TestLockEnforcement:
             origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10-09"
         )
         with lock:
-            path = append_receipt(tmp_path / "wiki", entry, lock=lock)
+            path = append_receipt(_wiki_store(tmp_path / "knowledge" / "wiki"), entry, lock=lock)
         assert path.exists()
 
 
@@ -191,10 +200,11 @@ def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path, content_r
 
     knowledge_root = tmp_path
     wiki = knowledge_root / "wiki"
+    store = _wiki_store(wiki)
     lock = RunLock(knowledge_root)
     with lock:
         append_receipt(
-            wiki,
+            store,
             ReceiptEntry(
                 origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10"
             ),
@@ -221,7 +231,7 @@ class TestWriteReceiptForOrigin:
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                tmp_path / "wiki",
+                _wiki_store(tmp_path / "knowledge" / "wiki"),
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -230,13 +240,13 @@ class TestWriteReceiptForOrigin:
                 lock=lock,
             )
         assert entry is None
-        assert iter_receipts(tmp_path / "wiki") == []
+        assert iter_receipts(_wiki_store(tmp_path / "knowledge" / "wiki")) == []
 
     def test_no_session_id_writes_no_receipt(self, tmp_path: Path) -> None:
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                tmp_path / "wiki",
+                _wiki_store(tmp_path / "knowledge" / "wiki"),
                 origin_scope="scopeA",
                 origin_session_id=None,
                 origin_turn=None,
@@ -249,11 +259,12 @@ class TestWriteReceiptForOrigin:
     def test_user_stated_writes_receipt_findable_by_digest(self, tmp_path: Path) -> None:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -263,17 +274,18 @@ class TestWriteReceiptForOrigin:
             )
         assert entry is not None
         assert entry.channel == "user-stated"
-        found = lookup_receipt(wiki, "scopeA", memory_digest("the winning claim"))
+        found = lookup_receipt(store, "scopeA", memory_digest("the winning claim"))
         assert found == entry
 
     def test_rerun_is_idempotent_no_duplicate_line(self, tmp_path: Path) -> None:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -282,7 +294,7 @@ class TestWriteReceiptForOrigin:
                 lock=lock,
             )
             write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -290,7 +302,7 @@ class TestWriteReceiptForOrigin:
                 projects_root=pr,
                 lock=lock,
             )
-        assert len(iter_receipts(wiki)) == 1
+        assert len(iter_receipts(store)) == 1
 
     def test_resumed_session_unchanged_utterance_mints_no_second_receipt(
         self, tmp_path: Path
@@ -299,7 +311,8 @@ class TestWriteReceiptForOrigin:
         matching utterance unchanged, must not accrete a receipt per night."""
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         kwargs: dict[str, Any] = dict(
             origin_scope="scopeA",
@@ -310,12 +323,12 @@ class TestWriteReceiptForOrigin:
             lock=lock,
         )
         with lock:
-            first = write_receipt_for_origin(wiki, **kwargs)
+            first = write_receipt_for_origin(store, **kwargs)
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(_user_record("a later turn")) + "\n")
-            second = write_receipt_for_origin(wiki, **kwargs)
+            second = write_receipt_for_origin(store, **kwargs)
         assert first is not None and second == first
-        assert len(iter_receipts(wiki)) == 1
+        assert len(iter_receipts(store)) == 1
         # The old receipt still verifies against the grown transcript.
         assert prefix_matches_receipt(path, first)
 
@@ -324,7 +337,8 @@ class TestWriteReceiptForOrigin:
         utterance digest change), a new, larger verified receipt is minted."""
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("unrelated")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         kwargs: dict[str, Any] = dict(
             origin_scope="scopeA",
@@ -335,14 +349,14 @@ class TestWriteReceiptForOrigin:
             lock=lock,
         )
         with lock:
-            first = write_receipt_for_origin(wiki, **kwargs)
+            first = write_receipt_for_origin(store, **kwargs)
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(_user_record("the winning claim")) + "\n")
-            second = write_receipt_for_origin(wiki, **kwargs)
+            second = write_receipt_for_origin(store, **kwargs)
         assert first is not None and second is not None
         assert first.channel == "inferred" and second.channel == "user-stated"
         assert second.transcript_line_count > first.transcript_line_count
-        assert len(iter_receipts(wiki)) == 2
+        assert len(iter_receipts(store)) == 2
 
     def test_tampered_transcript_rerun_refuses_and_does_not_launder(self, tmp_path: Path) -> None:
         """Anti-laundering (issue athenaeum#753 review): a transcript edited
@@ -352,11 +366,12 @@ class TestWriteReceiptForOrigin:
         """
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             first = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -371,7 +386,7 @@ class TestWriteReceiptForOrigin:
                 encoding="utf-8",
             )
             second = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -381,7 +396,7 @@ class TestWriteReceiptForOrigin:
             )
         # Refuses to write anything new over the tampered content.
         assert second is None
-        receipts = iter_receipts(wiki)
+        receipts = iter_receipts(store)
         assert len(receipts) == 1
         assert receipts[0] == first
 
@@ -393,7 +408,7 @@ class TestWriteReceiptForOrigin:
             3,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -404,11 +419,12 @@ class TestWriteReceiptForOrigin:
     ) -> None:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             first = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -419,7 +435,7 @@ class TestWriteReceiptForOrigin:
             pr_rolled_off = tmp_path / "projects_rolled_off"
             pr_rolled_off.mkdir()
             second = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -428,7 +444,7 @@ class TestWriteReceiptForOrigin:
                 lock=lock,
             )
         assert second == first
-        assert len(iter_receipts(wiki)) == 1
+        assert len(iter_receipts(store)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -497,13 +513,14 @@ class TestWitnessAttestationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         config = {"librarian": {"witness_attestation_enabled": True}}
-        run = ReceiptRun(wiki, config=config)
+        run = ReceiptRun(store, config=config)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -532,13 +549,14 @@ class TestWitnessAttestationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         config = {"librarian": {"witness_attestation_enabled": True}}
-        run = ReceiptRun(wiki, config=config)
+        run = ReceiptRun(store, config=config)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -561,11 +579,12 @@ class TestWitnessAttestationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -588,8 +607,9 @@ class TestWitnessAttestationIntegration:
         even that field existed) is written directly, then a run that would
         otherwise mint a successor for a DIFFERENT, unrelated claim must
         leave the original line's bytes untouched."""
-        wiki = tmp_path / "wiki"
-        partition = partition_path(wiki, "2026-09")
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
+        partition = partition_path(store, "2026-09")
         partition.parent.mkdir(parents=True, exist_ok=True)
         v1_line = json.dumps(
             {
@@ -612,7 +632,7 @@ class TestWitnessAttestationIntegration:
         # Still parses, with every new field defaulting to None -- the v1
         # shape "reads as unverified" (issue athenaeum#2333 AC): neither new
         # field claims any strength or anchor source for it.
-        [parsed] = iter_receipts(wiki)
+        [parsed] = iter_receipts(store)
         assert parsed.schema_version == 1
         assert parsed.witness_tag is None
         assert parsed.witness_miss is None
@@ -627,7 +647,7 @@ class TestWitnessAttestationIntegration:
         lock = RunLock(tmp_path)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeB",
                 origin_session_id="sess-new",
                 origin_turn=1,
@@ -660,13 +680,14 @@ class TestWitnessSignatureVerificationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         config = {"librarian": {"witness_attestation_enabled": True}}  # no witness.keys
-        run = ReceiptRun(wiki, config=config)
+        run = ReceiptRun(store, config=config)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -692,14 +713,15 @@ class TestWitnessSignatureVerificationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         config = {"librarian": {"witness_attestation_enabled": True}}
         config["librarian"]["witness"] = wh.key_registry(device, "keychain")["librarian"]["witness"]
-        run = ReceiptRun(wiki, config=config)
+        run = ReceiptRun(store, config=config)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -745,13 +767,14 @@ class TestWitnessSignatureVerificationIntegration:
 
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         config = {"librarian": {"witness_attestation_enabled": True}}
-        run = ReceiptRun(wiki, config=config)
+        run = ReceiptRun(store, config=config)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -843,12 +866,13 @@ class TestSharedHumanRecordGateAgreement:
 
 class TestLookupReceiptSessionFiltering:
     def test_receipt_from_a_different_session_does_not_match(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         digest = memory_digest("identical claim text")
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=digest,
@@ -858,11 +882,11 @@ class TestLookupReceiptSessionFiltering:
                 ),
                 lock=lock,
             )
-        found = lookup_receipt(wiki, "scopeA", digest, origin_session_id="sess-MINE")
+        found = lookup_receipt(store, "scopeA", digest, origin_session_id="sess-MINE")
         assert found is None
         # But an unscoped lookup (no frontmatter session at all) finds it —
         # the addendum item 1 path.
-        found_unscoped = lookup_receipt(wiki, "scopeA", digest, origin_session_id=None)
+        found_unscoped = lookup_receipt(store, "scopeA", digest, origin_session_id=None)
         assert found_unscoped is not None
 
 
@@ -945,25 +969,27 @@ class _FakeSealer:
 
 class TestSealerSeam:
     def test_noop_sealer_writes_nothing_beyond_the_ledger_line(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         entry = ReceiptEntry(
             origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10"
         )
         with lock:
-            append_receipt(wiki, entry, lock=lock, sealer=NoopSealer())
+            append_receipt(store, entry, lock=lock, sealer=NoopSealer())
         ledger_dir = wiki / "_transcript_receipts"
         assert [p.name for p in ledger_dir.iterdir()] == ["2026-10.jsonl"]
 
     def test_fake_sealer_receives_exact_appended_range(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         fake = _FakeSealer()
         entry = ReceiptEntry(
             origin_scope="s", memory_digest="d1", channel="user-stated", recorded_at="2026-10"
         )
         with lock:
-            append_receipt(wiki, entry, lock=lock, sealer=fake)
+            append_receipt(store, entry, lock=lock, sealer=fake)
         assert len(fake.seal_calls) == 1
         path, start, end, lines = fake.seal_calls[0]
         assert path == wiki / "_transcript_receipts" / "2026-10.jsonl"
@@ -1014,19 +1040,20 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=tmp_path / "wiki",
+            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=False,
         )
         assert authorized is True
         assert ref.startswith("user-stated")
 
     def test_absent_transcript_user_stated_receipt_authorizes(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         digest = memory_digest("the winning claim")
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=digest,
@@ -1045,7 +1072,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1056,12 +1083,13 @@ class TestClassifyForCorrectGate:
         `"witnessed"` receipt authorizes exactly like a plain `"user-stated"`
         one would -- refusing it would be a REGRESSION relative to the
         pre-athenaeum#2158 behaviour for the identical claim."""
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         digest = memory_digest("the winning claim")
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=digest,
@@ -1084,7 +1112,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1099,18 +1127,19 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=tmp_path / "wiki",
+            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=True,
         )
         assert authorized is False
         assert ref.startswith("unavailable")
 
     def test_absent_transcript_digest_mismatch_refuses(self, tmp_path: Path) -> None:
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the ORIGINAL claim"),
@@ -1130,7 +1159,7 @@ class TestClassifyForCorrectGate:
             1,
             "an EDITED claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1140,11 +1169,12 @@ class TestClassifyForCorrectGate:
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
         digest, count = compute_transcript_prefix(path)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1163,7 +1193,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1173,11 +1203,12 @@ class TestClassifyForCorrectGate:
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
         digest, count = compute_transcript_prefix(path)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1198,7 +1229,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1208,11 +1239,12 @@ class TestClassifyForCorrectGate:
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
         digest, count = compute_transcript_prefix(path)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1237,7 +1269,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1249,11 +1281,12 @@ class TestClassifyForCorrectGate:
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
         digest, count = compute_transcript_prefix(path)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1272,7 +1305,7 @@ class TestClassifyForCorrectGate:
             None,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1285,7 +1318,7 @@ class TestClassifyForCorrectGate:
             None,
             "claim",
             projects_root=tmp_path / "projects",
-            wiki_root=tmp_path / "wiki",
+            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1304,11 +1337,12 @@ class TestClassifyForCorrectGate:
         pr = tmp_path / "projects"
         path = _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
         digest, count = compute_transcript_prefix(path)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1330,7 +1364,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=wiki,
+            wiki_root=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1355,7 +1389,10 @@ class TestGateFlagOffByteIdentical:
             _proposal("correct_a", "a"), [a, b], projects_root=pr
         )
         with_wiki_root = _transcript_authorizes_correct(
-            _proposal("correct_a", "a"), [a, b], projects_root=pr, wiki_root=tmp_path / "wiki"
+            _proposal("correct_a", "a"),
+            [a, b],
+            projects_root=pr,
+            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
         )
         assert without == with_wiki_root
 
@@ -1365,11 +1402,12 @@ class TestGateFlagOffByteIdentical:
         b = _write_member(scope_dir, "b.md", body="the losing claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         pr.mkdir()  # rolled off.
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest=memory_digest("the winning claim"),
@@ -1382,7 +1420,7 @@ class TestGateFlagOffByteIdentical:
             )
         # config=None -> flag resolves off regardless of the planted receipt.
         authorized, channel_ref = _transcript_authorizes_correct(
-            _proposal("correct_a", "a"), [a, b], config=None, projects_root=pr, wiki_root=wiki
+            _proposal("correct_a", "a"), [a, b], config=None, projects_root=pr, wiki_root=store
         )
         assert authorized is False
         assert channel_ref.startswith("unavailable")
@@ -1466,7 +1504,7 @@ class TestGateFrontmatterForgeryPinExtended:
             [a, b],
             config={"librarian": {"transcript_receipts_enabled": True}},
             projects_root=pr,
-            wiki_root=tmp_path / "wiki",
+            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
         )
         assert authorized is False
         assert channel_ref.startswith("unavailable")
@@ -1475,7 +1513,8 @@ class TestGateFrontmatterForgeryPinExtended:
         scope_dir = tmp_path / "raw" / "scopeA"
         a = _write_member(scope_dir, "a.md", body="the winning claim")
         b = _write_member(scope_dir, "b.md", body="the losing claim", session_id=None, turn=None)
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
         with lock:
             # Build the receipt directly via the writer against a transcript
@@ -1484,7 +1523,7 @@ class TestGateFrontmatterForgeryPinExtended:
             pr_live = tmp_path / "projects_live"
             _write_transcript(pr_live, "scopeA", "sess1", [_user_record("the winning claim")])
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=3,
@@ -1501,7 +1540,7 @@ class TestGateFrontmatterForgeryPinExtended:
             [a, b],
             config={"librarian": {"transcript_receipts_enabled": True}},
             projects_root=pr_rolled_off,
-            wiki_root=wiki,
+            wiki_root=store,
         )
         assert authorized is True
         assert channel_ref.startswith("receipt")
@@ -1536,10 +1575,11 @@ class TestWriteReceiptsForFiles:
 
         files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
         wiki = knowledge_root / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(knowledge_root)
         with lock:
             processed = write_receipts_for_files(
-                wiki, files, config={}, projects_root=pr, lock=lock
+                store, files, config={}, projects_root=pr, lock=lock
             )
         # athenaeum#2129: the flag-off return is a ReceiptsRunStats, and it
         # SAYS the flag was off rather than reporting an ambiguous bare 0.
@@ -1563,19 +1603,20 @@ class TestWriteReceiptsForFiles:
         files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
         assert len(files) == 1
         wiki = knowledge_root / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(knowledge_root)
         config = {"librarian": {"transcript_receipts_enabled": True}}
         with lock:
             first = write_receipts_for_files(
-                wiki, files, config=config, projects_root=pr, lock=lock
+                store, files, config=config, projects_root=pr, lock=lock
             )
             second = write_receipts_for_files(
-                wiki, files, config=config, projects_root=pr, lock=lock
+                store, files, config=config, projects_root=pr, lock=lock
             )
         assert int(first) == 1
         assert int(second) == 1  # processed again, idempotently — no new line.
         assert first.flag_off is False
-        assert len(iter_receipts(wiki)) == 1
+        assert len(iter_receipts(store)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1604,7 +1645,8 @@ class TestReceiptsRunStats:
 
     def test_one_file_per_category_counts_each(self, tmp_path: Path, content_reader) -> None:
         pr = tmp_path / "projects"
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
 
         # (1) processed: origin session + a transcript carrying the claim.
         _write_transcript(pr, "scopeA", "sess-ok", [_user_record("claim ok")])
@@ -1639,7 +1681,7 @@ class TestReceiptsRunStats:
         config = {"librarian": {"transcript_receipts_enabled": True}}
         with lock:
             stats = write_receipts_for_files(
-                wiki, [ok, no_origin, gone, blank], config=config, projects_root=pr, lock=lock
+                store, [ok, no_origin, gone, blank], config=config, projects_root=pr, lock=lock
             )
 
         assert isinstance(stats, ReceiptsRunStats)
@@ -1661,7 +1703,7 @@ class TestReceiptsRunStats:
             + stats.skipped_transcript_missing
             + stats.skipped_not_classified
         )
-        assert int(stats) == len(iter_receipts(wiki))
+        assert int(stats) == len(iter_receipts(store))
 
     def test_flag_off_is_distinguishable_from_nothing_resolvable(
         self, tmp_path: Path, content_reader
@@ -1728,7 +1770,7 @@ def _receipts_ctx(tmp_path: Path, config: dict[str, Any], lock: RunLock) -> Any:
     (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
     ctx = RunContext(
         raw_root=knowledge_root / "raw",
-        wiki_root=knowledge_root / "wiki",
+        wiki_root=_wiki_store(knowledge_root / "wiki"),
         knowledge_root=knowledge_root,
         dry_run=False,
         max_files=None,
@@ -1862,7 +1904,8 @@ class TestRunReadBudget:
     ) -> None:
         n = 12
         pr = tmp_path / "projects"
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         files = []
         for i in range(n):
             _write_transcript(pr, "scopeA", f"sess{i}", [_user_record(f"claim number {i}")])
@@ -1904,7 +1947,7 @@ class TestRunReadBudget:
             for _night in range(3):
                 opens.update(ledger=0, transcript=0)
                 processed = write_receipts_for_files(
-                    wiki, files, config=config, projects_root=pr, lock=lock
+                    store, files, config=config, projects_root=pr, lock=lock
                 )
                 assert int(processed) == n
                 # One monthly partition => exactly one ledger open per run
@@ -1912,7 +1955,7 @@ class TestRunReadBudget:
                 # independent of the number of memories.
                 assert opens["ledger"] <= 1
                 assert opens["transcript"] == n
-        assert len(iter_receipts(wiki)) == n
+        assert len(iter_receipts(store)) == n
 
     def test_witness_ledger_opened_at_most_once_per_partition_per_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
@@ -1926,7 +1969,8 @@ class TestRunReadBudget:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         pr = tmp_path / "projects"
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         files = []
         for i in range(n):
             text = f"claim number {i}"
@@ -1983,7 +2027,7 @@ class TestRunReadBudget:
         lock = RunLock(tmp_path)
         with lock:
             processed = write_receipts_for_files(
-                wiki, files, config=config, projects_root=pr, lock=lock
+                store, files, config=config, projects_root=pr, lock=lock
             )
         assert int(processed) == n
         assert processed.witnessed == n
@@ -2091,11 +2135,12 @@ class TestRecoveredSessionIntegration:
         assert files[0].origin_session_id == _N_WRITER_SESSION
 
         wiki = knowledge_root / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(knowledge_root)
         config = {"librarian": {"transcript_receipts_enabled": True}}
         with lock:
             processed = write_receipts_for_files(
-                wiki, files, config=config, projects_root=projects_root, lock=lock
+                store, files, config=config, projects_root=projects_root, lock=lock
             )
         assert int(processed) == 1
 
@@ -2109,7 +2154,7 @@ class TestRecoveredSessionIntegration:
             [member, member],
             config=config,
             projects_root=projects_root,
-            wiki_root=wiki,
+            wiki_root=store,
         )
         assert authorized_live is True
         assert ref_live.startswith("user-stated")
@@ -2123,7 +2168,7 @@ class TestRecoveredSessionIntegration:
             [member, member],
             config=config,
             projects_root=pr_rolled_off,
-            wiki_root=wiki,
+            wiki_root=store,
         )
         assert authorized is True
         assert channel_ref.startswith("receipt")
@@ -2149,12 +2194,13 @@ class TestWitnessPasteReceipt:
         )
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
-        wiki = tmp_path / "wiki"
+        wiki = tmp_path / "knowledge" / "wiki"
+        store = _wiki_store(wiki)
         lock = RunLock(tmp_path)
-        run = ReceiptRun(wiki, config={"librarian": {"witness_attestation_enabled": True}})
+        run = ReceiptRun(store, config={"librarian": {"witness_attestation_enabled": True}})
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -2169,7 +2215,7 @@ class TestWitnessPasteReceipt:
         assert entry.witness_paste == "detected"
         assert entry.to_dict()["witness_paste"] == "detected"
         assert ReceiptEntry.from_dict(entry.to_dict()).witness_paste == "detected"
-        [parsed] = iter_receipts(wiki)
+        [parsed] = iter_receipts(store)
         assert parsed.witness_paste == "detected"
 
     def test_dict_without_the_key_loads_none(self) -> None:

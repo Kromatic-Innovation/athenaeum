@@ -28,6 +28,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -62,6 +63,15 @@ _SOURCE_BODY = """## Notes
 [^2]: **Source:** `drive/d002-jamie-beta.md`
 [^3]: **Source:** `drive/d003-jamie-events.md`
 """
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
+    (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _bid(raw: str) -> str:
@@ -257,7 +267,7 @@ class TestMoveCited:
             "b-move-cited",
             [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["moved"]
 
         source_text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
@@ -280,7 +290,7 @@ class TestMoveUncited:
             "b-move-uncited",
             [{"bullet_id": BID_2, "action": "move", "target_uid": TARGET_UID}],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["moved"]
 
         source_text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
@@ -303,7 +313,7 @@ class TestDropOrphanedFootnote:
         batch_path = _write_batch(
             workspace, "b-drop-orphan", [{"bullet_id": BID_1, "action": "drop"}]
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["dropped"]
 
         text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
@@ -320,7 +330,7 @@ class TestDropNonOrphanedFootnote:
         batch_path = _write_batch(
             workspace, "b-drop-shared", [{"bullet_id": BID_4, "action": "drop"}]
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["dropped"]
 
         text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
@@ -347,7 +357,7 @@ class TestOrdinalDrift:
                 {"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID},
             ],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         dispositions = {r.bullet_id: r.disposition for r in outcome.results}
         assert dispositions == {BID_1: "dropped", BID_3: "moved"}
 
@@ -378,9 +388,9 @@ class TestAllOrNothingRefusal:
             ],
         )
         with pytest.raises(NoteCorrectionError, match="unknown bullet id"):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert _digests(wiki) == before
-        assert not previously_applied(wiki, "b-bad-id")
+        assert not previously_applied(_wiki_store(wiki), "b-bad-id")
 
     def test_a_missing_move_target_refuses_the_whole_batch(self, workspace: Path) -> None:
         wiki = workspace / "wiki"
@@ -394,14 +404,14 @@ class TestAllOrNothingRefusal:
             ],
         )
         with pytest.raises(NoteCorrectionError, match="names no wiki page"):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert _digests(wiki) == before
 
     def test_a_refusal_never_writes_the_ledger(self, workspace: Path) -> None:
         wiki = workspace / "wiki"
         batch_path = _write_batch(workspace, "b-refuse", [{"bullet_id": "bogus", "action": "drop"}])
         with pytest.raises(NoteCorrectionError):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert not (wiki / "_note_corrections_applied.jsonl").exists()
 
 
@@ -464,7 +474,7 @@ class TestSelfMoveRefused:
             ),
         )
         with pytest.raises(NoteCorrectionError):
-            apply_batch(wiki, envelope)
+            apply_batch(_wiki_store(wiki), envelope)
         assert source_file.read_bytes() == before_bytes
         assert not (wiki / "_note_corrections_applied.jsonl").exists()
 
@@ -481,7 +491,7 @@ class TestSelfMoveRefused:
                 CorrectionRecord(bullet_id=BID_3, action="move", target_uid=SOURCE_UID),
             ),
         )
-        report = dry_run_report(wiki, envelope)
+        report = dry_run_report(_wiki_store(wiki), envelope)
         assert report.moved == 0
         assert report.refused_unknown_target == 1
         assert _digests(wiki) == before
@@ -497,11 +507,11 @@ class TestSecondApplyIsANoop:
         batch_path = _write_batch(workspace, "b-replay", [{"bullet_id": BID_1, "action": "drop"}])
         envelope = load_batch(batch_path)
 
-        first = apply_batch(wiki, envelope)
+        first = apply_batch(_wiki_store(wiki), envelope)
         assert [r.disposition for r in first.results] == ["dropped"]
         after_first = _digests(wiki)
 
-        second = apply_batch(wiki, envelope)
+        second = apply_batch(_wiki_store(wiki), envelope)
         assert [r.disposition for r in second.results] == ["noop"]
         assert second.replay is True
         assert _digests(wiki) == after_first
@@ -513,7 +523,7 @@ class TestSecondApplyIsANoop:
         assert len(matching) == 1
 
     def test_previously_applied_is_false_before_the_first_apply(self, workspace: Path) -> None:
-        assert previously_applied(workspace / "wiki", "never-run") is False
+        assert previously_applied(_wiki_store(workspace / "wiki"), "never-run") is False
 
 
 class TestDryRun:
@@ -523,7 +533,7 @@ class TestDryRun:
         batch_path = _write_batch(
             workspace, "b-dry", [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}]
         )
-        report = dry_run_report(wiki, load_batch(batch_path))
+        report = dry_run_report(_wiki_store(wiki), load_batch(batch_path))
         assert report.moved == 1
         assert report.dropped == 0
         assert _digests(wiki) == before
@@ -540,7 +550,7 @@ class TestDryRun:
                 {"bullet_id": "bogus", "action": "drop"},
             ],
         )
-        report = dry_run_report(wiki, load_batch(batch_path))
+        report = dry_run_report(_wiki_store(wiki), load_batch(batch_path))
         assert report.refused_unknown_id == 1
         assert report.moved == 0
         assert report.dropped == 0
@@ -552,8 +562,8 @@ class TestDryRun:
             workspace, "b-dry-match", [{"bullet_id": BID_1, "action": "drop"}]
         )
         envelope = load_batch(batch_path)
-        report = dry_run_report(wiki, envelope)
-        outcome = apply_batch(wiki, envelope)
+        report = dry_run_report(_wiki_store(wiki), envelope)
+        outcome = apply_batch(_wiki_store(wiki), envelope)
         assert report.body_chars_after == outcome.body_chars_after
 
     def test_dry_run_reports_a_replay_without_touching_the_page(self, workspace: Path) -> None:
@@ -562,9 +572,9 @@ class TestDryRun:
             workspace, "b-dry-replay", [{"bullet_id": BID_1, "action": "drop"}]
         )
         envelope = load_batch(batch_path)
-        apply_batch(wiki, envelope)
+        apply_batch(_wiki_store(wiki), envelope)
         before = _digests(wiki)
-        report = dry_run_report(wiki, envelope)
+        report = dry_run_report(_wiki_store(wiki), envelope)
         assert report.replay is True
         assert _digests(wiki) == before
 
@@ -708,7 +718,7 @@ class TestLedgerShape:
                 {"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID},
             ],
         )
-        apply_batch(wiki, load_batch(batch_path))
+        apply_batch(_wiki_store(wiki), load_batch(batch_path))
         lines = (wiki / "_note_corrections_applied.jsonl").read_text().splitlines()
         record = json.loads(lines[-1])
         assert record["batch_id"] == "b-ledger"
@@ -837,7 +847,7 @@ class TestDropSection:
             "b-section-drop",
             [{"section_id": SECTION_ENRICHMENT_ID, "action": "drop"}],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["dropped"]
 
         text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
@@ -857,7 +867,7 @@ class TestDropSection:
             "b-section-footnotes",
             [{"section_id": SECTION_ENRICHMENT_ID, "action": "drop"}],
         )
-        apply_batch(wiki, load_batch(batch_path))
+        apply_batch(_wiki_store(wiki), load_batch(batch_path))
         text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
         assert "[^2]: **Source:** `drive/d002-wrong-jamie.md`" not in text
         assert "[^3]: **Source:** `drive/d003-shared.md`" in text
@@ -892,7 +902,7 @@ class TestDropLastSection:
         batch_path = _write_batch(
             root, "b-last-section", [{"section_id": last_section_id, "action": "drop"}]
         )
-        apply_batch(wiki, load_batch(batch_path))
+        apply_batch(_wiki_store(wiki), load_batch(batch_path))
         text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
         assert "Enrichment" not in text
         assert "Jamie switched teams" in text
@@ -916,9 +926,9 @@ class TestSectionRefusal:
             [{"section_id": "nonexistent-1", "action": "drop"}],
         )
         with pytest.raises(NoteCorrectionError, match="unknown section id"):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert _digests(wiki) == before
-        assert not previously_applied(wiki, "b-section-bad-id")
+        assert not previously_applied(_wiki_store(wiki), "b-section-bad-id")
 
     def test_an_ambiguous_section_id_refuses_the_whole_batch(self, tmp_path: Path) -> None:
         root = tmp_path / "knowledge"
@@ -931,7 +941,7 @@ class TestSectionRefusal:
             root, "b-section-ambiguous", [{"section_id": "notes-draft-1", "action": "drop"}]
         )
         with pytest.raises(NoteCorrectionError, match="unknown section id"):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert _digests(wiki) == before
 
 
@@ -944,7 +954,7 @@ class TestSectionDryRun:
             "b-section-dry",
             [{"section_id": SECTION_ENRICHMENT_ID, "action": "drop"}],
         )
-        report = dry_run_report(wiki, load_batch(batch_path))
+        report = dry_run_report(_wiki_store(wiki), load_batch(batch_path))
         assert report.dropped == 1
         assert report.moved == 0
         assert report.body_chars_after < report.body_chars_before
@@ -960,7 +970,7 @@ class TestSectionLedger:
             "b-section-ledger",
             [{"section_id": SECTION_ENRICHMENT_ID, "action": "drop"}],
         )
-        apply_batch(wiki, load_batch(batch_path))
+        apply_batch(_wiki_store(wiki), load_batch(batch_path))
         lines = (wiki / "_note_corrections_applied.jsonl").read_text().splitlines()
         assert len(lines) == 1
         record = json.loads(lines[0])
@@ -1057,14 +1067,14 @@ class TestStorageConflicts:
             "b-race-target",
             [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["moved"]
         target_text = target.read_text(encoding="utf-8")
         assert "nickname: JJ" in target_text  # the concurrent edit survived
         assert target_text.count("Jamie also closed the Beta deal.") == 1
         source_text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
         assert "Beta deal" not in source_text
-        assert previously_applied(wiki, "b-race-target")
+        assert previously_applied(_wiki_store(wiki), "b-race-target")
 
     def test_a_target_already_written_is_not_written_twice(
         self, workspace: Path, monkeypatch: pytest.MonkeyPatch
@@ -1084,7 +1094,7 @@ class TestStorageConflicts:
             "b-race-source",
             [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
         )
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["moved"]
         target_text = (wiki / f"{TARGET_UID}-jordan.md").read_text(encoding="utf-8")
         assert target_text.count("Jamie also closed the Beta deal.") == 1
@@ -1114,11 +1124,11 @@ class TestStorageConflicts:
             [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
         )
         with pytest.raises(ConflictError):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert len(count) == 5
         assert source.read_text(encoding="utf-8") == source_before
         assert "Beta deal" not in target.read_text(encoding="utf-8")
-        assert not previously_applied(wiki, "b-race-never")
+        assert not previously_applied(_wiki_store(wiki), "b-race-never")
 
     @pytest.mark.parametrize(
         ("bullet", "text"),
@@ -1148,14 +1158,14 @@ class TestStorageConflicts:
             [{"bullet_id": bullet, "action": "move", "target_uid": TARGET_UID}],
         )
         with pytest.raises(ConflictError):
-            apply_batch(wiki, load_batch(batch_path))
+            apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert target.read_text(encoding="utf-8").count(text) == 1  # landed
         assert text in source.read_text(encoding="utf-8")  # source still has it
-        assert not previously_applied(wiki, "b-half-applied")
+        assert not previously_applied(_wiki_store(wiki), "b-half-applied")
 
         quiet.append(True)  # the source writer has stopped
-        outcome = apply_batch(wiki, load_batch(batch_path))
+        outcome = apply_batch(_wiki_store(wiki), load_batch(batch_path))
         assert [r.disposition for r in outcome.results] == ["moved"]
         assert target.read_text(encoding="utf-8").count(text) == 1
         assert text not in source.read_text(encoding="utf-8")
-        assert previously_applied(wiki, "b-half-applied")
+        assert previously_applied(_wiki_store(wiki), "b-half-applied")
