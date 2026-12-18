@@ -68,6 +68,22 @@ def test_every_include_sensitive_parameter_is_described(tmp_path: Path, profile:
     assert undescribed == []
 
 
+@pytest.mark.parametrize("profile", ["local", "remote"])
+def test_list_pending_decisions_flag_names_its_field_correction_scope(
+    tmp_path: Path, profile: str
+) -> None:
+    """athenaeum#3930: the served parameter text leads with this tool's narrow meaning."""
+    _, tools = _served(tmp_path, profile)
+    tool = next(t for t in tools if t.name == "list_pending_decisions")
+    described = _flag_tools(tools)["list_pending_decisions"]["description"]
+    first = re.split(r"(?<=\.)\s", " ".join(described.split()))[0]
+    assert "field-correction" in first, described
+    assert "redaction marker" in first, described
+    assert "recall" in described and "read_entity" in described, described
+    text = " ".join((tool.description or "").split())
+    assert text.index("only affects field-correction") < text.index("A field-correction question")
+
+
 def _check_passage(passage: str, flag_tool_names: list[str]) -> None:
     """The one assertion path for the sensitive-fields passage, real test and control alike."""
     missing = [name for name in flag_tool_names if f"`{name}`" not in passage]
