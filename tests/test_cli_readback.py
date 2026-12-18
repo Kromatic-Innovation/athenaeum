@@ -84,7 +84,7 @@ def knowledge(tmp_path: Path) -> Path:
     (intake / "mem.md").write_text("---\nname: Mem\n---\n\nRaw zephyr memory intake.\n", "utf-8")
     cfg = load_config(k)
     get_backend("fts5").build_index(
-        wiki, k.parent / "cache", indexed_roots=resolve_indexed_surfaces(k, cfg), config=cfg
+        wiki, k / ".cache", indexed_roots=resolve_indexed_surfaces(k, cfg), config=cfg
     )
     return k
 
@@ -94,7 +94,7 @@ def _args(knowledge: Path, query: str, **kw: object) -> argparse.Namespace:
         path=knowledge,
         query=query,
         top_k=5,
-        cache_dir=knowledge.parent / "cache",
+        cache_dir=knowledge / ".cache",
         backend="fts5",
         audience=kw.get("audience"),
         as_of=None,

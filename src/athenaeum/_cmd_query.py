@@ -567,7 +567,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     # athenaeum#3919: recall only reads, so its readers get the root's store, or the
     # paths as before when the storage configuration is invalid.
-    store = read_store(lambda: facade_for(knowledge_root, cfg), None)
+    # A ``--cache-dir`` inside the knowledge root keeps the paths: an opened store
+    # refuses a machine-local index inside its location, and recall worked with such a
+    # cache before.
+    store = (
+        None
+        if cache_dir.is_relative_to(knowledge_root)
+        else read_store(lambda: facade_for(knowledge_root, cfg), None)
+    )
     root_arg: Any = knowledge_root if store is None else store
     wiki_arg: Any = wiki_root if store is None else store
 
