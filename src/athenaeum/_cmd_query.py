@@ -32,7 +32,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -41,6 +41,7 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
+    read_store,
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
@@ -464,10 +465,13 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     if _undeclared:
         print(f"warning: {undeclared_vault_summary(_undeclared)}", file=sys.stderr)
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
+    # athenaeum#3919: read-only, so the readers get the root's store, or the paths as
+    # before when the storage configuration is invalid.
+    store = read_store(lambda: facade_for(knowledge_root, cfg), None)
 
     for handle, resolution in identity_resolution.resolve_handles(
-        knowledge_root,
-        wiki_root,
+        knowledge_root if store is None else store,
+        wiki_root if store is None else store,
         handles,
         config=cfg,
         with_pii=bool(getattr(args, "include_sensitive", False)),
@@ -561,6 +565,18 @@ def cmd_recall(args: argparse.Namespace) -> int:
     from athenaeum.storage import resolve_indexed_surfaces
 
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    # athenaeum#3919: recall only reads, so its readers get the root's store, or the
+    # paths as before when the storage configuration is invalid.
+    # A ``--cache-dir`` inside the knowledge root keeps the paths: an opened store
+    # refuses a machine-local index inside its location, and recall worked with such a
+    # cache before.
+    store = (
+        None
+        if cache_dir.is_relative_to(knowledge_root)
+        else read_store(lambda: facade_for(knowledge_root, cfg), None)
+    )
+    root_arg: Any = knowledge_root if store is None else store
+    wiki_arg: Any = wiki_root if store is None else store
 
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
     # only when a non-default storage policy is configured (strict no-op else).
@@ -576,8 +592,8 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     include_sensitive = bool(getattr(args, "include_sensitive", False))
     handle_resolution = identity_resolution.resolve_handle_query(
-        knowledge_root,
-        wiki_root,
+        root_arg,
+        wiki_arg,
         args.query,
         config=cfg,
         with_pii=include_sensitive,
@@ -619,7 +635,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         query_cache = cache_dir / "_asof" / as_of.isoformat()
         try:
             backend.build_index(
-                wiki_root,
+                wiki_arg,
                 query_cache,
                 indexed_roots=indexed_roots,
                 as_of=as_of,
@@ -636,7 +652,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             args.query,
             query_cache,
             n=args.top_k,
-            wiki_store=wiki_root,
+            wiki_store=wiki_arg,
             as_of=as_of,
             type_filter=type_filter,
         )
@@ -657,7 +673,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#1194: memoized. A one-shot CLI resolves once either
         # way; this keeps the CLI and the MCP server on the SAME entry point.
         known_names = {
-            c.name for c in resolve_entity_classes_cached(wiki_root)
+            c.name for c in resolve_entity_classes_cached(wiki_arg)
         }
         unrecognized = [t for t in (normalized_types or ()) if t not in known_names]
         if unrecognized:
@@ -677,7 +693,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     from athenaeum.search import find_personal_page_by_exact_name
 
     personal_rescue = find_personal_page_by_exact_name(
-        args.query, query_cache, wiki_root
+        args.query, query_cache, wiki_arg
     )
     if personal_rescue is not None:
         rescue_filename, rescue_name, rescue_type = personal_rescue
@@ -697,7 +713,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#3090: never print a hit for a file that is gone (same
     # shared filter as the MCP `recall` tool).
-    hits = _drop_vanished_hits(hits, wiki_root, indexed_roots)
+    hits = _drop_vanished_hits(hits, wiki_arg, indexed_roots)
 
     # Issues athenaeum#885/#886: ONE index per surface class for the whole
     # command, shared across every hit — never one scan per hit. Each loads
@@ -714,7 +730,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     for filename, _name, score in hits:
-        page_path, display_prefix = _resolve_hit_path(filename, wiki_root, indexed_roots)
+        page_path, display_prefix = _resolve_hit_path(filename, wiki_arg, indexed_roots)
         preview = ""
         fm: dict[str, object] = {}
         readable = False
@@ -754,7 +770,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             excluded_suffix = _excluded_suffix_for_hit(
                 page_path,
                 fm,
-                store=knowledge_root,
+                store=root_arg,
                 config=cfg,
                 indexes=excluded_indexes,
                 usage_classes=getattr(args, "usage_class", None) or None,
@@ -794,7 +810,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # contract that hooks and harnesses parse; empty stdout is unchanged).
     # Exit code stays 0.
     if printed_hits == 0:
-        if _recall_index_unusable(backend_name, query_cache, wiki_root):
+        if _recall_index_unusable(backend_name, query_cache, wiki_arg):
             print(
                 "No results: the search index is missing or empty. "
                 "Run `athenaeum doctor` to diagnose.",
@@ -1034,10 +1050,10 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     # athenaeum#3855: the page rename and its provenance record run under the store.
-    facade_for(knowledge_root, cfg)
+    store = facade_for(knowledge_root, cfg)
     try:
         by = (getattr(args, "by", None) or "").strip() or getpass.getuser()
-        result = apply_rename(wiki_root, preview, by=by, reason=args.reason or "")
+        result = apply_rename(store, preview, by=by, reason=args.reason or "")
         print(
             f"\n  renamed {args.uid} -> {result.new_name!r}; aliases added: "
             f"{result.aliases_added or '[]'}"
@@ -1176,7 +1192,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
     tmp_root = scratch.path
     # athenaeum#3850: the scratch directory is a throwaway knowledge root; hold a store on
     # it for the command so the writes below (and remember_write's) resolve to it.
-    facade_for(tmp_root)
+    store = facade_for(tmp_root)
     scratch_files = dir_view(tmp_root)
     scratch_files.ensure_dir("raw")
     scratch_files.ensure_dir("wiki")
@@ -1210,7 +1226,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
 
     try:
         result = remember_write(
-            raw_root,
+            store,
             "Smoke test observation from `athenaeum test-mcp`.",
             source="test-mcp",
             # Declare per-claim provenance so the smoke test itself doesn't
@@ -1221,7 +1237,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
         ok = result.startswith("Saved to ") and len(written) == 1
         _record("remember_write", ok, f"unexpected result: {result!r}")
 
-        result = recall_search(wiki_root, "ATHENAEUMSMOKETEST", top_k=3)
+        result = recall_search(store, "ATHENAEUMSMOKETEST", top_k=3)
         ok = "Athenaeum Test Page" in result
         _record("recall_search (keyword)", ok, f"no match in: {result[:200]!r}")
 
