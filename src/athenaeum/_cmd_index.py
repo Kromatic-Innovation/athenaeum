@@ -483,6 +483,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
     an error — it yields a well-formed empty registry (issue athenaeum#453/#454: the
     seed lands later and must not gate the builder).
     """
+    from athenaeum._cli_shared import read_store
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
         build_body_email_index,
@@ -492,7 +493,11 @@ def cmd_registry(args: argparse.Namespace) -> int:
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    registry = build_registry(wiki_root)
+    # athenaeum#3919: the readers take the root's store. With an invalid storage
+    # configuration the wiki path comes back, as before; the write path below still
+    # refuses it when ``facade_for`` opens the store for the writes.
+    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
+    registry = build_registry(store)
     text = render_registry(registry)
 
     if args.stdout:
@@ -531,7 +536,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
                 f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
                 "the body-address index now lives in the cache"
             )
-    local.state("body_email_index").put(build_body_email_index(wiki_root), expect=local.ANY)
+    local.state("body_email_index").put(build_body_email_index(store), expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "

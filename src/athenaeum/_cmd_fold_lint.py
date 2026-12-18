@@ -23,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum._cli_shared import _resolve_knowledge_root, read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.fold_graph_lint import scan_fold_graph
 
@@ -35,8 +35,14 @@ EXIT_VIOLATIONS_FOUND = 2
 
 def cmd_fold_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum fold-lint``."""
-    wiki_root = _resolve_wiki_root(args)
-    report = scan_fold_graph(wiki_root)
+    from athenaeum.storage import facade_for
+
+    knowledge_root = _resolve_knowledge_root(args)
+    # athenaeum#3919: the scan reads the root's store (the wiki path, as before, when
+    # the storage configuration is invalid: a read-only lint never refused it).
+    report = scan_fold_graph(
+        read_store(lambda: facade_for(knowledge_root), knowledge_root / "wiki")
+    )
 
     if args.json:
         payload = {

@@ -24,6 +24,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _resolve_knowledge_root,
     exit_when_compile_disabled,
+    read_store,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
@@ -83,7 +84,13 @@ def cmd_audit(args: argparse.Namespace) -> int:
         return 1
 
     if args.stale:
-        return _cmd_audit_stale(args, wiki_root)
+        from athenaeum.storage import facade_for
+
+        # athenaeum#3919: the read-only report reads the root's store (the wiki path,
+        # as before, when the storage configuration is invalid).
+        return _cmd_audit_stale(
+            args, read_store(lambda: facade_for(knowledge_root), wiki_root)
+        )
 
     uids: list[str] | None = None
     if args.uids is not None:

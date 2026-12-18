@@ -245,6 +245,7 @@ wb27-cli-ledgers,tests/test_cli_external_raw_root.py
 wb27-cli-ledgers,tests/test_cli_external_wiki_root.py
 wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
+wb27-cli-ledgers,tests/test_cli_store_forwarding_3919.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
 wx-shared,tests/test_clock.py

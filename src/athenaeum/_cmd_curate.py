@@ -26,6 +26,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     exit_when_compile_disabled,
+    read_store,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
@@ -203,9 +204,14 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
         from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
-        from athenaeum.storage import load_config
+        from athenaeum.storage import facade_for, load_config
 
         cfg = load_config(wiki_root.parent)
+        # athenaeum#3919: --find is read-only, so it reads the store of the wiki's
+        # knowledge root, or the wiki path as before when the configuration is invalid.
+        find_store = _wiki_reader(
+            read_store(lambda: facade_for(wiki_root.parent, cfg), wiki_root), wiki_root
+        )
         owner = resolve_owner(cfg)
         # Issue athenaeum#2472: the configured strong-identifier fields have to
         # REACH the engine from the CLI. The same wiring defect issue
@@ -215,10 +221,10 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         # an explicit ``[]`` is passed through and taken literally.
         sid_keys = resolve_strong_identifier_keys(cfg)
         pairs = (
-            find_duplicate_persons(wiki_root, owner=owner)
+            find_duplicate_persons(find_store, owner=owner)
             if sid_keys is None
             else find_duplicate_persons(
-                wiki_root, owner=owner, strong_identifier_keys=sid_keys
+                find_store, owner=owner, strong_identifier_keys=sid_keys
             )
         )
         report = pairs_to_yaml(pairs)
@@ -249,7 +255,9 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     from athenaeum.storage import facade_for, load_config
 
     cfg = load_config(wiki_root.parent)
-    facade_for(wiki_root.parent, cfg)  # athenaeum#3857: the merge's page writes run under the store
+    # athenaeum#3857: the merge's page writes run under the store; athenaeum#3919: the
+    # merge is handed that store, whose wiki is ``wiki_root``.
+    store = facade_for(wiki_root.parent, cfg)
     lock = _acquire_or_exit(wiki_root.parent, args, cfg)
     if isinstance(lock, int):
         return lock
@@ -269,7 +277,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         merge_report = merge_duplicate_persons(
             pairs,
             apply=True,
-            wiki_root=wiki_root,
+            store=_wiki_reader(store, wiki_root),
             google_contact_keys=gc_keys,
             **({} if sid_keys is None else {"strong_identifier_keys": sid_keys}),
             owner=owner,
@@ -297,6 +305,17 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     return 0 if not merge_report.errors else 1
 
 
+def _wiki_reader(store: object, named: Path) -> object:
+    """*store* when the wiki folder *named* is its default wiki, else *named* (athenaeum#3919).
+
+    ``dedupe persons`` opens the store at ``wiki_root.parent``. A ``--wiki-root``
+    only has to be inside the knowledge root, so it can name a folder that is not the
+    store's ``wiki/`` (``<root>/mywiki``). That folder is still read and merged as a
+    path, as before: the store would stand for ``<root>/wiki`` instead.
+    """
+    return store if named.name == "wiki" else named
+
+
 def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum dedupe wiki-pages`` (issues athenaeum#290, athenaeum#715).
 
@@ -317,7 +336,9 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
-    facade_for(knowledge_root, config)  # athenaeum#3857: the verdict effects run under the store
+    # athenaeum#3857: the verdict effects run under the store; athenaeum#3919: the
+    # comparator is handed it.
+    store = facade_for(knowledge_root, config)
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
@@ -352,7 +373,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
             return lock
     try:
         results = propose_wiki_page_merges(
-            knowledge_root,
+            store,
             config=config,
             threshold=args.threshold,
             dry_run=args.dry_run,
@@ -402,7 +423,13 @@ def cmd_claims(args: argparse.Namespace) -> int:
     threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
     # Scan the wiki ONCE: reuse the occurrence list for both the entity count
     # and the grouping pass instead of re-walking the tree (C6).
-    occurrences = extract_claim_occurrences(wiki_root)
+    from athenaeum.storage import facade_for
+
+    # athenaeum#3919: read-only, so the wiki path comes back, as before, when the
+    # storage configuration is invalid.
+    occurrences = extract_claim_occurrences(
+        read_store(lambda: facade_for(knowledge_root), wiki_root)
+    )
     entities_scanned = len({o.entity_id for o in occurrences})
     groups = group_recurring_claims(
         occurrences, threshold=threshold, embedding_provider=embed_texts

@@ -15,7 +15,7 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_knowledge_root
+from athenaeum._cli_shared import _resolve_knowledge_root, read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.uid_collision_lint import UnknownSurface, scan_uid_collisions
 
@@ -25,8 +25,14 @@ EXIT_BAD_SURFACE = 1
 
 def cmd_uid_collision_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum uid-collision-lint``."""
+    from athenaeum.storage import facade_for
+
+    knowledge_root = _resolve_knowledge_root(args)
+    # athenaeum#3919: the scan reads the root's store (the path, as before, when the
+    # storage configuration is invalid: a read-only lint never refused it).
+    store = read_store(lambda: facade_for(knowledge_root), knowledge_root)
     try:
-        report = scan_uid_collisions(_resolve_knowledge_root(args), surface=args.surface)
+        report = scan_uid_collisions(store, surface=args.surface)
     except UnknownSurface as exc:
         print(f"uid-collision-lint: {exc}", file=sys.stderr)
         return EXIT_BAD_SURFACE
