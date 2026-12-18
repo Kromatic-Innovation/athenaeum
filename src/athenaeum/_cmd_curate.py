@@ -209,7 +209,9 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         cfg = load_config(wiki_root.parent)
         # athenaeum#3919: --find is read-only, so it reads the store of the wiki's
         # knowledge root, or the wiki path as before when the configuration is invalid.
-        find_store = read_store(lambda: facade_for(wiki_root.parent, cfg), wiki_root)
+        find_store = _wiki_reader(
+            read_store(lambda: facade_for(wiki_root.parent, cfg), wiki_root), wiki_root
+        )
         owner = resolve_owner(cfg)
         # Issue athenaeum#2472: the configured strong-identifier fields have to
         # REACH the engine from the CLI. The same wiring defect issue
@@ -275,7 +277,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         merge_report = merge_duplicate_persons(
             pairs,
             apply=True,
-            store=store,
+            store=_wiki_reader(store, wiki_root),
             google_contact_keys=gc_keys,
             **({} if sid_keys is None else {"strong_identifier_keys": sid_keys}),
             owner=owner,
@@ -301,6 +303,17 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     for err in merge_report.errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     return 0 if not merge_report.errors else 1
+
+
+def _wiki_reader(store: object, named: Path) -> object:
+    """*store* when the wiki folder *named* is its default wiki, else *named* (athenaeum#3919).
+
+    ``dedupe persons`` opens the store at ``wiki_root.parent``. A ``--wiki-root``
+    only has to be inside the knowledge root, so it can name a folder that is not the
+    store's ``wiki/`` (``<root>/mywiki``). That folder is still read and merged as a
+    path, as before: the store would stand for ``<root>/wiki`` instead.
+    """
+    return store if named.name == "wiki" else named
 
 
 def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:

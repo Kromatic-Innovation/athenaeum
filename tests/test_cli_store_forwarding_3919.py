@@ -90,26 +90,98 @@ def test_the_command_hands_its_reader_the_roots_store(
         assert Path(handed._knowledge_root) == root.resolve(), name
 
 
+def _record_kwargs(monkeypatch: pytest.MonkeyPatch, dotted: str) -> list[dict[str, Any]]:
+    """Wrap *dotted* so each call's keyword arguments are recorded."""
+    import importlib
+
+    module_name, attr = dotted.rsplit(".", 1)
+    real = getattr(importlib.import_module(module_name), attr)
+    seen: list[dict[str, Any]] = []
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dotted, wrapped)
+    return seen
+
+
+def _persons(root: Path, wiki: Path, mode: list[str]) -> int:
+    return main(
+        ["dedupe", "persons", *mode, "--knowledge-root", str(root), "--wiki-root", str(wiki)]
+    )
+
+
 def test_dedupe_persons_find_hands_its_reader_the_roots_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _root(tmp_path)
     seen = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
-    argv = ["dedupe", "persons", "--find", "--knowledge-root", str(root)]
-    assert main([*argv, "--wiki-root", str(root / "wiki")]) == 0
+    assert _persons(root, root / "wiki", ["--find"]) == 0
     assert len(seen) == 1
     handed = seen[0][1]
     assert isinstance(handed, StorageFacade)
     assert Path(handed._knowledge_root) == root.resolve()
 
 
+def test_dedupe_persons_apply_hands_the_merge_the_roots_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    pairs = tmp_path / "pairs.yaml"
+    pairs.write_text("[]\n")
+    seen = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
+    assert _persons(root, root / "wiki", ["--apply", "--from", str(pairs)]) == 0
+    assert len(seen) == 1
+    handed = seen[0]["store"]
+    assert isinstance(handed, StorageFacade)
+    assert Path(handed._knowledge_root) == root.resolve()
+    assert "wiki_root" not in seen[0]
+
+
+def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--wiki-root <root>/mywiki`` is inside the store but is not its ``wiki/``.
+
+    The store stands for ``<root>/wiki``, so the folder that was named is handed on
+    as a path, as before, and its pages are the ones read.
+    """
+    root = _root(tmp_path)
+    other = root / "mywiki"
+    other.mkdir()
+    for page in ("a.md", "b.md"):
+        (other / page).write_text(
+            f"---\nuid: u-{page[0]}\nname: Lin\ntype: person\n"
+            "emails: [lin@example.com]\n---\n"
+        )
+    found = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
+    out = tmp_path / "found.yaml"
+    assert _persons(root, other, ["--find", "--out", str(out)]) == 0
+    assert found[0][1] == other.resolve()
+    assert "u-a" in out.read_text() and "u-ada" not in out.read_text()
+
+    pairs = tmp_path / "pairs.yaml"
+    pairs.write_text("[]\n")
+    merged = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
+    assert _persons(root, other, ["--apply", "--from", str(pairs)]) == 0
+    assert merged[0]["store"] == other.resolve()
+
+
 @pytest.mark.parametrize(
-    "command", ["fold-lint", "uid-collision-lint", "registry --stdout", "audit --stale"]
+    "command",
+    [
+        "fold-lint",
+        "uid-collision-lint",
+        "registry --stdout",
+        "claims --find",
+        "audit --stale",
+        "dedupe persons --find",
+    ],
 )
 def test_an_invalid_storage_configuration_still_reads_on_the_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    argv, readers = _READERS[command]
     from athenaeum.storage import StorageConfigError
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -120,8 +192,13 @@ def test_an_invalid_storage_configuration_still_reads_on_the_path(
     monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
     monkeypatch.setattr("athenaeum._cmd_index.facade_for", refuse)
     root = _root(tmp_path)
-    seen = _record(monkeypatch, readers)
-    assert main([*argv, "--path", str(root)]) in (0, 2)
+    if command == "dedupe persons --find":
+        seen = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
+        assert _persons(root, root / "wiki", ["--find"]) == 0
+    else:
+        argv, readers = _READERS[command]
+        seen = _record(monkeypatch, readers)
+        assert main([*argv, "--path", str(root)]) in (0, 2)
     assert seen
     for name, handed in seen:
         assert isinstance(handed, Path), (name, handed)
