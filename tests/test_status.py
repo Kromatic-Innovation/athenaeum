@@ -333,6 +333,28 @@ class TestStatus:
             EMBEDDER_FALLBACK_HASHING: 1,
         }
 
+    def test_status_hands_the_store_to_the_cluster_report_resolver(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # athenaeum#3919: the cluster report path is resolved from the store, not the path.
+        from athenaeum.storage import StorageFacade
+
+        root = tmp_path / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        (root / "raw").mkdir(parents=True)
+        import athenaeum.clusters as clusters_mod
+
+        real = clusters_mod.resolve_cluster_output_path
+        seen: list[Any] = []
+
+        def _record(store: Any = None, *args: Any, **kwargs: Any) -> Any:
+            seen.append(store)
+            return real(store, *args, **kwargs)
+
+        monkeypatch.setattr("athenaeum.clusters.resolve_cluster_output_path", _record)
+        status(_store(root))
+        assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
+
     def test_format_status(self) -> None:
         info = {
             "raw_pending": 3,
