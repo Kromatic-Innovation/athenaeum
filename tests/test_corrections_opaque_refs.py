@@ -26,6 +26,13 @@ MARKER = "zz-sentinel-value-zz"
 HANDLE = "someone.private@example.org"
 
 
+def _open_store(root: Path, config: dict[str, Any] | None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root, config)
+
+
 def _seed(tmp_path: Path) -> tuple[Path, Path]:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -85,7 +92,7 @@ def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> list
         envelope,
         source,
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=tmp_path,
+        knowledge_root=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,
     )
@@ -182,7 +189,7 @@ def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -
         envelope,
         source,
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=tmp_path,
+        knowledge_root=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,
     )

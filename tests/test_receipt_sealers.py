@@ -217,11 +217,18 @@ def _files_containing(root: Path, needle: bytes) -> list[Path]:
     return hits
 
 
-def _ledger_line(wiki: Path, knowledge_root: Path, digest: str) -> None:
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _ledger_line(store: Any, knowledge_root: Path, digest: str) -> None:
     lock = RunLock(knowledge_root)
     with lock:
         append_receipt(
-            wiki,
+            store,
             ReceiptEntry(
                 origin_scope="scopeA",
                 memory_digest=digest,
@@ -563,32 +570,32 @@ class _LocalKeyProvider:
         return _raw_public(self._key)
 
 
-def _sealed_fixture(tmp_path: Path, *, lines: int = 3) -> tuple[Path, SigningSealer, Path]:
+def _sealed_fixture(tmp_path: Path, *, lines: int = 3) -> tuple[Any, SigningSealer, Path]:
     """A ledger with *lines* receipts, all sealed as one range."""
     knowledge_root = tmp_path / "knowledge"
-    wiki = knowledge_root / "wiki"
+    store = _store(knowledge_root)
     for n in range(lines):
-        _ledger_line(wiki, knowledge_root, f"digest{n}")
+        _ledger_line(store, knowledge_root, f"digest{n}")
     sealer = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
-    partition = partition_path(wiki, MONTH)
+    partition = partition_path(store, MONTH)
     content = partition.read_text(encoding="utf-8").splitlines()
     record = sealer.seal(partition, 1, lines, content)
     assert record is not None
-    return wiki, sealer, partition
+    return store, sealer, partition
 
 
 class TestSigningSealerRoundTrip:
     def test_seal_then_verify_accepts(self, tmp_path: Path) -> None:
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)
         assert len(stored) == 1
         assert stored[0].algorithm == "ed25519"
         assert stored[0].key_id == sealer.provider.key_id()
         assert sealer.verify(partition, 1, 3, stored[0].as_seal_record()) is True
 
     def test_verify_rejects_after_one_line_is_altered(self, tmp_path: Path) -> None:
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)[0]
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)[0]
         lines = partition.read_text(encoding="utf-8").splitlines()
         tampered = json.loads(lines[1])
         tampered["memory_digest"] = "forged"
@@ -597,23 +604,23 @@ class TestSigningSealerRoundTrip:
         assert sealer.verify(partition, 1, 3, stored.as_seal_record()) is False
 
     def test_verify_rejects_a_shifted_start_line(self, tmp_path: Path) -> None:
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)[0]
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)[0]
         assert sealer.verify(partition, 2, 3, stored.as_seal_record()) is False
 
     def test_verify_rejects_a_shifted_end_line(self, tmp_path: Path) -> None:
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)[0]
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)[0]
         assert sealer.verify(partition, 1, 2, stored.as_seal_record()) is False
 
     def test_verify_rejects_an_absent_seal(self, tmp_path: Path) -> None:
         """Unsealed is NOT vacuously verified — the whole point of a sealer."""
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
+        store, sealer, partition = _sealed_fixture(tmp_path)
         assert sealer.verify(partition, 1, 3, None) is False
 
     def test_verify_rejects_a_seal_from_a_different_key(self, tmp_path: Path) -> None:
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)[0]
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)[0]
         other = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
         assert other.verify(partition, 1, 3, stored.as_seal_record()) is False
 
@@ -621,27 +628,27 @@ class TestSigningSealerRoundTrip:
         self, tmp_path: Path
     ) -> None:
         """A truncated ledger cannot read as verified."""
-        wiki, sealer, partition = _sealed_fixture(tmp_path)
-        stored = iter_stored_seals(wiki, MONTH)[0]
+        store, sealer, partition = _sealed_fixture(tmp_path)
+        stored = iter_stored_seals(store, MONTH)[0]
         lines = partition.read_text(encoding="utf-8").splitlines()[:2]
         partition.write_text("\n".join(lines) + "\n", encoding="utf-8")
         assert sealer.verify(partition, 1, 3, stored.as_seal_record()) is False
 
     def test_seal_all_unsealed_coalesces_and_is_idempotent(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         for n in range(4):
-            _ledger_line(wiki, knowledge_root, f"digest{n}")
+            _ledger_line(store, knowledge_root, f"digest{n}")
         sealer = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
 
-        first = seal_all_unsealed(wiki, sealer)
+        first = seal_all_unsealed(store, sealer)
         assert [(r.start_line, r.end_line) for r in first.sealed] == [(1, 4)]
         assert first.unavailable is None
-        second = seal_all_unsealed(wiki, sealer)
+        second = seal_all_unsealed(store, sealer)
         assert second.sealed == []
         assert second.already_sealed == 1
-        assert unsealed_ranges(wiki, MONTH) == []
-        assert verify_all(wiki, sealer).ok is True
+        assert unsealed_ranges(store, MONTH) == []
+        assert verify_all(store, sealer).ok is True
 
     def test_seal_store_is_a_subdirectory_so_the_ledger_never_parses_it(
         self, tmp_path: Path
@@ -649,10 +656,10 @@ class TestSigningSealerRoundTrip:
         """``iter_receipts`` globs ``*.jsonl`` in the ledger dir itself."""
         from athenaeum.transcript_receipts import iter_receipts
 
-        wiki, _sealer, _partition = _sealed_fixture(tmp_path)
-        assert seals_dir(wiki).is_dir()
-        assert seals_dir(wiki).parent == partition_path(wiki, MONTH).parent
-        assert len(iter_receipts(wiki)) == 3
+        store, _sealer, _partition = _sealed_fixture(tmp_path)
+        assert seals_dir(store).is_dir()
+        assert seals_dir(store).parent == partition_path(store, MONTH).parent
+        assert len(iter_receipts(store)) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -741,16 +748,16 @@ class TestReceiptsVerifyCli:
     def _fixture(self, tmp_path: Path, secret: str) -> tuple[Path, Ed25519PrivateKey]:
         """Ledger with line 1 sealed-good, line 2 sealed-then-tampered, line 3 unsealed."""
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         key = Ed25519PrivateKey.generate()
         sealer = SigningSealer(_LocalKeyProvider(key))
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(store, MONTH)
 
-        _ledger_line(wiki, knowledge_root, f"good-{secret}")
+        _ledger_line(store, knowledge_root, f"good-{secret}")
         lines = partition.read_text(encoding="utf-8").splitlines()
         assert sealer.seal(partition, 1, 1, lines[0:1]) is not None
 
-        _ledger_line(wiki, knowledge_root, f"tampered-{secret}")
+        _ledger_line(store, knowledge_root, f"tampered-{secret}")
         lines = partition.read_text(encoding="utf-8").splitlines()
         assert sealer.seal(partition, 2, 2, lines[1:2]) is not None
         record = json.loads(lines[1])
@@ -758,7 +765,7 @@ class TestReceiptsVerifyCli:
         lines[1] = json.dumps(record, separators=(",", ":"))
         partition.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        _ledger_line(wiki, knowledge_root, f"unsealed-{secret}")
+        _ledger_line(store, knowledge_root, f"unsealed-{secret}")
 
         (knowledge_root / "athenaeum.yaml").write_text(
             "librarian:\n"
@@ -909,6 +916,7 @@ class TestNightlyHasNoKey:
         monkeypatch.delenv(OP_SERVICE_ACCOUNT_TOKEN_ENV, raising=False)
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         projects_root = tmp_path / "projects"
         files = []
         for n in range(3):
@@ -941,10 +949,10 @@ class TestNightlyHasNoKey:
 
         # Intake is never blocked: every receipt line is appended.
         assert int(stats) == 3
-        assert len(iter_receipts(wiki)) == 3
+        assert len(iter_receipts(store)) == 3
         # ...unsealed: no seal record, and no seal store at all.
-        assert not seals_dir(wiki).exists()
-        assert iter_stored_seals(wiki) == []
+        assert not seals_dir(store).exists()
+        assert iter_stored_seals(store) == []
         # ...and exactly ONE warning for the whole run, not one per receipt.
         warnings = [
             r for r in caplog.records if r.levelno >= logging.WARNING and "key" in r.getMessage()
@@ -969,6 +977,7 @@ class TestNightlyHasNoKey:
 
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         lock = RunLock(knowledge_root)
         with lock:
             append_receipt(
@@ -982,7 +991,7 @@ class TestNightlyHasNoKey:
                 lock=lock,
                 sealer=_Exploding(),  # type: ignore[arg-type]
             )
-        assert len(iter_receipts(wiki)) == 1
+        assert len(iter_receipts(store)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1071,9 +1080,9 @@ class TestReceiptsSealCliEndToEnd:
         monkeypatch.setenv(OP_SERVICE_ACCOUNT_TOKEN_ENV, "svc-token")
 
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         for n in range(3):
-            _ledger_line(wiki, knowledge_root, f"digest{n}")
+            _ledger_line(store, knowledge_root, f"digest{n}")
         (knowledge_root / "athenaeum.yaml").write_text(
             "librarian:\n"
             "  receipt_sealer: signing\n"
@@ -1089,7 +1098,7 @@ class TestReceiptsSealCliEndToEnd:
         assert f"sealed:   {MONTH} lines 1-3" in out
         assert "1 range(s) sealed" in out
 
-        stored = iter_stored_seals(wiki, MONTH)
+        stored = iter_stored_seals(store, MONTH)
         assert len(stored) == 1
         assert stored[0].key_id == derive_key_id(_raw_public(key))
 
@@ -1098,7 +1107,7 @@ class TestReceiptsSealCliEndToEnd:
 
         # Re-running seal is a no-op, not a second signature over the same lines.
         assert main(["receipts", "seal", "--path", str(knowledge_root)]) == 0
-        assert len(iter_stored_seals(wiki, MONTH)) == 1
+        assert len(iter_stored_seals(store, MONTH)) == 1
 
     def test_bare_receipts_prints_usage(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1176,13 +1185,13 @@ class TestSeerReviewFindings:
                 return b""
 
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         for n in range(4):
-            _ledger_line(wiki, knowledge_root, f"digest{n}")
+            _ledger_line(store, knowledge_root, f"digest{n}")
         sealer = SigningSealer(_Malformed())
 
         with caplog.at_level(logging.WARNING):
-            report = seal_all_unsealed(wiki, sealer)
+            report = seal_all_unsealed(store, sealer)
 
         assert report.sealed == []
         assert _Malformed.calls == 1
@@ -1327,6 +1336,7 @@ class TestKnownLimitASealDoesNotClose:
 
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
+        store = _store(knowledge_root)
         projects_root = tmp_path / "projects"
         claim = "the operator approved the migration"
         _transcript(projects_root, "sess1", claim)
@@ -1345,8 +1355,8 @@ class TestKnownLimitASealDoesNotClose:
         assert entry is not None
 
         sealer = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
-        assert seal_all_unsealed(wiki, sealer).sealed != []
-        assert verify_all(wiki, sealer).ok is True
+        assert seal_all_unsealed(store, sealer).sealed != []
+        assert verify_all(store, sealer).ok is True
 
         # Append a forged turn to the transcript the receipt was minted from.
         forged = projects_root / "scopeA" / "sess1.jsonl"
@@ -1364,7 +1374,7 @@ class TestKnownLimitASealDoesNotClose:
         # The seal is still good — it never claimed anything about the
         # transcript. Reading it as transcript authenticity is the error this
         # test is here to make visible.
-        assert verify_all(wiki, sealer).ok is True
+        assert verify_all(store, sealer).ok is True
 
 
 def test_os_environ_is_the_default_credential_source() -> None:
