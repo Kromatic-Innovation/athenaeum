@@ -36,6 +36,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from athenaeum import storage
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
@@ -160,8 +161,8 @@ def check_live_config(store: StorageFacade) -> ConfigCheckResult:
 def _check_config_file(knowledge_dir: Path) -> ConfigCheckResult:
     """:func:`check_live_config` over the ``athenaeum.yaml`` in *knowledge_dir*.
 
-    ``main`` calls it with a path when the root opens no store: the check reads the raw
-    file, so a configuration that does not load must not stop it reporting that.
+    ``main`` calls it when the root opens no store: the check reads the raw file, so a
+    configuration that does not load must not stop it reporting that.
     """
     import yaml
 
@@ -191,11 +192,15 @@ def _check_config_file(knowledge_dir: Path) -> ConfigCheckResult:
     )
 
 
-def _run_config_check(knowledge_dir: Path) -> int:
+def _run_config_check(knowledge_dir: Path, store: StorageFacade | None) -> int:
+    """``--config-check`` over *store*, or over the file in *knowledge_dir* when none opened."""
     from athenaeum.config import _REMOVED_CONFIG_KEYS, format_removed_key_notice
 
     try:
-        result = _check_config_file(knowledge_dir)
+        if store is not None:
+            result = check_live_config(store)
+        else:
+            result = _check_config_file(knowledge_dir)
     except VersionDriftError as exc:
         print(f"config-check: UNDETERMINED — {exc}", file=sys.stderr)
         return EXIT_UNDETERMINED
@@ -274,9 +279,15 @@ def main(argv: list[str] | None = None) -> int:
         from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
         root = Path(args.knowledge_root) if args.knowledge_root else DEFAULT_KNOWLEDGE_ROOT
-        # The check reads the raw ``athenaeum.yaml`` itself, so it opens no store: a config
-        # that does not load must not stop it reporting that (athenaeum#3919).
-        return _run_config_check(root.expanduser())
+        # athenaeum#3919: the check takes a store, opened with an empty configuration because
+        # it reads the raw ``athenaeum.yaml`` itself (a config that does not load must not stop
+        # it reporting that); a root that opens no store is checked as a folder.
+        config_root = root.expanduser()
+        try:
+            config_store: StorageFacade | None = storage.facade_for(config_root, {})
+        except Exception:  # noqa: BLE001 - the check reports on the file, whatever the store does
+            config_store = None
+        return _run_config_check(config_root, config_store)
 
     try:
         result = check_version_drift(Path(args.tree), dist=args.dist)
