@@ -205,7 +205,7 @@ def _cmd_audit_stale(
 
     config = load_config(_resolve_knowledge_root(args))
     stale_after_days = resolve_audit_stale_after_days(config)
-    entries = compute_stale_pages(wiki_dir, stale_after_days=stale_after_days)
+    entries = compute_stale_pages(store, wiki_root=wiki_root, stale_after_days=stale_after_days)
     if args.limit is not None:
         entries = entries[: args.limit]
 
