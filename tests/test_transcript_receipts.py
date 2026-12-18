@@ -1837,9 +1837,9 @@ class TestLibrarianReceiptsInstrumentation:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """athenaeum#3919: with the run's roots given as a store, the writer gets the store."""
+        from athenaeum import transcript_receipts as tr_mod
         from athenaeum.librarian import _root_res
         from athenaeum.storage import StorageFacade
-        from athenaeum import transcript_receipts as tr_mod
 
         (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
         lock = RunLock(tmp_path)

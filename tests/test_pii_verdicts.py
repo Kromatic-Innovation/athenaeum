@@ -102,8 +102,8 @@ class TestNotPiiDirection:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """athenaeum#3919: lookup and bulk load read the live entries through the store."""
-        from athenaeum.storage import StorageFacade
         import athenaeum.pii_verdicts as pv
+        from athenaeum.storage import StorageFacade
 
         knowledge_root = tmp_path / "knowledge"
         wiki_root = knowledge_root / "wiki"

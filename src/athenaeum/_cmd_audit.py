@@ -195,10 +195,6 @@ def _cmd_audit_stale(
     Read-only: never builds an LLM client, never acquires the run lock,
     never touches ``--apply``/``--batch``/``--sample``/``--seed``/``--uids``.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
     from athenaeum.audit_queue import compute_stale_pages, render_stale_table
     from athenaeum.config import resolve_audit_stale_after_days
     from athenaeum.storage import load_config
