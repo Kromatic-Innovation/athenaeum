@@ -166,7 +166,7 @@ def _handle_raise(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any]
     """The existing raise acceptance: rule checks, then a decision in the store's queue."""
     assert ctx.target_root is not None  # the dispatcher never calls without a mount
     outcome = submit_raise(
-        ctx.knowledge_root,
+        ctx.store,
         record,
         target_store_id=ctx.store_id,
         target_root=ctx.target_root,

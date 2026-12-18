@@ -781,6 +781,30 @@ class TestInstallClearsOrphanedSystemdStamp:
 
 
 class TestInstallCron:
+    def test_install_embeds_the_resolved_root_of_a_store_opened_over_a_symlink(
+        self, home: Path, knowledge_root: Path, tmp_path: Path, api_key_env: None
+    ) -> None:
+        """The unit runs the store's real directory, not the symlink it was opened by.
+
+        athenaeum#3919 wave 2: ``install`` takes only a store and resolves its directory
+        itself; the generators take the store and embed its directory as given.
+        """
+        link = tmp_path / "knowledge-link"
+        link.symlink_to(knowledge_root, target_is_directory=True)
+        loader = FakeLoader(crontab_body="")
+        with _store_over(link) as store:
+            schedule.install(store, home=home, loader=loader, platform_override="cron")
+            line = schedule.generate_cron_line(
+                Path("/opt/bin/athenaeum"),
+                store,
+                schedule.KeySource(kind="api_key"),
+                hour=3,
+                minute=0,
+                log_path=home / "run.log",
+            )
+        assert f"--path {knowledge_root.resolve()} " in loader.crontab_body
+        assert f"--path {store.directory()} " in line
+
     def test_install_writes_crontab_line(
         self, home: Path, knowledge_store: Any, api_key_env: None
     ) -> None:

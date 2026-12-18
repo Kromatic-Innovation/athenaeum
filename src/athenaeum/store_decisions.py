@@ -47,7 +47,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter
@@ -59,6 +59,9 @@ from athenaeum.store_access import (
     load_store_declaration,
 )
 from athenaeum.store_rights import resolve_rights
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 __all__ = [
     "PERSONAL_STORE_ID",
@@ -180,10 +183,8 @@ def _relative(path: str) -> str:
 
 
 def resolve_mounts(
-    store: storage.StoreArg,
+    store: StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, Path]:
     """The stores this install holds: ``store_id`` to the root of the surface.
 
@@ -192,10 +193,7 @@ def resolve_mounts(
     surface name wins, so the answer does not depend on iteration order. A bad
     storage config yields no mounts rather than raising: this runs on a read.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     mounts: dict[str, Path] = {}
     try:
         adapters = available_adapters(config)
@@ -237,14 +235,9 @@ def _rights(
 # -- the per-store queue ----------------------------------------------------
 
 
-def queue_path(
-    store: storage.StoreArg, store_id: str, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Path:
+def queue_path(store: StorageFacade, store_id: str) -> Path:
     """The queue file of one store. Refuses a value that is not a store id."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     if not is_store_id(store_id):
         raise StoreDecisionRefused(f"not a store id: {store_id!r}")
     return Path(knowledge_dir) / QUEUE_DIRNAME / f"{store_id}.jsonl"
@@ -255,18 +248,15 @@ def _queue_name(store_id: str) -> str:
     return f"{QUEUE_DIRNAME}/{store_id}.jsonl"
 
 
-def load_queue(
-    store: storage.StoreArg, store_id: str, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> list[dict]:
+def load_queue(store: StorageFacade, store_id: str) -> list[dict]:
     """Every record of one store's queue (``[]`` when it has none).
 
     Reads that one file and no other. A line that does not parse is skipped.
     A resolution line (written by :func:`resolve_decision`) is folded into the
     record it names: that record's ``disposition`` becomes the resolution's.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
-    queue_path(res.store, store_id)  # refuses a value that is not a store id
+    knowledge_dir = store.directory()
+    queue_path(store, store_id)  # refuses a value that is not a store id
     raw = storage.dir_view(knowledge_dir).files.read(_queue_name(store_id))
     if raw is None:
         return []
@@ -310,12 +300,11 @@ def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None)
 
 
 def resolve_decision(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     store_id: str,
     decision_id: str,
     disposition: str,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Mark one decision of *store_id* settled, by appending a resolution line.
 
@@ -323,19 +312,18 @@ def resolve_decision(
     is a second line that :func:`load_queue` folds into the first. A settled
     decision is no longer listed as pending.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     if not disposition or disposition == "pending":
         raise StoreDecisionRefused("a resolution needs a disposition other than pending")
     line = json.dumps({"resolves": decision_id, "disposition": disposition}, sort_keys=True)
-    queue_path(res.store, store_id)  # refuses a value that is not a store id
+    queue_path(store, store_id)  # refuses a value that is not a store id
     storage.dir_view(knowledge_dir).files.append(
         _queue_name(store_id), (line + "\n").encode("utf-8")
     )
 
 
 def file_decision(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     store_id: str,
     question: str,
@@ -345,7 +333,6 @@ def file_decision(
     asserter: Mapping[str, object] | None = None,
     created_at: str | None = None,
     detail: Mapping[str, Any] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict:
     """File one decision with the store whose page it would change.
 
@@ -358,13 +345,12 @@ def file_decision(
     for the kind's own use (a ``raise`` decision keeps its waiting message there).
     Returns the stored record.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     if mounts is not None and "compile" not in _rights(store_id, mounts, asserter):
         raise StoreDecisionRefused(
             f"this install does not hold compile on {store_id}; it raises no decision about it"
         )
-    queue_path(res.store, store_id)
+    queue_path(store, store_id)
     quoted: list[dict[str, str]] = []
     others: list[dict[str, str]] = []
     seen_other: set[tuple[str, str]] = set()
@@ -490,37 +476,30 @@ def render_item(
 
 
 def collect_store_decisions(
-    store: storage.StoreArg,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     asserter: Mapping[str, object] | None,
     *,
     mounts: Mapping[str, Path] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict]:
     """Pending items of every mounted store on which the owner holds ``answer``.
 
     A store without that right is not even read: its queue file is never opened.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    held = dict(mounts) if mounts is not None else resolve_mounts(res.store, config)
+    held = dict(mounts) if mounts is not None else resolve_mounts(store, config)
     items: list[dict] = []
     for store_id in sorted(held):
         if "answer" not in _rights(store_id, held, asserter):
             continue
-        for rec in load_queue(res.store, store_id):
+        for rec in load_queue(store, store_id):
             if rec.get("disposition") == "pending" and rec.get("store_id") == store_id:
                 items.append(render_item(rec, held, asserter))
     return items
 
 
-def stores_with_queue(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Sequence[str]:
+def stores_with_queue(store: StorageFacade) -> Sequence[str]:
     """Store ids that have a queue file (for diagnostics and tests)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     found = storage.dir_view(knowledge_dir).files.list(
         f"{QUEUE_DIRNAME}/", recursive=False, pattern="st_*.jsonl"
     )

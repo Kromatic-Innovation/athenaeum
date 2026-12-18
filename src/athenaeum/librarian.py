@@ -1466,7 +1466,7 @@ def _settings_with_held_filing(
             roots,
             knowledge_root=_fwd(store, knowledge_root),
             store_id=declaration.store_id,
-            mounts=resolve_mounts(_fwd(store, knowledge_root), config),
+            mounts=resolve_mounts(_storage.as_store(_fwd(store, knowledge_root)), config),
             asserter=resolve_owner_asserter(config),
         )
 
@@ -1521,7 +1521,7 @@ def _filing_checks_after_push(
                 knowledge_root=_fwd(store, knowledge_root),
                 store_id=declaration.store_id,
                 report=report,
-                mounts=resolve_mounts(_fwd(store, knowledge_root), config),
+                mounts=resolve_mounts(_storage.as_store(_fwd(store, knowledge_root)), config),
                 asserter=resolve_owner_asserter(config),
             )
     except Exception as exc:  # noqa: BLE001 - never fail the sync for a check
