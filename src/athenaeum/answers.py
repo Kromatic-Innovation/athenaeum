@@ -2003,6 +2003,12 @@ def _apply_field_correction(
         knowledge_dir = storage.legacy_path(res, "knowledge_root")
         wiki_dir = storage.legacy_path(res, "wiki_root")
     knowledge_root = knowledge_dir
+    knowledge_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and res.store.directory() == knowledge_dir
+        else knowledge_dir
+    )
     wiki_root = wiki_dir
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
@@ -2016,7 +2022,7 @@ def _apply_field_correction(
         if parsed.value_ref is not None:
             # athenaeum#3180: the question is resolved; its pending value goes.
             try:
-                corrections.drop_pending_value(parsed, knowledge_root, config)
+                corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, retried next run
                 return "held", f"pending value could not be removed ({type(exc).__name__})"
         return "rejected", f"operator rejected correction {parsed.correction_id}; no write"
@@ -2029,12 +2035,12 @@ def _apply_field_correction(
         # athenaeum#3180: the value is on the target's vault record; fetched
         # now, through the entity read, never at parse time. Unreadable or not
         # this block's own: held, nothing written.
-        resolved = corrections.resolve_pending_value(parsed, knowledge_root, config)
+        resolved = corrections.resolve_pending_value(parsed, knowledge_arg, config)
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
     index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
-    registry_entities = corrections.load_registry(knowledge_root)
+    registry_entities = corrections.load_registry(knowledge_arg)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
     # provenance prose in the archive stamp below) — this is the exact
@@ -2066,13 +2072,13 @@ def _apply_field_correction(
     from athenaeum import pii_attribution
 
     attribution_context = pii_attribution.build_attribution_context(
-        knowledge_root, config, entity_index=index
+        knowledge_arg, config, entity_index=index
     )
     result = corrections.process_correction_record(
         raw_record,
         envelope,
         index=index,
-        knowledge_root=knowledge_root,
+        store=knowledge_arg,
         registry_entities=registry_entities,
         config=config,
         ratified_source=ratified_source,
@@ -2081,7 +2087,7 @@ def _apply_field_correction(
     if result.disposition in ("applied", "routed-elsewhere", "recorded-as-prose", "noop"):
         if parsed.value_ref is not None:
             try:
-                corrections.drop_pending_value(parsed, knowledge_root, config)
+                corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, a re-run re-applies as a noop
                 return "held", f"applied; pending value could not be removed ({type(exc).__name__})"
         page_name = result.entity_path.name if result.entity_path is not None else "?"
@@ -2182,6 +2188,19 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
         if _parse_correction_answer(pq) == "ratify":
             return True
     return False
+
+
+def _side_arg(res: storage.Resolved, directory: Path) -> storage.StoreArg:
+    """What a caller that resolved a wiki or raw side to *res* hands a receiver of that
+    side (athenaeum#3919).
+
+    The store, when *res* names its default location: the receiver reads the same
+    directory from it. A surface's root is not the store's folder, and the store alone
+    would drop that location, so the directory stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return directory
 
 
 def _answers_dir_of(store: storage.StoreArg) -> Path:
@@ -2342,6 +2361,7 @@ def ingest_answers(
     """
     res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
     raw_root = storage.legacy_path(res, "raw_root")
+    raw_arg = _side_arg(res, raw_root)
     text, pending_version = _read_versioned(pending_path)
     if text is None:
         return 0
@@ -2506,7 +2526,7 @@ def ingest_answers(
         if writeback_class == "reingest" and existing_state != "waived":
             reingest_outcome = _apply_reingest_answer(
                 pq,
-                raw_root,
+                raw_arg,
                 source_roots,
                 resolved_at=iso_ts,
                 filename_ts=filename_ts,
@@ -2525,12 +2545,22 @@ def ingest_answers(
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
                 will_hold = True
         elif writeback_class == "field-correction" and existing_state != "waived":
-            field_correction_outcome = _apply_field_correction(
-                pq,
-                wiki_root=pending_path.parent,
-                knowledge_root=knowledge_root,
-                config=config,
-            )
+            if (
+                res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+                and res.store.directory() == knowledge_root
+                and res.store.directory("wiki") == pending_path.parent
+            ):
+                # The pending file sits in the store's own wiki: the store alone says so.
+                field_correction_outcome = _apply_field_correction(
+                    pq, store=res.store, config=config
+                )
+            else:
+                field_correction_outcome = _apply_field_correction(
+                    pq,
+                    wiki_root=pending_path.parent,
+                    knowledge_root=knowledge_root,
+                    config=config,
+                )
             if field_correction_outcome[0] == "held":
                 will_hold = True
         elif writeback_class == "fold" and existing_state != "waived":
@@ -2598,7 +2628,7 @@ def ingest_answers(
                 # write is refused. It never lands in the ordinary raw intake tree.
                 # The name is chosen against the ordinary answers/ directory, as it
                 # always was; the note itself is written to the surface.
-                answer_filename = _free_answer_name(raw_root, filename_ts, slug)
+                answer_filename = _free_answer_name(raw_arg, filename_ts, slug)
                 relpath = f"answers/{answer_filename}"
                 try:
                     storage.route_erasure_class_write(
@@ -2628,7 +2658,7 @@ def ingest_answers(
                 )
             else:
                 _write_new_answer_note(
-                    raw_root, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
+                    raw_arg, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
                 )
 
         # Issue athenaeum#1804/#1850: schema-amendment blocks never call

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 from athenaeum.answers import (
@@ -21,6 +22,19 @@ from athenaeum.answers import (
 )
 
 _OFFENDING = "current primary venture"
+
+
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
+def _raw_store(raw: Path) -> Any:
+    """The store whose raw side is *raw*: ``<root>/raw``."""
+    assert raw.name == "raw"
+    return _store(raw.parent)
 
 
 def _dynamic_client() -> MagicMock:
@@ -108,7 +122,7 @@ def test_ingest_edits_source_via_members_involved(tmp_path: Path) -> None:
     pending, raw_root, career = _make_knowledge(tmp_path)
     client = _dynamic_client()
 
-    count = ingest_answers(pending, raw_root, client=client, config=None)
+    count = ingest_answers(pending, _raw_store(raw_root), client=client, config=None)
 
     assert count == 1
     edited = career.read_text(encoding="utf-8")
@@ -158,7 +172,7 @@ def test_record_member_key_and_pair_text_from_full_block(tmp_path: Path) -> None
     )
 
     # client=None: recording still happens (it is independent of write-back).
-    ingest_answers(pending, raw_root, client=None, config=None)
+    ingest_answers(pending, _raw_store(raw_root), client=None, config=None)
 
     log_path = raw_root / "_resolved_contradictions.jsonl"
     assert log_path.exists()
@@ -175,7 +189,7 @@ def test_ingest_without_client_falls_back_to_annotation(tmp_path: Path) -> None:
     annotation lands on the right source rather than nothing)."""
     pending, raw_root, career = _make_knowledge(tmp_path)
 
-    count = ingest_answers(pending, raw_root, client=None, config=None)
+    count = ingest_answers(pending, _raw_store(raw_root), client=None, config=None)
 
     assert count == 1
     edited = career.read_text(encoding="utf-8")

@@ -123,6 +123,19 @@ def _file_present(path: Path) -> bool:
     return _files_of(path).meta(path.name) is not None
 
 
+def _side_arg(res: storage.Resolved, directory: Path) -> storage.StoreArg:
+    """What a caller that resolved a wiki or raw side to *res* hands a receiver of that
+    side (athenaeum#3919).
+
+    The store, when *res* names its default location: the receiver reads the same
+    directory from it. A surface's root is not the store's folder, and the store alone
+    would drop that location, so the directory stays what is passed.
+    """
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return directory
+
+
 def _answers_dir_of(store: storage.StoreArg) -> Path:
     """The ``answers/`` directory of the raw side of *store*."""
     res = storage.merge_legacy(store, kind="raw_root")
@@ -799,17 +812,16 @@ def write_decision_answer(
     raw_dir = storage.legacy_path(raw_res, "raw_root")
     if decision_type == "coordinate":
         wiki_given = wiki_store is not None or wiki_root is not None
-        effective_wiki_root = (
-            storage.legacy_path(
-                storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root),
-                "wiki_root",
-            )
-            if wiki_given
-            else raw_dir.parent / "wiki"
-        )
+        if wiki_given:
+            wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
+            effective_wiki_root = storage.legacy_path(wiki_res, "wiki_root")
+            wiki_arg = _side_arg(wiki_res, effective_wiki_root)
+        else:
+            effective_wiki_root = raw_dir.parent / "wiki"
+            wiki_arg = effective_wiki_root
         pending_path = effective_wiki_root / "_pending_questions.md"
         error_code, message, _plan = validate_coordinate_answer(
-            effective_wiki_root,
+            wiki_arg,
             pending_path,
             decision_id=decision_id,
             verdict=verdict,
@@ -926,8 +938,7 @@ def preflight_audit(
     from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
-    records = read_calibration_ledger(wiki_root)
+    records = read_calibration_ledger(_side_arg(res, storage.legacy_path(res, "wiki_root")))
     has_audit = any(
         r.get("kind") == AUDIT_KIND and str(r.get("id")) == decision_id for r in records
     )
@@ -967,7 +978,7 @@ class LiveQueue:
         wiki_root: storage.LegacyWikiRoot = None,
     ) -> None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        self._wiki_root = storage.legacy_path(res, "wiki_root")
+        self._wiki = _side_arg(res, storage.legacy_path(res, "wiki_root"))
         self._config = config
         self._views: dict[bool, dict[tuple[str, str], dict[str, Any]]] = {}
 
@@ -981,7 +992,7 @@ class LiveQueue:
             from athenaeum.decisions import collect_unframed_decisions
 
             items = collect_unframed_decisions(
-                self._wiki_root,
+                self._wiki,
                 with_proposal=with_proposal,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
             )
@@ -1022,7 +1033,7 @@ class LiveQueue:
         )
         from athenaeum.decision_presentations import load_presentations, stored_presentation
 
-        stored = load_presentations(self._wiki_root)
+        stored = load_presentations(self._wiki)
         found: set[str] = set()
         for with_proposal in (False, True):
             item = self._view(with_proposal).get((decision_type, decision_id))
@@ -1054,7 +1065,7 @@ def current_fingerprints(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_dir = storage.legacy_path(res, "wiki_root")
-    return LiveQueue(wiki_dir, config).fingerprints(decision_type, decision_id)
+    return LiveQueue(_side_arg(res, wiki_dir), config).fingerprints(decision_type, decision_id)
 
 
 def preflight_answer_record(
@@ -1232,7 +1243,7 @@ def _decision_is_open(
             return True
         return not pm.resolved
     if decision_type == "audit":
-        _ok, error_code, _message = preflight_audit(wiki_root, decision_id)
+        _ok, error_code, _message = preflight_audit(_side_arg(res, wiki_root), decision_id)
         return error_code != "already_resolved"
     return True
 
@@ -1273,7 +1284,9 @@ def scan_unapplied_answers(
 
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
-    if not _answers_present(storage.legacy_path(raw_res, "raw_root")):
+    wiki_arg = _side_arg(wiki_res, wiki_root)
+    raw_arg = _side_arg(raw_res, storage.legacy_path(raw_res, "raw_root"))
+    if not _answers_present(raw_arg):
         return []
 
     merge_sources_by_id: dict[str, list[str]] = {}
@@ -1314,7 +1327,7 @@ def scan_unapplied_answers(
         return False
 
     out: list[UnappliedAnswerRecord] = []
-    for path in _answer_md_files(storage.legacy_path(raw_res, "raw_root")):
+    for path in _answer_md_files(raw_arg):
         try:
             answer = _load_decision_answer(path)
         except MalformedDecisionAnswer:
@@ -1326,7 +1339,7 @@ def scan_unapplied_answers(
                 continue
         elif not _matches_page(answer):
             continue
-        if not _decision_is_open(wiki_root, answer.decision_type, answer.decision_id):
+        if not _decision_is_open(wiki_arg, answer.decision_type, answer.decision_id):
             continue
         out.append(
             UnappliedAnswerRecord(
@@ -1359,7 +1372,9 @@ def scan_overlapping_merge_proposals(
     """
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
-    if not _answers_present(storage.legacy_path(raw_res, "raw_root")):
+    wiki_arg = _side_arg(wiki_res, wiki_root)
+    raw_arg = _side_arg(raw_res, storage.legacy_path(raw_res, "raw_root"))
+    if not _answers_present(raw_arg):
         return []
 
     from athenaeum.pending_merges import parse_pending_merges
@@ -1373,7 +1388,7 @@ def scan_overlapping_merge_proposals(
     target_sources = set(sources)
 
     out: list[UnappliedAnswerRecord] = []
-    for path in _answer_md_files(storage.legacy_path(raw_res, "raw_root")):
+    for path in _answer_md_files(raw_arg):
         try:
             answer = _load_decision_answer(path)
         except MalformedDecisionAnswer:
@@ -1385,7 +1400,7 @@ def scan_overlapping_merge_proposals(
         other_sources = sources_by_id.get(answer.decision_id)
         if not other_sources or not (other_sources & target_sources):
             continue
-        if not _decision_is_open(wiki_root, "merge", answer.decision_id):
+        if not _decision_is_open(wiki_arg, "merge", answer.decision_id):
             continue
         out.append(
             UnappliedAnswerRecord(
@@ -1419,8 +1434,9 @@ def check_pending_conflicts(
     """
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
-    raw_dir = storage.legacy_path(raw_res, "raw_root")
-    conflicts = scan_unapplied_answers(raw_dir, wiki_root, decision_id=decision_id)
+    raw_arg = _side_arg(raw_res, storage.legacy_path(raw_res, "raw_root"))
+    wiki_arg = _side_arg(wiki_res, wiki_root)
+    conflicts = scan_unapplied_answers(raw_arg, wiki_arg, decision_id=decision_id)
     if decision_type == "merge":
         from athenaeum.pending_merges import parse_pending_merges
 
@@ -1432,7 +1448,7 @@ def check_pending_conflicts(
             )
             if pm is not None:
                 conflicts = conflicts + scan_overlapping_merge_proposals(
-                    raw_dir, wiki_root, decision_id=decision_id, sources=pm.sources
+                    raw_arg, wiki_arg, decision_id=decision_id, sources=pm.sources
                 )
     return conflicts
 
@@ -1805,6 +1821,7 @@ def _apply_merge_answer(
 ) -> DecisionAnswerOutcome:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.config import (
         resolve_cache_dir,
         resolve_search_backend,
@@ -1879,7 +1896,7 @@ def _apply_merge_answer(
                     break
         if len(approve_sources) >= 2:
             rejection_cooldown_lapsed = all_pairs_rejection_lapsed(
-                wiki_root,
+                wiki_arg,
                 [Path(s).name for s in approve_sources],
                 config=cfg if isinstance(cfg, dict) else None,
             )
@@ -1889,7 +1906,7 @@ def _apply_merge_answer(
         merge_id=answer.decision_id,
         decision=decision,  # type: ignore[arg-type]
         note=answer.note,
-        wiki_root=wiki_root,
+        store=wiki_arg,
         cache_dir=cache_dir,
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
@@ -1920,7 +1937,7 @@ def _apply_merge_answer(
         # human label requires that positive signal, never a default.
         decided_by = _decided_by(answer, f"pipeline:merge-{decision}")
         record_pair_decision(
-            wiki_root,
+            wiki_arg,
             source_a=sources[0],
             source_b=sources[1],
             verdict=verdict_value,
@@ -1960,12 +1977,12 @@ def _apply_audit_answer(
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> DecisionAnswerOutcome:
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, storage.legacy_path(res, "wiki_root"))
     from athenaeum.calibration import record_audit_review
 
     try:
         record_audit_review(
-            wiki_root,
+            wiki_arg,
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
             note=answer.note,
@@ -2046,18 +2063,27 @@ def _apply_proposed_rule_answer(
             message=f"verdict must be 'approve' or 'reject', got {answer.verdict!r}",
         )
 
-    knowledge_root = wiki_root.parent
+    wiki_arg = _side_arg(res, wiki_root)
+    # The store itself when its root is the wiki's parent; a store over the wiki
+    # directory alone is not the knowledge root, so that case keeps the path.
+    knowledge_arg = (
+        res.store
+        if wiki_arg is res.store
+        and res.store.directory() == wiki_root.parent
+        and res.store.directory("wiki") == wiki_root
+        else wiki_root.parent
+    )
     try:
         if decision == "approve":
             approve_rule_proposal(
-                knowledge_root,
-                wiki_root,
+                knowledge_arg,
+                wiki_arg,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
         else:
             reject_rule_proposal(
-                wiki_root,
+                wiki_arg,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
@@ -2105,6 +2131,7 @@ def _resolve_auto_apply_effort_budget_breach(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.config import (
         resolve_decisions_budget_decision_minutes_p50_max,
         resolve_decisions_budget_decision_minutes_p95_max,
@@ -2120,14 +2147,14 @@ def _resolve_auto_apply_effort_budget_breach(
 
     resolved_config = config if config is not None else load_config(wiki_root.parent)
     pending_items = list_pending_decisions(
-        wiki_root,
+        wiki_arg,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(resolved_config),
         max_item_context_tokens=resolve_decisions_max_item_context_tokens(
             resolved_config
         ),
     )
     budget = budget_report(
-        wiki_root,
+        wiki_arg,
         pending_items,
         items_per_day_max=resolve_decisions_budget_items_per_day_max(resolved_config),
         decision_minutes_p50_max=resolve_decisions_budget_decision_minutes_p50_max(
@@ -2183,6 +2210,7 @@ def _apply_auto_apply_threshold_proposal_answer(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.auto_apply_proposals import (
         approve_auto_apply_threshold_proposal,
         reject_auto_apply_threshold_proposal,
@@ -2206,7 +2234,7 @@ def _apply_auto_apply_threshold_proposal_answer(
     if decision == "approve":
         try:
             effort_budget_breach = _resolve_auto_apply_effort_budget_breach(
-                wiki_root, config
+                wiki_arg, config
             )
         except Exception as exc:  # noqa: BLE001 — fails CLOSED on purpose:
             # an unreadable breach signal refuses the approve rather than
@@ -2253,13 +2281,13 @@ def _apply_auto_apply_threshold_proposal_answer(
     try:
         if decision == "approve":
             approve_auto_apply_threshold_proposal(
-                wiki_root,
+                wiki_arg,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
         else:
             reject_auto_apply_threshold_proposal(
-                wiki_root,
+                wiki_arg,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
@@ -2338,6 +2366,7 @@ def _apply_page_recompile_answer(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.page_recompile_queue import (
         VERDICT_APPROVE,
         VERDICT_APPROVE_STRUCTURE_ONLY,
@@ -2372,7 +2401,7 @@ def _apply_page_recompile_answer(
             f"'reject', got {answer.verdict!r}",
         )
 
-    item = find_queued_plan(wiki_root, plan_id=answer.decision_id)
+    item = find_queued_plan(wiki_arg, plan_id=answer.decision_id)
     if item is None:
         return _refuse(
             "id_not_found",
@@ -2382,7 +2411,7 @@ def _apply_page_recompile_answer(
     if verdict == VERDICT_REJECT:
         try:
             record_page_recompile_rejection(
-                wiki_root, plan_id=answer.decision_id, note=answer.note
+                wiki_arg, plan_id=answer.decision_id, note=answer.note
             )
         except PageRecompileItemAlreadyResolved as exc:
             return _refuse("already_resolved", str(exc))
@@ -2410,7 +2439,7 @@ def _apply_page_recompile_answer(
     def _close_as_stale(reason: str) -> DecisionAnswerOutcome:
         try:
             record_page_recompile_stale(
-                wiki_root,
+                wiki_arg,
                 plan_id=answer.decision_id,
                 verdict=verdict,
                 reason=reason,
@@ -2434,7 +2463,7 @@ def _apply_page_recompile_answer(
     # records the content hash the plan was drafted over, so this is a
     # direct comparison against the live page.
     pinned = item.get("content_hash")
-    live, live_error = _page_recompile_live_hash(wiki_root, str(item.get("uid") or ""))
+    live, live_error = _page_recompile_live_hash(wiki_arg, str(item.get("uid") or ""))
     if live_error:
         return _refuse("apply_refused", live_error)
     if isinstance(pinned, str) and pinned and live != pinned:
@@ -2446,7 +2475,7 @@ def _apply_page_recompile_answer(
     from athenaeum.page_recompile_apply import write_apply
 
     outcome = write_apply(
-        wiki_root,
+        wiki_arg,
         plan_id=answer.decision_id,
         config=config,
         client=_page_recompile_verify_client(item, config),
@@ -2487,7 +2516,7 @@ def _apply_page_recompile_answer(
 
     try:
         record_page_recompile_approval(
-            wiki_root,
+            wiki_arg,
             plan_id=answer.decision_id,
             verdict=verdict,
             note=answer.note,
@@ -2618,6 +2647,7 @@ def _apply_relevance_policy_edit_answer(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.relevance_policy_edit import resolve_rule_edit_proposal
 
     decision = answer.verdict.strip().lower()
@@ -2631,7 +2661,7 @@ def _apply_relevance_policy_edit_answer(
             message=f"verdict must be 'approve' or 'reject', got {answer.verdict!r}",
         )
     result = resolve_rule_edit_proposal(
-        wiki_root, answer.decision_id, approve=decision == "approve", note=answer.note
+        wiki_arg, answer.decision_id, approve=decision == "approve", note=answer.note
     )
     return DecisionAnswerOutcome(
         path=answer.path,
@@ -2669,6 +2699,7 @@ def _apply_quarantine_answer(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.quarantine import discard_quarantine, release_quarantine
 
     def _outcome(applied: bool, code: str | None, message: str) -> DecisionAnswerOutcome:
@@ -2695,9 +2726,12 @@ def _apply_quarantine_answer(
         return _outcome(False, "no_change", "left quarantined (no change); item stays pending")
     closer = discard_quarantine if decision == "discard" else release_quarantine
     try:
+        raw_dir = wiki_root.parent / "raw"
         closer(
-            wiki_root,
-            wiki_root.parent / "raw",
+            wiki_arg,
+            res.store
+            if wiki_arg is res.store and res.store.directory("raw") == raw_dir
+            else raw_dir,
             quarantine_id=answer.decision_id,
             note=answer.note,
             record_budget=False,
@@ -2771,6 +2805,7 @@ def _apply_dimension_proposal_answer(
     knowledge_root = storage.legacy_path(res, "knowledge_root")
     wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
+    wiki_arg = _side_arg(wiki_res, wiki_root)
     from athenaeum.clock import now_iso
     from athenaeum.config import write_dimensions_config
     from athenaeum.dimension_proposals import (
@@ -2804,7 +2839,7 @@ def _apply_dimension_proposal_answer(
             "invalid_decision", "verdict 'rename' requires a non-empty 'name'"
         )
 
-    records = read_dimension_proposals_ledger(wiki_root)
+    records = read_dimension_proposals_ledger(wiki_arg)
     proposal = next(
         (
             r
@@ -2826,7 +2861,7 @@ def _apply_dimension_proposal_answer(
             f"dimension-proposal {answer.decision_id} already resolved",
         )
 
-    ledger_target = default_dimension_proposals_ledger_path(wiki_root)
+    ledger_target = default_dimension_proposals_ledger_path(wiki_arg)
 
     if decision == "reject":
         record = {
@@ -3268,6 +3303,7 @@ def validate_coordinate_answer(
 
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     if is_coordinate_dismissal(verdict):
         # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
         # no pair/dimension checks, only an open item. An empty plan is how
@@ -3335,8 +3371,8 @@ def validate_coordinate_answer(
             errors.append(f"pair {pair_key!r} is not a valid '<id>+<id>' pair key")
             continue
         id_a, id_b = ids
-        path_a = _find_page_path_by_id(wiki_root, id_a)
-        path_b = _find_page_path_by_id(wiki_root, id_b)
+        path_a = _find_page_path_by_id(wiki_arg, id_a)
+        path_b = _find_page_path_by_id(wiki_arg, id_b)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             errors.append(
@@ -3455,6 +3491,7 @@ def _apply_coordinate_answer(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.answers import resolve_by_id
     from athenaeum.comparator import (
         COMPARATOR_VERSION_GATE2,
@@ -3483,7 +3520,7 @@ def _apply_coordinate_answer(
         )
 
     error_code, message, plan = validate_coordinate_answer(
-        wiki_root,
+        wiki_arg,
         pending_path,
         decision_id=answer.decision_id,
         verdict=answer.verdict,
@@ -3624,7 +3661,7 @@ def _apply_coordinate_answer(
         # built for a bulk corpus sweep (select_stale_for_changed_page).
         #
         mark_pairs_stale(
-            wiki_root,
+            wiki_arg,
             {pair_key: f"coordinate answered via decisions answer {answer.decision_id}"},
             lock=lock,
         )
@@ -3649,7 +3686,7 @@ def _apply_coordinate_answer(
             # duplicate/distinct; flagged in the issue report as a
             # reversible default).
             ledger_outcome(
-                wiki_root,
+                wiki_arg,
                 ComparatorPage(id=id_a, text="", meta=meta_a, body=body_a),
                 ComparatorPage(id=id_b, text="", meta=meta_b, body=body_b),
                 CompareOutcome(
@@ -3666,7 +3703,7 @@ def _apply_coordinate_answer(
                     if dim_name != "scope"
                 },
             )
-            queue_coordinate_batch([pending_scope_item], wiki_root=wiki_root, config=config)
+            queue_coordinate_batch([pending_scope_item], wiki_root=wiki_arg, config=config)
 
         # Issue athenaeum#1994: the FRESH entry's basis.coord_origins maps
         # each dimension THIS answer supplied for this pair to the same
@@ -3693,7 +3730,7 @@ def _apply_coordinate_answer(
         }
 
         result = record_comparison(
-            wiki_root,
+            wiki_arg,
             page_from_path(path_a),
             page_from_path(path_b),
             registry=registry,
@@ -3773,7 +3810,7 @@ def _raised_at_for(
     """
     try:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_root = storage.legacy_path(res, "wiki_root")
+        wiki_arg = _side_arg(res, storage.legacy_path(res, "wiki_root"))
         if decision_type == "question":
             from athenaeum.answers import parse_pending_questions
 
@@ -3791,14 +3828,14 @@ def _raised_at_for(
         if decision_type == "audit":
             from athenaeum.calibration import AUDIT_KIND, read_calibration_ledger
 
-            for rec in read_calibration_ledger(wiki_root):
+            for rec in read_calibration_ledger(wiki_arg):
                 if rec.get("kind") == AUDIT_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
         if decision_type == "proposed-rule":
             from athenaeum.rule_proposals import PROPOSAL_KIND, read_rule_proposals_ledger
 
-            for rec in read_rule_proposals_ledger(wiki_root):
+            for rec in read_rule_proposals_ledger(wiki_arg):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -3808,7 +3845,7 @@ def _raised_at_for(
                 read_auto_apply_proposals_ledger,
             )
 
-            for rec in read_auto_apply_proposals_ledger(wiki_root):
+            for rec in read_auto_apply_proposals_ledger(wiki_arg):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -3818,14 +3855,14 @@ def _raised_at_for(
                 read_dimension_proposals_ledger,
             )
 
-            for rec in read_dimension_proposals_ledger(wiki_root):
+            for rec in read_dimension_proposals_ledger(wiki_arg):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
         if decision_type == "quarantine":
             from athenaeum.quarantine import QUARANTINE_KIND, read_quarantine_ledger
 
-            for rec in read_quarantine_ledger(wiki_root):
+            for rec in read_quarantine_ledger(wiki_arg):
                 if rec.get("kind") == QUARANTINE_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -3835,14 +3872,14 @@ def _raised_at_for(
                 read_proposals_ledger,
             )
 
-            for rec in read_proposals_ledger(wiki_root):
+            for rec in read_proposals_ledger(wiki_arg):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
         if decision_type == "page-recompile":
             from athenaeum.page_recompile_queue import find_queued_plan
 
-            item = find_queued_plan(wiki_root, plan_id=decision_id)
+            item = find_queued_plan(wiki_arg, plan_id=decision_id)
             if item is None:
                 return ""
             return str(item.get("created_at") or item.get("ts") or "")
@@ -3963,6 +4000,14 @@ def _apply_loaded_answer(
     athenaeum#2530); a fresh one is built when omitted."""
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, wiki_root)
+    knowledge_arg = (
+        res.store
+        if wiki_arg is res.store
+        and res.store.directory() == wiki_root.parent
+        and res.store.directory("wiki") == wiki_root
+        else wiki_root.parent
+    )
     pending_questions_path = wiki_root / "_pending_questions.md"
     pending_merges_path = wiki_root / "_pending_merges.md"
 
@@ -4009,7 +4054,7 @@ def _apply_loaded_answer(
 
     # Issue athenaeum#3295: under an ``access:`` block, the answer is authorised by
     # the actor recorded on it, never by the librarian that happens to apply it.
-    not_permitted = _recorded_actor_refusal(wiki_root, path, answer, config)
+    not_permitted = _recorded_actor_refusal(wiki_arg, path, answer, config)
     if not_permitted is not None:
         return not_permitted
 
@@ -4019,7 +4064,7 @@ def _apply_loaded_answer(
     # answer file can arrive by: the immediate apply, the deferred tick, and
     # a file dropped into raw/answers/ by hand or by an adapter.
     refusal = preflight_answer_record(
-        answer, live if live is not None else LiveQueue(wiki_root, config)
+        answer, live if live is not None else LiveQueue(wiki_arg, config)
     )
     if refusal is not None:
         log.info(
@@ -4042,20 +4087,20 @@ def _apply_loaded_answer(
         answer.decision_id,
         pending_questions_path=pending_questions_path,
         pending_merges_path=pending_merges_path,
-        store=wiki_root,
+        store=wiki_arg,
     )
 
     if answer.decision_type == "question":
         outcome = _apply_question_answer(pending_questions_path, answer)
     elif answer.decision_type == "merge":
         outcome = _apply_merge_answer(
-            pending_merges_path, wiki_root, answer, config=config, lock=lock
+            pending_merges_path, wiki_arg, answer, config=config, lock=lock
         )
     elif answer.decision_type == "audit":
-        outcome = _apply_audit_answer(wiki_root, answer)
+        outcome = _apply_audit_answer(wiki_arg, answer)
     elif answer.decision_type == "coordinate":
         outcome = _apply_coordinate_answer(
-            wiki_root,
+            wiki_arg,
             pending_questions_path,
             answer,
             config=config,
@@ -4064,10 +4109,10 @@ def _apply_loaded_answer(
             usage=usage,
         )
     elif answer.decision_type == "proposed-rule":
-        outcome = _apply_proposed_rule_answer(wiki_root, answer)
+        outcome = _apply_proposed_rule_answer(wiki_arg, answer)
     elif answer.decision_type == "auto-apply-threshold":
         outcome = _apply_auto_apply_threshold_proposal_answer(
-            wiki_root, answer, config=config
+            wiki_arg, answer, config=config
         )
     elif answer.decision_type == "dimension-proposal":
         # Issue athenaeum#2016: converts the prior child's bare
@@ -4076,21 +4121,21 @@ def _apply_loaded_answer(
         # misroute-guard test now asserts a dimension-proposal answer
         # reaches THIS branch, never ``_apply_proposed_rule_answer``.
         outcome = _apply_dimension_proposal_answer(
-            wiki_root.parent, wiki_root, answer, config=config
+            knowledge_arg, wiki_arg, answer, config=config
         )
     elif answer.decision_type == "relevance-policy-edit":
         # Issue athenaeum#2649: approve appends the rule to the
         # relevance policy file (audited); reject discards the request.
-        outcome = _apply_relevance_policy_edit_answer(wiki_root, answer)
+        outcome = _apply_relevance_policy_edit_answer(wiki_arg, answer)
     elif answer.decision_type == "quarantine":
         # Issue athenaeum#3540: release / discard of a quarantined raw file.
-        outcome = _apply_quarantine_answer(wiki_root, answer)
+        outcome = _apply_quarantine_answer(wiki_arg, answer)
     elif answer.decision_type == "page-recompile":
         # Issue athenaeum#2547: its own applier -- an approve runs the
         # recompile applier under the caller's run lock and WRITES
         # pages, which no other branch here does.
         outcome = _apply_page_recompile_answer(
-            wiki_root, answer, config=config, lock=lock
+            wiki_arg, answer, config=config, lock=lock
         )
     else:  # pragma: no cover - unreachable: _load_decision_answer already
         # refuses any decision_type outside VALID_DECISION_TYPES as
@@ -4112,7 +4157,7 @@ def _apply_loaded_answer(
             from athenaeum.decision_budget import record_decision_answered
 
             record_decision_answered(
-                wiki_root,
+                wiki_arg,
                 decision_id=answer.decision_id,
                 decision_type=answer.decision_type,
                 raised_at=raised_at,
@@ -4150,7 +4195,7 @@ def _apply_loaded_answer(
                 # whose source is a human decision_answer (the operator
                 # cannot meaningfully re-review their own ruling).
                 sample_default_acceptance(
-                    wiki_root,
+                    wiki_arg,
                     decision_id=answer.decision_id,
                     answer_source=answer.source,
                     config=config,
@@ -4173,7 +4218,7 @@ def _apply_loaded_answer(
             from athenaeum.resolution_claims import ingest_resolution_claim
 
             ingest_resolution_claim(
-                wiki_root,
+                wiki_arg,
                 decision_id=answer.decision_id,
                 decision_type=answer.decision_type,
                 verdict=answer.verdict,
@@ -4220,7 +4265,7 @@ def apply_decision_answer_file(
     by construction the newest for its decision.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_arg = _side_arg(res, storage.legacy_path(res, "wiki_root"))
     try:
         answer = _load_decision_answer(path)
     except MalformedDecisionAnswer as exc:
@@ -4242,7 +4287,7 @@ def apply_decision_answer_file(
             message="file carries no decision_id; nothing to apply",
         )
     outcome = _apply_loaded_answer(
-        wiki_root, path, answer, config=config, lock=lock, client=client, usage=usage
+        wiki_arg, path, answer, config=config, lock=lock, client=client, usage=usage
     )
     log.info(
         "decision_answers: decision_id=%s type=%s applied=%s error_code=%s: %s",
@@ -4385,7 +4430,17 @@ def write_and_apply_decision_answer(
     raw_res, wiki_res = _raw_and_wiki(store, wiki_store, raw_root=raw_root, wiki_root=wiki_root)
     wiki_root = storage.legacy_path(wiki_res, "wiki_root")
     raw_dir = storage.legacy_path(raw_res, "raw_root")
-    path = write_decision_answer(raw_dir, config=config, wiki_store=wiki_root, **write_kwargs)
+    wiki_arg = _side_arg(wiki_res, wiki_root)
+    knowledge_arg = (
+        wiki_res.store
+        if wiki_arg is wiki_res.store
+        and wiki_res.store.directory() == wiki_root.parent
+        and wiki_res.store.directory("wiki") == wiki_root
+        else wiki_root.parent
+    )
+    path = write_decision_answer(
+        _side_arg(raw_res, raw_dir), config=config, wiki_store=wiki_arg, **write_kwargs
+    )
     if apply == APPLY_DEFERRED:
         return AnswerWriteResult(
             path=path,
@@ -4398,7 +4453,7 @@ def write_and_apply_decision_answer(
     try:
         answer = _load_decision_answer(path)
         if answer is not None and answer_needs_run_lock(answer, config):
-            lock = _acquire_answer_run_lock(wiki_root.parent, wait, config)
+            lock = _acquire_answer_run_lock(knowledge_arg, wait, config)
             if lock is None:
                 return AnswerWriteResult(
                     path=path,
@@ -4413,7 +4468,7 @@ def write_and_apply_decision_answer(
                 )
         client = client_factory() if (client_factory and lock is not None) else None
         outcome = apply_decision_answer_file(
-            wiki_root, path, config=config, lock=lock, client=client
+            wiki_arg, path, config=config, lock=lock, client=client
         )
     except Exception as exc:  # noqa: BLE001 - the record is durable; the tick retries
         log.warning(
@@ -4574,8 +4629,9 @@ def apply_decision_answers(
     """
     report = ApplyReport()
     raw_res, wiki_res = _raw_and_wiki(raw_store, store, raw_root=raw_root, wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(wiki_res, "wiki_root")
-    if not _answers_present(storage.legacy_path(raw_res, "raw_root")):
+    wiki_arg = _side_arg(wiki_res, storage.legacy_path(wiki_res, "wiki_root"))
+    raw_arg = _side_arg(raw_res, storage.legacy_path(raw_res, "raw_root"))
+    if not _answers_present(raw_arg):
         return report
 
     # Issue athenaeum#2514 (AC5): load the whole batch BEFORE dispatching any
@@ -4584,7 +4640,7 @@ def apply_decision_answers(
     # already happened once per file either way, so this costs nothing but
     # the batch held in memory — which the loop below already implied.
     loaded: list[tuple[Path, DecisionAnswer | None, MalformedDecisionAnswer | None]] = []
-    for path in _answer_md_files(storage.legacy_path(raw_res, "raw_root")):
+    for path in _answer_md_files(raw_arg):
         try:
             parsed = _load_decision_answer(path)
         except MalformedDecisionAnswer as exc:
@@ -4604,7 +4660,7 @@ def apply_decision_answers(
 
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.
-    live = LiveQueue(wiki_root, config)
+    live = LiveQueue(wiki_arg, config)
     for path, answer, load_error in loaded:
         if load_error is not None:
             log.warning("decision_answers: %s", load_error)
@@ -4647,7 +4703,7 @@ def apply_decision_answers(
             continue
 
         outcome = _apply_loaded_answer(
-            wiki_root,
+            wiki_arg,
             path,
             answer,
             config=config,

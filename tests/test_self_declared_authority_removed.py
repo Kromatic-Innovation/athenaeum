@@ -37,6 +37,13 @@ CLAIM_B = "Acme is headquartered in Austin."
 OLD_FLAG_CONFIG: dict[str, Any] = {"librarian": {"writer_identity_enforced": True}}
 
 
+def _store(root: Path) -> Any:
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 def _knowledge_root(tmp_path: Path) -> Path:
     (tmp_path / "wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
@@ -77,7 +84,7 @@ def _answer_through_ingest(root: Path, config: dict[str, Any] | None) -> None:
         )
     text = pending.read_text().replace("- [ ]", "- [x]", 1) + "\nnot_a_conflict Both are fine.\n"
     pending.write_text(text, encoding="utf-8")
-    ingest_answers(pending, root / "raw", config=config)
+    ingest_answers(pending, _store(root), config=config)
 
 
 def _resurfaced(root: Path) -> int:
