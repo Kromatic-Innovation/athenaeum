@@ -12934,7 +12934,7 @@ def _write_transcript_receipts(
             )
             return
         stats = write_receipts_for_files(
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             auto_memory_files,
             config=ctx.config,
             projects_root=ctx.projects_root,
