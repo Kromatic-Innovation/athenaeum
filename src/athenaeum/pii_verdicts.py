@@ -267,9 +267,15 @@ def lookup_not_pii_verdict(
     """
     pair_key = _pii_pair_key(page_id, value)
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
+    )
     candidates = [
         e
-        for _, e in iter_live_entries(storage.legacy_path(res, "wiki_root"))
+        for _, e in iter_live_entries(wiki_arg)
         if e.pair == pair_key and e.verdict in NOT_PII_CLASSES
     ]
     if not candidates:
@@ -319,9 +325,14 @@ def load_not_pii_allowlist(
     :func:`lookup_not_pii_verdict`'s own "latest wins" rule.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_arg = (
+        res.store
+        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else storage.legacy_path(res, "wiki_root")
+    )
     entries = [
         e
-        for _, e in iter_live_entries(storage.legacy_path(res, "wiki_root"))
+        for _, e in iter_live_entries(wiki_arg)
         if e.verdict in NOT_PII_CLASSES and e.separator
     ]
     entries.sort(key=lambda e: e.at)

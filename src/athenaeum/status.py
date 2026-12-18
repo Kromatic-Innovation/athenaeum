@@ -920,7 +920,7 @@ def status(
         from athenaeum.clusters import resolve_cluster_output_path
         from athenaeum.merge import read_cluster_rows
 
-        cluster_report_path = resolve_cluster_output_path(knowledge_dir, config)
+        cluster_report_path = resolve_cluster_output_path(res.store, config)
         if local.probe(cluster_report_path).is_file:
             rows = read_cluster_rows(cluster_report_path)
             snapshot: dict[str, int] = {}

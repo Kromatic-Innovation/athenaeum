@@ -152,8 +152,7 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
     other.mkdir()
     for page in ("a.md", "b.md"):
         (other / page).write_text(
-            f"---\nuid: u-{page[0]}\nname: Lin\ntype: person\n"
-            "emails: [lin@example.com]\n---\n"
+            f"---\nuid: u-{page[0]}\nname: Lin\ntype: person\nemails: [lin@example.com]\n---\n"
         )
     found = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
     out = tmp_path / "found.yaml"
@@ -202,3 +201,212 @@ def test_an_invalid_storage_configuration_still_reads_on_the_path(
     assert seen
     for name, handed in seen:
         assert isinstance(handed, Path), (name, handed)
+
+
+# --- recall, resolve-handles, entity rename, test-mcp (athenaeum#3919) ------------
+
+
+def _recall_out(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, str]:
+    capsys.readouterr()
+    code = main(argv)
+    return code, capsys.readouterr().out
+
+
+def test_recall_hands_its_readers_the_roots_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    # (dotted name, index of the store argument)
+    readers = {
+        "athenaeum.mcp_server._drop_vanished_hits": 1,
+        "athenaeum.mcp_server._resolve_hit_path": 1,
+        "athenaeum.search.find_personal_page_by_exact_name": 2,
+        "athenaeum.identity_resolution.resolve_handle_query": 0,
+    }
+    seen = {name: _record_args(monkeypatch, name) for name in readers}
+    argv = ["recall", "compilers", "--path", str(root), "--cache-dir", str(tmp_path / "c")]
+    assert main([*argv, "--backend", "keyword"]) == 0
+    for name, index in readers.items():
+        assert seen[name], name
+        # _drop_vanished_hits itself calls _resolve_hit_path with a path; only the
+        # command's own calls are checked there.
+        if name.endswith("_resolve_hit_path"):
+            assert any(isinstance(args[index], StorageFacade) for args in seen[name])
+            continue
+        for args in seen[name]:
+            assert isinstance(args[index], StorageFacade), (name, args[index])
+            assert Path(args[index]._knowledge_root) == root.resolve(), name
+
+
+def _record_args(monkeypatch: pytest.MonkeyPatch, dotted: str) -> list[tuple[Any, ...]]:
+    import importlib
+
+    module_name, attr = dotted.rsplit(".", 1)
+    real = getattr(importlib.import_module(module_name), attr)
+    seen: list[tuple[Any, ...]] = []
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        seen.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dotted, wrapped)
+    return seen
+
+
+def test_recall_output_is_the_same_with_the_store_and_on_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Parity: the store handoff prints what the invalid-config path fallback prints,
+    and what the MCP ``recall`` tool's search returns for the same root."""
+    from athenaeum.mcp_server import recall_search
+    from athenaeum.storage import StorageConfigError
+
+    root = _root(tmp_path)
+    cache = tmp_path / "cache"
+    argv = [
+        "recall",
+        "compilers",
+        "--backend",
+        "keyword",
+        "--path",
+        str(root),
+        "--cache-dir",
+        str(cache),
+    ]
+    code_store, out_store = _recall_out(capsys, argv)
+    code_json, json_store = _recall_out(capsys, [*argv, "--json"])
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise StorageConfigError("invalid storage configuration (test)")
+
+    monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
+    monkeypatch.setattr("athenaeum._cmd_query.facade_for", refuse)
+    code_path, out_path = _recall_out(capsys, argv)
+    _, json_path = _recall_out(capsys, [*argv, "--json"])
+    assert code_store == code_path == code_json == 0
+    assert out_store == out_path
+    assert json_store == json_path
+    assert "ada.md" in out_store and "grace.md" in out_store
+    monkeypatch.undo()
+    mcp_text = recall_search(root, "compilers", top_k=5, cache_dir=cache)
+    for line in out_store.splitlines():
+        assert line.split("\t")[1] in mcp_text
+
+
+def test_recall_on_an_invalid_storage_configuration_reads_on_the_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import StorageConfigError
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise StorageConfigError("invalid storage configuration (test)")
+
+    monkeypatch.setattr("athenaeum._cmd_query.facade_for", refuse)
+    root = _root(tmp_path)
+    seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
+    assert (
+        main(
+            [
+                "recall",
+                "compilers",
+                "--backend",
+                "keyword",
+                "--path",
+                str(root),
+                "--cache-dir",
+                str(tmp_path / "c"),
+            ]
+        )
+        == 0
+    )
+    assert seen and all(isinstance(a[1], Path) for a in seen)
+
+
+def test_resolve_handles_hands_the_roots_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    handles = tmp_path / "handles.txt"
+    handles.write_text("ada@example.com\n")
+    seen = _record_args(monkeypatch, "athenaeum.identity_resolution.resolve_handles")
+    assert (
+        main(
+            [
+                "resolve-handles",
+                "--path",
+                str(root),
+                "--file",
+                str(handles),
+                "--cache-dir",
+                str(tmp_path / "c"),
+            ]
+        )
+        == 0
+    )
+    assert len(seen) == 1
+    assert all(isinstance(a, StorageFacade) for a in seen[0][:2])
+
+
+def test_entity_rename_apply_hands_the_store_and_dry_run_opens_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    opened: list[Path] = []
+    real_facade = __import__("athenaeum.storage", fromlist=["facade_for"]).facade_for
+
+    def counting(path: Any, *a: Any, **k: Any) -> Any:
+        opened.append(Path(path))
+        return real_facade(path, *a, **k)
+
+    monkeypatch.setattr("athenaeum._cmd_query.facade_for", counting)
+    base = [
+        "entity",
+        "rename",
+        "--uid",
+        "u-ada",
+        "--name",
+        "Ada L",
+        "--path",
+        str(root),
+        "--cache-dir",
+        str(tmp_path / "c"),
+    ]
+    assert main(base) == 2
+    assert opened == []
+    seen = _record_args(monkeypatch, "athenaeum.entity_rename.apply_rename")
+    assert main([*base, "--apply"]) == 0
+    assert len(seen) == 1 and isinstance(seen[0][0], StorageFacade)
+
+
+def test_test_mcp_hands_the_scratch_store_to_remember_and_recall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remembered = _record_args(monkeypatch, "athenaeum.mcp_server.remember_write")
+    recalled = _record_args(monkeypatch, "athenaeum.mcp_server.recall_search")
+    assert main(["test-mcp"]) in (0, 1)
+    assert len(remembered) == 1 and isinstance(remembered[0][0], StorageFacade)
+    assert len(recalled) == 1 and isinstance(recalled[0][0], StorageFacade)
+
+
+def test_recall_with_a_cache_dir_inside_the_root_keeps_the_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A ``--cache-dir`` inside the knowledge root still works (athenaeum#3919).
+
+    An opened store refuses a machine-local index inside its location, so ``recall``
+    keeps handing the paths, as before, when the cache is there.
+    """
+    from athenaeum.search import get_backend
+    from athenaeum.storage import load_config, resolve_indexed_surfaces
+
+    root = _root(tmp_path)
+    cache = root / ".cache"
+    cfg = load_config(root)
+    get_backend("fts5").build_index(
+        root / "wiki", cache, indexed_roots=resolve_indexed_surfaces(root, cfg), config=cfg
+    )
+    seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
+    argv = ["recall", "compilers", "--path", str(root), "--cache-dir", str(cache)]
+    assert main([*argv, "--backend", "fts5"]) == 0
+    assert "ada" in capsys.readouterr().out.lower()
+    assert seen and all(isinstance(a[1], Path) for a in seen)
