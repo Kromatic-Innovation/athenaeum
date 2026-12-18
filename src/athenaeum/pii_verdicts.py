@@ -118,6 +118,15 @@ class PiiVerdictError(RuntimeError):
     """Base class for errors raised by this module."""
 
 
+def _ledger_wiki_arg(res: storage.Resolved) -> Any:
+    """What the live-entry reader is handed for *res* (athenaeum#3919): the store when
+    *res* is its default wiki, else the surface's directory (the store alone would drop
+    the location)."""
+    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return res.store
+    return storage.legacy_path(res, "wiki_root")
+
+
 def _pii_pair_key(page_id: str, value: str) -> str:
     """The ledger pair key a PII verdict about *value* on *page_id* is stored under."""
     return make_pair_key(page_id, value)
@@ -269,7 +278,7 @@ def lookup_not_pii_verdict(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     candidates = [
         e
-        for _, e in iter_live_entries(storage.legacy_path(res, "wiki_root"))
+        for _, e in iter_live_entries(_ledger_wiki_arg(res))
         if e.pair == pair_key and e.verdict in NOT_PII_CLASSES
     ]
     if not candidates:
@@ -321,7 +330,7 @@ def load_not_pii_allowlist(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     entries = [
         e
-        for _, e in iter_live_entries(storage.legacy_path(res, "wiki_root"))
+        for _, e in iter_live_entries(_ledger_wiki_arg(res))
         if e.verdict in NOT_PII_CLASSES and e.separator
     ]
     entries.sort(key=lambda e: e.at)

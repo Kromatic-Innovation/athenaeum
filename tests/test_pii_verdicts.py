@@ -98,6 +98,40 @@ class TestNotPiiDirection:
         assert found is not None
         assert found.verdict == CLASS_NOT_PII_ALIAS
 
+    def test_ledger_readers_hand_iter_live_entries_the_store(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3919: lookup and bulk load read the live entries through the store."""
+        from athenaeum.storage import StorageFacade
+        import athenaeum.pii_verdicts as pv
+
+        knowledge_root = tmp_path / "knowledge"
+        wiki_root = knowledge_root / "wiki"
+        wiki_root.mkdir(parents=True)
+        with RunLock(knowledge_root) as lock:
+            record_not_pii(
+                _wiki_store(wiki_root),
+                page_id="auto-example-ssh",
+                value=SYNTHETIC_ALIAS_VALUE,
+                verdict_class=CLASS_NOT_PII_ALIAS,
+                decided_by="human:test",
+                lock=lock,
+            )
+        real = pv.iter_live_entries
+        seen: list[Any] = []
+
+        def _rec(*args: Any, **kwargs: Any) -> Any:
+            seen.append(args[0] if args else kwargs.get("store"))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr("athenaeum.pii_verdicts.iter_live_entries", _rec)
+        found = lookup_not_pii_verdict(
+            _wiki_store(wiki_root), page_id="auto-example-ssh", value=SYNTHETIC_ALIAS_VALUE
+        )
+        assert found is not None
+        assert SYNTHETIC_ALIAS_VALUE in load_not_pii_allowlist(_wiki_store(wiki_root))
+        assert len(seen) == 2 and all(isinstance(x, StorageFacade) for x in seen)
+
     def test_is_marked_not_pii_suppresses_re_flagging(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
         wiki_root = knowledge_root / "wiki"
