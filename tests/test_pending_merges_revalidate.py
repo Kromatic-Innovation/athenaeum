@@ -639,3 +639,63 @@ def test_lookalike_longer_slug_is_not_falsely_satisfied(tmp_path: Path) -> None:
     archive_text = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
     assert "**Retired**:" in archive_text
     assert "**Archived**:" not in archive_text
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: a store handed to ``revalidate_pending_merges`` is used only when
+# ``merges_path.parent`` is that store's own wiki; any other store falls back to
+# reading the pages by path, so it can never redirect which wiki is read.
+# ---------------------------------------------------------------------------
+
+
+def test_a_store_of_another_wiki_does_not_redirect_the_page_reads(tmp_path: Path) -> None:
+    # The own-target lookup of a fully folded proposal reads the wiki: through the
+    # other store the canonical is not found and the block would be reported stale.
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "acme-corp.md").write_text(
+        "---\nname: Acme Corp\ntype: concept\n---\nmerged body\n", encoding="utf-8"
+    )
+    src_a = wiki / "acme-a.md"
+    src_b = wiki / "acme-b.md"
+    _write_tombstone(src_a, name="Acme A", folded_into="acme-corp")
+    _write_tombstone(src_b, name="Acme B", folded_into="acme-corp")
+    merges_path = _write_sidecar(
+        wiki,
+        render_block(
+            merge_target_name="acme-corp",
+            sources=[str(src_a), str(src_b)],
+            rationale="queued before an unrelated fold landed",
+            draft_merged_body="draft",
+            confidence=0.95,
+            created_at="2026-07-01",
+        ),
+    )
+    other_wiki = tmp_path.parent / f"{tmp_path.name}-other" / "wiki"
+    other_wiki.mkdir(parents=True)
+
+    by_path = revalidate_pending_merges(merges_path, now=_FIXED_NOW)
+    with_other_store = revalidate_pending_merges(
+        merges_path, now=_FIXED_NOW, store=_wiki_store(other_wiki)
+    )
+
+    assert [p.folded_into for p in by_path.satisfied] == ["acme-corp"]
+    assert with_other_store.satisfied == by_path.satisfied
+    assert with_other_store.retired == by_path.retired == []
+
+
+def test_store_if_its_wiki_keeps_only_the_store_that_owns_the_wiki(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import _store_if_its_wiki
+
+    wiki = tmp_path / "kr" / "wiki"
+    wiki.mkdir(parents=True)
+    other_wiki = tmp_path / "other" / "wiki"
+    other_wiki.mkdir(parents=True)
+    own = _wiki_store(wiki)
+    other = _wiki_store(other_wiki)
+
+    assert _store_if_its_wiki(own, wiki) is own
+    assert _store_if_its_wiki(other, wiki) == wiki
+    assert _store_if_its_wiki(wiki, wiki) == wiki
+    elsewhere = tmp_path / "elsewhere" / "wiki"
+    assert _store_if_its_wiki(own, elsewhere) == elsewhere

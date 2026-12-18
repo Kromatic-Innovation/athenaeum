@@ -75,6 +75,7 @@ from athenaeum.pending_merges import (
     _list_files,
     _read_text,
     _resolved,
+    _store_if_its_wiki,
     _universal_newlines,
 )
 from athenaeum.provenance import read_merge_provenance
@@ -248,9 +249,12 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         configuration falls back to the path (it surfaces at :func:`_store`, as before).
         """
         knowledge_root = _resolve_knowledge_root(args)
-        return read_store(
+        opened = read_store(
             lambda: facade_for(knowledge_root, load_config(knowledge_root)), wiki_root
         )
+        # The store only when *wiki_root* is its own wiki: a ``--wiki-root`` naming
+        # another directory keeps the collision check on the wiki the fold acts on.
+        return _store_if_its_wiki(opened, wiki_root)
 
     def _fail(message: str) -> int:
         if args.json:

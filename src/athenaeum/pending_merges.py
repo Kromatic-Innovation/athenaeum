@@ -742,6 +742,26 @@ def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
     return wiki_dir
 
 
+def _store_if_its_wiki(store: Any, wiki_dir: Path) -> Any:
+    """*store* when *wiki_dir* is that very store's default wiki, else *wiki_dir* (athenaeum#3919).
+
+    Resolves *wiki_dir* the way a callee handed the path would, and keeps *store* only
+    when that resolution lands on the same store object at its default location. Any
+    other outcome (a different or detached store, a surface, a path the seam refuses)
+    hands the callees the path, as before the store was passed, so a store the caller
+    opened elsewhere can never redirect which wiki is read.
+    """
+    if not isinstance(store, storage.StorageFacade):
+        return wiki_dir
+    try:
+        by_path = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_dir)
+    except TypeError:
+        return wiki_dir
+    if by_path.store is store and by_path.location in (None, storage.DEFAULT_ADAPTER_NAME):
+        return store
+    return wiki_dir
+
+
 def find_identity_pages(
     merge_target_name: str,
     store: storage.StoreArg | None = None,
@@ -4725,8 +4745,9 @@ def revalidate_pending_merges(
     ``apply=True`` to write. ``now`` is injectable for deterministic tests.
 
     ``store`` (athenaeum#3919): the store whose wiki directory is
-    ``merges_path.parent``; the pages are then read through it. Pass it only when
-    that holds. ``None`` keeps reading them by path, as before.
+    ``merges_path.parent``; the pages are then read through it. When it is not that
+    store (checked, :func:`_store_if_its_wiki`), or is ``None``, the pages are read
+    by path, as before.
     """
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
@@ -4734,7 +4755,9 @@ def revalidate_pending_merges(
     wiki_arg: Any = (
         merges_path.parent
         if store is None
-        else _wiki_arg(storage.merge_legacy(store, kind="wiki_root"), merges_path.parent)
+        else _store_if_its_wiki(
+            storage.merge_legacy(store, kind="wiki_root").store, merges_path.parent
+        )
     )
 
     # The analysis reads the file and the pages it names; the write replaces only the
