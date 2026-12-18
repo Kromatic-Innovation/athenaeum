@@ -20,6 +20,13 @@ from athenaeum.pending_merges import (
     resolve_merge,
     write_pending_merge,
 )
+from athenaeum.storage import StorageFacade, facade_for
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 @pytest.fixture
@@ -63,7 +70,7 @@ def test_resolve_merge_returns_correct_resolved_block(tmp_path: Path) -> None:
         sources=[str(src_a1), str(src_b1)],
         rationale="alpha",
         draft_merged_body="alpha body",
-        confidence=0.9,
+        confidence=0.9, store=_wiki_store(merges.parent),
     )
     # Block #2 — beta pair. The bug returned block 0 (alpha) regardless
     # of which id was resolved; this test resolves beta and asserts the
@@ -74,7 +81,7 @@ def test_resolve_merge_returns_correct_resolved_block(tmp_path: Path) -> None:
         sources=[str(src_a2), str(src_b2)],
         rationale="beta",
         draft_merged_body="beta body",
-        confidence=0.9,
+        confidence=0.9, store=_wiki_store(merges.parent),
     )
 
     # Recover beta's id by re-parsing.
@@ -83,7 +90,9 @@ def test_resolve_merge_returns_correct_resolved_block(tmp_path: Path) -> None:
     pms = parse_pending_merges(merges)
     beta_id = next(pm.id for pm in pms if pm.merge_target_name == "beta-merged")
 
-    result = resolve_merge(merges, beta_id, "reject", note="not a merge")
+    result = resolve_merge(
+        merges, beta_id, "reject", note="not a merge", store=_wiki_store(merges.parent)
+    )
 
     assert result["ok"] is True, result
     rb = result["resolved_block"]
@@ -117,12 +126,13 @@ def test_resolve_merge_reject_warns_when_source_a_missing(tmp_path: Path) -> Non
         rationale="ghost",
         draft_merged_body="ghost body",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
     pm_id = parse_pending_merges(merges)[0].id
 
-    result = resolve_merge(merges, pm_id, "reject")
+    result = resolve_merge(merges, pm_id, "reject", store=_wiki_store(merges.parent))
 
     assert result["ok"] is True, result
     assert "warning" in result, f"expected warning field, got {result}"
@@ -154,12 +164,13 @@ def test_resolve_merge_reject_uses_source_b_frontmatter_name(tmp_path: Path) -> 
         rationale="r",
         draft_merged_body="b",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
     pm_id = parse_pending_merges(merges)[0].id
 
-    result = resolve_merge(merges, pm_id, "reject")
+    result = resolve_merge(merges, pm_id, "reject", store=_wiki_store(merges.parent))
     assert result["ok"] is True
     assert "warning" not in result
 
@@ -191,11 +202,12 @@ def test_resolve_merge_reject_writes_no_refines(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="draft",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
     pm_id = parse_pending_merges(merges)[0].id
-    result = resolve_merge(merges, pm_id, "reject")
+    result = resolve_merge(merges, pm_id, "reject", store=_wiki_store(merges.parent))
     assert result["ok"] is True
 
     a_meta, _ = parse_frontmatter(src_a.read_text(encoding="utf-8"))
@@ -227,11 +239,12 @@ def test_resolve_merge_reject_writes_both_pages(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="draft",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
     pm_id = parse_pending_merges(merges)[0].id
-    result = resolve_merge(merges, pm_id, "reject")
+    result = resolve_merge(merges, pm_id, "reject", store=_wiki_store(merges.parent))
     assert result["ok"] is True
     assert "warning" not in result
 
@@ -272,6 +285,7 @@ def test_resolve_merge_approve_fails_when_target_exists(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="draft",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
@@ -281,7 +295,7 @@ def test_resolve_merge_approve_fails_when_target_exists(tmp_path: Path) -> None:
     target = tmp_path / "existing-name.md"
     target.write_text("PRE-EXISTING\n", encoding="utf-8")
 
-    result = resolve_merge(merges, pm_id, "approve")
+    result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(merges.parent))
 
     assert result["ok"] is False
     assert result["error_code"] == "target_exists"
@@ -331,6 +345,7 @@ def test_split_blocks_ignores_fenced_frontmatter_and_subheadings(
         rationale="has embedded frontmatter and subheadings",
         draft_merged_body=draft_body,
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
 
     from athenaeum.pending_merges import list_pending_merges, parse_pending_merges
@@ -344,7 +359,7 @@ def test_split_blocks_ignores_fenced_frontmatter_and_subheadings(
     assert listed[0]["draft_merged_body"] == draft_body
 
     pm_id = pms[0].id
-    result = resolve_merge(merges, pm_id, "approve")
+    result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(merges.parent))
     assert result["ok"] is True, result
 
     target = tmp_path / "fenced-merge.md"
@@ -391,6 +406,7 @@ def test_split_blocks_fenced_draft_followed_by_second_block(tmp_path: Path) -> N
         rationale="first block has embedded frontmatter and a subheading",
         draft_merged_body=first_draft,
         confidence=0.8,
+        store=_wiki_store(merges.parent),
     )
     write_pending_merge(
         merges,
@@ -399,6 +415,7 @@ def test_split_blocks_fenced_draft_followed_by_second_block(tmp_path: Path) -> N
         rationale="second block is a plain trailing merge",
         draft_merged_body=second_draft,
         confidence=0.7,
+        store=_wiki_store(merges.parent),
     )
 
     from athenaeum.pending_merges import list_pending_merges, parse_pending_merges
@@ -584,11 +601,12 @@ def test_resolve_merge_then_ingest_end_to_end(tmp_path: Path) -> None:
         rationale="end to end",
         draft_merged_body="Merged body.",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
     pm_id = parse_pending_merges(merges)[0].id
-    result = resolve_merge(merges, pm_id, "approve")
+    result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(merges.parent))
     assert result["ok"] is True, result
 
     from athenaeum.pending_merges import ingest_resolved_merges
@@ -653,6 +671,7 @@ def test_split_blocks_nested_fence_of_different_length_survives(
         rationale="draft embeds a four-backtick fenced snippet",
         draft_merged_body=draft_body,
         confidence=0.85,
+        store=_wiki_store(merges.parent),
     )
 
     from athenaeum.pending_merges import list_pending_merges, parse_pending_merges
@@ -666,7 +685,7 @@ def test_split_blocks_nested_fence_of_different_length_survives(
     assert listed[0]["draft_merged_body"] == draft_body
 
     pm_id = pms[0].id
-    result = resolve_merge(merges, pm_id, "approve")
+    result = resolve_merge(merges, pm_id, "approve", store=_wiki_store(merges.parent))
     assert result["ok"] is True, result
 
     target = tmp_path / "nested-fence-merge.md"
@@ -786,9 +805,9 @@ def test_split_blocks_reabsorbs_leaked_from_subsections(caplog) -> None:
         blocks = _split_blocks(legacy)
     first_lines = [b.splitlines()[0] for b in blocks]
     assert first_lines == ['## [2026-06-01] Merge: "alice"'], first_lines
-    assert not any(
-        "malformed header" in rec.getMessage() for rec in caplog.records
-    ), [r.getMessage() for r in caplog.records]
+    assert not any("malformed header" in rec.getMessage() for rec in caplog.records), [
+        r.getMessage() for r in caplog.records
+    ]
 
     import tempfile
 
@@ -813,9 +832,7 @@ def test_ingest_resolved_merges_drains_orphan_fragments_from_fixture(
         parse_pending_merges,
     )
 
-    fixture = (FIXTURES_DIR / "pending_merges_regressed.md").read_text(
-        encoding="utf-8"
-    )
+    fixture = (FIXTURES_DIR / "pending_merges_regressed.md").read_text(encoding="utf-8")
     merges = tmp_path / "_pending_merges.md"
     merges.write_text(fixture, encoding="utf-8")
 
@@ -836,9 +853,9 @@ def test_ingest_resolved_merges_drains_orphan_fragments_from_fixture(
     assert "user_carol_orphan" not in after1
 
     # No "malformed header" flood while draining.
-    assert not any(
-        "malformed header" in rec.getMessage() for rec in caplog.records
-    ), [r.getMessage() for r in caplog.records]
+    assert not any("malformed header" in rec.getMessage() for rec in caplog.records), [
+        r.getMessage() for r in caplog.records
+    ]
 
     # Idempotent: a second run makes no further change.
     archived2 = ingest_resolved_merges(merges)  # RUN 2
@@ -864,6 +881,7 @@ def test_write_kind_round_trips(tmp_path: Path) -> None:
         draft_merged_body="body",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=_wiki_store(merges.parent),
     )
     parsed = parse_pending_merges(merges)
     assert len(parsed) == 1
@@ -883,6 +901,7 @@ def test_write_kind_defaults_to_create_merged(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="body",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     assert parse_pending_merges(merges)[0].write_kind == "create-merged"
 
@@ -918,6 +937,7 @@ def test_display_name_round_trips(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="body",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     parsed = parse_pending_merges(merges)
     assert len(parsed) == 1
@@ -940,6 +960,7 @@ def test_display_name_defaults_to_empty_string(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="body",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     assert parse_pending_merges(merges)[0].display_name == ""
 
@@ -964,6 +985,7 @@ def test_display_name_overrides_the_phrased_question(tmp_path: Path) -> None:
         rationale="r",
         draft_merged_body="body",
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
     pm = parse_pending_merges(merges)[0]
     rich = merge_to_rich(pm)
@@ -1120,6 +1142,7 @@ def _queue_attach_proposal(
         rationale="athenaeum#2539 fixture",
         draft_merged_body=target_path.read_text(encoding="utf-8"),
         confidence=0.6,
+        store=_wiki_store(merges.parent),
     )
     merge_id = parse_pending_merges(merges)[0].id
     return merges, target_path, child_path, merge_id
@@ -1134,7 +1157,7 @@ class TestResolveMergeAttachAsSubpage:
         ``tests/test_decision_answers.py`` for that side)."""
         merges, _target, _child, merge_id = _queue_attach_proposal(tmp_path)
 
-        result = resolve_merge(merges, merge_id, "attach-as-subpage", wiki_root=tmp_path)
+        result = resolve_merge(merges, merge_id, "attach-as-subpage", store=_wiki_store(tmp_path))
 
         assert result["ok"] is True, result
         assert result["error_code"] is None
@@ -1149,7 +1172,7 @@ class TestResolveMergeAttachAsSubpage:
 
         merges, target_path, child_path, merge_id = _queue_attach_proposal(tmp_path)
 
-        result = resolve_merge(merges, merge_id, "attach-as-subpage", wiki_root=tmp_path)
+        result = resolve_merge(merges, merge_id, "attach-as-subpage", store=_wiki_store(tmp_path))
         assert result["ok"] is True, result
 
         target_meta, _ = parse_frontmatter(target_path.read_text(encoding="utf-8"))
@@ -1195,7 +1218,7 @@ class TestResolveMergeAttachAsSubpage:
             target_retired=target_retired,
         )
 
-        result = resolve_merge(merges, merge_id, "attach-as-subpage", wiki_root=tmp_path)
+        result = resolve_merge(merges, merge_id, "attach-as-subpage", store=_wiki_store(tmp_path))
 
         assert result["ok"] is False
         assert expected_snippet in result["message"], result
@@ -1210,7 +1233,7 @@ class TestResolveMergeAttachAsSubpage:
 
         merges, _target, _child, merge_id = _queue_attach_proposal(tmp_path)
 
-        result = resolve_merge(merges, merge_id, "attach-as-subpage", wiki_root=tmp_path)
+        result = resolve_merge(merges, merge_id, "attach-as-subpage", store=_wiki_store(tmp_path))
         assert result["ok"] is True, result
 
         records = read_merge_provenance(tmp_path, merge_id=merge_id)
@@ -1261,6 +1284,7 @@ def _queue(merges: Path, wiki: Path, stem: str, body: str = "draft") -> None:
         rationale=stem,
         draft_merged_body=body,
         confidence=0.9,
+        store=_wiki_store(merges.parent),
     )
 
 
@@ -1299,7 +1323,7 @@ def test_resolve_merge_keeps_a_block_added_during_the_resolve(
     merge_id = pm.parse_pending_merges(merges)[0].id
     _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
 
-    result = resolve_merge(merges, merge_id, "reject", wiki_root=wiki)
+    result = resolve_merge(merges, merge_id, "reject", store=_wiki_store(wiki))
 
     assert result["ok"] is True, result
     by_name = {p.merge_target_name: p for p in pm.parse_pending_merges(merges)}
@@ -1326,7 +1350,7 @@ def test_resolve_merge_leaves_a_block_another_writer_resolved(
 
     _race(monkeypatch, pm, merges, other_writer_resolves)
 
-    result = resolve_merge(merges, merge_id, "reject", wiki_root=wiki)
+    result = resolve_merge(merges, merge_id, "reject", store=_wiki_store(wiki))
 
     assert result["ok"] is True, result
     assert [p.resolved for p in pm.parse_pending_merges(merges)] == [True]
@@ -1342,7 +1366,7 @@ def test_ingest_resolved_merges_keeps_a_block_added_meanwhile(
     wiki.mkdir()
     merges = wiki / "_pending_merges.md"
     _queue(merges, wiki, "alpha")
-    resolve_merge(merges, pm.parse_pending_merges(merges)[0].id, "reject", wiki_root=wiki)
+    resolve_merge(merges, pm.parse_pending_merges(merges)[0].id, "reject", store=_wiki_store(wiki))
     _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
 
     assert pm.ingest_resolved_merges(merges) == 1
@@ -1384,7 +1408,7 @@ def test_revalidate_and_withdraw_replan_when_the_queue_changed(
     (wiki / "beta-a.md").unlink()  # beta now has a missing source: stale
     _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
 
-    result = pm.revalidate_pending_merges(merges, apply=True)
+    result = pm.revalidate_pending_merges(merges, apply=True, store=_wiki_store(merges.parent))
 
     assert [r.merge_target_name for r in result.retired] == ["beta-merged"]
     assert _names(merges) == {"alpha-merged", "zeta-merged"}
@@ -1492,6 +1516,7 @@ def _fold_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, str]:
         draft_merged_body="MERGED BODY\n",
         confidence=0.9,
         write_kind="fold-into-existing",
+        store=_wiki_store(merges.parent),
     )
     from athenaeum.pending_merges import parse_pending_merges
 
@@ -1510,7 +1535,7 @@ def test_fold_refuses_when_the_target_changed_before_the_body_write(
 
     _race(monkeypatch, pm, target, other_writer_edits)
 
-    result = resolve_merge(merges, merge_id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges, merge_id, "approve", store=_wiki_store(wiki))
 
     assert result["ok"] is False
     assert result["error_code"] == "fold_target_changed"
@@ -1547,7 +1572,7 @@ def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
 
     monkeypatch.setattr(pm, "_write_text", racing_source)
 
-    result = resolve_merge(merges, merge_id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges, merge_id, "approve", store=_wiki_store(wiki))
 
     assert result["ok"] is True, result
     target_meta, target_body = parse_frontmatter(target.read_text(encoding="utf-8"))

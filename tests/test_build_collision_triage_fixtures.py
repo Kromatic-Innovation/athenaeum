@@ -24,6 +24,13 @@ sys.modules["build_collision_triage_fixtures"] = build_collision_triage_fixtures
 _spec.loader.exec_module(build_collision_triage_fixtures)
 
 from athenaeum.pending_merges import resolve_merge, write_pending_merge  # noqa: E402
+from athenaeum.storage import StorageFacade, facade_for  # noqa: E402
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _write_page(wiki_root: Path, filename: str, *, name: str, uid: str, body: str) -> Path:
@@ -73,12 +80,12 @@ class TestBuildFixtures:
             ),
             draft_merged_body=page_a.read_text(encoding="utf-8"),
             confidence=1.0,
-            write_kind=None,
+            write_kind=None, store=_wiki_store(merges_path.parent),
         )
         from athenaeum.pending_merges import parse_pending_merges
 
         merge_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, merge_id, "reject", wiki_root=wiki_root)
+        result = resolve_merge(merges_path, merge_id, "reject", store=_wiki_store(wiki_root))
         assert result["ok"] is True
 
         rows, report = build_collision_triage_fixtures.build_fixtures(wiki_root)
@@ -118,12 +125,12 @@ class TestBuildFixtures:
             ),
             draft_merged_body=page_a.read_text(encoding="utf-8"),
             confidence=1.0,
-            write_kind=None,
+            write_kind=None, store=_wiki_store(merges_path.parent),
         )
         from athenaeum.pending_merges import parse_pending_merges
 
         merge_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, merge_id, "approve", wiki_root=wiki_root)
+        result = resolve_merge(merges_path, merge_id, "approve", store=_wiki_store(wiki_root))
         assert result["ok"] is True, result
 
         rows, report = build_collision_triage_fixtures.build_fixtures(wiki_root)
@@ -148,12 +155,14 @@ class TestBuildFixtures:
             ),
             draft_merged_body=page_a.read_text(encoding="utf-8"),
             confidence=1.0,
-            write_kind=None,
+            write_kind=None, store=_wiki_store(merges_path.parent),
         )
         from athenaeum.pending_merges import parse_pending_merges
 
         merge_id = parse_pending_merges(merges_path)[0].id
-        resolve_merge(merges_path, merge_id, "approve", wiki_root=wiki_root, auto_applied=True)
+        resolve_merge(
+            merges_path, merge_id, "approve", store=_wiki_store(wiki_root), auto_applied=True
+        )
 
         rows, report = build_collision_triage_fixtures.build_fixtures(wiki_root)
         assert report.auto_applied_excluded == 1
@@ -176,6 +185,7 @@ class TestBuildFixtures:
             draft_merged_body=page_a.read_text(encoding="utf-8"),
             confidence=1.0,
             write_kind=None,
+            store=_wiki_store(merges_path.parent),
         )
         rows, report = build_collision_triage_fixtures.build_fixtures(wiki_root)
         assert report.rows_written == 0
@@ -194,11 +204,12 @@ class TestBuildFixtures:
             draft_merged_body=page_a.read_text(encoding="utf-8"),
             confidence=0.8,
             write_kind="create-merged",
+            store=_wiki_store(merges_path.parent),
         )
         from athenaeum.pending_merges import parse_pending_merges
 
         merge_id = parse_pending_merges(merges_path)[0].id
-        resolve_merge(merges_path, merge_id, "approve", wiki_root=wiki_root)
+        resolve_merge(merges_path, merge_id, "approve", store=_wiki_store(wiki_root))
         rows, report = build_collision_triage_fixtures.build_fixtures(wiki_root)
         assert report.name_collision_blocks == 0
         assert report.rows_written == 0

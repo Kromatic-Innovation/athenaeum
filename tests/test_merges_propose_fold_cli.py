@@ -24,7 +24,14 @@ from pathlib import Path
 from athenaeum.cli import main as cli_main
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
+
+
+def _wiki_store(wiki: Path) -> StorageFacade:
+    """The store of the knowledge root that holds *wiki* (athenaeum#3919)."""
+    assert wiki.name == "wiki", wiki
+    return facade_for(wiki.parent)
 
 
 def _wiki_page(path: Path, *, name: str, body: str) -> None:
@@ -255,7 +262,7 @@ def test_body_only_draft_inherits_frontmatter_and_survives_approve(
     for key in ("uid", "type", "name", "access", "tags", "description"):
         assert queued_meta[key] == before_meta[key], key
 
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
     assert result["ok"] is True, result
     after_meta, after_body = parse_frontmatter(canonical.read_text(encoding="utf-8"))
     for key in ("uid", "type", "name", "access", "tags", "description"):
@@ -552,11 +559,11 @@ def test_rejected_pair_proposable_again_once_cooldown_lapses(tmp_path: Path) -> 
         sources=[str(canonical), str(src_b)],
         rationale="fixture rejection",
         draft_merged_body="draft",
-        confidence=0.9,
+        confidence=0.9, store=_wiki_store(merges_path.parent),
     )
     pm_id = parse_pending_merges(merges_path)[0].id
     old = (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    result = resolve_merge(merges_path, pm_id, "reject", wiki_root=wiki, answered_at=old)
+    result = resolve_merge(merges_path, pm_id, "reject", store=_wiki_store(wiki), answered_at=old)
     assert result["ok"] is True
     ingest_resolved_merges(merges_path)
 
@@ -734,7 +741,7 @@ def test_queued_proposal_folds_correctly_via_resolve_merge(tmp_path: Path) -> No
     merges_path = wiki / "_pending_merges.md"
     pm_id = parse_pending_merges(merges_path)[0].id
 
-    result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 
     assert result["ok"] is True
     # Canonical page survived; the two source duplicates were folded away --
@@ -801,7 +808,7 @@ def test_queued_uid_prefixed_fold_actually_folds_on_approve(tmp_path: Path) -> N
     # The classification itself -- create-merged here was the bug.
     assert queued.write_kind == "fold-into-existing"
 
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
 
     assert result["ok"] is True
     # Folded INTO the existing uid-prefixed page: sources tombstoned (never
@@ -877,7 +884,7 @@ def test_tombstone_siblings_do_not_make_target_ambiguous(tmp_path: Path) -> None
 
     merges_path = wiki / "_pending_merges.md"
     queued = parse_pending_merges(merges_path)[0]
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
     assert result["ok"] is True, result
     assert is_tombstone(parse_frontmatter(src.read_text(encoding="utf-8"))[0])
     assert "LIVE body" in canonical.read_text(encoding="utf-8")
@@ -955,7 +962,7 @@ def test_renamed_canonical_accepted_by_uid_and_records_drift(tmp_path: Path) -> 
     merges_path = wiki / "_pending_merges.md"
     queued = parse_pending_merges(merges_path)[0]
     assert "drift" in queued.rationale
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
     assert result["ok"] is True, result
     assert is_tombstone(parse_frontmatter(src.read_text(encoding="utf-8"))[0])
     assert not (wiki / "alissa.md").exists()
@@ -995,7 +1002,7 @@ def test_bare_slug_tombstone_beside_live_uid_canonical_folds_on_approve(
     merges_path = wiki / "_pending_merges.md"
     queued = parse_pending_merges(merges_path)[0]
     assert queued.write_kind == "fold-into-existing"
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
     assert result["ok"] is True, result
     assert is_tombstone(parse_frontmatter(src.read_text(encoding="utf-8"))[0])
     assert "LIVE body" in canonical.read_text(encoding="utf-8")
@@ -1093,7 +1100,7 @@ def test_stem_keyed_proposal_approves_and_leaves_third_page_untouched(
     queued = parse_pending_merges(merges_path)[0]
     assert queued.draft_merged_body == draft_text.rstrip("\n")  # AC6 verbatim
 
-    result = resolve_merge(merges_path, queued.id, "approve", wiki_root=wiki)
+    result = resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
     assert result["ok"] is True, result
     for src in (src_a, src_b):
         assert is_tombstone(parse_frontmatter(src.read_text(encoding="utf-8"))[0])
