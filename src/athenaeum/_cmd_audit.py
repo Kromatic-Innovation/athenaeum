@@ -195,17 +195,13 @@ def _cmd_audit_stale(
     Read-only: never builds an LLM client, never acquires the run lock,
     never touches ``--apply``/``--batch``/``--sample``/``--seed``/``--uids``.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
     from athenaeum.audit_queue import compute_stale_pages, render_stale_table
     from athenaeum.config import resolve_audit_stale_after_days
     from athenaeum.storage import load_config
 
     config = load_config(_resolve_knowledge_root(args))
     stale_after_days = resolve_audit_stale_after_days(config)
-    entries = compute_stale_pages(wiki_dir, stale_after_days=stale_after_days)
+    entries = compute_stale_pages(store, wiki_root=wiki_root, stale_after_days=stale_after_days)
     if args.limit is not None:
         entries = entries[: args.limit]
 

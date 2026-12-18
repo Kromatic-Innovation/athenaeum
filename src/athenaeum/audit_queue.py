@@ -195,6 +195,10 @@ def compute_stale_pages(
         storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
         "wiki_root",
     )
+    # athenaeum#3919: the usage ledgers are read through the store this scan was given;
+    # a path stays a path.
+    given = store if store is not None else wiki_root
+    usage_store = given if isinstance(given, storage.StorageFacade) else wiki_dir
     from athenaeum.usage_report import compute_usage_report
 
     now = now if now is not None else datetime.now(timezone.utc)
@@ -202,7 +206,7 @@ def compute_stale_pages(
         now = now.replace(tzinfo=timezone.utc)
     cutoff = now - timedelta(days=stale_after_days)
 
-    usage = compute_usage_report(cache_dir=cache_dir, wiki_root=wiki_dir)
+    usage = compute_usage_report(cache_dir=cache_dir, store=usage_store)
 
     entries: list[StalePageEntry] = []
     for path in discover_wiki_pages(wiki_dir):
@@ -418,7 +422,11 @@ def run_nightly_drain(
 
     stale_after_days = resolve_audit_stale_after_days(config)
     queue = compute_stale_pages(
-        wiki_dir, stale_after_days=stale_after_days, now=now, cache_dir=cache_dir
+        store,
+        wiki_root=wiki_root,
+        stale_after_days=stale_after_days,
+        now=now,
+        cache_dir=cache_dir,
     )
     if not queue:
         return NightlyDrainSummary(reason="empty-queue")

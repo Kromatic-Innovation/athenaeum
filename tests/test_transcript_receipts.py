@@ -1833,6 +1833,35 @@ class TestLibrarianReceiptsInstrumentation:
         assert entry["files_seen"] == 1
         assert entry["skipped_no_origin"] == 1
 
+    def test_writer_is_handed_the_run_store_not_the_wiki_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        """athenaeum#3919: with the run's roots given as a store, the writer gets the store."""
+        from athenaeum import transcript_receipts as tr_mod
+        from athenaeum.librarian import _root_res
+        from athenaeum.storage import StorageFacade
+
+        (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
+        lock = RunLock(tmp_path)
+        ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
+        store = ctx.wiki_root  # a StorageFacade over <root>
+        ctx.knowledge_res = _root_res(store, None, "knowledge_root")
+        ctx.wiki_res = _root_res(store, None, "wiki_root")
+        ctx.wiki_root = tmp_path / "knowledge" / "wiki"  # the path form a run also carries
+        real = tr_mod.write_receipts_for_files
+        seen: list[Any] = []
+
+        def _record(wiki: Any, *args: Any, **kwargs: Any) -> Any:
+            seen.append(wiki)
+            return real(wiki, *args, **kwargs)
+
+        monkeypatch.setattr("athenaeum.transcript_receipts.write_receipts_for_files", _record)
+        from athenaeum.librarian import _write_transcript_receipts
+
+        with lock:
+            _write_transcript_receipts(ctx, [])
+        assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
+
     def test_flag_off_logs_nothing_and_adds_no_summary_entry(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:

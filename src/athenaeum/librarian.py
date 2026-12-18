@@ -4910,11 +4910,12 @@ def _run_retire(
         # The pass's deletes, index sweep and page writes are gated by the open store
         # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
         with open_store_scope(knowledge_root, config):
-            # The path, not the store: given a store, run_retire_pass reads its
-            # capabilities as a Store's (athenaeum#3919 leaves that to retire's lane).
+            # The store this scope opened: facade_for returns the newest live store on
+            # the root, so the pass reuses it rather than opening a second
+            # (athenaeum#3919).
             return run_retire_pass(
                 merged_entries,
-                knowledge_root,
+                _storage.facade_for(knowledge_root, config),
                 config=config,
                 dry_run=dry_run,
                 projects_root=projects_root,
@@ -8632,7 +8633,11 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             )
 
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-            ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
+            ctx.raw_root,
+            ctx.knowledge_root,
+            ctx.config,
+            reader=ctx.content_reader(),
+            store=_knowledge_arg(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _one = _one_store(ctx)
@@ -8714,6 +8719,7 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
             config=ctx.config,
             dry_run=ctx.dry_run,
             now=ctx.now,
+            store=_knowledge_arg(ctx),
         )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
@@ -12933,7 +12939,7 @@ def _write_transcript_receipts(
             )
             return
         stats = write_receipts_for_files(
-            ctx.wiki_root,
+            _wiki_arg(ctx),
             auto_memory_files,
             config=ctx.config,
             projects_root=ctx.projects_root,

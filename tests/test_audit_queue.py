@@ -67,6 +67,57 @@ def wiki(tmp_path: Path) -> Path:
 # --------------------------------------------------------------------------- #
 
 
+class TestUsageReportStoreForwarding:
+    """athenaeum#3919: the usage ledgers are read through the store the scan was given."""
+
+    @staticmethod
+    def _record(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+        import athenaeum.usage_report as usage_mod
+
+        real = usage_mod.compute_usage_report
+        seen: list[Any] = []
+
+        def _rec(**kwargs: Any) -> Any:
+            seen.append(kwargs.get("store"))
+            return real(**kwargs)
+
+        monkeypatch.setattr("athenaeum.usage_report.compute_usage_report", _rec)
+        return seen
+
+    def test_a_store_is_forwarded(self, wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from athenaeum.storage import StorageFacade
+
+        seen = self._record(monkeypatch)
+        compute_stale_pages(
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+        )
+        assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
+
+    def test_a_path_stays_a_path(self, wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen = self._record(monkeypatch)
+        compute_stale_pages(
+            wiki_root=wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+        )
+        assert seen == [wiki]
+
+    def test_the_nightly_drain_forwards_its_store(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import StorageFacade
+
+        _seed_stale_pages(wiki, 2)
+        seen = self._record(monkeypatch)
+        run_nightly_drain(
+            _wiki_store(wiki),
+            client=_FakeBatchClient(),
+            model=DEFAULT_CLASSIFY_MODEL,
+            config={"audit": {"nightly_max_pages": 1}},
+            now=_NOW,
+            cache_dir=wiki.parent / "cache",
+        )
+        assert seen and all(isinstance(x, StorageFacade) for x in seen)
+
+
 class TestComputeStalePages:
     def test_never_audited_and_aged_are_listed_fresh_is_not(self, wiki: Path) -> None:
         """AC1: pages with no last_audited, one 400-day-old last_audited, and

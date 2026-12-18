@@ -1130,6 +1130,73 @@ class TestComparatorDualSource:
 # ---------------------------------------------------------------------------
 
 
+class TestUnclaimedAuditHandsTheStore:
+    """athenaeum#3919: the audit and the shape-rule discovery read the compiled-exempt
+    manifest through the run's store, not through the knowledge-root path."""
+
+    def _ctx(self, tmp_path: Path, store):
+        from athenaeum import storage
+
+        (tmp_path / "wiki").mkdir(exist_ok=True)
+        (tmp_path / "raw").mkdir(exist_ok=True)
+        ctx = _make_ctx(
+            tmp_path,
+            knowledge_root=tmp_path,
+            raw_root=tmp_path / "raw",
+            wiki_root=tmp_path / "wiki",
+            dry_run=True,
+        )
+        ctx.knowledge_res = storage.Resolved(store, None)
+        return ctx
+
+    def test_intake_audit_gets_the_store(self, tmp_path: Path, store, monkeypatch) -> None:
+        import athenaeum.librarian as lib
+
+        seen: list = []
+        real = lib.run_intake_audit
+
+        def _record(**kwargs):
+            seen.append(kwargs.get("store"))
+            return real(**kwargs)
+
+        monkeypatch.setattr("athenaeum.librarian.run_intake_audit", _record)
+        _run_intake_audit_phase(self._ctx(tmp_path, store))
+        assert seen == [store]
+
+    def test_shape_rule_discovery_gets_the_store(
+        self, tmp_path: Path, store, monkeypatch
+    ) -> None:
+        import athenaeum.librarian as lib
+
+        seen: list = []
+        real = lib.discover_unclaimed_shape_rule_candidates
+
+        def _record(*args, **kwargs):
+            seen.append(kwargs.get("store"))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(
+            "athenaeum.librarian.discover_unclaimed_shape_rule_candidates", _record
+        )
+        lib._run_shape_rule_phase(self._ctx(tmp_path, store))
+        assert seen == [store]
+
+    def test_a_context_without_a_store_keeps_the_path(self, tmp_path: Path, monkeypatch) -> None:
+        seen: list = []
+        import athenaeum.librarian as lib
+
+        real = lib.run_intake_audit
+
+        def _record(**kwargs):
+            seen.append(kwargs.get("store"))
+            return real(**kwargs)
+
+        monkeypatch.setattr("athenaeum.librarian.run_intake_audit", _record)
+        ctx = _make_ctx(tmp_path, dry_run=True)
+        _run_intake_audit_phase(ctx)
+        assert seen == [ctx.knowledge_root]
+
+
 class TestRunIntakeAuditPhase:
     def test_no_unclaimed_files_leaves_empty_summary(self, tmp_path: Path) -> None:
         ctx = _make_ctx(tmp_path)
