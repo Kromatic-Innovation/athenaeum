@@ -148,7 +148,7 @@ class ConfigCheckResult:
 
 
 def check_live_config(store: StorageFacade) -> ConfigCheckResult:
-    """Validate *knowledge_root*'s ``athenaeum.yaml`` against the current schema.
+    """Validate the ``athenaeum.yaml`` in *store*'s directory against the current schema.
 
     Reads the RAW file (not the defaults-merged config) so only keys the
     operator actually wrote are reported. Raises :class:`VersionDriftError`

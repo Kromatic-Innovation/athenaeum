@@ -438,7 +438,7 @@ def apply_retract(
 
 
 def _protection(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     found: _Found,
     uid: str,
 ) -> str | None:
