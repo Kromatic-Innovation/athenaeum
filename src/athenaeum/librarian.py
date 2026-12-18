@@ -4910,11 +4910,12 @@ def _run_retire(
         # The pass's deletes, index sweep and page writes are gated by the open store
         # (athenaeum#3859); its undo copies reuse that store rather than opening a second.
         with open_store_scope(knowledge_root, config):
-            # The path, not the store: given a store, run_retire_pass reads its
-            # capabilities as a Store's (athenaeum#3919 leaves that to retire's lane).
+            # The store this scope opened: facade_for returns the newest live store on
+            # the root, so the pass reuses it rather than opening a second
+            # (athenaeum#3919).
             return run_retire_pass(
                 merged_entries,
-                knowledge_root,
+                _storage.facade_for(knowledge_root, config),
                 config=config,
                 dry_run=dry_run,
                 projects_root=projects_root,

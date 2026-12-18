@@ -211,3 +211,70 @@ def test_negative_control_unowned_views_are_seen_unbound(
     with refusal_off(), record_unbound_writes() as writes:
         run()
     assert writes.from_modules(*_GROUP), "the control saw no unbound write: it cannot fail"
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: _run_retire hands run_retire_pass the store, not the path
+# ---------------------------------------------------------------------------
+
+
+def _git_head(root: Path) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_run_retire_outcome_pinned_live_and_dry_run(tmp_path: Path) -> None:
+    """What the wrapper retires and keeps, live and dry-run (same on the path and store forms)."""
+    kr, member, scope_name = _knowledge_root(tmp_path)
+    entry = _landed_entry(scope_name)
+    index = kr / "raw" / "auto-memory" / scope_name / "MEMORY.md"
+    head = _git_head(kr)
+
+    dry = _run_retire([entry], kr, config=_config(), dry_run=True, projects_root=None)
+    assert dry is not None and dry.dry_run is True and dry.committed is False
+    assert member.exists()
+    assert "project_repo_owned_skills_contract.md" in index.read_text("utf-8")
+    assert _git_head(kr) == head
+
+    live = _run_retire([entry], kr, config=_config(), dry_run=False, projects_root=None)
+    assert live is not None and live.committed is True
+    assert not member.exists()
+    assert (member.parent / "feedback_kept.md").exists()
+    text = index.read_text("utf-8")
+    assert "feedback_kept.md" in text
+    assert "project_repo_owned_skills_contract.md" not in text
+    assert _git_head(kr) != head
+
+
+def test_run_retire_hands_the_scopes_live_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_retire_pass gets the StorageFacade the open scope holds, not a path (athenaeum#3919)."""
+    from athenaeum.storage import StorageFacade
+
+    kr, member, scope_name = _knowledge_root(tmp_path)
+    entry = _landed_entry(scope_name)
+    import athenaeum.retire as retire_mod
+
+    real = retire_mod.run_retire_pass
+    seen: list[Any] = []
+    live_at_call: list[list[Any]] = []
+
+    def _record(entries: Any, knowledge: Any = None, **kwargs: Any) -> Any:
+        seen.append(knowledge)
+        live_at_call.append(
+            [f for f in facade_mod._OPEN_FACADES if facade_mod._is_root_of(f, str(kr))]
+        )
+        return real(entries, knowledge, **kwargs)
+
+    monkeypatch.setattr("athenaeum.retire.run_retire_pass", _record)
+    _settle(kr)
+    report = _run_retire([entry], kr, config=_config(), dry_run=False, projects_root=None)
+    assert report is not None and report.committed is True
+    assert not member.exists()
+    assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
+    # The one live store on the root is the scope's: no second store was opened for the pass.
+    assert live_at_call[0] == [seen[0]]
