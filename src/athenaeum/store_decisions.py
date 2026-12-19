@@ -38,7 +38,6 @@ access S9 and is not built here.
 from __future__ import annotations
 
 import contextlib
-import gc
 import json
 import logging
 import re
@@ -284,9 +283,10 @@ def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None)
     """Hold an open store on *knowledge_root* for the writes made inside the block.
 
     The queue, review and sync writes are gated and screened by the store that owns
-    them (athenaeum#3864). The facade is private to the block and dropped when it ends:
-    a live facade gates every repository operation that touches its locations, and the
-    sync's own commits must stay gated exactly as before, not by a handle left open.
+    them (athenaeum#3864). The facade is private to the block and closed when it ends,
+    never left to a garbage collection (athenaeum#4070): a live facade gates every
+    repository operation that touches its locations, and the sync's own commits must
+    stay gated exactly as before, not by a handle left open.
     """
     store = storage.open_facade(
         config if config is not None else storage.load_config(Path(knowledge_root)),
@@ -295,8 +295,7 @@ def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None)
     try:
         yield
     finally:
-        del store
-        gc.collect()
+        storage.close_facade(store)
 
 
 def resolve_decision(
