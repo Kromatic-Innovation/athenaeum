@@ -70,7 +70,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import pii, storage
 from athenaeum.contact_index_cache import invalidate_with_key_source
@@ -105,6 +105,9 @@ from athenaeum.storage import (
     dir_view,
     local,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -256,10 +259,8 @@ def _surface_rights(root: Path, config: dict[str, Any] | None) -> frozenset[str]
 
 def target_access(
     path: Path,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[str, str | None]:
     """``(verdict, reason)`` for retiring *path*.
 
@@ -267,8 +268,7 @@ def target_access(
     read the store, so the target must read as not found) or
     :data:`ACCESS_REFUSED` (readable but not writable; *reason* names why).
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     surface = _surface_of(path, config, kdir)
     if surface is None:
         return ACCESS_OK, None
@@ -305,13 +305,10 @@ def _frontmatter_uid(path: Path) -> str | None:
     return uid if isinstance(uid, str) and uid else None
 
 
-def wiki_uid_map(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> dict[str, list[Path]]:
+def wiki_uid_map(store: StorageFacade) -> dict[str, list[Path]]:
     """``{uid: [page, ...]}`` over ``wiki/*.md`` (underscore files skipped)."""
     out: dict[str, list[Path]] = {}
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory() / "wiki"
     view = dir_view(wiki_path)
     if not view.present():
         return out
@@ -350,13 +347,14 @@ def _off_corpus_uid_map(view: storage.DirView | None) -> dict[str, list[Path]]:
 class _Stores:
     """The three stores, scanned once per plan, with hidden matches removed."""
 
-    def __init__(self, kdir: Path, config: dict[str, Any] | None) -> None:
+    def __init__(self, kdir: Path, config: dict[str, Any] | None, store: StorageFacade) -> None:
         self.knowledge_root = kdir
+        self.store = store
         self.config = config
         self.errors: list[str] = []
         self._access: dict[Path, tuple[str, str | None]] = {}
 
-        self.wiki = self._visible(wiki_uid_map(kdir / "wiki"))
+        self.wiki = self._visible(wiki_uid_map(store))
 
         self.contacts_root = resolve_contacts_root(kdir, config)
         self.contact_index: pii.ExcludedRecordIndex | None = None
@@ -380,7 +378,7 @@ class _Stores:
     def access(self, path: Path) -> tuple[str, str | None]:
         key = local.probe(path).resolved
         if key not in self._access:
-            self._access[key] = target_access(key, self.knowledge_root, self.config)
+            self._access[key] = target_access(key, self.store, self.config)
         return self._access[key]
 
     def _visible(self, uid_map: dict[str, list[Path]]) -> dict[str, list[Path]]:
@@ -510,11 +508,10 @@ def _not_git_tracked(paths: list[Path], kdir: Path) -> str | None:
 
 
 def plan_retirement(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     tokens: list[str],
     config: dict[str, Any] | None,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     force: bool = False,
 ) -> RetirePlan:
     """Resolve *tokens* across every store and check each against the caller's rights.
@@ -522,9 +519,8 @@ def plan_retirement(
     Read-only. Every token is checked even after an earlier one fails, so a
     caller can report every problem in one pass. Duplicate tokens collapse.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
-    stores = _Stores(kdir, config)
+    kdir = store.directory()
+    stores = _Stores(kdir, config, store)
     plan = RetirePlan(errors=list(stores.errors))
     seen: set[tuple[str, str]] = set()
     for token in tokens:
@@ -547,12 +543,12 @@ def plan_retirement(
     ]
     for target in plan.targets:
         plan.refused.extend(_refusals(target, stores, force=force))
-    _check_policy_protection(res.store, plan, config, force=force)
+    _check_policy_protection(store, plan, config, force=force)
     return plan
 
 
 def _check_policy_protection(
-    store: storage.StoreArg, plan: RetirePlan, config: dict[str, Any] | None, *, force: bool
+    store: StorageFacade, plan: RetirePlan, config: dict[str, Any] | None, *, force: bool
 ) -> None:
     """Refuse (or, under *force*, record) each page an ``always`` rule protects.
 
@@ -615,10 +611,8 @@ def _origin_commit(path: Path, kdir: Path) -> str | None:
 
 
 def plan_pageless_retirement(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RetirePlan:
     """Select every page-less contact record ``contact-surface-lint`` reports.
 
@@ -628,9 +622,8 @@ def plan_pageless_retirement(
     apply as for a named uid: records the caller cannot read are left out, a
     store the caller cannot write refuses the run.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
-    stores = _Stores(kdir, config)
+    kdir = store.directory()
+    stores = _Stores(kdir, config, store)
     plan = RetirePlan(errors=list(stores.errors))
     if stores.contacts_root is None or stores.contact_index is None:
         plan.errors.append(
@@ -672,14 +665,11 @@ def _on_live_record(
 
 
 def preview_pages(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     plan: RetirePlan,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RetireReport:
     """The page half of a dry run: pending merges to withdraw, index lines to drop."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    return build_retire_report(res.store, _page_candidates(plan))
+    return build_retire_report(store, _page_candidates(plan))
 
 
 def _page_candidates(plan: RetirePlan) -> list[RetireCandidate]:
@@ -695,10 +685,9 @@ def _page_candidates(plan: RetirePlan) -> list[RetireCandidate]:
 
 
 def apply_plan(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     plan: RetirePlan,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     cache_dir: Path,
     config: dict[str, Any] | None = None,
@@ -710,8 +699,7 @@ def apply_plan(
     store that reports an error, so a failed page retirement never carries on
     into an irreversible off-corpus erasure.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     report = RetireRunReport()
     if plan.blocked:
         report.errors.append("plan is blocked - nothing retired")
@@ -729,7 +717,7 @@ def apply_plan(
         rules = dict(plan.forced_protected)
         forced = [(c, rules[c.uid]) for c in pages if c.uid in rules]
         page_report = apply_retirement(
-            res.store, pages, reason=reason, config=config,
+            store, pages, reason=reason, config=config,
             forced_protected=forced or None,
             cache_dir=cache_dir,
         )
@@ -742,7 +730,7 @@ def apply_plan(
     contacts = plan.of_store(STORE_CONTACT)
     if contacts:
         _apply_contacts(
-            kdir, contacts, reason, cache_dir, config, force, report, store=res.store
+            kdir, contacts, reason, cache_dir, config, force, report, store=store
         )
         if report.errors:
             return report

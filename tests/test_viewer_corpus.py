@@ -14,8 +14,6 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
-
 from athenaeum import _cmd_viewer
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
@@ -68,8 +66,10 @@ def test_missing_corpus_yields_empty_index_not_an_exception(
     tmp_path: Path, store: StorageFacade
 ) -> None:
     assert build_uid_index(store) == {}
-    # And a directory that does not exist (outside the fixture store's root).
-    assert build_uid_index(tmp_path.parent / f"{tmp_path.name}-nope") == {}
+    # And a store over a directory that does not exist (outside the fixture store's root).
+    from athenaeum.storage import facade_for
+
+    assert build_uid_index(facade_for(tmp_path.parent / f"{tmp_path.name}-nope")) == {}
 
 
 def test_related_uids_are_collected(tmp_path: Path, store: StorageFacade) -> None:
@@ -982,56 +982,12 @@ class TestUidWidths:
         assert not UID_RE.match("../etc/passwd")
 
 
-def test_build_uid_index_does_not_swallow_a_refused_root() -> None:
-    """A root storage refuses stops the index; it is not read as an empty corpus."""
-    from athenaeum.storage import local
-
-    with pytest.raises(local.LocalRefusal):
-        build_uid_index(Path("/"))
-
-
-def test_index_and_resolve_under_a_store_opened_above_the_wiki(
-    tmp_path: Path, store: object
-) -> None:
-    """A store open at the root and a wiki at ``<root>/knowledge/wiki`` still resolves."""
-    wiki = tmp_path / "knowledge" / "wiki"
-    path = _page(wiki, "aaaaaaaa", "orca-faq", name="Orca Partner FAQ")
-    index = build_uid_index(wiki)
-    assert load_page_info("aaaaaaaa", index).name == "Orca Partner FAQ"
-    assert resolve_path("aaaaaaaa", wiki_root=wiki, index=index) == path.resolve()
-
-
 def test_index_and_resolve_for_the_wiki_directory_of_an_open_store(
-    tmp_path: Path, store: object
+    tmp_path: Path, store: StorageFacade
 ) -> None:
     """A store open at the root and its own ``wiki/`` directory: the same answers."""
     wiki = tmp_path / "wiki"
     path = _page(wiki, "aaaaaaaa", "orca-faq", name="Orca Partner FAQ")
-    index = build_uid_index(wiki)
+    index = build_uid_index(store)
     assert index["aaaaaaaa"] == [str(path)]
-    assert resolve_path("aaaaaaaa", wiki_root=wiki) == path.resolve()
-
-
-def test_a_surface_root_passed_as_the_wiki_root_reads_only_that_surface(
-    tmp_path: Path,
-) -> None:
-    """A store open at the root and its ``excluded/`` surface as the wiki side, twice."""
-    from athenaeum import storage
-    from athenaeum.request_context import RequestContext
-
-    cfg = {"storage": {"history": "none"}}
-    main = _page(tmp_path / "wiki", "aaaaaaaa", "main-page", name="Main")
-    surface = _page(tmp_path / "excluded", "bbbbbbbb", "hidden-page", name="Hidden")
-    with storage.acting_as(RequestContext.system("cli")):
-        facade = storage.open_facade(cfg, tmp_path, create=True)
-        try:
-            for _ in range(2):
-                index = build_uid_index(tmp_path / "excluded")
-                assert set(index) == {"bbbbbbbb", "bbbbbbbb-hidden-page.md"}
-                assert index["bbbbbbbb"] == [str(surface)]
-                found = resolve_path("bbbbbbbb", wiki_root=tmp_path / "excluded")
-                assert found == surface.resolve()
-                assert resolve_path("aaaaaaaa", wiki_root=tmp_path / "excluded") is None
-            assert main.exists()
-        finally:
-            assert facade is not None
+    assert resolve_path("aaaaaaaa", store=store) == path.resolve()

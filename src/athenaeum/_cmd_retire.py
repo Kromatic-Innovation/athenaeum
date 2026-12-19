@@ -221,9 +221,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
         print("--reason is required", file=sys.stderr)
         return 1
     if args.pageless:
-        plan = plan_pageless_retirement(knowledge_root, cfg)
+        plan = plan_pageless_retirement(storage.as_store(knowledge_root), cfg)
     else:
-        plan = plan_retirement(knowledge_root, _read_uids(args.uids), cfg, force=args.force_retire)
+        plan = plan_retirement(
+            storage.as_store(knowledge_root), _read_uids(args.uids), cfg, force=args.force_retire
+        )
 
     if plan.blocked:
         # Nothing has been written: planning is read-only (issue athenaeum#1625
@@ -277,7 +279,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         print(f"  note: {_OFF_CORPUS_HINT}")
 
     if pages:
-        preview = preview_pages(knowledge_root, plan)
+        preview = preview_pages(storage.as_store(knowledge_root), plan)
         if preview.withdrawn_merges:
             print("\n  PENDING MERGES TO WITHDRAW:")
             for w in preview.withdrawn_merges:

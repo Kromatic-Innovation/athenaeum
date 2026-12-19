@@ -63,6 +63,7 @@ from athenaeum.receipt_sealers import (
     receipts_subject,
     select_anchorers,
 )
+from athenaeum.storage import facade_for
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     LockNotHeld,
@@ -249,6 +250,10 @@ def _ledger_with_receipts(tmp_path: Path, count: int = 2) -> tuple[Path, Path, P
     return knowledge_root, wiki, tmp_path / "witness"
 
 
+def _store_of(wiki: Path) -> Any:
+    return facade_for(wiki.parent)
+
+
 def _sealer(wiki: Path, anchorers: list[Any], lock: Any = None) -> AnchoringSealer:
     return AnchoringSealer(
         anchorers=anchorers, lock=lock or _HeldLock(), wiki_root=wiki, timeout=1.0
@@ -396,7 +401,9 @@ class TestStoredProof:
         self, tmp_path: Path, fake_ots: type[_FakeOts]
     ) -> None:
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
 
         (record,) = iter_stored_anchors(wiki, MONTH)
         by_source = {att["source"]: att for att in record.attestations}
@@ -410,7 +417,9 @@ class TestStoredProof:
         self, tmp_path: Path, fake_ots: type[_FakeOts], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         (stored,) = iter_stored_anchors(wiki, MONTH)
@@ -522,7 +531,9 @@ class TestAnchorsOnceThenNotAgain:
     ) -> None:
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
 
-        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        first = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
         assert first.anchored == [MONTH]
         assert _receipts_stamps(fake_ots) == [receipts_subject(MONTH, 2)]
 
@@ -532,7 +543,7 @@ class TestAnchorsOnceThenNotAgain:
         assert records[0].end_line == 2
 
         second = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
         assert second.anchored == []
         assert second.unchanged == [MONTH]
@@ -543,10 +554,12 @@ class TestAnchorsOnceThenNotAgain:
 
     def test_a_grown_partition_is_anchored_again(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
         _receipt(wiki, knowledge_root, "one-more")
 
-        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        report = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert report.anchored == [MONTH]
         records = iter_stored_anchors(wiki, MONTH)
         assert [r.end_line for r in records] == [2, 3]
@@ -570,7 +583,7 @@ class TestAnchorsOnceThenNotAgain:
         )
 
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
 
         assert report.anchored == [MONTH]
@@ -584,7 +597,7 @@ class TestAnchorsOnceThenNotAgain:
         _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
 
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
         assert report.head_subject is not None
         assert report.head_subject.startswith("witness:")
@@ -601,7 +614,7 @@ class TestAnchorsOnceThenNotAgain:
         are no receipt partitions either."""
         wiki = tmp_path / "knowledge" / "wiki"
         report = witness_anchor.run_nightly_anchor(
-            tmp_path / "witness", wiki, config=None, lock=_HeldLock()
+            tmp_path / "witness", _store_of(wiki), config=None, lock=_HeldLock()
         )
         assert report.head_subject is None
         assert report.anchored == []
@@ -612,7 +625,9 @@ class TestAnchorsOnceThenNotAgain:
         receipts but no turns there is no head to anchor and nothing to
         mirror."""
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        report = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert report.anchored == [MONTH]
         assert report.head_subject is None
         assert report.mirrored == 0
@@ -628,10 +643,14 @@ class TestAnchorsOnceThenNotAgain:
         """
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
-        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        first = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert first.head_subject is not None
 
-        second = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        second = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert second.to_dict() == {
             "anchored": [],
             "imported": [],
@@ -652,12 +671,16 @@ class TestAnchorsOnceThenNotAgain:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
-        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        first = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert first.head_subject is not None
         kinds = [line.kind for line in athenaeum_witness.open_ledger(ledger).lines()]
         assert "session-cert" in kinds, kinds
 
-        second = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        second = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert second.head_subject is None
         assert second.mirrored == 0
 
@@ -667,10 +690,12 @@ class TestAnchorsOnceThenNotAgain:
         anchored."""
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
         _append_witness_turn(ledger, prompt_digest="sha256:" + "f" * 64)
 
-        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        report = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert report.head_subject is not None
 
     def test_a_failed_attestation_is_retried_next_pass(
@@ -687,16 +712,20 @@ class TestAnchorsOnceThenNotAgain:
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         fake_ots.statuses = ["failed", "complete"]
 
-        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        first = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
         assert first.anchored == [MONTH]
 
         second = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
         assert second.anchored == [MONTH], "a failed stamp must be retried"
         assert second.imported == []
 
-        third = witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        third = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
         assert third.anchored == []
         assert third.unchanged == [MONTH], "once every source landed, leave it alone"
 
@@ -736,16 +765,18 @@ class TestLockIsRequired:
             status="complete",
         )
         with pytest.raises(LockNotHeld):
-            witness_anchor.mirror_witness_anchors(ledger, wiki, lock=_UnacquiredLock())
-        assert not witness_anchor.witness_anchors_dir(wiki).exists()
+            witness_anchor.mirror_witness_anchors(ledger, _store_of(wiki), lock=_UnacquiredLock())
+        assert not witness_anchor.witness_anchors_dir(_store_of(wiki)).exists()
 
     def test_the_nightly_pass_refuses_an_unacquired_lock(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         with pytest.raises(LockNotHeld):
-            witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_UnacquiredLock())
+            witness_anchor.run_nightly_anchor(
+                ledger, _store_of(wiki), config=None, lock=_UnacquiredLock()
+            )
         assert iter_stored_anchors(wiki, MONTH) == []
-        assert not witness_anchor.witness_anchors_dir(wiki).exists()
+        assert not witness_anchor.witness_anchors_dir(_store_of(wiki)).exists()
 
     def test_a_real_runlock_released_mid_flight_is_refused(self, tmp_path: Path) -> None:
         """The property is "acquired", not "is a RunLock": a real lock that
@@ -755,7 +786,7 @@ class TestLockIsRequired:
         lock.acquire()
         lock.release()
         with pytest.raises(LockNotHeld):
-            witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=lock)
+            witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=lock)
 
 
 # ---------------------------------------------------------------------------
@@ -765,7 +796,7 @@ class TestLockIsRequired:
 
 def _mirror_records(wiki: Path) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for path in sorted(witness_anchor.witness_anchors_dir(wiki).glob("*.jsonl")):
+    for path in sorted(witness_anchor.witness_anchors_dir(_store_of(wiki)).glob("*.jsonl")):
         for raw in path.read_text(encoding="utf-8").splitlines():
             if raw.strip():
                 out.append(json.loads(raw))
@@ -777,7 +808,7 @@ class TestMirrorSchema:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
 
         records = _mirror_records(wiki)
         assert records
@@ -799,9 +830,9 @@ class TestMirrorSchema:
         del knowledge_root
         prompt_digest = "sha256:" + "a" * 64
         _append_witness_turn(ledger, prompt_digest=prompt_digest)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
 
-        for path in witness_anchor.witness_anchors_dir(wiki).rglob("*"):
+        for path in witness_anchor.witness_anchors_dir(_store_of(wiki)).rglob("*"):
             if not path.is_file():
                 continue
             raw = path.read_bytes()
@@ -820,7 +851,7 @@ class TestMirrorSchema:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
         _append_witness_turn(ledger, prompt_digest="sha256:" + "b" * 64)
 
         raws = []
@@ -839,11 +870,11 @@ class TestMirrorSchema:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_turn(ledger, prompt_digest="sha256:" + "d" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
         before = _mirror_records(wiki)
         assert before
 
-        again = witness_anchor.mirror_witness_anchors(ledger, wiki, lock=_HeldLock())
+        again = witness_anchor.mirror_witness_anchors(ledger, _store_of(wiki), lock=_HeldLock())
         assert again == 0
         assert _mirror_records(wiki) == before
 
@@ -854,7 +885,9 @@ class TestMirrorSchema:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=OTS_CONFIG, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
+        )
 
         (ots,) = [
             att
@@ -862,7 +895,7 @@ class TestMirrorSchema:
             if att.source == "opentimestamps"
         ]
         assert ots.proof_path
-        proofs = witness_anchor.witness_anchor_proofs_dir(wiki)
+        proofs = witness_anchor.witness_anchor_proofs_dir(_store_of(wiki))
         copied = proofs / PurePosixPath(ots.proof_path).name
         assert copied.is_file()
         assert copied.read_bytes() == fake_ots.proof_bytes
@@ -871,11 +904,11 @@ class TestMirrorSchema:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
         _append_witness_turn(ledger, prompt_digest="sha256:" + "c" * 64)
-        witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        witness_anchor.run_nightly_anchor(ledger, _store_of(wiki), config=None, lock=_HeldLock())
         records = _mirror_records(wiki)
         assert records
         assert all(att["source"] == "local-clock" for r in records for att in r["attestations"])
-        assert not witness_anchor.witness_anchor_proofs_dir(wiki).exists()
+        assert not witness_anchor.witness_anchor_proofs_dir(_store_of(wiki)).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -954,7 +987,7 @@ class TestUpgradePending:
         subject = _ledger_with_a_pending_head(ledger, fake_ots, "pending")
 
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
 
         assert report.upgraded == [subject]
@@ -973,7 +1006,7 @@ class TestUpgradePending:
         _ledger_with_a_pending_head(ledger, fake_ots, "complete")
 
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
         assert report.upgraded == []
         assert fake_ots.upgrade_calls == []
@@ -984,7 +1017,9 @@ class TestUpgradePending:
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         _ledger_with_a_pending_head(ledger, fake_ots, "pending")
 
-        report = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        report = witness_anchor.run_nightly_anchor(
+            ledger, _store_of(wiki), config=None, lock=_HeldLock()
+        )
         assert report.upgraded == []
         assert fake_ots.upgrade_calls == []
 
@@ -1173,7 +1208,7 @@ class TestLibrarianCallSite:
         before = len(list(witness_helpers.iter_lines(ledger)))
 
         report = witness_anchor.run_nightly_anchor(
-            ledger, wiki, config=OTS_CONFIG, lock=_HeldLock()
+            ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
 
         assert report.upgraded == []

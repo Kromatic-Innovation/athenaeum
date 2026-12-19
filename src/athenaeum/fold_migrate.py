@@ -235,6 +235,7 @@ def apply_migration(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    wiki_store = storage.as_store(wiki_path.parent)
     stubs, archive, archive_version = _scan(wiki_arg)
     if not fingerprint:
         raise MigrationRefused(
@@ -256,10 +257,10 @@ def apply_migration(
     archive_id: str | None = None
     try:
         for name, _text, _version in stubs:
-            page_ids[name] = stash_page(wiki_arg, wiki_path / name, cache_dir)
+            page_ids[name] = stash_page(wiki_store, wiki_path / name, cache_dir)
         if archive is not None and _draft_blocks(archive):
             archive_id = stash_page(
-                wiki_arg, wiki_path / ARCHIVE_NAME, cache_dir, namespace="queue"
+                wiki_store, wiki_path / ARCHIVE_NAME, cache_dir, namespace="queue"
             )
     except FoldBodyUndoError as exc:
         raise MigrationRefused(
@@ -301,6 +302,7 @@ def _restore_archive(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    wiki_store = storage.as_store(wiki_path.parent)
     current = _read_archive(wiki_arg)
     if current is None:
         return
@@ -312,7 +314,7 @@ def _restore_archive(
             return
         before = now[0]
         try:
-            restore_page(wiki_arg, undo_id, cache_dir)
+            restore_page(wiki_store, undo_id, cache_dir)
         except FoldBodyAgedOut:
             report.aged_out.append(f"{ARCHIVE_NAME} (undo {undo_id})")
             continue
@@ -375,6 +377,7 @@ def restore_migration(
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_path = storage.legacy_path(res, "wiki_root")
     wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    wiki_store = storage.as_store(wiki_path.parent)
     report = RestoreReport()
     for name in _page_names(wiki_arg):
         page = _read_page(wiki_arg, name)
@@ -387,7 +390,7 @@ def restore_migration(
         if not isinstance(undo_id, str) or body.strip():
             continue
         try:
-            restore_page(wiki_arg, undo_id, cache_dir)
+            restore_page(wiki_store, undo_id, cache_dir)
         except FoldBodyAgedOut:
             report.aged_out.append(f"{name} (undo {undo_id})")
             continue

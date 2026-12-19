@@ -17,11 +17,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from athenaeum import storage
 from athenaeum.schema_text import _load_schema_text
 from athenaeum.storage import local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -57,22 +60,10 @@ class TypeGuidance(NamedTuple):
 _NO_TYPE_GUIDANCE = TypeGuidance("", "")
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
-def _has_any_type_fragment(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> bool:
+def _has_any_type_fragment(store: StorageFacade) -> bool:
     """True when ``_schema/`` holds at least one per-type fragment file."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     try:
-        found = storage.dir_view(storage.legacy_path(res, "wiki_root")).schema.list()
+        found = storage.dir_view(store.directory() / "wiki").schema.list()
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise
     except OSError:
@@ -87,10 +78,8 @@ def _has_any_type_fragment(
 
 
 def resolve_type_guidance(
-    store: storage.StoreArg | None,
+    store: StorageFacade | None,
     entity_type: str | None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> TypeGuidance:
     """Return the operator's guidance text and template override for *entity_type*.
 
@@ -108,12 +97,11 @@ def resolve_type_guidance(
     empty without reading ``types.md`` or logging anything, so a wiki that
     never opted in pays nothing.
     """
-    if (store is None and wiki_root is None) or not entity_type:
+    if store is None or not entity_type:
         return _NO_TYPE_GUIDANCE
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory() / "wiki"
     schema_dir = wiki_path / "_schema"
-    if not _has_any_type_fragment(_wiki_arg(res, wiki_path)):
+    if not _has_any_type_fragment(store):
         return _NO_TYPE_GUIDANCE
     if not _TYPE_KEY_RE.match(entity_type):
         log.warning(
@@ -132,18 +120,12 @@ def resolve_type_guidance(
         )
         return _NO_TYPE_GUIDANCE
     return TypeGuidance(
-        guidance=_load_schema_text(
-            _wiki_arg(res, wiki_path), f"{TYPE_GUIDANCE_PREFIX}{entity_type}.md"
-        ),
-        template=_load_schema_text(
-            _wiki_arg(res, wiki_path), f"{TYPE_TEMPLATE_PREFIX}{entity_type}.md"
-        ),
+        guidance=_load_schema_text(store, f"{TYPE_GUIDANCE_PREFIX}{entity_type}.md"),
+        template=_load_schema_text(store, f"{TYPE_TEMPLATE_PREFIX}{entity_type}.md"),
     )
 
 
-def type_guidance_state(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> dict[str, str]:
+def type_guidance_state(store: StorageFacade) -> dict[str, str]:
     """Report ``{type: sha256_hex}`` for each declared type that has a per-type file.
 
     Issue athenaeum#2590: the input to the run summary's ``type_guidance=``
@@ -152,10 +134,9 @@ def type_guidance_state(
     actually use (valid key, declared in ``types.md``) are reported, in
     sorted order. Empty when ``_schema/`` holds no per-type files.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory() / "wiki"
     schema_dir = wiki_path / "_schema"
-    if not _has_any_type_fragment(_wiki_arg(res, wiki_path)):
+    if not _has_any_type_fragment(store):
         return {}
     schema = storage.dir_view(wiki_path).schema
     state: dict[str, str] = {}

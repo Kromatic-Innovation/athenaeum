@@ -497,6 +497,18 @@ def _wiki_arg(ctx: Any) -> Any:
     return _same_store(ctx, getattr(ctx, "wiki_res", None), ctx.wiki_root)
 
 
+def _wiki_store(ctx: Any) -> Any:
+    """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
+
+    athenaeum#3919. Raises :class:`ValueError` when the wiki is not ``<knowledge
+    root>/wiki``: a store has no other wiki to hand on, and the caller's own guard
+    (every user is best-effort) turns that into a skipped step.
+    """
+    if Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
+        raise ValueError("the wiki is not <knowledge root>/wiki; no store names it")
+    return _storage.as_store(_knowledge_arg(ctx))
+
+
 def _raw_arg(ctx: Any) -> Any:
     """What a phase hands a ``raw_root`` callee; see :func:`_wiki_arg` (athenaeum#3919)."""
     return _same_store(ctx, getattr(ctx, "raw_res", None), ctx.raw_root)
@@ -7512,7 +7524,7 @@ class RunContext:
         # Issue athenaeum#2590: per-type guidance attribution, same
         # never-raise posture as the fragment state above.
         try:
-            type_guidance: "dict[str, str] | None" = type_guidance_state(_wiki_arg(self))
+            type_guidance: "dict[str, str] | None" = type_guidance_state(_wiki_store(self))
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: type_guidance_state skipped: %s", exc)
             type_guidance = None
@@ -9187,10 +9199,11 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         )
         from athenaeum.store_decisions import open_store_scope
 
+        mining_store = _wiki_store(ctx)
         verdict_shapes = mine_underdetermined_shapes(
-            _wiki_arg(ctx), config=ctx.config, now=ctx.now
+            mining_store, config=ctx.config, now=ctx.now
         )
-        decision_shapes = mine_decision_shapes(_wiki_arg(ctx), config=ctx.config, now=ctx.now)
+        decision_shapes = mine_decision_shapes(mining_store, config=ctx.config, now=ctx.now)
         shapes = verdict_shapes + decision_shapes
         # Decision-sourced shapes' `example_pairs` holds decision ids, not
         # comparator pair keys (see `coord_origins_for_decision_shapes`'s own
@@ -13588,7 +13601,7 @@ def _maybe_run_nightly_anchor(ctx: "RunContext") -> None:
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = run_nightly_anchor(
                 resolve_default_witness_dir(),
-                _wiki_arg(ctx),
+                _wiki_store(ctx),
                 config=ctx.config,
                 lock=ctx.lock,
             )

@@ -105,7 +105,11 @@ class TestMeasureCoordinateCoverage:
         assert report.by_type == {}
         assert report.no_frontmatter == 0
         # No such directory, outside the ``store`` fixture's root: a detached store over it.
-        gone = measure_coordinate_coverage(tmp_path.parent / f"{tmp_path.name}-does-not-exist")
+        from athenaeum.storage import facade_for
+
+        gone = measure_coordinate_coverage(
+            facade_for(tmp_path.parent / f"{tmp_path.name}-does-not-exist")
+        )
         assert gone.by_type == {}
         assert gone.no_frontmatter == 0
 

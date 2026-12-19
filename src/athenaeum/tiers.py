@@ -4174,9 +4174,10 @@ def tier3_create_params(
     :func:`resolve_type_guidance` for the validation it passes first.
     """
     wiki = _wiki_path(store, wiki_root, optional=True)
-    # athenaeum#3919: the store when one was given, else the directory.
+    # athenaeum#3919: the store over the knowledge root above the wiki. A store given for
+    # a bare wiki directory has that directory as its own, so *wiki* is read, not it.
     type_frag = resolve_type_guidance(
-        store if isinstance(store, storage.StorageFacade) else wiki, action.entity_type
+        storage.as_store(wiki.parent) if wiki else None, action.entity_type
     )
     tmpl_section = ""
     if wiki:
@@ -5207,7 +5208,7 @@ def _merge_type_guidance_section(
     return render_type_guidance_section(
         target_type,
         resolve_type_guidance(
-            store if isinstance(store, storage.StorageFacade) else wiki, target_type
+            storage.as_store(wiki.parent) if wiki else None, target_type
         ).guidance,
     )
 

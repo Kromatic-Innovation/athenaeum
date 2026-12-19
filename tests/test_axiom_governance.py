@@ -342,6 +342,32 @@ class TestAuditListing:
         assert result[0]["active"] is True
         assert result[0]["history"][0]["by"] == "tristan"
 
+    def test_mcp_list_axiom_audit_reads_the_wiki_the_server_was_started_on(
+        self, tmp_path: Path, store
+    ) -> None:
+        """A server started on the ``excluded/`` surface, not its store's ``wiki/``, lists that
+        folder's ledger, not the store wiki's (athenaeum#3919)."""
+        pytest.importorskip("fastmcp")
+        import asyncio
+        import json
+
+        from athenaeum.axiom_governance import AXIOM_LEDGER_FILENAME, build_axiom_record
+        from athenaeum.mcp_server import create_server
+
+        record_promotion(store, slug="main-page", reason="bedrock", by="tristan")
+        other = tmp_path / "excluded"
+        other.mkdir(exist_ok=True)
+        record = build_axiom_record(slug="other-page", action="promote", reason="r", by="b")
+        (other / AXIOM_LEDGER_FILENAME).write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+        server = create_server(store, other)
+
+        async def _run() -> list[dict]:
+            tool = await server.get_tool("list_axiom_audit")
+            return tool.fn()
+
+        assert [entry["slug"] for entry in asyncio.run(_run())] == ["other-page"]
+
 
 # ---------------------------------------------------------------------------
 # AC4 — scoped axioms round-trip their scope through parse/serialize
@@ -455,38 +481,3 @@ class TestScopeRoundTrip:
         }
         model = validate_wiki_meta(meta)
         assert model.scope == "applies to resume work"
-
-
-def test_excluded_surface_passed_as_wiki_root_reads_and_writes_only_that_surface(
-    tmp_path: Path,
-) -> None:
-    """A store is open at the root and its ``excluded/`` surface is the wiki side.
-
-    The store-reference rename resolves that path to the surface location, so the
-    ledger lives in ``excluded/`` and the main wiki never sees it, whichever
-    converted function is called (athenaeum#3916).
-    """
-    from athenaeum import storage
-    from athenaeum.request_context import RequestContext
-
-    (tmp_path / "wiki").mkdir()
-    (tmp_path / "excluded").mkdir()
-    surface = tmp_path / "excluded"
-    main_wiki = tmp_path / "wiki"
-    with storage.acting_as(RequestContext.system("cli")):
-        facade = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
-        try:
-            record_promotion(surface, slug="s-one", reason="why", by="me")
-            record_promotion(surface, slug="s-two", reason="why", by="me")
-            assert is_axiom_promoted(surface, "s-one") is True
-            assert [r["slug"] for r in read_axiom_ledger(surface)] == ["s-one", "s-two"]
-            assert sorted(a["slug"] for a in list_axiom_audit(surface)) == ["s-one", "s-two"]
-            assert default_axiom_ledger_path(surface) == surface / "_axiom_governance.jsonl"
-            assert (surface / "_axiom_governance.jsonl").is_file()
-            assert not (main_wiki / "_axiom_governance.jsonl").exists()
-            assert read_axiom_ledger(main_wiki) == []
-            assert is_axiom_promoted(main_wiki, "s-one") is False
-        finally:
-            close = getattr(facade, "close", None)
-            if callable(close):
-                close()

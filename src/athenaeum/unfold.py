@@ -785,7 +785,9 @@ def unfold_page(
         links_rewritten = record.get("links_rewritten") or []
         if is_body_stripped(meta, body):
             # Restore the body first: an aged-out entry refuses here, with nothing changed.
-            restore_page(wiki_path, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
+            restore_page(
+                storage.as_store(wiki_path.parent), str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir
+            )
             text, tombstone_version = _read_text_versioned(tombstone_path)
             meta, body = parse_frontmatter(text)
         touched, skipped = _rewrite_links_back(wiki_path, links_rewritten, my_slug)

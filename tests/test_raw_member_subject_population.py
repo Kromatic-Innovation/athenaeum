@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 from athenaeum.cluster_comparator import auto_memory_root, run_cluster_comparator
@@ -110,7 +111,9 @@ def _raw_uid(path: Path, content_reader) -> str:
 
 
 class TestRawMemberCoverageMeasurement:
-    def test_coverage_counts_present_undeterminable_absent(self, tmp_path: Path) -> None:
+    def test_coverage_counts_present_undeterminable_absent(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         p_absent = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha")
         p_undet = _write_raw(
             tmp_path, "scope-a", "feedback_two.md", name="beta", extra="subject: undeterminable\n"
@@ -137,10 +140,12 @@ class TestRawMemberCoverageMeasurement:
             ],
         )
 
-        counts = raw_member_subject_coverage_from_clusters(tmp_path, clusters_path)
+        counts = raw_member_subject_coverage_from_clusters(store, clusters_path)
         assert counts == {"present": 1, "undeterminable": 1, "absent": 1}
 
-    def test_coverage_dedupes_members_recurring_across_clusters(self, tmp_path: Path) -> None:
+    def test_coverage_dedupes_members_recurring_across_clusters(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         p = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
@@ -150,7 +155,7 @@ class TestRawMemberCoverageMeasurement:
                 {"cluster_id": "c2", "member_paths": [f"scope-a/{p.name}"]},
             ],
         )
-        counts = raw_member_subject_coverage_from_clusters(tmp_path, clusters_path)
+        counts = raw_member_subject_coverage_from_clusters(store, clusters_path)
         assert counts == {"present": 0, "undeterminable": 0, "absent": 1}
 
 
@@ -161,14 +166,14 @@ class TestRawMemberCoverageMeasurement:
 
 class TestDiscoverAndBuildReport:
     def test_discover_candidates_domain_tag_distinct_from_wiki_types(
-        self, tmp_path: Path
+        self, tmp_path: Path, store: Any
     ) -> None:
         p = _write_raw(tmp_path, "scope-a", "reference_thing.md", name="thing")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{p.name}"]}]
         )
-        candidates = discover_raw_member_candidates(clusters_path, tmp_path)
+        candidates = discover_raw_member_candidates(clusters_path, store)
         assert len(candidates) == 1
         _uid, name, domain_tag, path = candidates[0]
         assert name == "thing"
@@ -176,7 +181,9 @@ class TestDiscoverAndBuildReport:
         assert domain_tag == f"{RAW_MEMBER_DOMAIN_PREFIX}reference"
         assert domain_tag != "reference"  # never literally a wiki type string
 
-    def test_two_members_no_pool_first_mints_second_matches(self, tmp_path: Path) -> None:
+    def test_two_members_no_pool_first_mints_second_matches(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-2")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
@@ -193,7 +200,7 @@ class TestDiscoverAndBuildReport:
             return [[1.0, 0.0] for _ in texts]
 
         report = build_raw_member_subject_report(
-            clusters_path, tmp_path, embedder=embedder, confirm=confirm, registry=registry
+            clusters_path, store, embedder=embedder, confirm=confirm, registry=registry
         )
         assert report.scanned == 2
         reasons = sorted(d.reason for d in report.decisions)
@@ -218,14 +225,16 @@ class TestDiscoverAndBuildReport:
 
 
 class TestApplyRawMemberSubjectPopulation:
-    def test_apply_stamps_frontmatter_and_registry_write_order(self, tmp_path: Path) -> None:
+    def test_apply_stamps_frontmatter_and_registry_write_order(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
         registry = SubjectRegistry()
-        report = build_raw_member_subject_report(clusters_path, tmp_path, registry=registry)
+        report = build_raw_member_subject_report(clusters_path, store, registry=registry)
         assert report.decisions[0].reason == "minted"
 
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
@@ -246,7 +255,9 @@ class TestApplyRawMemberSubjectPopulation:
             }
         ]
 
-    def test_apply_never_overwrites_a_real_existing_subject(self, tmp_path: Path) -> None:
+    def test_apply_never_overwrites_a_real_existing_subject(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a = _write_raw(
             tmp_path,
             "scope-a",
@@ -259,13 +270,13 @@ class TestApplyRawMemberSubjectPopulation:
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
         registry = SubjectRegistry()
-        report = build_raw_member_subject_report(clusters_path, tmp_path, registry=registry)
+        report = build_raw_member_subject_report(clusters_path, store, registry=registry)
         # Already resolved: no decision made for it at all.
         assert report.decisions == []
 
-    def test_apply_fail_open_on_unreadable_file(self, tmp_path: Path) -> None:
+    def test_apply_fail_open_on_unreadable_file(self, tmp_path: Path, store: Any) -> None:
 
-        report = build_raw_member_subject_report(tmp_path / "missing.jsonl", tmp_path)
+        report = build_raw_member_subject_report(tmp_path / "missing.jsonl", store)
         # No candidates at all -- a missing clusters file degrades to empty,
         # never raises.
         assert report.decisions == []
@@ -274,7 +285,9 @@ class TestApplyRawMemberSubjectPopulation:
 
         assert _stamp_raw_subject(tmp_path / "ghost.md", "subject-000001") is False
 
-    def test_crash_recovery_reuses_same_id_on_retried_apply(self, tmp_path: Path) -> None:
+    def test_crash_recovery_reuses_same_id_on_retried_apply(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """AC4: a write failure between the registry save and the
         frontmatter stamp must not cause a retried apply to mint a second
         id for the same uid."""
@@ -284,7 +297,7 @@ class TestApplyRawMemberSubjectPopulation:
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
         registry = SubjectRegistry()
-        report = build_raw_member_subject_report(clusters_path, tmp_path, registry=registry)
+        report = build_raw_member_subject_report(clusters_path, store, registry=registry)
         minted_id = report.decisions[0].subject
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
         registry_path.parent.mkdir(parents=True, exist_ok=True)
@@ -319,17 +332,19 @@ class TestApplyRawMemberSubjectPopulation:
 
 
 class TestRollbackRow:
-    def test_rollback_row_carries_prior_state_absent(self, tmp_path: Path) -> None:
+    def test_rollback_row_carries_prior_state_absent(self, tmp_path: Path, store: Any) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
         registry = SubjectRegistry()
-        report = build_raw_member_subject_report(clusters_path, tmp_path, registry=registry)
+        report = build_raw_member_subject_report(clusters_path, store, registry=registry)
         assert report.decisions[0].prior_subject_state == "absent"
 
-    def test_rollback_row_carries_prior_state_undeterminable(self, tmp_path: Path) -> None:
+    def test_rollback_row_carries_prior_state_undeterminable(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a = _write_raw(
             tmp_path,
             "scope-a",
@@ -342,7 +357,7 @@ class TestRollbackRow:
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
         registry = SubjectRegistry()
-        report = build_raw_member_subject_report(clusters_path, tmp_path, registry=registry)
+        report = build_raw_member_subject_report(clusters_path, store, registry=registry)
         assert report.decisions[0].prior_subject_state == "undeterminable"
 
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
@@ -355,13 +370,15 @@ class TestRollbackRow:
 
 
 class TestReportRowRoundTrip:
-    def test_prior_subject_state_round_trips_through_jsonl_row(self, tmp_path: Path) -> None:
+    def test_prior_subject_state_round_trips_through_jsonl_row(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
-        report = build_raw_member_subject_report(clusters_path, tmp_path)
+        report = build_raw_member_subject_report(clusters_path, store)
         row = decision_to_row(report.decisions[0])
         restored = decision_from_row(row)
         assert restored.prior_subject_state == "absent"
@@ -660,7 +677,7 @@ class TestRatifiedDistinctPath:
 
 
 class TestDryRunByteIdentity:
-    def test_dry_run_touches_nothing(self, tmp_path: Path) -> None:
+    def test_dry_run_touches_nothing(self, tmp_path: Path, store: Any) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         before = a.read_text(encoding="utf-8")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
@@ -669,7 +686,7 @@ class TestDryRunByteIdentity:
         )
         registry_path = tmp_path / "wiki" / "_subject_registry.json"
 
-        build_raw_member_subject_report(clusters_path, tmp_path)
+        build_raw_member_subject_report(clusters_path, store)
 
         assert a.read_text(encoding="utf-8") == before
         assert not registry_path.exists()
@@ -681,7 +698,7 @@ class TestDryRunByteIdentity:
 
 
 class TestInvariants1714:
-    def test_degraded_confirmer_never_mints_a_guess(self, tmp_path: Path) -> None:
+    def test_degraded_confirmer_never_mints_a_guess(self, tmp_path: Path, store: Any) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-like")
         clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
@@ -696,7 +713,7 @@ class TestInvariants1714:
         # No confirmer wired -- a degraded run (embedder found a candidate
         # above threshold, nothing confirms it).
         report = build_raw_member_subject_report(
-            clusters_path, tmp_path, embedder=embedder, confirm=None
+            clusters_path, store, embedder=embedder, confirm=None
         )
         for decision in report.decisions[1:]:
             # The second member is compared against the first; with no

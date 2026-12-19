@@ -69,9 +69,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.storage import (
@@ -84,6 +83,9 @@ from athenaeum.storage import (
     load_entity_index,
     local,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 # Disposition labels — one is the removal outcome, the rest are retention
 # reasons (issue's "removed / retained / genuinely-new" report contract,
@@ -122,20 +124,13 @@ class ReconcileReport:
     errors: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _versioned_repository(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Any:
+def _versioned_repository(store: StorageFacade) -> Any:
     """The git repository whose top level IS *knowledge_root*, else ``None``.
 
     Checked ONCE, upfront. A repository that merely CONTAINS the knowledge root (a
     parent checkout) is not the knowledge root's own history, so it counts as none.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     from athenaeum.storage import local, repository
 
     repo = repository(knowledge_dir)
@@ -195,20 +190,18 @@ def resolve_entity_path(index: EntityIndex, meta: dict[str, Any]) -> Path | None
 
 
 def plan_reconcile(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     source: str,
     import_commit: str,
     config: dict[str, Any] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ReconcileReport:
     """Compute the reconcile plan for every pending ``raw/<source>/`` file.
 
     Read-only — never touches disk or git state. :func:`run_reconcile` is
     the write-capable wrapper that enacts a plan's ``removed`` set.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     report = ReconcileReport()
     wiki_root = knowledge_dir / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_dir)
@@ -221,12 +214,12 @@ def plan_reconcile(
     # git-only (mirrors athenaeum.retire's identical rule), so a missing
     # repository here fails closed and explicitly (NOT_VERSIONED, reported per
     # file) rather than falling through to per-file lookups against the wrong tree.
-    repo = _versioned_repository(res.store)
+    repo = _versioned_repository(store)
     files = dir_view(knowledge_dir).files
 
     candidates = [
         raw
-        for raw in discover_raw_files(res.store, resolved_config, reader=reader)
+        for raw in discover_raw_files(store, resolved_config, reader=reader)
         if raw.source == source
     ]
     for raw in sorted(candidates, key=lambda r: r.path):
@@ -367,13 +360,12 @@ def plan_reconcile(
 
 
 def run_reconcile(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     source: str,
     import_commit: str,
     config: dict[str, Any] | None = None,
     dry_run: bool = True,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ReconcileReport:
     """Plan, then (unless ``dry_run``) enact the reconcile via ``git rm``.
 
@@ -387,9 +379,8 @@ def run_reconcile(
     has no separate versioned check of its own to defend a git operation
     that can never run.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
-    report = plan_reconcile(res.store, source=source, import_commit=import_commit, config=config)
+    knowledge_dir = store.directory()
+    report = plan_reconcile(store, source=source, import_commit=import_commit, config=config)
     report.dry_run = dry_run
     if dry_run or not report.removed:
         return report
@@ -399,7 +390,7 @@ def run_reconcile(
         for disp in report.dispositions
         if disp.disposition == REMOVED and (rel := _rel_to(knowledge_dir, disp.path)) is not None
     ]
-    repo = _versioned_repository(res.store)
+    repo = _versioned_repository(store)
     if repo is None:
         # plan_reconcile only lists a removal for a versioned root; the repository
         # vanished between the plan and now, so nothing is removed.

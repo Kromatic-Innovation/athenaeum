@@ -40,9 +40,8 @@ import json
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.comparator import gate1_separator_relations
 from athenaeum.dimensions import DEFAULT_REGISTRY, UNDETERMINABLE_SUBJECT, Relation
 from athenaeum.models import parse_frontmatter
@@ -54,6 +53,9 @@ from athenaeum.storage import (
     local,
     read_file,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: A page WITH frontmatter but no (or empty) ``type:`` key — distinct from
 #: ``no_frontmatter`` (a file with no frontmatter block at all).
@@ -104,15 +106,11 @@ def _read_meta(path: Path) -> dict[str, Any] | None:
     return meta if isinstance(meta, dict) and meta else None
 
 
-def iter_wiki_files(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> "list[Path]":
+def iter_wiki_files(store: StorageFacade) -> "list[Path]":
     """Every ``wiki_root/**/*.md`` file the counting rule includes: skips
     ``_``-prefixed files/directories, never enters ``excluded/``. Sorted
     for deterministic output."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory() / "wiki"
     files: list[Path] = []
     for meta in dir_view(wiki_dir).pages.list(hidden=True):
         rel_parts = tuple(meta.key.name.split("/"))
@@ -192,17 +190,11 @@ class CoordinateCoverageReport:
         return payload
 
 
-def measure_coordinate_coverage(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> CoordinateCoverageReport:
+def measure_coordinate_coverage(store: StorageFacade) -> CoordinateCoverageReport:
     """Per-type dimension-coverage counts (the issue's "Counting rule"),
     read-only, zero-spend."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
     report = CoordinateCoverageReport()
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
-    for path in iter_wiki_files(wiki_arg):
+    for path in iter_wiki_files(store):
         try:
             text = _read_text(path)
         except _UNREADABLE:
@@ -242,7 +234,7 @@ def measure_coordinate_coverage(
 
 
 def subject_relation_counts_from_report(
-    store: storage.StoreArg, report_path: Path, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, report_path: Path
 ) -> dict[str, int]:
     """Gate 1 ``subject`` relation distribution over a subject-population
     report's (candidate, top-k) pairs, against CURRENT page frontmatter.
@@ -254,9 +246,7 @@ def subject_relation_counts_from_report(
     for a distribution over the pairs that CAN be read today, not a strict
     count that would need to error on drift.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory() / "wiki"
     from athenaeum.subject_population import read_decision_report
 
     decisions = read_decision_report(report_path)
@@ -286,9 +276,7 @@ def subject_relation_counts_from_report(
     return counts
 
 
-def _resolve_cluster_member_path(
-    store: storage.StoreArg, member_path: str, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Path:
+def _resolve_cluster_member_path(store: StorageFacade, member_path: str) -> Path:
     """A raw cluster row's ``member_paths`` entries are POSIX-relative to
     one of the clustering pass's ``indexed_roots`` -- normally
     ``raw/auto-memory/`` (issue athenaeum#1944's own "members resolved
@@ -298,42 +286,30 @@ def _resolve_cluster_member_path(
     are handled: an absolute path is used as-is; anything else is joined
     under ``raw/auto-memory/``.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     candidate = Path(member_path)
     if candidate.is_absolute():
         return candidate
-    return knowledge_dir / "raw" / "auto-memory" / candidate
+    return store.directory() / "raw" / "auto-memory" / candidate
 
 
-def newest_clusters_file(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Path | None:
+def newest_clusters_file(store: StorageFacade) -> Path | None:
     """The newest ``raw/_librarian-clusters-*.jsonl`` rotation under
-    *knowledge_root*, or ``None`` if there isn't one.
+    the store's knowledge root, or ``None`` if there isn't one.
 
     Rotation filenames are fixed-width ``%Y%m%dT%H%M%SZ``-stamped (see
     :mod:`athenaeum.clusters`'s ``prune_cluster_rotations`` docstring), so
     lexicographic sort order is chronological order -- the max by name is
     the newest.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    raw_root = knowledge_dir / "raw"
+    raw_root = store.directory() / "raw"
     found = dir_view(raw_root).files.list(pattern="_librarian-clusters-*.jsonl", recursive=False)
     candidates = sorted(raw_root / meta.key.name for meta in found)
     return candidates[-1] if candidates else None
 
 
 def subject_relation_counts_from_clusters(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     clusters_path: Path | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """Gate 1 ``subject`` relation distribution over one raw auto-memory
     clusters file's within-cluster member pairs.
@@ -345,8 +321,7 @@ def subject_relation_counts_from_clusters(
     shape) -- a member path that cannot be read is silently skipped from
     every pair it would have formed.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    path = clusters_path if clusters_path is not None else newest_clusters_file(res.store)
+    path = clusters_path if clusters_path is not None else newest_clusters_file(store)
     counts = _zero_relation_counts()
     text = None if path is None else _read_text(path)
     if text is None:
@@ -363,7 +338,7 @@ def subject_relation_counts_from_clusters(
 
         metas: list[dict[str, Any]] = []
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(res.store, str(member_path))
+            resolved = _resolve_cluster_member_path(store, str(member_path))
             meta = _read_meta(resolved)
             if meta is not None:
                 metas.append(meta)
@@ -379,10 +354,8 @@ def subject_relation_counts_from_clusters(
 
 
 def raw_member_subject_coverage_from_clusters(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     clusters_path: Path | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """``subject`` coverage (present / undeterminable / absent) over every
     raw auto-memory cluster member named in one clusters JSONL file (issue
@@ -399,8 +372,7 @@ def raw_member_subject_coverage_from_clusters(
     silently skipped (mirrors :func:`subject_relation_counts_from_clusters`'s
     own fail-open posture).
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    path = clusters_path if clusters_path is not None else newest_clusters_file(res.store)
+    path = clusters_path if clusters_path is not None else newest_clusters_file(store)
     counts = {"present": 0, "undeterminable": 0, "absent": 0}
     text = None if path is None else _read_text(path)
     if text is None:
@@ -416,7 +388,7 @@ def raw_member_subject_coverage_from_clusters(
         if not isinstance(member_paths, list):
             continue
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(res.store, str(member_path))
+            resolved = _resolve_cluster_member_path(store, str(member_path))
             if resolved in seen_paths:
                 continue
             seen_paths.add(resolved)
