@@ -19,7 +19,7 @@ from athenaeum.page_recompile_generic import (
     find_generic_heading_pages,
     flag_generic_heading_pages,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     CreateNameRejectedError,
     gate_create_name_classifications,
@@ -177,11 +177,12 @@ def test_repair_scan_is_dry_run_then_flags_for_recompile(tmp_path: Path) -> None
     found = find_generic_heading_pages(str(wiki))
     assert [p.uid for p in found] == ["bdb94bb3"]
     assert "needs_split" not in (wiki / "bdb94bb3-open-questions.md").read_text()
-    assert find_recompile_candidates(wiki).candidates == ()
+    store = resolve_store_arg(wiki, "wiki_root").store
+    assert find_recompile_candidates(store).candidates == ()
 
     assert flag_generic_heading_pages(found) == 1
     assert "needs_split: true" in (wiki / "bdb94bb3-open-questions.md").read_text()
-    assert [c.uid for c in find_recompile_candidates(wiki).candidates] == ["bdb94bb3"]
+    assert [c.uid for c in find_recompile_candidates(store).candidates] == ["bdb94bb3"]
     assert "needs_split" not in (wiki / "11111111-workshop.md").read_text()
     # idempotent
     assert flag_generic_heading_pages(find_generic_heading_pages(str(wiki))) == 0

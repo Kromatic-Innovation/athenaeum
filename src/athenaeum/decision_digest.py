@@ -119,12 +119,8 @@ def _page_recompile_backlog(
         from athenaeum.page_recompile import find_recompile_candidates
 
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_arg: Any = (
-            res.store
-            if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-            else storage.legacy_path(res, "wiki_root")
-        )
-        return len(find_recompile_candidates(wiki_arg, config).candidates)
+        scan = find_recompile_candidates(res.store, config, location=res.location)
+        return len(scan.candidates)
     except Exception as exc:  # noqa: BLE001 - a digest must not fail on a backlog count
         log.warning("decision digest: page-recompile backlog unavailable: %s", exc)
         return None

@@ -1230,7 +1230,7 @@ class TestAC6LedgerRecordAndThePlannerSkip:
         assert write_undo(_wiki_store(wiki), plan_id=plan_id, config=None).action == UNDO_DIRECT
 
         client = _StubClient(default={})
-        result = plan_page(wiki_root=wiki, uid="page0001", client=client, config=None)
+        result = plan_page(store=_wiki_store(wiki), uid="page0001", client=client, config=None)
 
         assert result.plan is None
         assert "undo" in result.error
