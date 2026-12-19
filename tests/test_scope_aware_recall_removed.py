@@ -19,6 +19,7 @@ What has to keep working after the removal:
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,10 @@ from athenaeum import push_metrics
 from athenaeum.config import (
     find_removed_config_keys,
     find_removed_env_vars,
+    find_unknown_config_keys,
     parse_config,
 )
+from athenaeum.doctor import check_removed_config_keys
 from athenaeum.mcp_server import recall_search
 
 _ENV = "ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED"
@@ -49,6 +52,19 @@ class TestStaleConfigStillLoads:
         config = parse_config(text, tmp_path)
         assert config["librarian"]["scope_aware_recall_enabled"] is True
         assert find_removed_config_keys(config) == []
+
+    def test_yaml_setting_the_key_loads_silently(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # ``librarian`` is a known section, so the top-level unknown-key check
+        # stays quiet too: no surface warns about the expired key any more.
+        text = "librarian:\n  scope_aware_recall_enabled: true\n"
+        with caplog.at_level(logging.DEBUG, logger="athenaeum"):
+            config = parse_config(text, tmp_path)
+        assert find_unknown_config_keys(config) == []
+        assert "scope_aware_recall_enabled" not in caplog.text
+        result = check_removed_config_keys(config)
+        assert result.status == "ok", result.detail
 
     def test_env_override_is_reported_as_removed(self) -> None:
         names = [name for name, _ in find_removed_env_vars({_ENV: "true"})]
