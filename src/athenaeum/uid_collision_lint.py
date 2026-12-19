@@ -30,11 +30,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.storage import (
     BackendKeyError,
     PageLocator,
+    StorageFacade,
     load_config,
     local,
     read_file,
@@ -91,11 +91,9 @@ def _relative(locator: PageLocator, surface: str, path: Path) -> str:
 
 
 def scan_uid_collisions(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     surface: str | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> UidCollisionReport:
     """Report every uid carried by more than one page, per surface (read-only).
 
@@ -104,8 +102,7 @@ def scan_uid_collisions(
     :class:`UnknownSurface` for any other name, so a misspelling cannot pass
     as a clean scan.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     if config is None:
         config = load_config(root)
     locator = PageLocator(root / "wiki", resolve_locator_surfaces(root, config))

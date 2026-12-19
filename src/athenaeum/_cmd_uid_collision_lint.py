@@ -25,12 +25,12 @@ EXIT_BAD_SURFACE = 1
 
 def cmd_uid_collision_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum uid-collision-lint``."""
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import as_store, facade_for
 
     knowledge_root = _resolve_knowledge_root(args)
-    # athenaeum#3919: the scan reads the root's store (the path, as before, when the
+    # athenaeum#3919: the scan reads the root's store (a detached store over the root when the
     # storage configuration is invalid: a read-only lint never refused it).
-    store = read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    store = read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
     try:
         report = scan_uid_collisions(store, surface=args.surface)
     except UnknownSurface as exc:

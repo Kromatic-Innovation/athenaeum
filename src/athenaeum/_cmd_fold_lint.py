@@ -35,13 +35,13 @@ EXIT_VIOLATIONS_FOUND = 2
 
 def cmd_fold_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum fold-lint``."""
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import as_store, facade_for
 
     knowledge_root = _resolve_knowledge_root(args)
-    # athenaeum#3919: the scan reads the root's store (the wiki path, as before, when
+    # athenaeum#3919: the scan reads the root's store (a detached store over the root when
     # the storage configuration is invalid: a read-only lint never refused it).
     report = scan_fold_graph(
-        read_store(lambda: facade_for(knowledge_root), knowledge_root / "wiki")
+        read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
     )
 
     if args.json:

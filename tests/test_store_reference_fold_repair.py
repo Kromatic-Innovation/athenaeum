@@ -62,7 +62,6 @@ def _same(left: Any, right: Any) -> bool:
 
 WIKI_READERS: list[tuple[str, Any]] = [
     ("scan_name_collisions", scan_name_collisions),
-    ("scan_fold_graph", scan_fold_graph),
     ("scan_qualified_name_splits", scan_qualified_name_splits),
     ("repair_tag_indent", repair_tag_indent),
     ("repair_value_quoting", repair_value_quoting),
@@ -102,11 +101,13 @@ def test_wiki_family_refuses_a_store_with_the_keyword_and_neither(
         func()
 
 
-def test_a_bare_wiki_path_resolves_the_same_with_no_store_open(tmp_path: Path) -> None:
+def test_a_bare_wiki_path_resolves_the_same_with_no_store_open(
+    store: Any, tmp_path: Path
+) -> None:
     wiki = _wiki(tmp_path)
     collisions = scan_name_collisions(wiki)
     assert [c.name for c in collisions] == ["Ada"]
-    assert scan_fold_graph(wiki).pages_scanned == 4
+    assert scan_fold_graph(store).pages_scanned == 4
 
 
 def test_a_wiki_under_a_nonstandard_directory_of_an_open_store_still_reads(
@@ -131,14 +132,10 @@ def test_fold_target_resolves_takes_a_store_or_the_old_keyword(store: Any, tmp_p
         fold_target_resolves(store, bare, wiki_root=wiki)
 
 
-def test_uid_collisions_take_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:
+def test_uid_collisions_take_a_store(store: Any, tmp_path: Path) -> None:
     _wiki(tmp_path)
     by_store = scan_uid_collisions(store)
     assert [c.uid for c in by_store.collisions] == ["aaaa1111"]
-    assert scan_uid_collisions(knowledge_root=tmp_path) == by_store
-    assert scan_uid_collisions(tmp_path) == by_store
-    with pytest.raises(TypeError, match="not both"):
-        scan_uid_collisions(store, knowledge_root=tmp_path)
 
 
 def test_resolve_contacts_root_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:

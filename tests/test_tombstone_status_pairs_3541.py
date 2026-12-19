@@ -17,6 +17,7 @@ from athenaeum.pending_merges import (
     render_block,
     revalidate_pending_merges,
 )
+from athenaeum.storage import as_store
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from athenaeum.verdict_effects import _rewrite_frontmatter
@@ -185,7 +186,7 @@ def test_pair_repair_removes_unprefixed_tombstone_and_repoints(wiki: Path) -> No
     assert not res.errors
     assert not bar.exists() and not bar2.exists() and pfx.exists() and pfx2.exists()
     assert _meta(pointer)["folded_into"] == f"{UID_A}-debris"
-    assert scan_uid_collisions(wiki.parent).ok
+    assert scan_uid_collisions(as_store(wiki.parent)).ok
 
 
 def test_pair_with_a_live_file_is_reported_not_removed(wiki: Path) -> None:
@@ -205,7 +206,7 @@ def test_genuine_collision_is_never_auto_resolved(wiki: Path) -> None:
     res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert not res.removed and len(res.unresolved) == 2
     assert all(p.exists() for p in (a, b, c, d))
-    assert not scan_uid_collisions(wiki.parent).ok
+    assert not scan_uid_collisions(as_store(wiki.parent)).ok
 
 
 def test_cli_dry_run_exit_codes_and_apply(wiki: Path, capsys: pytest.CaptureFixture[str]) -> None:

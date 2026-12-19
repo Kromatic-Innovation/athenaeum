@@ -56,7 +56,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.clusters import (
     Cluster,
@@ -69,7 +68,7 @@ from athenaeum.measurement_docs import append_measurement_section
 from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import content_reader_for, load_config
+from athenaeum.storage import StorageFacade, content_reader_for, load_config
 from athenaeum.wiki_dedupe import _resolve_wiki_embeddings, discover_wiki_dedupe_candidates
 
 #: The section this artifact writes into ``docs/measurements/memory-model-measurements.md``.
@@ -169,12 +168,11 @@ class ShadowLinkageResult:
 
 
 def run_shadow_linkage(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     repo_root: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ShadowLinkageResult:
     """Measure the shadow-mode complete-linkage cluster population.
 
@@ -184,7 +182,7 @@ def run_shadow_linkage(
     the store lock. Zero LLM calls (see module docstring).
 
     Args:
-        store: The knowledge store, or the path of its root (``wiki/`` lives at
+        store: The knowledge store (``wiki/`` lives at
             ``<root>/wiki``).
         config: Optional resolved config dict; loaded lazily otherwise.
         embedding_provider: Optional embedder override (test seam) — see
@@ -192,14 +190,13 @@ def run_shadow_linkage(
             uses the real :func:`athenaeum.search.embed_texts`.
         repo_root: Optional override for the git-SHA lookup (test seam).
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     wiki_root = root / "wiki"
     resolved_config = config if config is not None else load_config(root)
-    threshold = resolve_cluster_threshold(res.store, resolved_config)
+    threshold = resolve_cluster_threshold(store, resolved_config)
 
     files = discover_wiki_dedupe_candidates(
-        res.store,
+        store,
         config=resolved_config,
         reader=content_reader_for(root, resolved_config),
     )
