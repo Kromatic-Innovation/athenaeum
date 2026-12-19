@@ -38,10 +38,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.frontmatter_edit import (
     DEFAULTED_INFERRED_SOURCE,
     apply_frontmatter_scalars,
@@ -59,6 +59,9 @@ from athenaeum.storage import (
     local,
     require_writable_paths,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Storage failures that mean "this file could not be read" (the old ``OSError`` branches).
 _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
@@ -106,9 +109,9 @@ def _split_frontmatter(text: str) -> tuple[str, str] | None:
     return text[4:end], text[end + 5 :]
 
 
-def _iter_wiki_files(store: storage.StoreArg):
+def _iter_wiki_files(store: StorageFacade):
     """Yield top-level ``*.md`` files, skipping ``_*`` (same as cwc scripts)."""
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     names = sorted(
         m.key.name
         for m in dir_view(wiki_root).pages.list(hidden=True)
@@ -147,7 +150,7 @@ def _atomic_write(path: Path, content: str, *, expect: str) -> None:
 
 
 def _repair_pages(
-    store: storage.StoreArg,
+    store: StorageFacade,
     report: "RepairReport",
     plan: Callable[[Path, str], tuple[str, str] | None],
     *,
@@ -252,18 +255,15 @@ def _normalize_block_lists(fm: str) -> tuple[str, bool]:
 
 
 def repair_tag_indent(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     apply: bool = False,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RepairReport:
     """Normalize tag-list (and other top-level block-list) indentation.
 
     See module docstring for the corruption shape. Idempotent: files
     already at 2-space indent are left untouched.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     report = RepairReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
@@ -288,7 +288,7 @@ def repair_tag_indent(
             return None
         return "---\n" + new_fm + "\n---\n" + body, "tag-indent normalized to 2-space"
 
-    _repair_pages(wiki_path, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply)
     return report
 
 
@@ -377,10 +377,9 @@ class LegacySlugReport:
 
 
 def migrate_legacy_source_slugs(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     apply: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> LegacySlugReport:
     """Migrate legacy bare-slug ``source:`` values to typed ``script:<slug>``.
 
@@ -407,8 +406,7 @@ def migrate_legacy_source_slugs(
     match :data:`_SOURCE_LINE_RE` (the regex rejects values containing a
     colon), so a re-run on a fully migrated tree finds zero candidates.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     # Local import — avoids a top-level cycle between repair and provenance.
     from athenaeum.provenance import parse_source
 
@@ -423,7 +421,7 @@ def migrate_legacy_source_slugs(
     candidates: list[tuple[Path, str, str, str, str]] = []
     # entries: (path, version_read, new_text, slug, typed_form)
 
-    for path in _iter_wiki_files(wiki_path):
+    for path in _iter_wiki_files(store):
         report.files_scanned += 1
         try:
             text, version = _read_versioned(path)
@@ -912,18 +910,15 @@ def backfill_sources(
 
 
 def repair_value_quoting(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     apply: bool = False,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RepairReport:
     """Quote unquoted YAML values that break ``safe_load``.
 
     Only rewrites a file if the original frontmatter fails to parse AND
     the rewrite parses cleanly. Idempotent on already-clean trees.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     report = RepairReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
@@ -943,7 +938,7 @@ def repair_value_quoting(
             return None
         return "---\n" + new_fm + "\n---\n" + body, "value-quoting repaired"
 
-    _repair_pages(wiki_path, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply)
     return report
 
 
@@ -952,10 +947,8 @@ def repair_value_quoting(
 
 
 def repair_trailing_prose(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     apply: bool = False,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RepairReport:
     """Move prose that sits after a page's footnote block up above it.
 
@@ -968,8 +961,7 @@ def repair_trailing_prose(
     and idempotent; a page with no trailing prose is not touched. Frontmatter
     bytes are preserved verbatim. Tombstones are skipped.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     from athenaeum.footnote_markers import relocate_trailing_prose
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target
@@ -994,7 +986,7 @@ def repair_trailing_prose(
             return None
         return fm_block + moved, "trailing prose moved above the footnote block"
 
-    _repair_pages(wiki_path, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply)
     return report
 
 
@@ -1034,13 +1026,12 @@ def count_marker_citations(body: str, marker: str) -> int:
 
 
 def find_board_retellings(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     min_sources: int = BOARD_MIN_SOURCES,
     marker: str = BOARD_SOURCE_MARKER,
     flag_for_recompile: bool = False,
     apply: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> BoardRetellingReport:
     """List live pages citing at least *min_sources* board-summary records.
 
@@ -1058,14 +1049,13 @@ def find_board_retellings(
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     report = BoardRetellingReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
         return report
 
-    for path in _iter_wiki_files(wiki_path):
+    for path in _iter_wiki_files(store):
         report.files_scanned += 1
         listed: tuple[Path, str, int, int] | None = None
         counted_already = False
