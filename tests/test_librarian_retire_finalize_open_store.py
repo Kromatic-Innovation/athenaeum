@@ -29,8 +29,8 @@ from athenaeum.librarian import (
     _write_stuck_ledger,
     rebuild_index,
 )
+from athenaeum.storage import as_store, wiki_dir
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import wiki_dir
 from tests.test_audit_queue import _FakeBatchClient
 from tests.test_librarian_audit_nightly_drain_phase import _make_ctx as _drain_ctx
 from tests.test_librarian_audit_nightly_drain_phase import _page
@@ -126,9 +126,9 @@ def _stuck_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     ledger: dict[str, Any] = {"sessions/x.md": {"hash": "h", "failures": 3}}
 
     def run() -> None:
-        _write_stuck_ledger(wiki, ledger)  # put
+        _write_stuck_ledger(as_store(tmp_path / "knowledge"), ledger)  # put
         assert (wiki / "_stuck_files.json").is_file()
-        _write_stuck_ledger(wiki, {})  # delete
+        _write_stuck_ledger(as_store(tmp_path / "knowledge"), {})  # delete
         assert not (wiki / "_stuck_files.json").exists()
 
     return tmp_path / "knowledge", run

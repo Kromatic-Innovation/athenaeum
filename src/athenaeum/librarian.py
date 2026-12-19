@@ -497,6 +497,27 @@ def _wiki_arg(ctx: Any) -> Any:
     return _same_store(ctx, getattr(ctx, "wiki_res", None), ctx.wiki_root)
 
 
+def _wiki_res(ctx: Any) -> _storage.Resolved:
+    """The run's wiki as the store that holds it and the location in it (athenaeum#3919).
+
+    A callee that takes a store and a location reaches the run's wiki whatever it is: the
+    default wiki of a store, a surface of one, or a folder no store owns (a detached store
+    rooted at it). A run given its wiki as a store keeps that store.
+    """
+    res = getattr(ctx, "wiki_res", None)
+    if res is not None:
+        return res
+    return _storage.resolve_store_arg(ctx.wiki_root, "wiki_root")
+
+
+def _raw_res(ctx: Any) -> _storage.Resolved:
+    """The run's raw directory as a store and location; see :func:`_wiki_res`."""
+    res = getattr(ctx, "raw_res", None)
+    if res is not None:
+        return res
+    return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
+
+
 def _wiki_store(ctx: Any) -> Any:
     """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
 
@@ -1359,7 +1380,9 @@ def _integrate_plans(
     """
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     try:
-        plans = sync_integrate.plan_repo_syncs(_fwd(store, knowledge_root), config)
+        plans = sync_integrate.plan_repo_syncs(
+            _storage.as_store(_fwd(store, knowledge_root)), config
+        )
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
         surface_sync.record(("*",), "integrate-plan", "failed", type(exc).__name__)
@@ -1414,7 +1437,9 @@ def _integrate_before_compile(
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
     handled: set[Path] = set()
     try:
-        every = sync_integrate.plan_repo_syncs(_fwd(store, knowledge_root), config)
+        every = sync_integrate.plan_repo_syncs(
+            _storage.as_store(_fwd(store, knowledge_root)), config
+        )
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
         surface_sync.record(("*",), "integrate-plan", "failed", type(exc).__name__)
@@ -1473,12 +1498,13 @@ def _settings_with_held_filing(
                 break
         if not isinstance(declaration, StoreDeclaration):
             return plan.settings
+        held_store = _storage.as_store(_fwd(store, knowledge_root))
         filer = sync_integrate.make_held_filer(
             plan.repo,
             roots,
-            knowledge_root=_fwd(store, knowledge_root),
+            store=held_store,
             store_id=declaration.store_id,
-            mounts=resolve_mounts(_storage.as_store(_fwd(store, knowledge_root)), config),
+            mounts=resolve_mounts(held_store, config),
             asserter=resolve_owner_asserter(config),
         )
 
@@ -1526,14 +1552,15 @@ def _filing_checks_after_push(
             return
         # The filing writes are gated by the open store (athenaeum#3864).
         with open_store_scope(knowledge_root, config):
+            filing_store = _storage.as_store(_fwd(store, knowledge_root))
             sync_filing_checks.run_after_push(
                 plan.repo,
                 outcome,
                 roots,
-                knowledge_root=_fwd(store, knowledge_root),
+                store=filing_store,
                 store_id=declaration.store_id,
                 report=report,
-                mounts=resolve_mounts(_storage.as_store(_fwd(store, knowledge_root)), config),
+                mounts=resolve_mounts(filing_store, config),
                 asserter=resolve_owner_asserter(config),
             )
     except Exception as exc:  # noqa: BLE001 - never fail the sync for a check
@@ -5506,68 +5533,60 @@ def _stuck_content_hash(raw: Any) -> str:
 
 
 def _load_stuck_ledger(
-    store: _storage.StoreArg,
-    *,
-    wiki_root: _storage.LegacyWikiRoot = None,
+    store: _storage.StorageFacade, location: str | None = None
 ) -> dict[str, dict[str, Any]]:
     """Load the persistent stuck-file ledger (athenaeum#663). Missing/corrupt → empty.
 
     Issue athenaeum#1597: delegates to
     :func:`athenaeum.stuck_ledger.load_stuck_ledger`."""
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
-    return stuck_ledger_mod.load_stuck_ledger(_fwd(store, wiki_root))
+    return stuck_ledger_mod.load_stuck_ledger(store, location)
 
 
 def _write_stuck_ledger(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     ledger: dict[str, dict[str, Any]],
     *,
     config: dict[str, Any] | None = None,
-    wiki_root: _storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Persist the stuck-file ledger (athenaeum#663), or remove it when empty.
 
     Issue athenaeum#1597: delegates to
     :func:`athenaeum.stuck_ledger.write_stuck_ledger`."""
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
     from athenaeum.store_decisions import open_store_scope
 
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(wiki_root.parent, config):
-        stuck_ledger_mod.write_stuck_ledger(_fwd(store, wiki_root), ledger)
+    with open_store_scope(Path(store.directory("wiki", location=location)).parent, config):
+        stuck_ledger_mod.write_stuck_ledger(store, ledger, location)
 
 
 def _load_never_ingest_holdouts(
-    store: _storage.StoreArg,
-    *,
-    wiki_root: _storage.LegacyWikiRoot = None,
+    store: _storage.StorageFacade, location: str | None = None
 ) -> dict[str, dict[str, Any]]:
     """Load the never-ingest window-holdout ledger (issue athenaeum#2363). Missing/corrupt -> empty.
 
     Delegates to :func:`athenaeum.stuck_ledger.load_never_ingest_holdouts` —
     same shared-leaf rationale as :func:`_load_stuck_ledger`."""
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
-    return stuck_ledger_mod.load_never_ingest_holdouts(_fwd(store, wiki_root))
+    return stuck_ledger_mod.load_never_ingest_holdouts(store, location)
 
 
 def _write_never_ingest_holdouts(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     ledger: dict[str, dict[str, Any]],
     *,
     config: dict[str, Any] | None = None,
-    wiki_root: _storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Persist the never-ingest window-holdout ledger (athenaeum#2363), or remove when empty.
 
     Delegates to :func:`athenaeum.stuck_ledger.write_never_ingest_holdouts`."""
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
     from athenaeum.store_decisions import open_store_scope
 
     # The run-level file write is gated by the open store of the knowledge root, the
     # parent of the wiki directory (athenaeum#3859).
-    with open_store_scope(wiki_root.parent, config):
-        stuck_ledger_mod.write_never_ingest_holdouts(_fwd(store, wiki_root), ledger)
+    with open_store_scope(Path(store.directory("wiki", location=location)).parent, config):
+        stuck_ledger_mod.write_never_ingest_holdouts(store, ledger, location)
 
 
 def _record_stuck_failure(
@@ -6103,8 +6122,9 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     """
     if ctx.dry_run:
         return (0, 0, 0)
-    ledger = _load_stuck_ledger(_wiki_arg(ctx))
-    ni_ledger = _load_never_ingest_holdouts(_wiki_arg(ctx))
+    _wres = _wiki_res(ctx)
+    ledger = _load_stuck_ledger(_wres.store, _wres.location)
+    ni_ledger = _load_never_ingest_holdouts(_wres.store, _wres.location)
     if not ledger and not ni_ledger:
         return (0, 0, 0)
     # Issue athenaeum#1604: an entry whose raw file no longer exists on disk
@@ -6120,7 +6140,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     # in-memory copy this function does not share with that loop. The
     # never-ingest holdout ledger gets the identical treatment -- same
     # orphan pathology, same leaf primitive.
-    ledger, n_reaped = stuck_ledger_mod.reap_orphaned_entries(ledger, _raw_arg(ctx))
+    ledger, n_reaped = stuck_ledger_mod.reap_orphaned_entries(ledger, *_raw_res(ctx))
     if n_reaped:
         log.info(
             "librarian-stuck-ledger-reap: dropped %d orphaned stuck-ledger "
@@ -6128,8 +6148,8 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_reaped,
             "y" if n_reaped == 1 else "ies",
         )
-        _write_stuck_ledger(_wiki_arg(ctx), ledger, config=ctx.config)
-    ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, _raw_arg(ctx))
+        _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
+    ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, *_raw_res(ctx))
     if n_ni_reaped:
         log.info(
             "librarian-never-ingest-holdout-reap: dropped %d orphaned "
@@ -6138,7 +6158,9 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_ni_reaped,
             "y" if n_ni_reaped == 1 else "ies",
         )
-        _write_never_ingest_holdouts(_wiki_arg(ctx), ni_ledger, config=ctx.config)
+        _write_never_ingest_holdouts(
+            _wres.store, ni_ledger, config=ctx.config, location=_wres.location
+        )
     if not ledger and not ni_ledger:
         return (0, 0, 0)
     threshold = librarian_stuck_file_threshold(ctx.config)
@@ -8308,11 +8330,11 @@ def _resolve_run_config(ctx: RunContext) -> int | None:
 
 
 def _rekey_content_records(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     rewrites: "list[raw_screening.RawRewrite]",
     *,
     config: dict[str, Any] | None = None,
-    wiki_root: _storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Carry records keyed on a raw file's content across a screening rewrite (athenaeum#3178).
 
@@ -8322,18 +8344,24 @@ def _rekey_content_records(
     new file and reset a failure count; each entry that matched the old content
     is moved to the new one. Nothing else about an entry changes.
     """
-    wiki_root = _root_arg(store, wiki_root, "wiki_root")
     from types import SimpleNamespace
 
     if not rewrites:
         return
+    # The quarantine ledger still takes a root: the store for its default wiki, a surface's
+    # directory otherwise, because the store alone would drop the surface (athenaeum#3919).
+    quarantine_wiki: Any = (
+        store
+        if location in _DEFAULT_LOCATIONS
+        else Path(store.directory("wiki", location=location))
+    )
 
     def _fp_hash(fingerprint: str) -> str:
         return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
 
-    stuck = _load_stuck_ledger(_fwd(store, wiki_root))
-    quarantine = _load_quarantine_candidates(_fwd(store, wiki_root))
-    holdouts = _load_never_ingest_holdouts(_fwd(store, wiki_root))
+    stuck = _load_stuck_ledger(store, location)
+    quarantine = _load_quarantine_candidates(quarantine_wiki)
+    holdouts = _load_never_ingest_holdouts(store, location)
     changed = {"stuck": False, "quarantine": False, "holdout": False}
     for rw in rewrites:
         old_hash = _stuck_content_hash(SimpleNamespace(content=rw.old_text))
@@ -8355,11 +8383,11 @@ def _rekey_content_records(
                 entry["hash"] = hashes[entry["hash"]]
                 changed[name] = True
     if changed["stuck"]:
-        _write_stuck_ledger(_fwd(store, wiki_root), stuck, config=config)
+        _write_stuck_ledger(store, stuck, config=config, location=location)
     if changed["quarantine"]:
-        _write_quarantine_candidates(_fwd(store, wiki_root), quarantine, config=config)
+        _write_quarantine_candidates(quarantine_wiki, quarantine, config=config)
     if changed["holdout"]:
-        _write_never_ingest_holdouts(_fwd(store, wiki_root), holdouts, config=config)
+        _write_never_ingest_holdouts(store, holdouts, config=config, location=location)
 
 
 def _run_raw_screen_phase(ctx: RunContext) -> None:
@@ -8389,7 +8417,10 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
                 _knowledge_arg(ctx), config, raw_root=ctx.raw_root
             )
         ctx.raw_screen = report
-        _rekey_content_records(_wiki_arg(ctx), report.rewritten, config=ctx.config)
+        _rekey_wiki = _wiki_res(ctx)
+        _rekey_content_records(
+            _rekey_wiki.store, report.rewritten, config=ctx.config, location=_rekey_wiki.location
+        )
     except Exception as exc:  # noqa: BLE001 - the run goes on; the hold keeps values out
         log.warning("raw screening: the phase failed (%s)", type(exc).__name__)
         return
@@ -9702,7 +9733,9 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         # The decisions and archives it writes are gated by the open store (athenaeum#3864).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = dispatch_store_intake(
-                _knowledge_arg(ctx), ctx.config, cache_dir=_resolve_cache_dir(None)
+                _storage.as_store(_knowledge_arg(ctx)),
+                ctx.config,
+                cache_dir=_resolve_cache_dir(None),
             )
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
@@ -11208,13 +11241,14 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # no-progress loop — it is skipped below (so it stops
                     # consuming the entity budget every night) and surfaced as
                     # run state, rather than retried identically forever.
-                    stuck_ledger = _load_stuck_ledger(_wiki_arg(ctx))
+                    ledger_wiki = _wiki_res(ctx)
+                    stuck_ledger = _load_stuck_ledger(*ledger_wiki)
                     # Issue athenaeum#2363 addendum: the window-scheduling
                     # sidecar ledger (never the stuck ledger above) a
                     # never-ingest refusal records into instead of
                     # `_record_stuck_failure` -- see the `retain_raw_by_design`
                     # branch below and `_hold_out_unworkable_raw`.
-                    ni_holdout_ledger = _load_never_ingest_holdouts(_wiki_arg(ctx))
+                    ni_holdout_ledger = _load_never_ingest_holdouts(*ledger_wiki)
                     stuck_threshold = librarian_stuck_file_threshold(ctx.config)
                     # Issue athenaeum#1185: exponential backoff BETWEEN a file's
                     # consecutive failures, before it crosses stuck_threshold
@@ -12084,12 +12118,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         _write_quarantine_candidates(
                             _wiki_arg(ctx), quarantine_candidates, config=ctx.config
                         )
-                        _write_stuck_ledger(_wiki_arg(ctx), stuck_ledger, config=ctx.config)
+                        _write_stuck_ledger(
+                            ledger_wiki.store,
+                            stuck_ledger,
+                            config=ctx.config,
+                            location=ledger_wiki.location,
+                        )
                         # Issue athenaeum#2363 addendum: persist the
                         # window-holdout ledger alongside, same cross-run
                         # durability contract as the stuck ledger above.
                         _write_never_ingest_holdouts(
-                            _wiki_arg(ctx), ni_holdout_ledger, config=ctx.config
+                            ledger_wiki.store,
+                            ni_holdout_ledger,
+                            config=ctx.config,
+                            location=ledger_wiki.location,
                         )
                     # Issue athenaeum#2609: the pointer the run summary's
                     # `drops=N` token cannot itself carry (that line is a
@@ -13669,7 +13711,8 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
     try:
         from athenaeum.witness_readout import build_readout
 
-        summary = build_readout(_wiki_arg(ctx))
+        _readout_wiki = _wiki_res(ctx)
+        summary = build_readout(_readout_wiki.store, location=_readout_wiki.location)
         class_counts = summary.incident_class_counts()
         for incident_class, count in class_counts.items():
             log.warning(
