@@ -50,7 +50,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import pii_attribution, storage
 from athenaeum._cli_shared import (
@@ -111,6 +111,9 @@ from athenaeum.storage_migrate import (
     iter_glob_pages,
     plan_pii_migration,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Exit code when ``lint-mapping`` finds a completeness gap (a sensitivity
 #: class the scanned corpus carries with no live ``storage.mapping`` entry,
@@ -509,7 +512,7 @@ def _cmd_storage_status(args: argparse.Namespace) -> int:
     from athenaeum.storage_status import build_status, format_status, format_suggest_routes
 
     knowledge_root = _resolve_knowledge_root(args)
-    status = build_status(load_config(knowledge_root), knowledge_root)
+    status = build_status(load_config(knowledge_root), storage.as_store(knowledge_root))
     if getattr(args, "suggest_routes", False):
         if getattr(args, "json", False):
             sys.stdout.write(json.dumps(status["undeclared"], indent=2, sort_keys=True) + "\n")
@@ -569,12 +572,14 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
         # Nothing this release can move: no store is opened and nothing is written.
         print("storage migrate: nothing to do (no migrate step in this release).")
         return 0
-    misplaced = layout_migrate.cache_dir_inside_store_message(knowledge_root)
+    # Nothing is opened for the check: it must run before the store is (athenaeum#3680).
+    misplaced = layout_migrate.cache_dir_inside_store_message(storage.as_store(knowledge_root))
     if misplaced is not None:
         print(misplaced, file=sys.stderr)
         return layout_migrate.EXIT_CONFIG_ERROR
     try:
-        plan = layout_migrate.plan(layout_migrate.open_context(knowledge_root))
+        root_store = storage.as_store(knowledge_root)
+        plan = layout_migrate.plan(layout_migrate.open_context(root_store))
         if not args.apply or not (plan.moves or plan.needs_stamp):
             # A dry run, or an apply with nothing to do: no lock, no write.
             _print_layout_plan(plan)
@@ -584,7 +589,7 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
             return lock
         try:
             done = layout_migrate.apply(
-                layout_migrate.open_context(knowledge_root),
+                layout_migrate.open_context(root_store),
                 on_move=lambda step, pending: print(f"moved [{step.name}] {pending.summary}"),
             )
         finally:
@@ -630,9 +635,9 @@ def _print_layout_plan(plan: Any) -> None:
     print(f"{plan.moves} location(s) to move. Run with --apply to move them.")
 
 
-def _reindex_after_move(store: storage.StoreArg, config: dict[str, Any] | None) -> None:
+def _reindex_after_move(store: StorageFacade, config: dict[str, Any] | None) -> None:
     """Refresh the search index: page names in it change with the surface."""
-    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
+    knowledge_root = store.directory()
     try:
         from athenaeum.librarian import reindex as _reindex
 
@@ -732,11 +737,11 @@ def _print_move_plan(plan: "Any") -> None:
 
 
 def _apply_move_plan(
-    plan: "Any", config: dict[str, Any] | None, store: storage.StoreArg, cache_dir: Path | None
+    plan: "Any", config: dict[str, Any] | None, store: StorageFacade, cache_dir: Path | None
 ) -> int:
     from athenaeum import storage_move
 
-    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
+    knowledge_root = store.directory()
     if not plan.can_apply:
         _print_move_plan(plan)
     record = storage_move.apply_move(plan, config, store, cache_dir=cache_dir)
@@ -852,7 +857,7 @@ def _print_excluded_record_conflicts(plan: PiiMigrationPlan, *, refusing: bool) 
         )
 
 
-def _scrub_merge_sidecar(store: storage.StoreArg, values: list[str], *, apply: bool) -> None:
+def _scrub_merge_sidecar(store: StorageFacade, values: list[str], *, apply: bool) -> None:
     """Redact just-migrated values out of ``_pending_merges.md`` (issue athenaeum#1276).
 
     A merge proposal stores its ``draft_merged_body`` verbatim, so a page whose
@@ -870,9 +875,7 @@ def _scrub_merge_sidecar(store: storage.StoreArg, values: list[str], *, apply: b
     """
     if not values:
         return
-    merges_path = (
-        storage.legacy_path(storage.merge_legacy(store), "wiki_root") / "_pending_merges.md"
-    )
+    merges_path = store.directory("wiki") / "_pending_merges.md"
     try:
         result = scrub_pending_merges(merges_path, values=values, apply=apply)
     except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
@@ -903,7 +906,7 @@ def _scrub_merge_sidecar(store: storage.StoreArg, values: list[str], *, apply: b
 
 
 def _post_apply_index_step(
-    args: argparse.Namespace, store: storage.StoreArg, config: dict | None
+    args: argparse.Namespace, store: StorageFacade, config: dict | None
 ) -> None:
     """Reindex (if --reindex) and/or emit the required-follow-up notice (athenaeum#502).
 
@@ -920,7 +923,7 @@ def _post_apply_index_step(
     changes, so the differ evicts its stale index entry and re-embeds the
     scrubbed text (a ``--full`` rebuild is not required).
     """
-    knowledge_root = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
+    knowledge_root = store.directory()
     if not args.reindex:
         print(
             "NOTE: the search index still carries the pre-migration page text — "
@@ -962,7 +965,7 @@ def _post_apply_index_step(
 
 def _run_rename_slice(
     args: argparse.Namespace,
-    store: storage.StoreArg,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     pages: list[Path] | None,
 ) -> NameEmailRenameReport:
@@ -974,7 +977,7 @@ def _run_rename_slice(
     corpus-wide body migration would do in the same run.
     """
     report = bulk_rename_name_email_pages(
-        storage.merge_legacy(store).store,
+        store,
         config,
         apply=args.apply,
         pages=pages,
@@ -1019,7 +1022,7 @@ def _cmd_storage_migrate_pii(args: argparse.Namespace) -> int:
     return _cmd_storage_migrate_pii_single(args)
 
 
-def _load_migrate_pii_allowlist(store: storage.StoreArg) -> list[PiiAllowlistEntry] | None:
+def _load_migrate_pii_allowlist(store: StorageFacade) -> list[PiiAllowlistEntry] | None:
     """Load the adjudicated allowlist ``migrate-pii`` must never override (issue athenaeum#1275).
 
     Reuses :func:`athenaeum.pii.load_pii_allowlist` — the exact reader
@@ -1048,7 +1051,7 @@ def _load_migrate_pii_allowlist(store: storage.StoreArg) -> list[PiiAllowlistEnt
     function's own :func:`~athenaeum.pii.coerce_pii_allowlist` call accepts
     it directly.
     """
-    wiki_root = storage.legacy_path(storage.merge_legacy(store), "wiki_root")
+    wiki_root = store.directory("wiki")
     allowlist_path = wiki_root / PII_ALLOWLIST_FILENAME
     entries, errors = load_pii_allowlist(allowlist_path)
     if errors:
@@ -1087,9 +1090,9 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    # The knowledge root; an apply opens its store below and passes it on
-    # (athenaeum#3919), a dry run opens none.
-    store: storage.StoreArg = knowledge_root
+    # A dry run opens no store (a detached one over the knowledge root); an apply opens
+    # its store below and passes it on (athenaeum#3919).
+    store: StorageFacade = storage.as_store(knowledge_root)
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
@@ -1217,12 +1220,11 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_bulk_pages(args: argparse.Namespace, store: storage.StoreArg) -> list[Path]:
+def _resolve_bulk_pages(args: argparse.Namespace, store: StorageFacade) -> list[Path]:
     """Resolve the target page set for --all / --glob (materialized for a total)."""
-    knowledge_store = storage.merge_legacy(store).store
     if args.glob is not None:
-        return list(iter_glob_pages(knowledge_store, args.glob))
-    return list(iter_entity_pages(knowledge_store))
+        return list(iter_glob_pages(store, args.glob))
+    return list(iter_entity_pages(store))
 
 
 def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
@@ -1237,9 +1239,9 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
-    # The knowledge root; an apply opens its store below and passes it on
-    # (athenaeum#3919), a dry run opens none.
-    store: storage.StoreArg = knowledge_root
+    # A dry run opens no store (a detached one over the knowledge root); an apply opens
+    # its store below and passes it on (athenaeum#3919).
+    store: StorageFacade = storage.as_store(knowledge_root)
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared

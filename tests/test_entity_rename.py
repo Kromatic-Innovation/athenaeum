@@ -192,7 +192,7 @@ class TestRenameProvenance:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         ok = record_rename_provenance(
-            wiki,
+            _wiki_store(wiki),
             uid="abc",
             old_name="acme",
             new_name="Acme Project",
@@ -200,7 +200,7 @@ class TestRenameProvenance:
             reason="operator cleanup",
         )
         assert ok is True
-        records = read_rename_provenance(wiki)
+        records = read_rename_provenance(_wiki_store(wiki))
         assert len(records) == 1
         rec = records[0]
         assert rec["uid"] == "abc"
@@ -215,7 +215,7 @@ class TestRenameProvenance:
         _write_page(wiki, "acme.md", "uid: abc\ntype: company\nname: acme\n")
         preview = build_rename_preview(_wiki_store(wiki), "abc", "Acme Project")
         apply_rename(_wiki_store(wiki), preview, by="tristan", reason="cleanup")
-        records = read_rename_provenance(wiki)
+        records = read_rename_provenance(_wiki_store(wiki))
         assert len(records) == 1
         assert records[0] == {
             "uid": "abc",
@@ -229,7 +229,7 @@ class TestRenameProvenance:
     def test_no_records_file_reads_as_empty(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        assert read_rename_provenance(wiki) == []
+        assert read_rename_provenance(_wiki_store(wiki)) == []
 
 
 class TestRenameIdempotence:
@@ -245,7 +245,7 @@ class TestRenameIdempotence:
         # A no-op preview is never applied — a caller that checks `.noop`
         # first (as the CLI does) never calls apply_rename a second time,
         # so there is only ever one provenance record and one alias entry.
-        records = read_rename_provenance(wiki)
+        records = read_rename_provenance(_wiki_store(wiki))
         assert len(records) == 1
         meta, _ = parse_frontmatter((wiki / "acme.md").read_text(encoding="utf-8"))
         assert meta["aliases"] == ["acme"]
@@ -296,7 +296,7 @@ class TestRenameIdempotence:
         assert "NO-OP" in captured.out
         meta, _ = parse_frontmatter((wiki / "acme.md").read_text(encoding="utf-8"))
         assert meta["aliases"] == ["acme"]
-        records = read_rename_provenance(wiki)
+        records = read_rename_provenance(_wiki_store(wiki))
         assert len(records) == 1
 
 
@@ -326,7 +326,7 @@ class TestCliDryRunAndApply:
         assert (wiki / "acme.md").read_text(encoding="utf-8") == before
         captured = capsys.readouterr()
         assert "DRY RUN" in captured.out
-        assert read_rename_provenance(wiki) == []
+        assert read_rename_provenance(_wiki_store(wiki)) == []
 
     def test_unknown_uid_via_cli_exits_1(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

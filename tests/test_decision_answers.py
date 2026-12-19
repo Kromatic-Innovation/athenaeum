@@ -1499,7 +1499,7 @@ class TestApplyShortNameEscalated:
         assert meta["name"] == "Cross-Workspace Config"
         assert "cwc" in meta.get("aliases", [])
 
-        records = read_rename_provenance(wiki_root)
+        records = read_rename_provenance(_wiki_store(wiki_root))
         assert len(records) == 1
         assert records[0]["old_name"] == "cwc"
         assert records[0]["new_name"] == "Cross-Workspace Config"
@@ -1636,7 +1636,7 @@ class TestApplyShortNameEscalated:
         meta, _body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
         assert meta["name"] == "cwc"
         assert meta.get("aliases", []) == []
-        assert read_rename_provenance(wiki_root) == []
+        assert read_rename_provenance(_wiki_store(wiki_root)) == []
         assert "cwc tracks the short-name mint policy itself." in page_path.read_text(
             encoding="utf-8"
         )

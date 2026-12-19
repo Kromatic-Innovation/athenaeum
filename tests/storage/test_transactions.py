@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.storage import as_store, txn
 from athenaeum.storage import lease as lease_mod
-from athenaeum.storage import txn
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,
@@ -792,11 +792,11 @@ def test_doctor_lists_quarantined_journals(tmp_path: Path) -> None:
 
     root = tmp_path / "knowledge"
     root.mkdir()
-    assert doctor.check_quarantined_journals(root).status == "ok"
+    assert doctor.check_quarantined_journals(as_store(root)).status == "ok"
     backend = lease_mod.backend_for_root(root)
     backend.put(Key("journal", "quarantine/p1"), b"{}", expect=None)
     backend.put(Key("journal", "quarantine/p2"), b"{}", expect=None)
-    result = doctor.check_quarantined_journals(root)
+    result = doctor.check_quarantined_journals(as_store(root))
     assert result.status == "warn"
     assert "2 transaction journal(s)" in result.detail and "p1" in result.detail
 
@@ -1060,12 +1060,13 @@ def test_the_doctor_reports_journals_pending_longer_than_the_threshold(tmp_path:
 
     root = tmp_path / "knowledge"
     root.mkdir()
-    assert doctor.check_deferred_journals(root).status == "ok"
+    assert doctor.check_deferred_journals(as_store(root)).status == "ok"
     backend = lease_mod.backend_for_root(root)
     backend.put(Key("journal", "txn/old1"), _journal_doc(VAULT), expect=None)
-    assert doctor.check_deferred_journals(root).status == "ok"  # a commit in flight is young
+    # A commit in flight is young.
+    assert doctor.check_deferred_journals(as_store(root)).status == "ok"
     later = time.time() + 2 * txn.DEFERRED_REPORT_SECONDS
-    result = doctor.check_deferred_journals(root, now=later)
+    result = doctor.check_deferred_journals(as_store(root), now=later)
     assert result.status == "warn"
     assert "1 transaction journal(s)" in result.detail and "old1" in result.detail
     assert "2.0h" in result.detail
@@ -1075,5 +1076,5 @@ def test_the_doctor_reports_journals_pending_longer_than_the_threshold(tmp_path:
         b'{"count": 4, "first": 1.0, "last": 2.0, "error": "EACCES"}',
         expect=None,
     )
-    detail = doctor.check_deferred_journals(root).detail
+    detail = doctor.check_deferred_journals(as_store(root)).detail
     assert "old1" in detail and "4 deferral(s)" in detail
