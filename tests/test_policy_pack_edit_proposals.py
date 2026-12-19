@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from typing import Any
 
 from athenaeum.decision_answers import VALID_DECISION_TYPES
 from athenaeum.decision_framing import ANSWERABLE_AS, answerable_as
@@ -25,7 +25,7 @@ def _diff() -> dict:
     }
 
 
-def _write_proposal(wiki_root: Path) -> None:
+def _write_proposal(store: Any) -> None:
     """Seed the ledger directly: nothing in src/ writes it any more."""
     record = {
         "v": 1,
@@ -36,7 +36,7 @@ def _write_proposal(wiki_root: Path) -> None:
         "proposed_diff": _diff(),
         "rationale": "tighten gate",
     }
-    ledger_path = default_policy_pack_edit_proposals_ledger_path(wiki_root)
+    ledger_path = default_policy_pack_edit_proposals_ledger_path(store)
     ledger_path.parent.mkdir(exist_ok=True)
     ledger_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
 

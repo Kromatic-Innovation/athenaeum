@@ -12857,10 +12857,14 @@ def _bridge_owner_memories(
     ) is None:
         return 0
     try:
+        # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
+        if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
+            raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
+        raw_store = _storage.as_store(_knowledge_arg(ctx))
         return bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
-            raw_root=_raw_arg(ctx),
+            store=raw_store,
             index=load_entity_index(
                 ctx.wiki_root,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),

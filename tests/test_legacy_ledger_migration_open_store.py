@@ -23,13 +23,18 @@ RECORDS = (
     '{"v":1,"state":"reserved","batch_id":"b"}\n'
 )
 
+def _reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
+    """The reconcile resolver takes a store: the one whose wiki is *wiki_root*."""
+    store = storage.as_store(wiki_root.parent)
+    return batch_state.reconcile_ledger_path(store, cache_dir=cache_dir)
+
+
+_RESERVATION = pytest.param(
+    spend.reservation_ledger_path, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
+)
 CASES = [
-    pytest.param(
-        spend.reservation_ledger_path, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
-    ),
-    pytest.param(
-        batch_state.reconcile_ledger_path, batch_state.RECONCILE_LEDGER_FILENAME, id="reconcile"
-    ),
+    _RESERVATION,
+    pytest.param(_reconcile_over_wiki, batch_state.RECONCILE_LEDGER_FILENAME, id="reconcile"),
 ]
 
 
@@ -129,7 +134,9 @@ def test_a_thread_with_no_ambient_caller_still_migrates(
     _assert_migrated(wiki_root, out[0], filename)
 
 
-@pytest.mark.parametrize(("resolve", "filename"), CASES)
+# Only the reservation resolver takes a surface: the reconcile resolver takes a store, whose
+# legacy ledger is in its own wiki.
+@pytest.mark.parametrize(("resolve", "filename"), [_RESERVATION])
 def test_a_surface_root_migrates_only_its_own_ledger(
     tmp_path: Path, resolve: Callable[..., Path], filename: str
 ) -> None:
