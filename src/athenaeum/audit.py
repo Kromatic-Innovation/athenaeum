@@ -1319,10 +1319,8 @@ def build_audit_report(
     run is exactly "call this function and print the report" — no code
     path unique to dry-run exists to drift from what apply sees.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    wiki_dir = storage.legacy_path(res, "wiki_root")
     from athenaeum.config import resolve_audit_date_fill
 
     date_fill = resolve_audit_date_fill(config)
@@ -1334,7 +1332,7 @@ def build_audit_report(
     from athenaeum.relevance_policy import RelevancePolicyError, load_relevance_policy
 
     try:
-        policy = load_relevance_policy(wiki_dir)
+        policy = load_relevance_policy(res.store, location=res.location)
     except RelevancePolicyError as exc:
         # The audit only recommends; retire-pages fails closed on a bad policy.
         log.warning("audit: relevance policy invalid, no pages treated as protected: %s", exc)

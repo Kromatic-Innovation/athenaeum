@@ -2401,7 +2401,7 @@ def _apply_page_recompile_answer(
             f"'reject', got {answer.verdict!r}",
         )
 
-    item = find_queued_plan(wiki_arg, plan_id=answer.decision_id)
+    item = find_queued_plan(res.store, plan_id=answer.decision_id, location=res.location)
     if item is None:
         return _refuse(
             "id_not_found",
@@ -2411,7 +2411,10 @@ def _apply_page_recompile_answer(
     if verdict == VERDICT_REJECT:
         try:
             record_page_recompile_rejection(
-                wiki_arg, plan_id=answer.decision_id, note=answer.note
+                res.store,
+                plan_id=answer.decision_id,
+                note=answer.note,
+                location=res.location,
             )
         except PageRecompileItemAlreadyResolved as exc:
             return _refuse("already_resolved", str(exc))
@@ -2439,11 +2442,12 @@ def _apply_page_recompile_answer(
     def _close_as_stale(reason: str) -> DecisionAnswerOutcome:
         try:
             record_page_recompile_stale(
-                wiki_arg,
+                res.store,
                 plan_id=answer.decision_id,
                 verdict=verdict,
                 reason=reason,
                 note=answer.note,
+                location=res.location,
             )
         except (
             PageRecompileItemAlreadyResolved,
@@ -2475,7 +2479,8 @@ def _apply_page_recompile_answer(
     from athenaeum.page_recompile_apply import write_apply
 
     outcome = write_apply(
-        wiki_arg,
+        res.store,
+        location=res.location,
         plan_id=answer.decision_id,
         config=config,
         client=_page_recompile_verify_client(item, config),
@@ -2516,11 +2521,12 @@ def _apply_page_recompile_answer(
 
     try:
         record_page_recompile_approval(
-            wiki_arg,
+            res.store,
             plan_id=answer.decision_id,
             verdict=verdict,
             note=answer.note,
             extra={"created_uids": list(outcome.created_uids)},
+            location=res.location,
         )
     except PageRecompileItemAlreadyResolved as exc:
         return _refuse("already_resolved", str(exc))
@@ -2646,8 +2652,6 @@ def _apply_relevance_policy_edit_answer(
     writes the reject record only. Refusals are fail-soft outcomes.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
-    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.relevance_policy_edit import resolve_rule_edit_proposal
 
     decision = answer.verdict.strip().lower()
@@ -2661,7 +2665,11 @@ def _apply_relevance_policy_edit_answer(
             message=f"verdict must be 'approve' or 'reject', got {answer.verdict!r}",
         )
     result = resolve_rule_edit_proposal(
-        wiki_arg, answer.decision_id, approve=decision == "approve", note=answer.note
+        res.store,
+        answer.decision_id,
+        approve=decision == "approve",
+        note=answer.note,
+        location=res.location,
     )
     return DecisionAnswerOutcome(
         path=answer.path,
@@ -3872,14 +3880,14 @@ def _raised_at_for(
                 read_proposals_ledger,
             )
 
-            for rec in read_proposals_ledger(wiki_arg):
+            for rec in read_proposals_ledger(res.store, location=res.location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
         if decision_type == "page-recompile":
             from athenaeum.page_recompile_queue import find_queued_plan
 
-            item = find_queued_plan(wiki_arg, plan_id=decision_id)
+            item = find_queued_plan(res.store, plan_id=decision_id, location=res.location)
             if item is None:
                 return ""
             return str(item.get("created_at") or item.get("ts") or "")

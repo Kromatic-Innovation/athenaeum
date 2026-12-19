@@ -17,7 +17,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_knowledge_root
+from athenaeum import storage
+from athenaeum._cli_shared import _resolve_knowledge_root, read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -28,9 +29,11 @@ def cmd_relevance_policy(args: argparse.Namespace) -> int:
         render_policy,
     )
 
-    wiki_root = _resolve_knowledge_root(args) / "wiki"
+    knowledge_root = _resolve_knowledge_root(args)
+    # A read-only report: an invalid storage config must not stop it (athenaeum#3919).
+    store = read_store(lambda: storage.facade_for(knowledge_root), storage.as_store(knowledge_root))
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(store)
     except RelevancePolicyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -50,14 +53,16 @@ def cmd_relevance_policy_report(args: argparse.Namespace) -> int:
         report_never_matches,
     )
 
-    wiki_root = _resolve_knowledge_root(args) / "wiki"
+    knowledge_root = _resolve_knowledge_root(args)
+    # A read-only report: an invalid storage config must not stop it (athenaeum#3919).
+    store = read_store(lambda: storage.facade_for(knowledge_root), storage.as_store(knowledge_root))
     try:
-        policy = load_relevance_policy(wiki_root)
+        policy = load_relevance_policy(store)
     except RelevancePolicyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    matches = report_never_matches(policy, wiki_root)
-    protected = report_always_matches(policy, wiki_root)
+    matches = report_never_matches(policy, store)
+    protected = report_always_matches(policy, store)
     if args.json:
         counts: dict[int, int] = {}
         for p in protected:

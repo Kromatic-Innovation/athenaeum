@@ -108,7 +108,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_recompile_auto_apply_class,
@@ -347,8 +346,6 @@ def run_nightly_page_recompile(
     change a run's exit code.
     """
     wiki_path = store.directory("wiki", location=location)
-    # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
-    wiki_arg: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     from athenaeum.models import resolve_page_type
     from athenaeum.page_recompile_apply import (
@@ -370,7 +367,7 @@ def run_nightly_page_recompile(
         # contract rather than planning under a mode that forbids it.
         return summary
 
-    scan = find_recompile_candidates(wiki_arg, config)
+    scan = find_recompile_candidates(store, config, location=location)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
     budget, opening = page_budget(scan.candidates, config)
@@ -389,7 +386,7 @@ def run_nightly_page_recompile(
     open_plan_hashes: dict[str, str] = {}
     if queues_items:
         pending = list_pending_page_recompile_plans(
-            wiki_arg, ledger_path=ledger_path
+            store, ledger_path=ledger_path, location=location
         )
         for record in pending:
             uid = str(record.get("uid") or "")
@@ -457,7 +454,7 @@ def run_nightly_page_recompile(
             summary.errors.append(f"{candidate.uid}: page unreadable")
             continue
         suppressed = rejected_page_skip_reason(
-            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
+            store, uid=candidate.uid, body=body, ledger_path=ledger_path, location=location
         )
         if suppressed:
             summary.skipped_suppressed += 1
@@ -469,7 +466,7 @@ def run_nightly_page_recompile(
         # mode, not only `auto`: the spend this avoids is the planner's,
         # which every mode in `_PLANNING_MODES` pays.
         invalid_reason = invalid_plan_skip_reason(
-            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
+            store, uid=candidate.uid, body=body, ledger_path=ledger_path, location=location
         )
         if invalid_reason:
             summary.skipped_invalid += 1
@@ -492,7 +489,8 @@ def run_nightly_page_recompile(
         summary.input_chars += candidate.chars
         try:
             result = plan_page(
-                store=wiki_arg,
+                store=store,
+                location=location,
                 uid=candidate.uid,
                 client=client,
                 config=config,
@@ -551,7 +549,8 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    wiki_arg,
+                    store,
+                    location=location,
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -625,12 +624,13 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: auto-apply refused: {outcome.reason}")
                 summary.apply_refused += 1
                 record_apply_refusal(
-                    wiki_arg,
+                    store,
                     plan_id=result.plan_id,
                     uid=candidate.uid,
                     content_hash=page_content_hash(body),
                     reason=outcome.reason,
                     ledger_path=ledger_path,
+                    location=location,
                 )
             continue
 
@@ -643,15 +643,16 @@ def run_nightly_page_recompile(
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
                 never_merge_rulings=find_never_merge_rulings(
-                    plan, wiki_arg, page_meta or {}
+                    plan, store, page_meta or {}, location=location
                 ),
             )
             queue_plan_for_approval(
-                wiki_arg,
+                store,
                 plan_id=result.plan_id,
                 plan=plan,
                 outline=outline,
                 ledger_path=ledger_path,
+                location=location,
             )
         except Exception as exc:  # noqa: BLE001 - the plan is already
             # recorded; failing to RAISE it must not lose the run.

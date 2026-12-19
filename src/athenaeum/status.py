@@ -544,13 +544,16 @@ def build_page_recompile_backlog(
                 plans_awaiting_approval,
             )
 
-            wiki_dir = storage.legacy_path(
-                storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-                "wiki_root",
+            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+            block["plans_awaiting_approval"] = plans_awaiting_approval(
+                res.store, location=res.location
             )
-            block["plans_awaiting_approval"] = plans_awaiting_approval(wiki_dir)
-            block["nights_since_progress"] = nights_since_progress(wiki_dir)
-            block["applied_last_7_days"] = applied_last_7_days(wiki_dir)
+            block["nights_since_progress"] = nights_since_progress(
+                res.store, location=res.location
+            )
+            block["applied_last_7_days"] = applied_last_7_days(
+                res.store, location=res.location
+            )
         except Exception as exc:  # noqa: BLE001 - status must never raise
             log.debug("page-recompile queue counts unavailable: %s", exc)
     return block

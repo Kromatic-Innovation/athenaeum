@@ -3420,7 +3420,7 @@ def collect_pending_batches(
             if relevance_policy is None:
                 # Loaded once per collect pass, only when a classify handle
                 # needs it; an invalid policy raises (fail closed), as at submit.
-                relevance_policy = load_relevance_policy(wiki_arg)
+                relevance_policy = load_relevance_policy(wiki_res.store, location=wiki_res.location)
             states, dropped = _states_for_classify_handle(
                 handle,
                 index,

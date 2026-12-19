@@ -1586,7 +1586,7 @@ def collect_unframed_decisions(
     # owner-only and answerable (approve applies the edit, audited).
     decisions += [
         relevance_policy_edit_to_decision(rec)
-        for rec in list_pending_relevance_policy_edits(wiki_arg)
+        for rec in list_pending_relevance_policy_edits(res.store, location=res.location)
     ]
     # Issue athenaeum#2197: schema-amendment proposals -- a declared
     # single-valued field group that kept receiving a second, different
@@ -1608,7 +1608,7 @@ def collect_unframed_decisions(
     # same slice.
     decisions += [
         page_recompile_plan_to_decision(rec, resolver=resolver)
-        for rec in list_pending_page_recompile_plans(wiki_arg)
+        for rec in list_pending_page_recompile_plans(res.store, location=res.location)
     ]
     # Issue athenaeum#2934: ONE listing across stores. The personal store's
     # items above each carry ``store_id: "personal"``; here join the

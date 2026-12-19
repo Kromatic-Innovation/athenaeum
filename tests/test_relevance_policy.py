@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.librarian import _render_run_summary
 from athenaeum.relevance_policy import (
@@ -158,7 +159,9 @@ def test_missing_file_is_a_noop(tmp_path):
     # no wiki/_schema dir at all
     assert not load_relevance_policy(_store(tmp_path)).present
     # no such directory at all (outside the store's root: a detached store over it)
-    assert not load_relevance_policy(tmp_path.parent / f"{tmp_path.name}-nowhere").present
+    assert not load_relevance_policy(
+        storage.as_store(tmp_path.parent / f"{tmp_path.name}-nowhere")
+    ).present
 
 
 def test_vocabulary_falls_back_when_schema_files_absent(tmp_path):
@@ -426,6 +429,8 @@ def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_
     (wiki / "_schema" / "relevance-policy.md").write_text(
         "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
     )
-    assert load_relevance_policy(wiki).present
-    assert policy_hash_token(wiki) is not None
-    assert not load_relevance_policy(tmp_path / "wiki").present
+    nested = storage.resolve_store_arg(wiki, "wiki_root").store
+    assert load_relevance_policy(nested).present
+    assert policy_hash_token(nested) is not None
+    sibling = storage.resolve_store_arg(tmp_path / "wiki", "wiki_root").store
+    assert not load_relevance_policy(sibling).present
