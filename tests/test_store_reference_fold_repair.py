@@ -63,12 +63,6 @@ def _same(left: Any, right: Any) -> bool:
 WIKI_READERS: list[tuple[str, Any]] = [
     ("scan_name_collisions", scan_name_collisions),
     ("scan_qualified_name_splits", scan_qualified_name_splits),
-    ("repair_tag_indent", repair_tag_indent),
-    ("repair_value_quoting", repair_value_quoting),
-    ("repair_trailing_prose", repair_trailing_prose),
-    ("migrate_legacy_source_slugs", migrate_legacy_source_slugs),
-    ("find_board_retellings", find_board_retellings),
-    ("repair_dangling_fold_targets", repair_dangling_fold_targets),
     (
         "resolve_name_collisions",
         lambda *a, **k: resolve_name_collisions(*a, auto_merge=False, dry_run=True, **k),
@@ -98,6 +92,30 @@ def test_wiki_family_refuses_a_store_with_the_keyword_and_neither(
     with pytest.raises(TypeError, match="not both"):
         func(store, wiki_root=wiki)
     with pytest.raises(TypeError, match="a store is required"):
+        func()
+
+
+REPAIR_PASSES: list[Any] = [
+    repair_tag_indent,
+    repair_value_quoting,
+    repair_trailing_prose,
+    migrate_legacy_source_slugs,
+    find_board_retellings,
+    repair_dangling_fold_targets,
+]
+
+
+@pytest.mark.parametrize("func", REPAIR_PASSES, ids=[f.__name__ for f in REPAIR_PASSES])
+def test_repair_family_takes_a_store_and_no_path_or_keyword(
+    func: Any, store: Any, tmp_path: Path
+) -> None:
+    """The repair passes take the store alone (athenaeum#3919): a dry run over it reads the
+    wiki, and neither the old keyword nor a bare path is accepted."""
+    wiki = _wiki(tmp_path)
+    func(store)
+    with pytest.raises(TypeError):
+        func(store, wiki_root=wiki)
+    with pytest.raises(TypeError):
         func()
 
 

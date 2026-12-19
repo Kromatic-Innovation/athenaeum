@@ -1009,7 +1009,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
     preview = build_rename_preview(
-        wiki_root,
+        storage.as_store(knowledge_root),
         args.uid,
         args.name,
         reslug=args.reslug,
@@ -1159,8 +1159,9 @@ def cmd_query_topics(args: argparse.Namespace) -> int:
     # load_config's own "None falls back to ~/knowledge" default (this
     # module's config.py DEFAULT_KNOWLEDGE_ROOT).
     wiki_root = (knowledge_root or DEFAULT_KNOWLEDGE_ROOT.expanduser()) / "wiki"
+    wiki_store = storage.resolve_store_arg(wiki_root, "wiki_root").store
     for topic in extract_topics(
-        args.prompt, timeout=args.timeout, config=config, wiki_root=wiki_root
+        args.prompt, timeout=args.timeout, config=config, store=wiki_store
     ):
         print(topic)
     return 0

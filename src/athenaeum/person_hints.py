@@ -34,16 +34,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.config import resolve_owner
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
 from athenaeum.models import EntityAction, parse_frontmatter
-from athenaeum.storage import BackendKeyError, local, read_file
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, BackendKeyError, local, read_file
 
 if TYPE_CHECKING:
     from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile
     from athenaeum.person_registry import PersonRegistry
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -145,12 +145,12 @@ def _owner_candidate(
 
 def build_person_hints(
     raw: "RawFile",
-    store: storage.StoreArg | None,
+    store: "StorageFacade",
     index: "EntityIndex",
     person_registry: "PersonRegistry | None",
     config: dict[str, Any] | None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> PersonHintSet:
     """Build the tier-2 person-hint candidates for *raw* (athenaeum#1866, athenaeum#2653).
 
@@ -163,10 +163,13 @@ def build_person_hints(
     if is_structured_jsonl_raw_file(raw):
         return result
     if person_registry is not None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        person_hits = match_person_mentions(
-            raw, storage.legacy_path(res, "wiki_root"), index, person_registry
+        # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
+        wiki: Any = (
+            store
+            if location in (None, DEFAULT_ADAPTER_NAME)
+            else store.directory("wiki", location=location)
         )
+        person_hits = match_person_mentions(raw, wiki, index, person_registry)
         if len(person_hits) > PERSON_HINT_MAX_CANDIDATES:
             skipped_hits = person_hits[PERSON_HINT_MAX_CANDIDATES:]
             person_hits = person_hits[:PERSON_HINT_MAX_CANDIDATES]

@@ -45,7 +45,7 @@ from athenaeum._cli_shared import (
 )
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -121,6 +121,16 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     if not wiki_probe.is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
+    # The restore acts on the store's own wiki, <knowledge-root>/wiki: an explicit
+    # --wiki-root naming any other folder is refused rather than acted on as another wiki.
+    if wiki_root != local.probe(knowledge_root / "wiki").resolved:
+        print(
+            f"error: `pii-restore` --wiki-root {wiki_root} is not the store's wiki "
+            f"({knowledge_root / 'wiki'}): one store owns one wiki, so omit --wiki-root "
+            "or name <knowledge-root>/wiki.",
+            file=sys.stderr,
+        )
+        return 1
 
     config = load_config(knowledge_root)
     contacts_root = (
@@ -129,7 +139,8 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         else records_root_for_read(knowledge_root, config, surface_class=PII_ENTITY_CLASS)
     )
 
-    plan = build_restore_plan(knowledge_root, wiki_root, contacts_root, limit=args.limit)
+    # Planning is read-only: a detached store over the knowledge root, nothing opened.
+    plan = build_restore_plan(storage.as_store(knowledge_root), contacts_root, limit=args.limit)
 
     unavailable = plan.git_history_unavailable_count()
     if unavailable:
@@ -159,19 +170,14 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         return lock
     try:
         try:
-            # The page rewrites run under an open store. It is handed over unless an
-            # explicit --wiki-root was given, which keeps the path it names.
+            # The page rewrites run under an open store.
             opened = facade_for(knowledge_root, config)
-            result = apply_restore_plan(
-                plan,
-                store=opened if args.wiki_root is None else wiki_root,
-                contacts_root=contacts_root,
-            )
+            result = apply_restore_plan(plan, store=opened, contacts_root=contacts_root)
         except PiiRestoreSafetyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         print(render_report(plan, applied=True, result=result))
-        _post_apply_index_step(args, knowledge_root, config)
+        _post_apply_index_step(args, opened, config)
     finally:
         lock.release()
     return 0
@@ -179,10 +185,8 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
 
 def _post_apply_index_step(
     args: argparse.Namespace,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Reindex (if ``--reindex``) or instruct one, matching ``migrate-pii``'s
     convention (:func:`athenaeum._cmd_storage._post_apply_index_step`).
@@ -196,8 +200,7 @@ def _post_apply_index_step(
     text) and factoring out a two-line body for one shared caller would cost
     more than it saves.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     if not args.reindex:
         print(
             "NOTE: the search index still carries the pre-restore (corrupted) "
@@ -219,7 +222,7 @@ def _post_apply_index_step(
         )
         return
     try:
-        backend_name, pages = _reindex(knowledge_path, config=config)
+        backend_name, pages = _reindex(store, config=config)
     except ImportError as exc:
         from athenaeum.config import resolve_search_backend
 

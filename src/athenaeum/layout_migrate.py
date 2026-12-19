@@ -85,10 +85,13 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: The ``state`` object that records the store's layout version (``wiki/_storage_layout.json``).
 LAYOUT_STAMP_NAME = "_storage_layout.json"
@@ -157,17 +160,11 @@ def current_layout_version() -> int:
     return max((s.version for s in registered_steps()), default=0)
 
 
-def open_context(
-    store: storage.StoreArg | None = None,
-    cache_dir: Path | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> MigrateContext:
+def open_context(store: StorageFacade, cache_dir: Path | None = None) -> MigrateContext:
     """The store (a live one, or one opened and kept) and its settings."""
     from athenaeum.config import resolve_cache_dir
 
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     config = storage.load_config(root)
     return MigrateContext(
         store=storage.facade_for(root, config),
@@ -177,11 +174,7 @@ def open_context(
     )
 
 
-def cache_dir_inside_store_message(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> str | None:
+def cache_dir_inside_store_message(store: StorageFacade) -> str | None:
     """The one-line error when the cache dir lies inside the store, else ``None``.
 
     The machine-local ledgers a step reads live in the cache dir, and the storage
@@ -192,8 +185,7 @@ def cache_dir_inside_store_message(
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import local
 
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     cache_dir = resolve_cache_dir()
     try:
         inside = local.is_within(cache_dir, root)
@@ -289,11 +281,7 @@ def apply(
     return Plan(stamped, target, tuple(done))
 
 
-def refuse_if_migration_pending(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> int | None:
+def refuse_if_migration_pending(store: StorageFacade) -> int | None:
     """For ``athenaeum run``: print the refusal and return its exit status, or ``None``.
 
     Returns ``None`` without opening a store when no step is registered, and
@@ -302,12 +290,11 @@ def refuse_if_migration_pending(
     """
     if not registered_steps():
         return None
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    misplaced = cache_dir_inside_store_message(res.store)
+    misplaced = cache_dir_inside_store_message(store)
     if misplaced is not None:
         print(misplaced, file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    ctx = open_context(res.store)
+    ctx = open_context(store)
     try:
         stamped = read_stamp(ctx.store)
     except LayoutStampError as exc:
@@ -319,7 +306,7 @@ def refuse_if_migration_pending(
     if not pending.moves:
         return None
     names = ", ".join(step.name for step, _ in pending.steps)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     print(
         f"error: the store at {root} still holds data in a form this release "
         f"no longer reads ({pending.moves} location(s) to move: {names}). Run "

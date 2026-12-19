@@ -2875,7 +2875,7 @@ def _record_correspondent_contact(
         resolved_page = resolve_correspondent_page(
             ref,
             index=index,
-            knowledge_root=wiki_root.parent,
+            store=_storage.as_store(wiki_root.parent),
             config=config,
             excluded_index=excluded_index,
         )
@@ -3175,6 +3175,7 @@ def _apply_tier3_results(
     :func:`~athenaeum.pii.record_observed_contact_value` documents; it never
     disables the recording itself.
     """
+    _wres = _root_res(store, wiki_root, "wiki_root")
     wiki_root = _root_arg(store, wiki_root, "wiki_root")
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
@@ -3220,11 +3221,12 @@ def _apply_tier3_results(
     for _update_idx, (_update_path, _update_content) in enumerate(pending_updates):
         _update_meta, _ = parse_frontmatter(_update_content)
         _update_admitted, _ = guard_entity_field_constraints(
-            _fwd(store, wiki_root),
+            _wres.store,
             _update_path.name,
             _update_content,
             _update_meta or {},
             source="tier3-merge",
+            location=_wres.location,
         )
         if not _update_admitted:
             result.field_constraint_rejected += 1
@@ -3244,7 +3246,8 @@ def _apply_tier3_results(
         correspondent_uid=resolved_correspondent_uid(
             raw,
             index=index,
-            wiki_root=_fwd(store, wiki_root),
+            store=_wres.store,
+            location=_wres.location,
             config=config,
             excluded_index=excluded_index,
         ),
@@ -3344,7 +3347,9 @@ def _apply_tier3_results(
     _create_vaults: list[str | None] = []
     for _e in new_entities:
         try:
-            _dest = destination_for_new_entity(_e, _page_config, wiki_root.parent)
+            _dest = destination_for_new_entity(
+                _e, _page_config, _storage.as_store(wiki_root.parent)
+            )
             _create_roots.append(_dest.root)
             # athenaeum#3174: a page of a type routed to a vault is looked up
             # in that vault only; a name already held there is an update, not
@@ -3408,7 +3413,12 @@ def _apply_tier3_results(
             _create_admitted,
             _create_violations,
         ) = guard_entity_field_constraints(
-            _fwd(store, wiki_root), entity.filename, rendered, rendered_meta, source="tier3-create"
+            _wres.store,
+            entity.filename,
+            rendered,
+            rendered_meta,
+            source="tier3-create",
+            location=_wres.location,
         )
         if not _create_admitted:
             result.field_constraint_rejected += 1
@@ -3637,6 +3647,7 @@ def process_one(
         valid_tags=valid_tags,
         valid_access=valid_access,
     )
+    _wres = _root_res(store, wiki_root, "wiki_root")
     wiki_root = _root_arg(store, wiki_root, "wiki_root")
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
@@ -4090,7 +4101,9 @@ def process_one(
         # Issue athenaeum#2653: the candidate list (literal registry hits plus
         # the owner's reserved slot) is built by ONE helper shared with the
         # batch transport -- see athenaeum.person_hints.build_person_hints.
-        hint_set = build_person_hints(raw, _fwd(store, wiki_root), index, person_registry, config)
+        hint_set = build_person_hints(
+            raw, _wres.store, index, person_registry, config, location=_wres.location
+        )
         person_hints = hint_set.candidates
         hint_uids = hint_set.uids
 
@@ -9157,8 +9170,10 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             max_retries=3,
             allowed_providers=ctx.allowed_providers,
         )
+        _wres = _wiki_res(ctx)
         summary = run_nightly_page_recompile(
-            _wiki_arg(ctx),
+            _wres.store,
+            location=_wres.location,
             client=client,
             config=ctx.config,
             now=ctx.now.date() if ctx.now is not None else None,
@@ -9360,8 +9375,10 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         dry_run = bool(ctx.dry_run) or resolve_signal_mining_dry_run(ctx.config)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
         with open_store_scope(ctx.knowledge_root, ctx.config):
+            _wres = _wiki_res(ctx)
             summary = run_tier_movement_proposal_drafting(
-                wiki_root=_wiki_arg(ctx),
+                store=_wres.store,
+                location=_wres.location,
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,

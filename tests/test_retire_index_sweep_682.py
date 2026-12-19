@@ -27,6 +27,7 @@ from pathlib import Path
 from athenaeum.contradictions import ContradictionResult
 from athenaeum.merge import MergedWikiEntry
 from athenaeum.retire import _plan_index_sweep, run_retire_pass
+from athenaeum.storage import facade_for
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -183,7 +184,7 @@ class TestRunRetirePassIndexSweep:
 
         with caplog.at_level(logging.INFO, logger="athenaeum.retire"):
             report = run_retire_pass(
-                [entry], kr, config=_config(), projects_root=None
+                [entry], facade_for(kr, _config()), config=_config(), projects_root=None
             )
 
         # The member's fact landed in the wiki and its raw file was git rm'd, so
@@ -222,7 +223,7 @@ class TestRunRetirePassIndexSweep:
         )
 
         report = run_retire_pass(
-            [entry], kr, config=_config(), dry_run=True, projects_root=None
+            [entry], facade_for(kr, _config()), config=_config(), dry_run=True, projects_root=None
         )
 
         # Dry-run predicts the sweep but writes nothing.
@@ -249,7 +250,10 @@ class TestRetireNeverCommitsWhatHistoryDoesNotHold:
             lambda _repo, rels: [r for r in rels if r.endswith(member.name)],
         )
         report = run_retire_pass(
-            [_landed_entry(scope_name)], kr, config=_config(), projects_root=None
+            [_landed_entry(scope_name)],
+            facade_for(kr, _config()),
+            config=_config(),
+            projects_root=None,
         )
         # athenaeum#3618: a held member is not refused; its undo copy is taken, then it is
         # removed. The hold keeps it out of history: the edit is in no commit.
@@ -278,7 +282,10 @@ class TestRetireNeverCommitsWhatHistoryDoesNotHold:
         scope.symlink_to(elsewhere, target_is_directory=True)
 
         report = run_retire_pass(
-            [_landed_entry(scope_name)], kr, config=_config(), projects_root=None
+            [_landed_entry(scope_name)],
+            facade_for(kr, _config()),
+            config=_config(),
+            projects_root=None,
         )
 
         assert report.moved == []

@@ -525,7 +525,7 @@ def test_legacy_slugs_dry_run_does_not_write(tmp_path: Path) -> None:
     )
     before = {p.name: p.read_text() for p in wiki.glob("*.md")}
 
-    report = migrate_legacy_source_slugs(wiki, apply=False)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=False)
 
     assert report.files_scanned == 3
     assert report.would_rewrite == 2
@@ -550,7 +550,7 @@ def test_legacy_slugs_apply_rewrites_to_typed_form(tmp_path: Path) -> None:
         },
     )
 
-    report = migrate_legacy_source_slugs(wiki, apply=True)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert report.rewrites_applied == 2
     assert report.skipped_validation_fail == 0
@@ -562,10 +562,10 @@ def test_legacy_slugs_apply_rewrites_to_typed_form(tmp_path: Path) -> None:
 
 def test_legacy_slugs_idempotent(tmp_path: Path) -> None:
     wiki = _make_wiki(tmp_path, {"gail.md": LEGACY_EXTENDED})
-    migrate_legacy_source_slugs(wiki, apply=True)
+    migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
     after_first = (wiki / "gail.md").read_text()
 
-    report2 = migrate_legacy_source_slugs(wiki, apply=True)
+    report2 = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert report2.would_rewrite == 0
     assert report2.rewrites_applied == 0
@@ -582,7 +582,7 @@ def test_legacy_slugs_unknown_slug_aborts(tmp_path: Path) -> None:
     )
     before = {p.name: p.read_text() for p in wiki.glob("*.md")}
 
-    report = migrate_legacy_source_slugs(wiki, apply=True)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert report.unknown_slugs == {"unknown-slug-xyz": 1}
     # Neither legacy nor typed wikis are written.
@@ -595,7 +595,7 @@ def test_legacy_slugs_byte_for_byte_body_preservation(tmp_path: Path) -> None:
     """Body containing the literal slug string is not touched — only the
     frontmatter ``source:`` line is rewritten."""
     wiki = _make_wiki(tmp_path, {"gail.md": LEGACY_EXTENDED})
-    migrate_legacy_source_slugs(wiki, apply=True)
+    migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     new = (wiki / "gail.md").read_text()
     # Body retained verbatim.
@@ -641,7 +641,7 @@ Body.
         {"greg.md": integer_uid_wiki, "hank.md": LEGACY_WARM},
     )
 
-    report = migrate_legacy_source_slugs(wiki, apply=True)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert report.skipped_validation_fail == 0
     assert report.rewrites_applied == 2
@@ -677,7 +677,7 @@ def test_legacy_slugs_invalid_source_skips_file(tmp_path: Path, monkeypatch) -> 
     )
     monkeypatch.setattr(provenance_mod, "parse_source", fake_parse)
 
-    report = migrate_legacy_source_slugs(wiki, apply=True)
+    report = migrate_legacy_source_slugs(_wiki_store(wiki), apply=True)
 
     assert report.skipped_validation_fail == 1
     assert report.rewrites_applied == 1

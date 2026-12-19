@@ -95,6 +95,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         75 - the run lock is held (``EXIT_LOCK_HELD``). Apply only; a dry
              run never takes the lock because it never writes.
     """
+    from athenaeum import storage
     from athenaeum.note_corrections import (
         NoteCorrectionError,
         apply_batch,
@@ -129,8 +130,10 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         return 1
 
     if args.dry_run:
+        # A detached store over the root: the dry run opens and writes nothing.
+        dry_store = storage.as_store(knowledge_root)
         try:
-            report = dry_run_report(wiki_root, envelope)
+            report = dry_run_report(dry_store, envelope)
         except NoteCorrectionError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

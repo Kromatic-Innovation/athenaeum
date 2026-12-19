@@ -33,9 +33,9 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from athenaeum import pii, storage
+from athenaeum import pii
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii_attribution import ROLE_LOCAL_PARTS, _person_name_forms
 from athenaeum.store_decisions import (
@@ -44,6 +44,9 @@ from athenaeum.store_decisions import (
     file_decision,
     load_queue,
 )
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -259,7 +262,7 @@ def _already_open(queue: Iterable[Mapping[str, Any]], finding: FilingFinding) ->
 
 
 def file_findings(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     store_id: str,
     findings: Iterable[FilingFinding],
     counts: FiledCounts,
@@ -268,7 +271,6 @@ def file_findings(
     asserter: Mapping[str, object] | None = None,
     preamble: str = "",
     detail: Mapping[str, Any] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict]:
     """Open one item in *store_id*'s queue per finding; an identical open one is not repeated.
 
@@ -277,8 +279,7 @@ def file_findings(
     question and *detail* is added to the item's own detail. Counts land on
     *counts*; the items filed are returned.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    queue = load_queue(res.store, store_id)
+    queue = load_queue(store, store_id)
     filed: list[dict] = []
     for finding in findings:
         if not finding.uid:
@@ -291,7 +292,7 @@ def file_findings(
         question = _QUESTIONS[finding.check].format(kind=finding.value_kind, unit=finding.unit)
         try:
             record = file_decision(
-                res.store,
+                store,
                 store_id=store_id,
                 question=f"{preamble}{question}",
                 pages=pages,

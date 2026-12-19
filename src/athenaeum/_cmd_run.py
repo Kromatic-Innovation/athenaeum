@@ -347,7 +347,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     # migrate step can move. With no step registered this opens no store.
     from athenaeum.layout_migrate import refuse_if_migration_pending
 
-    refused = refuse_if_migration_pending(knowledge_root)
+    refused = refuse_if_migration_pending(storage.as_store(knowledge_root))
     if refused is not None:
         return refused
     raw_root = args.raw_root or (knowledge_root / "raw")

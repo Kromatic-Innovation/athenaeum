@@ -22,7 +22,7 @@ from athenaeum.config import StorageConfigError
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.retire import run_retire_pass
-from athenaeum.storage import intake_roots, load_config, local
+from athenaeum.storage import as_store, facade_for, intake_roots, load_config, local
 from athenaeum.storage.backend import BackendKeyError
 from athenaeum.storage.facade import open_store
 from tests.test_librarian_auto_memory import _write_am, _write_clusters
@@ -110,7 +110,7 @@ def test_retire_deletes_in_a_declared_root_through_its_own_location_never_the_li
 ) -> None:
     entries = merge_clusters_to_wiki(root)
     seen = _Recorder(monkeypatch)
-    report = run_retire_pass(entries, root)
+    report = run_retire_pass(entries, facade_for(root))
     link = root / "raw" / "auto-memory" / SCOPE
     assert len(report.moved) == 1
     assert not (declared / "fact.md").exists()
@@ -134,7 +134,7 @@ def test_a_failed_delete_in_a_declared_root_keeps_the_member_and_finishes_the_pa
         raise retire.HistoryError("the folder is no longer the declared one")
 
     monkeypatch.setattr(retire, "_delete_in_intake_root", refuse)
-    report = run_retire_pass(entries, root)
+    report = run_retire_pass(entries, facade_for(root))
     assert (declared / "fact.md").exists()
     assert report.moved == []
     assert [d.disposition for d in report.dispositions] == [retire.SKIP]
@@ -155,7 +155,7 @@ def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
         real_delete(knowledge_root, declared_root, name)
 
     monkeypatch.setattr(retire, "_delete_in_intake_root", spy)
-    run_retire_pass(entries, root)
+    run_retire_pass(entries, facade_for(root))
     assert names == [(declared, "fact.md")]  # the name below the root, not raw/auto-memory/proj/...
 
 
@@ -168,7 +168,7 @@ def test_a_link_that_no_longer_leads_to_the_declared_folder_retires_nothing(
     link = root / "raw" / "auto-memory" / SCOPE
     link.unlink()
     link.symlink_to(other, target_is_directory=True)
-    report = run_retire_pass(entries, root)
+    report = run_retire_pass(entries, facade_for(root))
     assert report.moved == []
     assert (declared / "fact.md").exists()
 
@@ -179,14 +179,14 @@ def test_retire_leaves_the_index_beside_a_declared_member_alone(
     index = declared / "MEMORY.md"
     index.write_text("- [Berlin address](fact.md) - where the owner lives\n", encoding="utf-8")
     entries = merge_clusters_to_wiki(root)
-    run_retire_pass(entries, root)
+    run_retire_pass(entries, facade_for(root))
     assert not (declared / "fact.md").exists()
     assert index.read_text(encoding="utf-8").startswith("- [Berlin address](fact.md)")
 
 
 def test_a_dry_run_deletes_nothing_in_a_declared_root(root: Path, declared: Path) -> None:
     entries = merge_clusters_to_wiki(root)
-    report = run_retire_pass(entries, root, dry_run=True)
+    report = run_retire_pass(entries, facade_for(root), dry_run=True)
     assert len(report.moved) == 1
     assert (declared / "fact.md").exists()
 
@@ -293,7 +293,7 @@ def test_an_absolute_extra_root_is_retired_in_through_its_own_directory(
     _write_config(root, recall={"extra_intake_roots": [str(extra)]})
     _cluster(root, f"{SCOPE}/fact.md")
     entries = merge_clusters_to_wiki(root)
-    report = run_retire_pass(entries, root)
+    report = run_retire_pass(entries, facade_for(root))
     assert len(report.moved) == 1
     assert not (extra / SCOPE / "fact.md").exists()
 
@@ -321,7 +321,7 @@ def test_doctor_names_an_extra_root_that_is_not_used(tmp_path: Path, root: Path)
 
     holder = root.parent  # an absolute entry that holds the knowledge directory is never used
     _write_config(root, recall={"extra_intake_roots": ["raw/auto-memory", str(holder)]})
-    result = doctor.check_intake_roots(load_config(root), root, tmp_path / "cache")
+    result = doctor.check_intake_roots(load_config(root), as_store(root), tmp_path / "cache")
     assert result.status == "warn"
     assert os.fspath(holder) in result.detail and "configured extra intake root" in result.detail
 
@@ -332,5 +332,5 @@ def test_doctor_counts_a_usable_extra_root_before_anything_is_recorded(
     from athenaeum import doctor
 
     config = _extra_config(root, extra)
-    result = doctor.check_intake_roots(config, root, tmp_path / "cache")
+    result = doctor.check_intake_roots(config, as_store(root), tmp_path / "cache")
     assert result.status == "ok" and "1 declared extra intake folder" in result.detail

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from athenaeum.intake_destination import destination_for_new_entity
 from athenaeum.models import WikiEntity
+from athenaeum.storage import as_store
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 OWNER = "intake_destination.py"
@@ -67,7 +68,7 @@ def test_helper_applies_the_flag(tmp_path: Path) -> None:
     (tmp_path / "wiki").mkdir()
     opaque = WikiEntity(uid="a1b2c3d4", name="Alice", type="secret", tags=[])
     plain = WikiEntity(uid="e5f6a7b8", name="Bob", type="person", tags=[])
-    assert destination_for_new_entity(opaque, CFG, tmp_path).opaque_filenames is True
+    assert destination_for_new_entity(opaque, CFG, as_store(tmp_path)).opaque_filenames is True
     assert opaque.opaque_filename is True
-    assert destination_for_new_entity(plain, CFG, tmp_path).opaque_filenames is False
+    assert destination_for_new_entity(plain, CFG, as_store(tmp_path)).opaque_filenames is False
     assert plain.opaque_filename is False

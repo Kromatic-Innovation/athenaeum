@@ -349,10 +349,10 @@ def test_the_retirement_snapshot_commits_screened_text_and_skips_unscreened(
     unscreened = _put_raw(kb, f"Mail {ROUTED}.\n", "20260101T000001-bbbbbbbb.md")
     open_store(cfg, kb)  # registers the hold
     rels = [str(p.relative_to(kb)) for p in (screened, unscreened)]
-    assert _commit_paths_if_staged(kb, rels, "provenance") is True
+    assert _commit_paths_if_staged(as_store(kb), rels, "provenance") is True
     assert _committed(kb, rels[0]) and not _committed(kb, rels[1])
     assert ROUTED not in _all_history(kb)
-    assert _commit_paths_if_staged(kb, [rels[1]], "provenance") is False
+    assert _commit_paths_if_staged(as_store(kb), [rels[1]], "provenance") is False
 
 
 def test_hold_off_stages_raw_files_as_today_and_names_them(tmp_path: Path) -> None:
@@ -833,7 +833,7 @@ def test_doctor_lists_committed_raw_files_by_path_and_class_only(tmp_path: Path)
     kb = _kb(tmp_path, cfg)
     _put_raw(kb, f"Mail {ROUTED} and {DISCARDED}.\n")
     open_store(cfg, kb).snapshot("snap")  # hold off: committed as is
-    result = doctor.check_raw_values_in_history(cfg, kb)
+    result = doctor.check_raw_values_in_history(cfg, as_store(kb))
     assert result.status == "warn"
     assert RAW_REL in result.detail and "pii" in result.detail and "tokenish" in result.detail
     assert ROUTED not in result.detail and DISCARDED not in result.detail
@@ -848,8 +848,8 @@ def test_doctor_is_ok_when_no_committed_raw_file_holds_a_value(tmp_path: Path) -
     _put_raw(kb, f"Mail {ROUTED}.\n")
     raw_screening.screen_raw_intake(kb, cfg)
     open_store(cfg, kb).snapshot("snap")
-    assert doctor.check_raw_values_in_history(cfg, kb).status == "ok"
-    assert doctor.check_raw_values_in_history({}, kb).status == "ok"
+    assert doctor.check_raw_values_in_history(cfg, as_store(kb)).status == "ok"
+    assert doctor.check_raw_values_in_history({}, as_store(kb)).status == "ok"
 
 
 def test_config_reference_documents_the_setting() -> None:

@@ -128,9 +128,10 @@ class TestFilenameProperty:
         assert "jane" not in e.filename
 
     def test_destination_carries_the_flag(self, tmp_path: Path) -> None:
-        assert destination_for_entity("person", _cfg(True), tmp_path).opaque_filenames is True
-        assert destination_for_entity("person", _cfg(None), tmp_path).opaque_filenames is False
-        assert destination_for_entity("company", _cfg(True), tmp_path).opaque_filenames is False
+        kb = as_store(tmp_path)
+        assert destination_for_entity("person", _cfg(True), kb).opaque_filenames is True
+        assert destination_for_entity("person", _cfg(None), kb).opaque_filenames is False
+        assert destination_for_entity("company", _cfg(True), kb).opaque_filenames is False
 
 
 class TestWrite:

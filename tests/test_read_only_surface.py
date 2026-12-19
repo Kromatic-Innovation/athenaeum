@@ -35,7 +35,9 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageAdapter,
     StorageConfigError,
+    as_store,
     available_adapters,
+    facade_for,
     is_read_only_path,
     load_entity_index,
     open_store,
@@ -391,7 +393,7 @@ class TestEveryWritePathRefuses:
         page.write_text("---\nuid: a\ntags:\n- x\n---\nbody\n", encoding="utf-8")
         before = page.read_bytes()
         with pytest.raises(ReadOnlySurfaceError):
-            repair_tag_indent(kb / "wiki", apply=True)
+            repair_tag_indent(facade_for(kb), apply=True)
         assert page.read_bytes() == before
 
     def test_fold_target_repair(self, kb: Path) -> None:
@@ -406,7 +408,7 @@ class TestEveryWritePathRefuses:
         )
         before = (tomb.read_bytes(), target.read_bytes())
         with pytest.raises(ReadOnlySurfaceError):
-            repair_dangling_fold_targets(kb / "wiki", apply=True)
+            repair_dangling_fold_targets(facade_for(kb), apply=True)
         assert (tomb.read_bytes(), target.read_bytes()) == before
 
     def test_contact_fold_and_repair(self, kb: Path) -> None:
@@ -455,7 +457,7 @@ class TestEveryWritePathRefuses:
             reslug=False,
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_rename(kb / "wiki", preview, by="t")
+            apply_rename(as_store(kb), preview, by="t")
         # storage migration
         plan = NameEmailRenamePlan(
             page_path=ro_page,

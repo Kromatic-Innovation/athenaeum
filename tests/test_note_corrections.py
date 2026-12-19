@@ -1169,3 +1169,10 @@ class TestStorageConflicts:
         assert target.read_text(encoding="utf-8").count(text) == 1
         assert text not in source.read_text(encoding="utf-8")
         assert previously_applied(_wiki_store(wiki), "b-half-applied")
+
+
+def test_previously_applied_fails_open_when_given_no_store() -> None:
+    """A ledger that cannot be reached counts as "not yet applied" (athenaeum#3919):
+    handing it something that is not a store no longer raises ``TypeError`` from the
+    seam, but ``AttributeError`` from ``store.directory``, and still fails open."""
+    assert previously_applied(object(), "any-batch") is False  # type: ignore[arg-type]

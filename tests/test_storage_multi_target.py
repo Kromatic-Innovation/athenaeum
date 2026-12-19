@@ -34,6 +34,13 @@ def _store(root: Path) -> Any:
     return facade_for(root)
 
 
+def _detached(root: Path) -> Any:
+    """A store over *root* that opens nothing: the doctor checks are read-only."""
+    from athenaeum.storage import as_store
+
+    return as_store(root)
+
+
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 ON = {"embedded": True, "recallable": True, "merge_eligible": True}
@@ -193,7 +200,7 @@ def test_doctor_reports_leftovers_for_a_multi_target_config(tmp_path: Path) -> N
     both = f"---\nuid: {UID}\nemails: [alex@example.org]\n---\n"
     _write_record(root, "vault_a", f"{UID}.md", both)
     _write_record(root, "vault_b", f"{UID}.md", both)
-    result = doctor.check_multi_target_divergence(cfg, root)
+    result = doctor.check_multi_target_divergence(cfg, _detached(root))
     assert result.status == "fail"
     # The config problem is named, with the fix; so is the leftover copy.
     assert "storage.routes[0]" in result.detail and "keep 'vault_a'" in result.detail
@@ -211,13 +218,13 @@ def test_doctor_flags_a_leftover_the_kept_destination_lacks(tmp_path: Path) -> N
     _write_record(root, "vault_b", f"{UID}.md", both)
     # An out-of-band edit leaves the value only on the later destination.
     _write_record(root, "vault_a", f"{UID}.md", f"---\nuid: {UID}\nemails: []\n---\n")
-    result = doctor.check_multi_target_divergence(cfg, root)
+    result = doctor.check_multi_target_divergence(cfg, _detached(root))
     assert result.status == "fail"
     assert "only on 'vault_b'" in result.detail and "emails" in result.detail
     assert "alex@example.org" not in result.detail
 
     (root / "vault_a" / f"{UID}.md").unlink()
-    assert "only on 'vault_b'" in doctor.check_multi_target_divergence(cfg, root).detail
+    assert "only on 'vault_b'" in doctor.check_multi_target_divergence(cfg, _detached(root)).detail
 
 
 def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> None:
@@ -230,12 +237,12 @@ def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> No
         _write_record(tmp_path, vault, owned, "---\nsensitivity_class: secret\n---\nvalue\n")
     # Another class: not this route's concern.
     _write_record(tmp_path, "vault_b", foreign, "---\nsensitivity_class: other-class\n---\nv\n")
-    both = doctor.check_multi_target_divergence(cfg, tmp_path)
+    both = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
     assert both.status == "fail" and owned in both.detail and foreign not in both.detail
     assert "only on" not in both.detail
 
     (tmp_path / "vault_a" / owned).unlink()
-    result = doctor.check_multi_target_divergence(cfg, tmp_path)
+    result = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
     assert result.status == "fail"
     assert owned in result.detail and "only on 'vault_b'" in result.detail
     assert foreign not in result.detail
@@ -243,13 +250,13 @@ def test_multi_target_divergence_finds_owner_keyed_records(tmp_path: Path) -> No
 
 def test_doctor_is_ok_without_a_multi_destination_rule(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a"]}])
-    assert doctor.check_multi_target_divergence(cfg, tmp_path).status == "ok"
-    assert doctor.check_multi_target_divergence({}, tmp_path).status == "ok"
+    assert doctor.check_multi_target_divergence(cfg, _detached(tmp_path)).status == "ok"
+    assert doctor.check_multi_target_divergence({}, _detached(tmp_path)).status == "ok"
 
 
 def test_doctor_names_an_unknown_location_of_a_legacy_rule(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "gone"]}])
-    result = doctor.check_multi_target_divergence(cfg, tmp_path)
+    result = doctor.check_multi_target_divergence(cfg, _detached(tmp_path))
     assert result.status == "fail" and "gone" in result.detail
 
 
@@ -267,7 +274,7 @@ def test_the_whole_doctor_runs_on_a_multi_destination_config(
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     results = doctor.run_checks(
-        root,
+        _detached(root),
         cache_dir=tmp_path / "cache",
         claude_config_dir=tmp_path / "claude",
         home=tmp_path / "home",

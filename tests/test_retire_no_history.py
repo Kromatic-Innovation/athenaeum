@@ -168,7 +168,7 @@ class TestHistoryNone:
 
         root = _kb(tmp_path, "none")
         _raw, entries = _auto_memory_root(root)
-        report = run_retire_pass(entries, root)
+        report = run_retire_pass(entries, facade_for(root))
         assert not _raw_file(root).exists()
         assert len(report.moved) == 1
         assert not git_calls.exists()
@@ -195,7 +195,7 @@ class TestPlainDirectoryNoLongerRefuses:
 
         root = _kb(tmp_path, "git")
         raw, entries = _auto_memory_root(root)
-        report = run_retire_pass(entries, root)
+        report = run_retire_pass(entries, facade_for(root))
         assert not raw.exists()
         assert len(report.moved) == 1
 
@@ -210,7 +210,7 @@ class TestUndoCopyAtEverySite:
         root = _kind_kb(tmp_path, kind)
         raw, entries = _auto_memory_root(root)
         before = raw.read_bytes()
-        report = run_retire_pass(entries, root)
+        report = run_retire_pass(entries, facade_for(root))
         assert len(report.moved) == 1
         # The medium's own backup stays where the store has history, and only there.
         log = (
@@ -307,7 +307,7 @@ class TestUndoCopyFailureKeepsTheContent:
         monkeypatch.setattr("athenaeum.retire.put_undo", _no_undo)
         root = _kind_kb(tmp_path, kind)
         raw, entries = _auto_memory_root(root)
-        report = run_retire_pass(entries, root)
+        report = run_retire_pass(entries, facade_for(root))
         assert raw.exists()
         assert report.moved == []
         assert any(d.disposition == SKIP for d in report.dispositions)
@@ -377,7 +377,7 @@ def test_retire_pass_with_a_held_raw_member_completes_and_never_commits_it(
     raw, entries = _auto_memory_root(root)
     before = raw.read_bytes()
     _hold_raw(monkeypatch, root)
-    report = run_retire_pass(entries, root)
+    report = run_retire_pass(entries, facade_for(root))
     assert len(report.moved) == 1
     assert report.committed is True
     assert not raw.exists()

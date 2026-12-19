@@ -125,23 +125,16 @@ def test_dedupe_merge_in_a_subdirectory_sweeps_references(store: Any, wiki: Path
 
 
 def test_entity_rename_through_a_store(store: Any, wiki: Path) -> None:
-    _person(wiki, "aaaa1111", "Alice Smith")
-    assert entity_rename.resolve_rename_target(store, "aaaa1111") == (
-        entity_rename.resolve_rename_target(wiki, "aaaa1111")
-    )
+    page = _person(wiki, "aaaa1111", "Alice Smith")
+    assert entity_rename.resolve_rename_target(store, "aaaa1111") == page
     assert entity_rename.default_rename_provenance_path(store) == (
-        entity_rename.default_rename_provenance_path(wiki)
-    )
-    assert entity_rename.default_rename_provenance_path(wiki_root=wiki) == (
-        entity_rename.default_rename_provenance_path(store)
+        wiki / entity_rename.RENAME_PROVENANCE_FILENAME
     )
     preview = entity_rename.build_rename_preview(store, "aaaa1111", "Alice Jones")
-    assert preview == entity_rename.build_rename_preview(wiki, "aaaa1111", "Alice Jones")
     assert entity_rename.read_rename_provenance(store) == []
     result = entity_rename.apply_rename(store, preview, by="tester", reason="test")
     assert result.new_name == "Alice Jones"
     records = entity_rename.read_rename_provenance(store)
-    assert records == entity_rename.read_rename_provenance(wiki)
     assert records and records[-1]["uid"] == "aaaa1111"
     before = len(entity_rename.read_rename_provenance(store))
     assert entity_rename.record_rename_provenance(

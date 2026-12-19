@@ -143,7 +143,10 @@ from athenaeum.retraction_cascade import read_retraction_reviews
 from athenaeum.rule_proposals import list_pending_rule_proposals
 from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_proposals
 from athenaeum.store_decisions import PERSONAL_STORE_ID, collect_store_decisions
-from athenaeum.tier_movement_proposals import list_pending_tier_movement_proposals
+from athenaeum.tier_movement_proposals import (
+    TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
+    list_pending_tier_movement_proposals,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1557,7 +1560,15 @@ def collect_unframed_decisions(
     # visible-but-framed posture as dimension-proposal above.
     decisions += [
         tier_movement_proposal_to_decision(rec)
-        for rec in list_pending_tier_movement_proposals(wiki_arg)
+        for rec in list_pending_tier_movement_proposals(
+            res.store,
+            # A surface's ledger sits at that surface's root, not in the store's own wiki.
+            ledger_path=(
+                None
+                if wiki_arg is res.store
+                else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+            ),
+        )
     ]
     decisions += [
         policy_pack_edit_proposal_to_decision(rec)
