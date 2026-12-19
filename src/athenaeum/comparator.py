@@ -170,6 +170,7 @@ from typing import TYPE_CHECKING, Any, cast
 from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+from athenaeum.content_hashing import content_hash
 from athenaeum.declared_relationships import DeclaredRelationshipFacts, declared_relationship
 from athenaeum.dimensions import (
     DEFAULT_REGISTRY,
@@ -203,7 +204,6 @@ from athenaeum.verdicts import (
     Basis,
     append_verdict,
     build_verdict_entry,
-    content_hash,
     get_verdict_status,
     lookup_pair,
     make_pair_key,
@@ -300,7 +300,7 @@ class ComparatorPage:
     """One side of a pair, as the comparator needs it.
 
     ``text`` is the FULL raw markdown (frontmatter + body) -- the exact
-    input :func:`athenaeum.verdicts.content_hash` expects, so a caller never
+    input :func:`athenaeum.content_hashing.content_hash` expects, so a caller never
     has to re-read the file to compute the basis hash. ``meta``/``body`` are
     derived once at construction (:func:`page_from_text`) rather than
     re-parsed on every read.

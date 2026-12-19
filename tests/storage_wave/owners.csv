@@ -555,7 +555,7 @@ wb13-page-structure,tests/test_page_decompose.py
 wb13-page-structure,tests/test_page_decompose_clauses.py
 wb13-page-structure,tests/test_page_description.py
 wb17-recall-surfaces,tests/test_page_locator.py
-wa1-config,tests/test_page_merge.py
+wa2-models,tests/test_page_merge.py
 wb12-page-recompile,tests/test_page_recompile.py
 wb12-page-recompile,tests/test_page_recompile_apply.py
 wb12-page-recompile,tests/test_page_recompile_auto_apply.py

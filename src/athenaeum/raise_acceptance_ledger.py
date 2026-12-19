@@ -50,7 +50,7 @@ from athenaeum.raise_messages import (
     RECORD_KINDS,
 )
 from athenaeum.raise_projection import is_message_id, is_raise_id
-from athenaeum.store_access import is_store_id
+from athenaeum.store_ids import is_store_id
 
 __all__ = [
     "ACCEPTANCE_LEDGER_FILENAME",

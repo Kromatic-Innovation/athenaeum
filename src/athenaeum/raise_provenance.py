@@ -46,7 +46,7 @@ from athenaeum.storage import (
     resolve_locator_surfaces,
 )
 from athenaeum.storage.local import LocalRefusal
-from athenaeum.store_access import is_store_id
+from athenaeum.store_ids import is_store_id
 
 #: The only block version this build knows (§5.1). Any other value is malformed.
 RAISED_FROM_VERSION = 1

@@ -29,15 +29,12 @@ config -> serve_auth
 fingerprint -> search
 identity_resolution -> corrections
 outbound_pii -> pii
-page_merge -> config
 pending_merges -> audit_on_touch
 pending_merges -> comparator
 pending_merges -> contact_record_fold
 pending_merges -> decision_framing
 pending_merges -> search
 raise_messages -> corrections
-raise_projection -> verdicts
-relevance_policy -> store_access
 retire_pages -> librarian
 schemas -> pii
 sensitivity -> pii

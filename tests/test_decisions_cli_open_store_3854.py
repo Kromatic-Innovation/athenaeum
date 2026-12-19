@@ -177,8 +177,8 @@ def test_unfold_apply_unsupersede_bound(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_unfold_apply_restore_fold_bound(tmp_path: Path) -> None:
+    from athenaeum.content_hashing import content_hash
     from athenaeum.models import is_tombstone
-    from athenaeum.verdicts import content_hash
     from tests.test_unfold import _base_record, _write_fold_record, _write_live, _write_tombstone
 
     wiki = tmp_path / "wiki"

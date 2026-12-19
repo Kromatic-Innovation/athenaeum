@@ -122,7 +122,7 @@ from athenaeum.intake_decision import (
 from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import local
-from athenaeum.store_access import is_store_id
+from athenaeum.store_ids import is_store_id
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade

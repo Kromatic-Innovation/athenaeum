@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from athenaeum import raise_projection
+from athenaeum.content_hashing import content_hash
 from athenaeum.models import parse_frontmatter
 from athenaeum.raise_projection import (
     derived_uid,
@@ -22,7 +23,6 @@ from athenaeum.raise_projection import (
     project,
     render,
 )
-from athenaeum.verdicts import content_hash
 
 OTHER_UID = "5e1d09c3a7b24f86"
 

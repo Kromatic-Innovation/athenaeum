@@ -598,9 +598,9 @@ def test_rules_does_not_import_intake_audit() -> None:
 
 
 # page_merge (athenaeum#2773) is a pure function: no git helper, store, provider
-# or file access. It may read the type spec (config), parse a page (models) and
-# use the shared section helpers (page_text).
-PAGE_MERGE_ALLOWED_ATHENAEUM = frozenset({"config", "models", "page_text"})
+# or file access. It may parse a page and read the type spec (models) and use the
+# shared section helpers (page_text).
+PAGE_MERGE_ALLOWED_ATHENAEUM = frozenset({"models", "page_text"})
 PAGE_MERGE_FORBIDDEN_STDLIB = frozenset(
     {"subprocess", "os", "pathlib", "shutil", "tempfile", "io", "socket", "urllib", "http"}
 )
@@ -633,7 +633,7 @@ def test_page_merge_imports_no_git_store_provider_or_file_module() -> None:
 
 def test_page_merge_import_check_flags_a_git_store_or_file_import() -> None:
     """Positive control: the check above fails on the imports it exists to stop."""
-    assert _page_merge_import_violations({"config", "storage"}, set()) == ["athenaeum.storage"]
+    assert _page_merge_import_violations({"models", "storage"}, set()) == ["athenaeum.storage"]
     assert _page_merge_import_violations({"provider"}, {"subprocess"}) == [
         "athenaeum.provider",
         "subprocess",

@@ -18,7 +18,7 @@ conflict marker.
 ``access`` and ``audience`` decide who may see a page. They are never merged:
 no union, no model choice. A difference in either is held.
 
-The type rules come from the same :class:`athenaeum.config.StructuredUpsertSpec`
+The type rules come from the same :class:`athenaeum.models.StructuredUpsertSpec`
 the tier-0 structured upsert reads, so a type's rule is declared once. The
 section and list helpers are shared with that module through
 :mod:`athenaeum.page_text`; the two-input ``_merge_body`` and
@@ -26,9 +26,9 @@ section and list helpers are shared with that module through
 one side from a removal on the other).
 
 Layering: L2, a sibling of :mod:`athenaeum.structured_upsert`. Imports
-:mod:`athenaeum.config` (L2), :mod:`athenaeum.models` (L1) and
-:mod:`athenaeum.page_text` (L0). It imports no git helper, store, provider or
-file API; ``tests/test_page_merge.py`` pins that import list.
+:mod:`athenaeum.models` (L1) and :mod:`athenaeum.page_text` (L0). It imports no
+git helper, store, provider or file API; ``tests/test_page_merge.py`` pins that
+import list.
 """
 
 from __future__ import annotations
@@ -40,8 +40,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from athenaeum.config import StructuredUpsertSpec
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
 from athenaeum.page_text import (
     as_list,
     ends_in_open_fence,
@@ -138,7 +137,7 @@ def merge_page(
 ) -> PageMergeResult:
     """Three-way merge of one page. Each version is the page text, or ``None`` when absent.
 
-    *spec* is the page type's :class:`~athenaeum.config.StructuredUpsertSpec`
+    *spec* is the page type's :class:`~athenaeum.models.StructuredUpsertSpec`
     (``None`` for a type without one). *erasure* says that a deletion on either
     side is an erasure; the caller reads the erasure mark (slice S16), this
     function only honours the flag.

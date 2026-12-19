@@ -1478,7 +1478,7 @@ source path, and that is what keeps a raised copy free of a link back down.
 `athenaeum.raise_provenance.parse_raised_from` fails closed on a present but
 invalid block and returns `None` when there is none.
 
-`raised_from` is in `verdicts.SYSTEM_METADATA_KEYS`, so changing `seq` or
+`raised_from` is in `content_hashing.SYSTEM_METADATA_KEYS`, so changing `seq` or
 `watch` on a copy does not change `content_hash`.
 
 **The `raise` source type.** `raise:<raise_id>` already parses as a typed

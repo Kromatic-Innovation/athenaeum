@@ -264,7 +264,7 @@ class TestUnfoldCommand:
         assert [r["action"] for r in read_supersession_records(store)] == ["applied", "reversed"]
 
     def test_restores_folded_page(self, tmp_path: Path, capsys: Any) -> None:
-        from athenaeum.verdicts import content_hash
+        from athenaeum.content_hashing import content_hash
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()

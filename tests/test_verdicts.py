@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.content_hashing import content_hash
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import (
     Basis,
@@ -19,7 +20,6 @@ from athenaeum.verdicts import (
     build_verdict_entry,
     can_authorize_auto_operation,
     close_wave,
-    content_hash,
     duty_cycle,
     ensure_ledger_initialized,
     get_verdict_status,

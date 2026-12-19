@@ -106,7 +106,7 @@ inside one store, and the rules that keep stores apart.
 | A correction to an observation is an append-only record `(retracts, reason, at)`. The observation is never edited. | `src/athenaeum/pii.py:Supersession` |
 | The retraction cascade compares those records with the merge-provenance ledger. When a completed merge listed a retracted observation among its sources, it appends one review record to `_pending_retractions.jsonl`. It never undoes the merge. The review appears in the decision queue as `type: "retraction"`. | `src/athenaeum/retraction_cascade.py:scan_retraction_cascade` |
 | The cascade is exposed as an MCP tool of the same name. | `src/athenaeum/mcp_server.py:scan_retraction_cascade` |
-| A page's content hash is SHA-256 over its claim content, with system metadata keys left out. | `src/athenaeum/verdicts.py:content_hash` |
+| A page's content hash is SHA-256 over its claim content, with system metadata keys left out. | `src/athenaeum/content_hashing.py:content_hash` |
 | References to a page take four shapes: a `related` row's `uid`, the `parent:` key, a `[[wikilink]]` and a markdown link. | `src/athenaeum/store_links.py` module docstring; `src/athenaeum/page_recompile_undo.py:find_inbound_links` |
 | A link from a more widely shared surface to a more private one is refused at the page write boundary, and the refused write is parked. | `src/athenaeum/store_boundary.py:link_forbidden`; `src/athenaeum/store_links.py:guard_entity_store_links` |
 | Merges never cross a surface. | `src/athenaeum/store_boundary.py:assert_same_surface` |
@@ -235,7 +235,7 @@ the copy to target pages; that is ordinary work inside one store.
 
 **The payload hash.** The projection is rendered as a page that holds only the
 kept keys and the body, and the payload hash is
-`src/athenaeum/verdicts.py:content_hash` over that rendering.
+`src/athenaeum/content_hashing.py:content_hash` over that rendering.
 
 The hash is never taken over a whole page. `content_hash` leaves out only the
 system metadata keys, so it includes `uid`, `sources`, `created` and
@@ -469,7 +469,7 @@ raised_from:
 ```
 
 `raised_from` is system metadata. It is left out of the projection (§4.2), and
-S3 also leaves it out of `src/athenaeum/verdicts.py:content_hash`, so stamping
+S3 also leaves it out of `src/athenaeum/content_hashing.py:content_hash`, so stamping
 or updating it changes neither hash. The block carries its own version key,
 `v`, so that its shape can change later; a block whose `v` this build does not
 know is malformed (athenaeum#2806 point 9).
@@ -1197,7 +1197,7 @@ build table, and likewise `athenaeum#2624 S13` and `athenaeum#2625 S5`.
 |---|---|---|
 | **S1** | The pure raise projection: page to projection by the table in §4.2, its rendering, the payload hash, `raise_id` and `message_id` minting, and the derived uid. No I/O. Includes the test that a payload accepted into a copy and projected again gives the same hash. | none |
 | **S2** | The message codec: parse, validate and render `raise`, `propose-fact`, `supersede`, `retract`, `lapse` and `attest` and the fixed reason codes. A message that does not conform is reported as a fallthrough, never raised as an error. The record form is the one conformance format (§6.1). | S1 |
-| **S3** | The `raised_from` block: parse and validate it, including its `v` key, leave it out of `verdicts.py:content_hash`, accept `raise` as a source type with its precedence rank left unset (§5.1), and a lint for a page whose `raised_from` is malformed. No behaviour change. | none |
+| **S3** | The `raised_from` block: parse and validate it, including its `v` key, leave it out of `content_hashing.py:content_hash`, accept `raise` as a source type with its precedence rank left unset (§5.1), and a lint for a page whose `raised_from` is malformed. No behaviour change. | none |
 | **S4** | The raise ledger: record shape, parser, registry entry, kept in the install's own state. | S1 |
 | **S5** | The acceptance ledger: record shape (including an adjustment of type and tags, and the page uids written for a fact), parser, registry entry, kept in the install's own state. | S2 |
 | **S6** | Push, on one install: `athenaeum store raise`; the rights checks of §4.1, including compile on the origin, the implicit declaration of an undeclared store and minting its `store_id`; the courtesy `intake` check; the ledger row; and the message written to the install's own raw tree for the store. | S1, S2, S4; athenaeum#2623 S1 and S2; athenaeum#2625 S5 (the `intake` accept check), and S15 (the store's raw intake on its single compiling install, `raw/_stores/<store_id>/`) |
