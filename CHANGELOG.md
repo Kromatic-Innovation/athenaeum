@@ -411,14 +411,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   adopts the drop or refuses a held one. It also states that two concurrent view
   appends to one item can leave it reading as unadopted until the next
   adoption (athenaeum#3885).
+- Attribution writes: the attribution context, the parked-suspect and verdict-log writers and `athenaeum attribution place` now take the contacts surface from the storage layer's placement answer instead of resolving a path themselves; `build_attribution_context(contacts_root=...)` accepts a destination the store issued as well as a path, and `park_suspect` and `log_attribution_verdict` take an optional `where=` of either kind. Files are written where they were before. The copy of a filed token to every later target of a multi-target rule is gone: a rule names one destination (athenaeum#3526).
+- Location names resolved by the store: the record-section writers (`write_record_section`, `delete_record_section`), the access store-root lookup and `storage move-type` now open a named location through the new `athenaeum.storage.location_destination`, which issues the `Destination` for it, instead of building the path themselves. Placement is unchanged. A new test, `tests/test_no_caller_side_routing.py`, fails when code outside the storage package chooses a contacts or off-corpus location for a write (athenaeum#3526).
+- `list_pending_decisions`: the tool description and its `include_sensitive` parameter now say first that on this tool the flag only shows the proposed value of a field-correction question about a sensitive field, unlike `recall` and `read_entity`, where it attaches an entity's sensitive record. The flag keeps its name (athenaeum#3930).
 - Docs: the install guide now names `cryptography` as a core dependency (it
   became one for the per-installation Ed25519 key, athenaeum#3290), lists its range
   under "Supported dependency ranges", and says a platform with no prebuilt
   `cryptography` wheel needs a build toolchain to install athenaeum
   (athenaeum#4059).
-- Attribution writes: the attribution context, the parked-suspect and verdict-log writers and `athenaeum attribution place` now take the contacts surface from the storage layer's placement answer instead of resolving a path themselves; `build_attribution_context(contacts_root=...)` accepts a destination the store issued as well as a path, and `park_suspect` and `log_attribution_verdict` take an optional `where=` of either kind. Files are written where they were before. The copy of a filed token to every later target of a multi-target rule is gone: a rule names one destination (athenaeum#3526).
-- Location names resolved by the store: the record-section writers (`write_record_section`, `delete_record_section`), the access store-root lookup and `storage move-type` now open a named location through the new `athenaeum.storage.location_destination`, which issues the `Destination` for it, instead of building the path themselves. Placement is unchanged. A new test, `tests/test_no_caller_side_routing.py`, fails when code outside the storage package chooses a contacts or off-corpus location for a write (athenaeum#3526).
-- `list_pending_decisions`: the tool description and its `include_sensitive` parameter now say first that on this tool the flag only shows the proposed value of a field-correction question about a sensitive field, unlike `recall` and `read_entity`, where it attaches an entity's sensitive record. The flag keeps its name (athenaeum#3930).
 
 ### Added
 
