@@ -44,7 +44,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.answers import parse_pending_questions, resolve_by_id
@@ -70,6 +70,9 @@ from athenaeum.retire_pages import (
 from athenaeum.storage import HistoryError, local, refuse_read_only_write
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import page_id_for_path
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -294,16 +297,14 @@ def _pending_items(
 
 
 def plan_tombstone_retirement(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     tokens: list[str],
     config: dict[str, Any] | None,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     force: bool = False,
 ) -> TombstonePlan:
     """Resolve *tokens* (uids or filename stems), carry tombstones, preview withdrawals."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     wiki_dir = kdir / "wiki"
     plan = TombstonePlan()
     pages = _scan(storage.dir_view(wiki_dir))
@@ -330,7 +331,7 @@ def plan_tombstone_retirement(
             plan.refused.append(f"{e.path.name}: refused - {refusal}")
     cands = [RetireCandidate(uid=p.uid, path=p.path) for p in named if p.uid]
     try:
-        protected = find_policy_protected(res.store, cands, config)
+        protected = find_policy_protected(store, cands, config)
     except RelevancePolicyError as exc:  # an invalid policy fails closed
         plan.errors.append(f"relevance policy could not be read: {exc}")
         protected = []
@@ -404,10 +405,9 @@ def _rel(kdir: Path, path: Path) -> str:
 
 
 def apply_tombstone_retirement(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     plan: TombstonePlan,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     config: dict[str, Any] | None = None,
     index_rebuilder: Callable[[Path], None] | None = None,
@@ -422,8 +422,7 @@ def apply_tombstone_retirement(
     if plan.blocked:
         report.errors.append("plan is blocked - nothing retired")
         return report
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     wiki_dir = kdir / "wiki"
     at = now_iso()
     done: list[Path] = []
@@ -493,14 +492,11 @@ def apply_tombstone_retirement(
 
 
 def plan_restore(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     tokens: list[str],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TombstonePlan:
     """Resolve *tokens* to retired pages; a named fold canonical restores its carried tombstones."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     wiki_dir = kdir / "wiki"
     plan = TombstonePlan()
     pages = _scan(storage.dir_view(wiki_dir))
@@ -527,10 +523,9 @@ def plan_restore(
 
 
 def apply_restore(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     plan: TombstonePlan,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     index_rebuilder: Callable[[Path], None] | None = None,
 ) -> TombstoneReport:
     """Restore every entry of *plan* byte for byte and commit once."""
@@ -538,8 +533,7 @@ def apply_restore(
     if plan.blocked:
         report.errors.append("plan is blocked - nothing restored")
         return report
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kdir = storage.legacy_path(res, "knowledge_root")
+    kdir = store.directory()
     wiki_dir = kdir / "wiki"
     done: list[Path] = []
     try:

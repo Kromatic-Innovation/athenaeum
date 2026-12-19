@@ -35,9 +35,10 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -101,15 +102,10 @@ def _safe_raw_target(raw_path: str) -> str:
 
 
 def _raw_present(
-    store: storage.StoreArg,
+    store: StorageFacade,
     name: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     from athenaeum.storage import BackendKeyError, dir_view
 
     try:
@@ -119,17 +115,12 @@ def _raw_present(
 
 
 def _write_raw(
-    store: storage.StoreArg,
+    store: StorageFacade,
     name: str,
     data: bytes,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Create *name* with *data*; ``False`` when the file appeared in the meantime."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     from athenaeum.storage import BackendKeyError, ConflictError, dir_view
 
     try:
@@ -158,16 +149,9 @@ def _git_show(repository: Any, commit: str, raw_path: str) -> bytes | None:
     return None
 
 
-def _history(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Any:
+def _history(store: StorageFacade) -> Any:
     """The knowledge root's git history, or ``None`` when it has none."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     from athenaeum.storage import repository
 
     return repository(knowledge_dir)
@@ -200,15 +184,13 @@ def _save_state(path: Path, tracked: set[str]) -> None:
 
 
 def restore_raw_files(
-    store: storage.StoreArg,
+    store: StorageFacade,
     rows: list[ManifestRow],
     state_path: Path,
     *,
     apply: bool,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """Phase ``restore``. Returns counts (see the module docstring)."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     counts = {
         "restored": 0,
         "already_present": 0,
@@ -220,7 +202,7 @@ def restore_raw_files(
     looked_up = False
     for row in rows:
         target = _safe_raw_target(row.raw_path)
-        if _raw_present(res.store, target):
+        if _raw_present(store, target):
             counts["already_present"] += 1
             tracked.add(row.question_id)
             continue
@@ -228,12 +210,12 @@ def restore_raw_files(
             counts["needs_refetch"] += 1
             continue
         if not looked_up:
-            repo, looked_up = _history(res.store), True
+            repo, looked_up = _history(store), True
         data = _git_show(repo, row.last_commit, row.raw_path)
         if data is None:
             counts["not_in_git"] += 1
             continue
-        if apply and not _write_raw(res.store, target, data):
+        if apply and not _write_raw(store, target, data):
             # Someone created the file since the check: nothing was written here.
             counts["already_present"] += 1
             tracked.add(row.question_id)
@@ -247,16 +229,14 @@ def restore_raw_files(
 
 
 def resolve_recovered(
-    store: storage.StoreArg,
+    store: StorageFacade,
     pending_path: Path,
     rows: list[ManifestRow],
     state_path: Path,
     *,
     apply: bool,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, int]:
     """Phase ``resolve``: archive tracked questions whose raw file was consumed."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     from athenaeum.answers import parse_pending_questions
     from athenaeum.tiers import archive_pending_blocks
 
@@ -273,7 +253,7 @@ def resolve_recovered(
         if pq is None:
             counts["not_open"] += 1
             continue
-        if _raw_present(res.store, _safe_raw_target(row.raw_path)):
+        if _raw_present(store, _safe_raw_target(row.raw_path)):
             counts["awaiting_ingest"] += 1
             continue
         counts["closed"] += 1

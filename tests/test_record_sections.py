@@ -227,7 +227,9 @@ def test_erasing_the_entity_removes_every_section_of_its_record(
         subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
     primary = root / "vault_a" / f"{UID}.md"
     plan = RetirePlan(targets=[RetireTarget(uid=UID, store="contact", paths=[primary])])
-    report = apply_plan(root, plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg)
+    report = apply_plan(
+        _store(root), plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg
+    )
     assert report.errors == []
     assert not primary.exists()
 
